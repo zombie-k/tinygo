@@ -28,10 +28,10 @@
 - `board.Pins` / `board.Akeman` / `board.Arcade` 引脚表
 - `servoctrl.Controller`：`SetPulse` / `SetAngle` / `StickToChannel` / 脉宽常量
 
-- [ ] Step 1: 实现 `pkg/board`、`pkg/servoctrl`
-- [ ] Step 2: 两入口改为使用共享库；删除重复本地常量/函数
-- [ ] Step 3: `tinygo build -target=bluepill -o /tmp/akeman.elf ./app/stm32/akeman` 与 arcade
-- [ ] Step 4: 移动 bak 文件；入口目录加简短 README
+- [x] Step 1: 实现 `pkg/board`、`pkg/servoctrl`
+- [x] Step 2: 两入口改为使用共享库；删除重复本地常量/函数
+- [x] Step 3: `tinygo build -target=bluepill -o /tmp/akeman.elf ./app/stm32/akeman` 与 arcade
+- [x] Step 4: 移动 bak 文件；入口目录加简短 README
 
 ### Task 2: 目录约定与实验标注
 
@@ -48,9 +48,9 @@
 
 ### Task 4: Verification
 
-- [ ] 两入口 tinygo build 成功
-- [ ] 文档路径与计划一致
-- [ ] git commit（本机分支，按惯例可 push）
+- [x] 两入口 tinygo build 成功
+- [x] 文档路径与计划一致
+- [x] git commit（本机分支，按惯例可 push）
 
 ## 风险与回滚
 
