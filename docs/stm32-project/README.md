@@ -10,6 +10,7 @@
 | 04-line-by-line-review.md | 逐行级实现审查 |
 | 05-implementation-notes.md | 实现说明（注释级） |
 | 06-requirements-from-code.md | 从代码反推的需求规格 |
+| 07-oled-dma-design.md | OLED DMA+双缓冲方案 |
 
 AI 指令：根目录 `CLAUDE.md`、`AGENTS.md`、`.claude/`  
 Superpowers：`docs/superpowers/`

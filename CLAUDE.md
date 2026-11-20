@@ -25,7 +25,8 @@
 | `pkg/servoctrl` | PCA9685 舵机脉宽/角度 |
 | `pkg/ioctrl` | UART 二进制协议 |
 | `pkg/remote` | PS2 手柄（正式用这个，勿用 `pkg/playstation`） |
-| `pkg/display` | OLED（正式用这个） |
+| `pkg/display` | OLED 阻塞驱动（正式两车当前用这个） |
+| `pkg/oleddma` | OLED DMA+双缓冲（新实现；接入前需 I2C 仲裁） |
 | `pkg/device` | SensorHub |
 | `pkg/encoder` / `pkg/pid` / `pkg/dwt` / `pkg/tool` | 测速 / PID / DWT / JTAG |
 | `sensor/motor` | L298N 风格双电机 |
