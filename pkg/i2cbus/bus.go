@@ -1,34 +1,41 @@
-// Package i2cbus 为共享 I2C1（OLED DMA / PCA9685 / MPU6050）提供总线仲裁。
+// Package i2cbus 为共享 I2C1（OLED DMA / PCA9685 / MPU6050）提供带优先级的总线仲裁。
 //
-// 澄清（重要）：
-//   - I2C 硬件不能「同时」发两笔从机事务；阻塞刷屏时总线也被 OLED 独占同样久。
-//   - DMA 的收益是：刷屏期间 CPU 空出来跑电机 PWM、PS2、超声波等非 I2C 工作。
-//   - 舵机/MPU 通过 Run() 串行上总线：若 OLED DMA 未结束会短等（通常 <3ms @400kHz），
-//     绝不是「刷屏时禁止动舵机」，而是「等当前 I2C 字节传完再发下一笔」——与阻塞方案等价的总线语义，
-//     但 CPU 利用率更高。
+// 优先级（高 → 低）：
+//  1. 控制类：舵机、MPU —— RunControl / Run（可抢占 OLED DMA）
+//  2. 显示类：OLED —— 仅 TryLock；被抢占时中止刷屏（花一帧可接受）
 //
-// 推荐主循环：
-//
-//	i2cbus.Run(func() { servos.Set…; mpu.Update() }) // 短 I2C
-//	driver.SetSpeed…; ps2.Read…; ultrasonic…          // 非 I2C，可与 OLED DMA 重叠
-//	oled.FlushAsync()                                  // 踢 DMA，立即返回
+// DMA 收益：刷屏不堵 CPU。控制要总线时不傻等整帧显示。
 package i2cbus
 
 import "sync/atomic"
 
 var locked uint32
 
-// Busy 总线是否被占用（含 OLED DMA）。
+// 由 oleddma.Init/New 注册：中止 OLED DMA 并 Unlock。
+var displayPreempt func()
+
+// SetDisplayPreempt 注册/清除显示抢占回调。
+func SetDisplayPreempt(fn func()) {
+	displayPreempt = fn
+}
+
+func preemptDisplay() {
+	if displayPreempt != nil {
+		displayPreempt()
+	}
+}
+
+// Busy 总线是否被占用。
 func Busy() bool {
 	return atomic.LoadUint32(&locked) != 0
 }
 
-// TryLock 非阻塞尝试占用。
+// TryLock 非阻塞占用（OLED 刷屏用这个，抢不到就本帧不刷）。
 func TryLock() bool {
 	return atomic.CompareAndSwapUint32(&locked, 0, 1)
 }
 
-// Lock 自旋直到占用成功（带上限，防止死锁挂死）。
+// Lock 自旋占用（仅用于必须完成的路径，如 Init 后首帧 Flush）。
 func Lock() bool {
 	for i := 0; i < 5_000_000; i++ {
 		if TryLock() {
@@ -38,22 +45,30 @@ func Lock() bool {
 	return false
 }
 
-// Unlock 释放。OLED DMA 完成中断与 Run() 正常路径都会调用。
+// Unlock 释放总线。
 func Unlock() {
 	atomic.StoreUint32(&locked, 0)
 }
 
-// Run 持锁执行短 I2C 事务。OLED DMA 进行中会等到其 Unlock。
-func Run(fn func()) {
+// RunControl 高优先级：先抢占 OLED DMA，再持锁执行舵机/MPU 等短事务。
+func RunControl(fn func()) {
+	preemptDisplay()
 	if !Lock() {
-		return
+		preemptDisplay()
+		if !Lock() {
+			return
+		}
 	}
 	fn()
 	Unlock()
 }
 
-// TryRun 忙则跳过本周期 I2C，返回是否执行。
-func TryRun(fn func()) bool {
+// Run 默认即控制优先级（别名）。
+func Run(fn func()) { RunControl(fn) }
+
+// TryRunControl 抢占后仍拿不到锁则跳过。
+func TryRunControl(fn func()) bool {
+	preemptDisplay()
 	if !TryLock() {
 		return false
 	}
@@ -61,3 +76,6 @@ func TryRun(fn func()) bool {
 	Unlock()
 	return true
 }
+
+// TryRun 同 TryRunControl。
+func TryRun(fn func()) bool { return TryRunControl(fn) }

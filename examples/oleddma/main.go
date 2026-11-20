@@ -1,6 +1,4 @@
-// OLED DMA + 双缓冲 + I2C 总线仲裁演示。
-//
-// 模拟小车主循环：短 I2C（假「舵机/MPU」）与非 I2C 工作在 OLED DMA 期间重叠。
+// 演示：OLED DMA 为最低优先级；舵机/MPU 类控制可抢占刷屏。
 //
 //	tinygo flash -target=bluepill ./examples/oleddma
 package main
@@ -30,41 +28,40 @@ func main() {
 
 	oled := oleddma.New(i2c, 0x3C)
 	oled.Init()
-	uart.Write([]byte("oleddma+i2cbus demo\r\n"))
+	uart.Write([]byte("priority: control > OLED\r\n"))
 
 	n := 0
+	preempts := 0
 	for {
-		// --- 1) 短 I2C（对应舵机/MPU）：与 OLED 串行，可能短等 DMA 收尾 ---
-		i2cStart := time.Now()
-		i2cbus.Run(func() {
-			// 这里写 PCA9685 / MPU；demo 用空临界区表示「已安全持锁」
-			time.Sleep(200 * time.Microsecond)
-		})
-		i2cUs := time.Since(i2cStart).Microseconds()
-
-		// --- 2) 非 I2C（电机/PS2/超声）：可与上一帧或本帧 DMA 重叠 ---
-		led.Set(!led.Get())
-		busyWork(500) // 模拟控制计算
-
-		// --- 3) 踢 OLED DMA，CPU 立刻返回 ---
+		// 先踢一帧 DMA（低优先级）
 		oled.Clear()
-		oled.ShowLine(0, "DMA+i2cbus")
+		oled.ShowLine(0, "OLED low prio")
 		oled.ShowLine(1, "n="+itoa(n))
-		oled.ShowLine(2, "i2cWait~"+strconv.FormatInt(i2cUs, 10)+"us")
-		kickStart := time.Now()
-		ok := oled.FlushAsync()
-		kickUs := time.Since(kickStart).Microseconds()
+		oled.ShowLine(2, "preempts="+itoa(preempts))
+		flushed := oled.FlushAsync()
+
+		wasBusy := oled.Busy()
+		// 立即做高优先级控制（模拟舵机/MPU）——若 DMA 刚启动会被 Abort
+		ctrlStart := time.Now()
+		i2cbus.RunControl(func() {
+			time.Sleep(100 * time.Microsecond) // 占位：真实代码写 PCA9685/MPU
+		})
+		ctrlUs := time.Since(ctrlStart).Microseconds()
+		if wasBusy && ctrlUs < 2000 {
+			preempts++ // DMA 被打断后控制很快完成（非傻等整帧）
+		}
+
+		led.Set(!led.Get())
+		busyWork(300)
 
 		uart.Write([]byte(
 			"n=" + itoa(n) +
-				" kick=" + strconv.FormatInt(kickUs, 10) + "us" +
-				" i2cCrit=" + strconv.FormatInt(i2cUs, 10) + "us" +
-				" flushOK=" + strconv.FormatBool(ok) +
-				" dmaBusy=" + strconv.FormatBool(oled.Busy()) + "\r\n",
+				" flush=" + strconv.FormatBool(flushed) +
+				" ctrlUs=" + strconv.FormatInt(ctrlUs, 10) +
+				" preempts=" + itoa(preempts) + "\r\n",
 		))
 
-		// 主循环其余时间：DMA 仍可能在后台送屏
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 		n++
 	}
 }

@@ -7,6 +7,7 @@ import "github.com/zombie-k/tinygo/pkg/i2cbus"
 // startDMA 非 F103：退化为整帧阻塞 I2C 发送（便于语法检查 / 其他目标）。
 // 调用方 beginFlush 已持锁；此处传完后 Unlock。
 func (d *Device) startDMA(flushIdx uint8) bool {
+	stubActive = d
 	d.busy.Set(1)
 	src := &d.frames[flushIdx]
 	src.ctrl = 0x40
@@ -14,7 +15,9 @@ func (d *Device) startDMA(flushIdx uint8) bool {
 	payload[0] = 0x40
 	copy(payload[1:], src.pix[:])
 	_ = d.i2c.Tx(d.addr, payload, nil)
-	d.busy.Set(0)
-	i2cbus.Unlock()
+	if d.busy.Get() != 0 {
+		d.busy.Set(0)
+		i2cbus.Unlock()
+	}
 	return true
 }

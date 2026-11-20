@@ -1,42 +1,34 @@
-# pkg/oleddma — SSD1306 DMA + 双缓冲
+# pkg/oleddma — SSD1306 DMA + 双缓冲（显示最低优先级）
 
-## 性能模型（纠正）
+## 优先级
 
-| | 阻塞 `pkg/display` | DMA `pkg/oleddma` |
-|--|-------------------|-------------------|
-| 刷屏时 CPU | 卡在 I2C Tx | **空闲**，可跑电机/PS2/超声波 |
-| 刷屏时 I2C 总线 | 被 OLED 占用 | 同样被 OLED 占用（物理限制） |
-| 舵机 / MPU | 刷完再访问 | `i2cbus.Run(...)` **排队短等**后访问 |
+| 级别 | 谁 | API |
+|------|----|-----|
+| 高 | 舵机、MPU、其它控制 I2C | `i2cbus.RunControl` / `Run`（**抢占** OLED DMA） |
+| 低 | OLED 刷屏 | `FlushAsync`（`TryLock`；抢不到就本帧不刷） |
 
-**不是**「刷屏时不能动舵机」。舵机与 OLED 本来就不能在同一微秒抢总线；DMA 方案用 `pkg/i2cbus` 串行化 I2C，同时让 **非 I2C 工作与刷屏重叠**。
+控制要总线时：**中止**当前刷屏（可能花一帧），立刻发舵机/MPU。显示为调试 UI，可丢帧。
 
-## 推荐主循环（小车）
+## 主循环
 
 ```go
-// 1) 短 I2C：若上帧 OLED DMA 未完会自旋很短时间再发
-i2cbus.Run(func() {
+// 高优先级：需要时直接上总线（会 Abort 未完成的 OLED DMA）
+i2cbus.RunControl(func() {
     servos.SetPhased(...)
-    mpu.Update()
+    yaw, ... = mpu.Update()
 })
 
-// 2) 非 I2C：与 OLED DMA 时间重叠 ← 相对阻塞刷屏的真正收益
+// 非 I2C：与（未被抢占的）OLED DMA 重叠
 driver.SetSpeed(...)
 ps2.ReadGamepad(...)
-dist = ultrasonic.GetDistance()
 
-// 3) 画 UI 并踢 DMA（立即返回）
+// 低优先级：总线空才踢 DMA
 oled.Clear()
 oled.ShowLine(0, "...")
-oled.FlushAsync()
+oled.FlushAsync() // false = 本帧让路给控制
 ```
 
-## API
-
-- `FlushAsync()` — 持 `i2cbus` 锁启动 DMA，完成后中断里 `Unlock`
-- `Flush()` — 等到传完
-- `i2cbus.Run` / `TryRun` — 舵机、MPU、其它 I2C 从机
-
-## 演示
+## 验证
 
 ```bash
 tinygo flash -target=bluepill ./examples/oleddma

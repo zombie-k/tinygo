@@ -1,33 +1,26 @@
-# 07 — OLED DMA + 双缓冲 + I2C 仲裁
+# 07 — OLED DMA：显示最低优先级
 
-## 用户批评与纠正
+## 优先级原则
 
-先前「刷屏期间不要动舵机/MPU」的表述是**本末倒置**：  
-那会把 DMA 说成牺牲执行器实时性。正确目标是：
+**舵机 / MPU（控制）> OLED（显示）。**
 
-1. **CPU 高效**：刷屏不阻塞电机/PS2/超声波；  
-2. **舵机/MPU 仍每周期可更新**：经 `i2cbus` 与 OLED **串行**上总线（短等），不是禁止。
+| 路径 | 行为 |
+|------|------|
+| `i2cbus.RunControl` | 若 OLED DMA 进行中 → `AbortDMA` 停传输并释锁 → 立即执行控制 |
+| `oled.FlushAsync` | 仅 `TryLock`；锁被控制占用则本帧不刷 |
 
-I2C 单主总线物理上不能两笔事务并行——阻塞刷屏时也一样独占总线；DMA 只解放 CPU。
+花一帧屏可接受；控制延迟不可被整帧刷屏拖住。
 
-## 组件
+## 相对「只排队短等」的改进
 
-| 包 | 职责 |
-|----|------|
-| `pkg/oleddma` | 双缓冲 + DMA1 Ch6 刷 SSD1306 |
-| `pkg/i2cbus` | CAS 总线锁；`Run`/`TryRun` 给舵机/MPU |
-| `examples/oleddma` | 演示：I2C 临界区 → 非 I2C 工作 → FlushAsync |
+上一版控制会自旋等 OLED DMA 传完（最多数 ms）。  
+现版控制**抢占**显示，延迟接近一次短 I2C 事务。
 
-## 主循环契约
+## 包
 
-```
-i2cbus.Run(舵机+MPU)     // 等 OLED DMA 收尾（若有）再发短事务
-非 I2C 控制               // 与 DMA 时间重叠
-oled.FlushAsync()         // 持锁踢 DMA，ISR 里 Unlock
-```
+- `pkg/i2cbus` — `RunControl` + `SetDisplayPreempt`
+- `pkg/oleddma` — `AbortDMA`、`FlushAsync`（低优先级）
 
 ## 验证
 
-```bash
-tinygo build -target=bluepill -o /tmp/oleddma_ex.elf ./examples/oleddma
-```
+`tinygo build -target=bluepill ./examples/oleddma`

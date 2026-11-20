@@ -26,8 +26,8 @@
 | `pkg/ioctrl` | UART 二进制协议 |
 | `pkg/remote` | PS2 手柄（正式用这个，勿用 `pkg/playstation`） |
 | `pkg/display` | OLED 阻塞驱动（正式两车当前用这个） |
-| `pkg/oleddma` | OLED DMA+双缓冲（配合 `pkg/i2cbus`：CPU 与刷屏重叠，舵机/MPU 串行短等） |
-| `pkg/i2cbus` | I2C1 总线锁（OLED DMA / PCA9685 / MPU） |
+| `pkg/oleddma` | OLED DMA+双缓冲（显示最低优先级，可被控制 Abort） |
+| `pkg/i2cbus` | I2C1 仲裁：`RunControl` 高优先级抢占 OLED | |
 | `pkg/device` | SensorHub |
 | `pkg/encoder` / `pkg/pid` / `pkg/dwt` / `pkg/tool` | 测速 / PID / DWT / JTAG |
 | `sensor/motor` | L298N 风格双电机 |

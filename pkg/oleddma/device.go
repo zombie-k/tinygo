@@ -32,6 +32,7 @@ type Device struct {
 }
 
 // New 创建设备。调用方须先 Configure 好 I2C（建议 400kHz，SCL/SDA=PB6/PB7）。
+// 同时向 i2cbus 注册「控制可抢占显示」回调。
 func New(i2c *machine.I2C, addr uint8) *Device {
 	d := &Device{
 		i2c:    i2c,
@@ -41,6 +42,7 @@ func New(i2c *machine.I2C, addr uint8) *Device {
 	}
 	d.frames[0].ctrl = 0x40
 	d.frames[1].ctrl = 0x40
+	i2cbus.SetDisplayPreempt(AbortDMA)
 	return d
 }
 
@@ -144,38 +146,43 @@ func (d *Device) writeCmdLocked(cmd ...byte) {
 	_ = d.i2c.Tx(d.addr, tmp, nil)
 }
 
-// writeCmd 短命令：自己抢总线（初始化等）。
+// writeCmd 短命令（初始化）：等总线，不抢占控制。
 func (d *Device) writeCmd(cmd ...byte) {
 	d.WaitIdle()
-	i2cbus.Run(func() {
-		d.writeCmdLocked(cmd...)
-	})
+	if !i2cbus.Lock() {
+		return
+	}
+	d.writeCmdLocked(cmd...)
+	i2cbus.Unlock()
 }
 
-// Flush 阻塞刷屏：等 DMA 结束才返回（持锁贯穿传输）。
+// Flush 阻塞刷完一帧（Init 用）。
 func (d *Device) Flush() {
 	d.WaitIdle()
-	if !d.beginFlush() {
+	if !d.beginFlush(true) {
 		return
 	}
 	d.WaitIdle()
 }
 
-// FlushAsync 踢出 DMA 后立即返回。
-// 总线锁由 DMA 完成中断释放；其间可用 i2cbus.Run 排队舵机/MPU（会短等），
-// 同时 CPU 可继续跑电机/PS2 等非 I2C 工作。
+// FlushAsync 低优先级：控制占总线或上帧 DMA 未完则跳过。
+// 已启动的 DMA 可被 i2cbus.RunControl → AbortDMA 随时抢占。
 func (d *Device) FlushAsync() bool {
 	if d.Busy() {
 		return false
 	}
-	return d.beginFlush()
+	return d.beginFlush(false)
 }
 
-// beginFlush 持 i2cbus 锁 → 设窗口 → 启动 DMA（锁保留到 ISR Unlock）。
-func (d *Device) beginFlush() bool {
-	if !i2cbus.Lock() {
-		return false
+func (d *Device) beginFlush(block bool) bool {
+	if block {
+		if !i2cbus.Lock() {
+			return false
+		}
+	} else if !i2cbus.TryLock() {
+		return false // 控制优先：显示让路
 	}
+
 	flushIdx := d.drawIdx
 	d.drawIdx ^= 1
 

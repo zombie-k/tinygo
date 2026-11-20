@@ -6,9 +6,10 @@
 //   - 两帧帧缓冲各带 0x40 头，刷新时零拷贝 DMA 源；
 //   - DMA1 Channel6（I2C1_TX）+ 传输完成中断发 STOP。
 //
-// 与 PCA9685/MPU 共用 I2C1：通过 pkg/i2cbus 仲裁。
-// FlushAsync 占用总线至 DMA 完成；其它设备用 i2cbus.Run 排队短等即可，
-// 同时 CPU 可跑电机/PS2 等非 I2C 工作（这才是相对阻塞刷屏的收益）。
+// 与 PCA9685/MPU 共用 I2C1：pkg/i2cbus 仲裁，且显示为最低优先级。
+//   - 控制：i2cbus.RunControl → 可 AbortDMA 抢占刷屏
+//   - 显示：FlushAsync 仅 TryLock，抢不到就丢帧
+// CPU 仍可在未被抢占的 DMA 期间跑电机/PS2 等非 I2C 工作。
 //
 // 非 stm32f103 构建下 Flush* 退化为阻塞 I2C（便于宿主机语法检查）。
 package oleddma

@@ -86,11 +86,11 @@ func dma1Channel6ISR() {
 	}
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
 
-	if dmaActive != nil {
+	// 若已被 RunControl 抢占 Abort，busy 已为 0，勿重复 Unlock
+	if dmaActive != nil && dmaActive.busy.Get() != 0 {
 		dmaActive.busy.Set(0)
+		i2cbus.Unlock()
 	}
-	// 释放总线：此后 i2cbus.Run(舵机/MPU) 可立刻执行
-	i2cbus.Unlock()
 }
 
 func i2cStartWrite(addr7 uint8) bool {
