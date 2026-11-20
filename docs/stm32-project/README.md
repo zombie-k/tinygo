@@ -12,6 +12,7 @@
 | 06-requirements-from-code.md | 从代码反推的需求规格 |
 | 07-oled-dma-design.md | OLED DMA+双缓冲方案 |
 | 08-oled-i2c-byte-protocol.md | SSD1306 I2C 字节与 DMA 原理 |
+| 09-akeman-feature-inventory.md | AkeMan 功能清单（重写基线） |
 
 AI 指令：根目录 `CLAUDE.md`、`AGENTS.md`、`.claude/`  
 Superpowers：`docs/superpowers/`
