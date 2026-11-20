@@ -1,30 +1,33 @@
-# 07 — OLED DMA + 双缓冲方案（新实现）
+# 07 — OLED DMA + 双缓冲 + I2C 仲裁
 
-## 交付
+## 用户批评与纠正
 
-| 路径 | 说明 |
-|------|------|
-| `pkg/oleddma/` | 可复用驱动：双帧缓冲、FlushAsync/Flush、5×7 字 |
-| `examples/oleddma/` | bluepill 演示 + UART 计时 |
-| `pkg/oleddma/README.md` | 用法与总线注意 |
+先前「刷屏期间不要动舵机/MPU」的表述是**本末倒置**：  
+那会把 DMA 说成牺牲执行器实时性。正确目标是：
 
-## 相对旧代码的修正
+1. **CPU 高效**：刷屏不阻塞电机/PS2/超声波；  
+2. **舵机/MPU 仍每周期可更新**：经 `i2cbus` 与 OLED **串行**上总线（短等），不是禁止。
 
-| 旧 `sensor/display/oled.go` | 新 `pkg/oleddma` |
-|----------------------------|-----------------|
-| 命令与数据混 DMA | 命令阻塞 `0x00`；DMA 仅 `0x40+pix` |
-| 固定 NDTR/TODO | `1+1024` 明确 |
-| go:export 裸 ISR | `interrupt.New(DMA1_Channel6)` |
-| 未接入任何入口 | 示例可 `tinygo build/flash` |
+I2C 单主总线物理上不能两笔事务并行——阻塞刷屏时也一样独占总线；DMA 只解放 CPU。
+
+## 组件
+
+| 包 | 职责 |
+|----|------|
+| `pkg/oleddma` | 双缓冲 + DMA1 Ch6 刷 SSD1306 |
+| `pkg/i2cbus` | CAS 总线锁；`Run`/`TryRun` 给舵机/MPU |
+| `examples/oleddma` | 演示：I2C 临界区 → 非 I2C 工作 → FlushAsync |
+
+## 主循环契约
+
+```
+i2cbus.Run(舵机+MPU)     // 等 OLED DMA 收尾（若有）再发短事务
+非 I2C 控制               // 与 DMA 时间重叠
+oled.FlushAsync()         // 持锁踢 DMA，ISR 里 Unlock
+```
 
 ## 验证
 
 ```bash
-tinygo build -target=bluepill -o /tmp/oleddma_ex.elf ./examples/oleddma  # exit 0
+tinygo build -target=bluepill -o /tmp/oleddma_ex.elf ./examples/oleddma
 ```
-
-上板后 UART 应看到 `kick=` 微秒级（启动 DMA 的 CPU 时间），远小于整帧阻塞传输。
-
-## 未自动改两车入口
-
-共用 I2C1（OLED+PCA9685[+MPU]）需仲裁；待用户确认后再把 `pkg/display` 换为 `oleddma`。

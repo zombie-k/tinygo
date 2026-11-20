@@ -4,6 +4,7 @@ package oleddma
 
 import (
 	"device/stm32"
+	"github.com/zombie-k/tinygo/pkg/i2cbus"
 	"runtime/interrupt"
 	"unsafe"
 )
@@ -47,7 +48,7 @@ func (d *Device) startDMA(flushIdx uint8) bool {
 	stm32.I2C1.CR2.SetBits(stm32.I2C_CR2_DMAEN)
 
 	if !i2cStartWrite(uint8(d.addr)) {
-		// 启动失败：清理
+		// 启动失败：清理（锁由 beginFlush 释放）
 		ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 		stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 		d.busy.Set(0)
@@ -88,6 +89,8 @@ func dma1Channel6ISR() {
 	if dmaActive != nil {
 		dmaActive.busy.Set(0)
 	}
+	// 释放总线：此后 i2cbus.Run(舵机/MPU) 可立刻执行
+	i2cbus.Unlock()
 }
 
 func i2cStartWrite(addr7 uint8) bool {

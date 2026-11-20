@@ -1,36 +1,43 @@
 # pkg/oleddma — SSD1306 DMA + 双缓冲
 
-## 为何重做
+## 性能模型（纠正）
 
-`sensor/display/oled.go` 把命令与 `0x40` 数据混进同一 DMA 流，且未接入正式固件。  
-本包按「**命令阻塞 / 像素 DMA**」正确时序实现，并提供真双缓冲。
+| | 阻塞 `pkg/display` | DMA `pkg/oleddma` |
+|--|-------------------|-------------------|
+| 刷屏时 CPU | 卡在 I2C Tx | **空闲**，可跑电机/PS2/超声波 |
+| 刷屏时 I2C 总线 | 被 OLED 占用 | 同样被 OLED 占用（物理限制） |
+| 舵机 / MPU | 刷完再访问 | `i2cbus.Run(...)` **排队短等**后访问 |
 
-## 时序
+**不是**「刷屏时不能动舵机」。舵机与 OLED 本来就不能在同一微秒抢总线；DMA 方案用 `pkg/i2cbus` 串行化 I2C，同时让 **非 I2C 工作与刷屏重叠**。
 
-1. 绘制到 `frames[drawIdx].pix`
-2. `FlushAsync`：交换缓冲 → `writeCmd` 设整屏窗口（`0x00` 控制字节）→ DMA 发送 `0x40||pix`（1025 字节）
-3. DMA1 Ch6 TC 中断：关 DMAEN → 等 BTF → STOP → `busy=0`
-4. CPU 可立刻在新 `drawIdx` 上画下一帧
-
-## 用法
+## 推荐主循环（小车）
 
 ```go
-oled := oleddma.New(machine.I2C1, 0x3C)
-oled.Init()
+// 1) 短 I2C：若上帧 OLED DMA 未完会自旋很短时间再发
+i2cbus.Run(func() {
+    servos.SetPhased(...)
+    mpu.Update()
+})
+
+// 2) 非 I2C：与 OLED DMA 时间重叠 ← 相对阻塞刷屏的真正收益
+driver.SetSpeed(...)
+ps2.ReadGamepad(...)
+dist = ultrasonic.GetDistance()
+
+// 3) 画 UI 并踢 DMA（立即返回）
 oled.Clear()
-oled.ShowLine(0, "hello")
-oled.FlushAsync() // 非阻塞；失败表示上帧未完
-// ... 其它工作 ...
-oled.WaitIdle()   // 若接下来要访问同总线的 PCA9685/MPU，必须先等
+oled.ShowLine(0, "...")
+oled.FlushAsync()
 ```
 
-演示：`examples/oleddma`
+## API
+
+- `FlushAsync()` — 持 `i2cbus` 锁启动 DMA，完成后中断里 `Unlock`
+- `Flush()` — 等到传完
+- `i2cbus.Run` / `TryRun` — 舵机、MPU、其它 I2C 从机
+
+## 演示
 
 ```bash
-tinygo build -target=bluepill -o /tmp/oleddma.elf ./examples/oleddma
 tinygo flash -target=bluepill ./examples/oleddma
 ```
-
-## 与小车固件
-
-两车当前仍用 `pkg/display`（稳妥）。接入 `oleddma` 前需保证：刷屏 DMA 期间 **不要** 访问同 I2C 上的 PCA9685/MPU，或加总线锁。

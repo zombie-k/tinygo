@@ -1,6 +1,7 @@
 package oleddma
 
 import (
+	"github.com/zombie-k/tinygo/pkg/i2cbus"
 	"machine"
 	"runtime/volatile"
 )
@@ -135,21 +136,23 @@ func (d *Device) drawChar(x, y int16, ch byte) {
 	}
 }
 
-// writeCmd 阻塞发送命令（控制字节 0x00）。
-func (d *Device) writeCmd(cmd ...byte) {
-	d.WaitIdle()
+// writeCmdLocked 已持 i2cbus 锁时发送命令（控制字节 0x00）。
+func (d *Device) writeCmdLocked(cmd ...byte) {
 	tmp := make([]byte, 1+len(cmd))
 	tmp[0] = 0x00
 	copy(tmp[1:], cmd)
 	_ = d.i2c.Tx(d.addr, tmp, nil)
 }
 
-// setFullWindow 设置整屏窗口（每次刷屏前调用）。
-func (d *Device) setFullWindow() {
-	d.writeCmd(0x21, 0, 127, 0x22, 0, 7)
+// writeCmd 短命令：自己抢总线（初始化等）。
+func (d *Device) writeCmd(cmd ...byte) {
+	d.WaitIdle()
+	i2cbus.Run(func() {
+		d.writeCmdLocked(cmd...)
+	})
 }
 
-// Flush 阻塞刷屏：等 DMA 空闲 → 交换缓冲 → 传完再返回。
+// Flush 阻塞刷屏：等 DMA 结束才返回（持锁贯穿传输）。
 func (d *Device) Flush() {
 	d.WaitIdle()
 	if !d.beginFlush() {
@@ -158,9 +161,9 @@ func (d *Device) Flush() {
 	d.WaitIdle()
 }
 
-// FlushAsync 非阻塞刷屏。
-// 成功：交换缓冲并启动 DMA，立即返回 true，可继续往新绘制缓冲写。
-// 失败：上次 DMA 未完成，返回 false（跳过本帧）。
+// FlushAsync 踢出 DMA 后立即返回。
+// 总线锁由 DMA 完成中断释放；其间可用 i2cbus.Run 排队舵机/MPU（会短等），
+// 同时 CPU 可继续跑电机/PS2 等非 I2C 工作。
 func (d *Device) FlushAsync() bool {
 	if d.Busy() {
 		return false
@@ -168,12 +171,18 @@ func (d *Device) FlushAsync() bool {
 	return d.beginFlush()
 }
 
-// beginFlush 交换 draw/display，启动底层传输。
+// beginFlush 持 i2cbus 锁 → 设窗口 → 启动 DMA（锁保留到 ISR Unlock）。
 func (d *Device) beginFlush() bool {
-	// 交换：旧 draw 变为 DMA 源，另一帧供继续绘制
+	if !i2cbus.Lock() {
+		return false
+	}
 	flushIdx := d.drawIdx
 	d.drawIdx ^= 1
 
-	d.setFullWindow()
-	return d.startDMA(flushIdx)
+	d.writeCmdLocked(0x21, 0, 127, 0x22, 0, 7)
+	if !d.startDMA(flushIdx) {
+		i2cbus.Unlock()
+		return false
+	}
+	return true
 }
