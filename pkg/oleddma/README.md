@@ -1,35 +1,26 @@
-# pkg/oleddma — SSD1306 DMA + 双缓冲（显示最低优先级）
+# pkg/oleddma
 
-## 优先级
+**先读字节与时序原理：** [`PROTOCOL.md`](./PROTOCOL.md)
 
-| 级别 | 谁 | API |
-|------|----|-----|
-| 高 | 舵机、MPU、其它控制 I2C | `i2cbus.RunControl` / `Run`（**抢占** OLED DMA） |
-| 低 | OLED 刷屏 | `FlushAsync`（`TryLock`；抢不到就本帧不刷） |
+源码里对每个魔法数字（`0x00`/`0x40`/`0x21`/`0x78`…）也有中文注释。
 
-控制要总线时：**中止**当前刷屏（可能花一帧），立刻发舵机/MPU。显示为调试 UI，可丢帧。
+## 文件
 
-## 主循环
+| 文件 | 内容 |
+|------|------|
+| `PROTOCOL.md` | 控制字节、显存、Init 命令、DMA 时序（原理总览） |
+| `device.go` | 双缓冲、画点、命令封装、Flush |
+| `flush_stm32f103.go` | DMA1 Ch6 + I2C 地址阶段 + TC 中断 STOP |
+| `abort_stm32f103.go` | 控制抢占：掐断 DMA |
+| `../i2cbus` | 总线锁与优先级 |
+
+## 最小用法
 
 ```go
-// 高优先级：需要时直接上总线（会 Abort 未完成的 OLED DMA）
-i2cbus.RunControl(func() {
-    servos.SetPhased(...)
-    yaw, ... = mpu.Update()
-})
-
-// 非 I2C：与（未被抢占的）OLED DMA 重叠
-driver.SetSpeed(...)
-ps2.ReadGamepad(...)
-
-// 低优先级：总线空才踢 DMA
+oled := oleddma.New(machine.I2C1, 0x3C)
+oled.Init()
+i2cbus.RunControl(func() { /* 舵机/MPU */ })
 oled.Clear()
-oled.ShowLine(0, "...")
-oled.FlushAsync() // false = 本帧让路给控制
-```
-
-## 验证
-
-```bash
-tinygo flash -target=bluepill ./examples/oleddma
+oled.ShowLine(0, "hi")
+oled.FlushAsync()
 ```

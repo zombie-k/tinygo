@@ -11,6 +11,7 @@
 | 05-implementation-notes.md | 实现说明（注释级） |
 | 06-requirements-from-code.md | 从代码反推的需求规格 |
 | 07-oled-dma-design.md | OLED DMA+双缓冲方案 |
+| 08-oled-i2c-byte-protocol.md | SSD1306 I2C 字节与 DMA 原理 |
 
 AI 指令：根目录 `CLAUDE.md`、`AGENTS.md`、`.claude/`  
 Superpowers：`docs/superpowers/`
