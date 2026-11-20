@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"github.com/zombie-k/tinygo/pkg/board"
 	"github.com/zombie-k/tinygo/pkg/device"
 	"github.com/zombie-k/tinygo/pkg/display"
 	"github.com/zombie-k/tinygo/pkg/dwt"
@@ -9,11 +10,11 @@ import (
 	"github.com/zombie-k/tinygo/pkg/ioctrl"
 	"github.com/zombie-k/tinygo/pkg/pid"
 	"github.com/zombie-k/tinygo/pkg/remote"
+	"github.com/zombie-k/tinygo/pkg/servoctrl"
 	"github.com/zombie-k/tinygo/pkg/tool"
 	"github.com/zombie-k/tinygo/sensor/motor"
-	"github.com/zombie-k/tinygo/sensor/tracking"
-	//"github.com/zombie-k/tinygo/pkg/tool"
 	"github.com/zombie-k/tinygo/sensor/mpu6050"
+	"github.com/zombie-k/tinygo/sensor/tracking"
 	"github.com/zombie-k/tinygo/sensor/ultrasonic"
 	"machine"
 	"strconv"
@@ -23,70 +24,68 @@ import (
 
 const TelemetryInterval = 100 * time.Millisecond
 const PS2Interval = 50 * time.Millisecond
+
+// 舵机/通道常量来自 pkg/servoctrl（与 Arcade 共用）
 const (
-	TurnMinPulseNs = 1_166_666 // 1.167ms -> 约60度
-	TurnMaxPulseNs = 1_833_333 // 1.833ms -> 约120度
-	TurnMidTick    = 0
-
-	MinPulseNs = 500_000
-	MidPulseNs = 1500_000
-	MaxPulseNs = 2500_000
-	PeriodNs   = 20_000_000
-	PeriodUs   = 20_000
-
-	TurnChannel       = 0
-	UltrasonicChannel = 1
+	TurnMinPulseNs    = servoctrl.TurnMinPulseNs
+	TurnMaxPulseNs    = servoctrl.TurnMaxPulseNs
+	TurnMidTick       = 0
+	MinPulseNs        = servoctrl.MinPulseNs
+	MidPulseNs        = servoctrl.MidPulseNs
+	MaxPulseNs        = servoctrl.MaxPulseNs
+	PeriodNs          = servoctrl.PeriodNs
+	PeriodUs          = servoctrl.PeriodUs
+	TurnChannel       = servoctrl.TurnChannel
+	UltrasonicChannel = servoctrl.UltrasonicChannel
 )
 
-// PCB V2
+// PCB V2 — 引脚表见 pkg/board.Akeman
+// 红外安装语义：
+//
+//	方案A-双前向(当前)：左/右前有障；方案B-侧向：左/右侧有障。选向逻辑统一按左/右处理。
 var (
-	uart = machine.UART1
-	led  = machine.LED
+	pins = board.Akeman
 
-	// L298N 电机引脚定义 (TIM4 PWM, PB8/PB9)
-	PWMA = machine.PB8
-	PWMB = machine.PB9
-	AIN1 = machine.PB15
-	AIN2 = machine.PB14
-	BIN1 = machine.PB13
-	BIN2 = machine.PB12
-	// 码表红外光耦测速传感器
-	EncLA = machine.PA6
-	EncLB = machine.PA7
-	EncRA = machine.PA1
-	EncRB = machine.PA0
+	uart = pins.UART
+	led  = pins.LED
 
-	// 超声波
-	trig = machine.PB10
-	echo = machine.PB11
+	PWMA = pins.PWMA
+	PWMB = pins.PWMB
+	AIN1 = pins.AIN1
+	AIN2 = pins.AIN2
+	BIN1 = pins.BIN1
+	BIN2 = pins.BIN2
 
-	// 红外避障（2路）
-	// 安装与语义（二选一，代码通用）：
-	//  方案A-双前向(当前)：左、右模块均朝正前方，左装在车体左侧、右装在右侧。
-	//    语义：irLeft=左前有障，irRight=右前有障。双红外同时触发或超声波过近时进入避障；选向时左前有障则不考虑左转、右前有障则不考虑右转。
-	//  方案B-左右侧向(推荐)：左模块朝左约90°、右模块朝右约90°，用于检测车身两侧。
-	//    语义：irLeft=左侧有障，irRight=右侧有障。与超声波“左90/右90”方向一致，融合更直观。
-	irLeft  = machine.PC15
-	irRight = machine.PB1
+	EncLA = pins.EncLA
+	EncLB = pins.EncLB
+	EncRA = pins.EncRA
+	EncRB = pins.EncRB
 
-	clk = machine.PA5
-	sel = machine.PA4
-	cmd = machine.PA3
-	dat = machine.PA2
+	trig = pins.Trig
+	echo = pins.Echo
 
-	tracking1 = machine.PA15
-	tracking2 = machine.PB3
-	tracking3 = machine.PB4
-	tracking4 = machine.PB5
-	tracking5 = machine.PC1
+	irLeft  = pins.IRLeft
+	irRight = pins.IRRight
+
+	clk = pins.PS2CLK
+	sel = pins.PS2SEL
+	cmd = pins.PS2CMD
+	dat = pins.PS2DAT
+
+	tracking1 = pins.Tracking1
+	tracking2 = pins.Tracking2
+	tracking3 = pins.Tracking3
+	tracking4 = pins.Tracking4
+	tracking5 = pins.Tracking5
 )
 
 var (
-	driver *motor.L298N
-	oled   *display.OLED
-	servos pca9685.Dev
-	hub    *device.SensorHub
-	mpu    *mpu6050.Dev // 姿态：偏航角用于显示与可选转向闭环
+	driver   *motor.L298N
+	oled     *display.OLED
+	servos   pca9685.Dev
+	servoCtl *servoctrl.Controller
+	hub      *device.SensorHub
+	mpu      *mpu6050.Dev // 姿态：偏航角用于显示与可选转向闭环
 
 	level int16 = 0
 	ready       = false
@@ -205,7 +204,7 @@ func main() {
 	mpu.Calibrate()
 	uart.Write([]byte("[STM32] [Module] MPU6050 Loaded.\r\n"))
 
-	driver = motor.NewL298N(machine.TIM4, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
+	driver = motor.NewL298N(board.MotorPWMTimer, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
 	driver.Stop()
 	encLeft := encoder.NewHardwareEncoder(3, EncLA, EncLB)
 	encRight := encoder.NewHardwareEncoder(2, EncRA, EncRB)
@@ -213,6 +212,7 @@ func main() {
 
 	servos = pca9685.New(machine.I2C1, 0x40)
 	servos.Configure(pca9685.PWMConfig{Period: PeriodNs})
+	servoCtl = servoctrl.New(&servos)
 	uart.Write([]byte("[STM32] [Module] PCA9685 Loaded.\r\n"))
 
 	oled = display.NewOLED(machine.I2C1, 0x3C)
@@ -480,19 +480,7 @@ func UpdateCarState(throttle, turn int16) {
 		driver.SetArcadeDrive(0, TurnMidTick)
 		return
 	}
-	pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(turn+100)/200
-	pulseNs += 50_000
-	if pulseNs > TurnMaxPulseNs {
-		pulseNs = TurnMaxPulseNs
-	}
-	if pulseNs < TurnMinPulseNs {
-		pulseNs = TurnMinPulseNs
-	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
-	if val > 4095 {
-		val = 4095
-	}
-	servos.SetPhased(TurnChannel, 0, val)
+	servoCtl.SetPulse(TurnChannel, servoctrl.TurnPulseFromStick(turn, 50_000))
 
 	baseSpeed := int32(throttle) * int32(level) / 100
 	var leftSpeed, rightSpeed int32
@@ -507,37 +495,22 @@ func UpdateCarState(throttle, turn int16) {
 }
 
 func setUltrasonicServoPulse(stick int16) {
-	pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(stick+100)/200
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
-	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
-	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
-	if val > 4095 {
-		val = 4095
-	}
-	servos.SetPhased(UltrasonicChannel, 0, val)
+	servoCtl.SetFromStick(UltrasonicChannel, stick)
 }
 
 // setSteeringCenter 前轮转向舵机回正(90°)，坦克转向时使用
 func setSteeringCenter() {
-	val := uint32(MidPulseNs/1000) * 4096 / PeriodUs
-	if val > 4095 {
-		val = 4095
-	}
-	servos.SetPhased(TurnChannel, 0, val)
+	servoCtl.SetPulse(TurnChannel, MidPulseNs)
 }
 
 // DoTankTurn 坦克式原地转向：前轮回正，左右轮反向。speed 0~100，turnLeft 为 true 则左转
 func DoTankTurn(speed int16, turnLeft bool) {
 	//setSteeringCenter()
 	if turnLeft {
-		setServoPulse(TurnChannel, TurnMaxPulseNs)
+		servoCtl.SetPulse(TurnChannel, TurnMaxPulseNs)
 		driver.SetSpeed(-speed, speed)
 	} else {
-		setServoPulse(TurnChannel, TurnMinPulseNs)
+		servoCtl.SetPulse(TurnChannel, TurnMinPulseNs)
 		driver.SetSpeed(speed, -speed)
 	}
 }
@@ -707,7 +680,7 @@ func uartReceiverTask() {
 					val := binary.BigEndian.Uint32(pkt.Payload[4:8])
 					switch pkt.Cmd {
 					case ioctrl.ServoCmdSetAngle:
-						setServoAngle(uint8(channel), int(val))
+						servoCtl.SetAngle(uint8(channel), int(val))
 					}
 				}
 				led.High()
@@ -718,29 +691,8 @@ func uartReceiverTask() {
 	}
 }
 
-func setServoPulse(channel uint8, pulseNs int) {
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
-	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
-	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
-	if val > 4095 {
-		val = 4095
-	}
-	servos.SetPhased(channel, 0, val)
-}
-
 func setServoAngle(channel uint8, angle int) {
-	if angle < 0 {
-		angle = 0
-	}
-	if angle > 180 {
-		angle = 180
-	}
-	target := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(angle)/180
-	setServoPulse(channel, int(target))
+	servoCtl.SetAngle(channel, angle)
 }
 
 func InitJoyStack(ps2 *remote.PlayStation) {

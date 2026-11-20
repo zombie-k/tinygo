@@ -2,16 +2,17 @@ package main
 
 import (
 	"encoding/binary"
+	"github.com/zombie-k/tinygo/pkg/board"
 	"github.com/zombie-k/tinygo/pkg/device"
 	"github.com/zombie-k/tinygo/pkg/display"
 	"github.com/zombie-k/tinygo/pkg/dwt"
 	"github.com/zombie-k/tinygo/pkg/ioctrl"
 	"github.com/zombie-k/tinygo/pkg/pid"
 	"github.com/zombie-k/tinygo/pkg/remote"
+	"github.com/zombie-k/tinygo/pkg/servoctrl"
 	"github.com/zombie-k/tinygo/pkg/tool"
-	"github.com/zombie-k/tinygo/sensor/tracking"
-
 	"github.com/zombie-k/tinygo/sensor/motor"
+	"github.com/zombie-k/tinygo/sensor/tracking"
 	"github.com/zombie-k/tinygo/sensor/ultrasonic"
 	"machine"
 	"strconv"
@@ -21,67 +22,62 @@ import (
 
 const TelemetryInterval = 100 * time.Millisecond
 const PS2Interval = 50 * time.Millisecond
+
 const (
-	TurnMinPulseNs = 1_166_666 // 1.167ms -> 约60度
-	TurnMaxPulseNs = 1_833_333 // 1.833ms -> 约120度
-
-	MinPulseNs = 500_000
-	MidPulseNs = 1500_000
-	MaxPulseNs = 2500_000
-	PeriodNs   = 20_000_000
-	PeriodUs   = 20_000
-
-	TurnChannel       = 0
-	UltrasonicChannel = 1
+	TurnMinPulseNs    = servoctrl.TurnMinPulseNs
+	TurnMaxPulseNs    = servoctrl.TurnMaxPulseNs
+	MinPulseNs        = servoctrl.MinPulseNs
+	MidPulseNs        = servoctrl.MidPulseNs
+	MaxPulseNs        = servoctrl.MaxPulseNs
+	PeriodNs          = servoctrl.PeriodNs
+	PeriodUs          = servoctrl.PeriodUs
+	TurnChannel       = servoctrl.TurnChannel
+	UltrasonicChannel = servoctrl.UltrasonicChannel
 )
 
-// PCB V2
+// PCB V2 — 引脚表见 pkg/board.Arcade（tracking5=PC14）
 var (
-	uart = machine.UART1
-	led  = machine.LED
+	pins = board.Arcade
 
-	// L298N 电机引脚定义 (TIM2 PWM)
-	PWMA = machine.PB8
-	PWMB = machine.PB9
-	AIN1 = machine.PB15
-	AIN2 = machine.PB14
-	BIN1 = machine.PB13
-	BIN2 = machine.PB12
-	//AIN1 = machine.PB14
-	//AIN2 = machine.PB15
-	//BIN1 = machine.PB12
-	//BIN2 = machine.PB13
-	// 码表红外光耦测速传感器
-	EncLA = machine.PA6
-	EncLB = machine.PA7
-	EncRA = machine.PA1
-	EncRB = machine.PA0
+	uart = pins.UART
+	led  = pins.LED
 
-	// 超声波
-	trig = machine.PB10
-	echo = machine.PB11
+	PWMA = pins.PWMA
+	PWMB = pins.PWMB
+	AIN1 = pins.AIN1
+	AIN2 = pins.AIN2
+	BIN1 = pins.BIN1
+	BIN2 = pins.BIN2
 
-	// 红外避障（2路）
-	irLeft  = machine.PC15
-	irRight = machine.PB1
+	EncLA = pins.EncLA
+	EncLB = pins.EncLB
+	EncRA = pins.EncRA
+	EncRB = pins.EncRB
 
-	clk = machine.PA5
-	sel = machine.PA4
-	cmd = machine.PA3
-	dat = machine.PA2
+	trig = pins.Trig
+	echo = pins.Echo
 
-	tracking1 = machine.PA15
-	tracking2 = machine.PB3
-	tracking3 = machine.PB4
-	tracking4 = machine.PB5
-	tracking5 = machine.PC14
+	irLeft  = pins.IRLeft
+	irRight = pins.IRRight
+
+	clk = pins.PS2CLK
+	sel = pins.PS2SEL
+	cmd = pins.PS2CMD
+	dat = pins.PS2DAT
+
+	tracking1 = pins.Tracking1
+	tracking2 = pins.Tracking2
+	tracking3 = pins.Tracking3
+	tracking4 = pins.Tracking4
+	tracking5 = pins.Tracking5
 )
 
 var (
-	driver *motor.L298N
-	oled   *display.OLED
-	servos pca9685.Dev
-	hub    *device.SensorHub
+	driver   *motor.L298N
+	oled     *display.OLED
+	servos   pca9685.Dev
+	servoCtl *servoctrl.Controller
+	hub      *device.SensorHub
 
 	level int16 = 0
 
@@ -140,13 +136,14 @@ func main() {
 
 	servos = pca9685.New(machine.I2C1, 0x40)
 	servos.Configure(pca9685.PWMConfig{Period: PeriodNs})
+	servoCtl = servoctrl.New(&servos)
 	uart.Write([]byte("[STM32] [Module] PCA9685 Loaded.\r\n"))
 
 	oled = display.NewOLED(machine.I2C1, 0x3C)
 	oled.ShowLine(0, "System Init...")
 	oled.Display()
 
-	driver = motor.NewL298N(machine.TIM4, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
+	driver = motor.NewL298N(board.MotorPWMTimer, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
 	driver.Stop()
 	uart.Write([]byte("[STM32] [Module] TB6612FNG Loaded.\r\n"))
 
@@ -311,35 +308,15 @@ func UpdateCarState(throttle, turn int16) {
 		driver.SetArcadeDrive(0, 0)
 		return
 	}
-	pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(turn+100)/200
-	if pulseNs > TurnMaxPulseNs {
-		pulseNs = TurnMaxPulseNs
-	}
-	if pulseNs < TurnMinPulseNs {
-		pulseNs = TurnMinPulseNs
-	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
-	if val > 4095 {
-		val = 4095
-	}
-	//servos.SetPhased(TurnChannel, 0, val)
+	// 转向舵机：与 AkeMan 共用脉宽算法，Arcade 硬件侧暂未启用 SetPhased
+	_ = servoctrl.TurnPulseFromStick(turn, 0)
+	// servoCtl.SetPulse(TurnChannel, servoctrl.TurnPulseFromStick(turn, 0))
 
 	driver.SetArcadeDrive(throttle, turn)
 }
 
 func setUltrasonicServoPulse(stick int16) {
-	pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(stick+100)/200
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
-	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
-	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
-	if val > 4095 {
-		val = 4095
-	}
-	servos.SetPhased(UltrasonicChannel, 0, val)
+	servoCtl.SetFromStick(UltrasonicChannel, stick)
 }
 
 func uartReceiverTask() {
@@ -360,7 +337,7 @@ func uartReceiverTask() {
 					val := binary.BigEndian.Uint16(pkt.Payload[4:8])
 					switch pkt.Cmd {
 					case ioctrl.ServoCmdSetAngle:
-						setServoAngle(uint8(channel), int(val))
+						servoCtl.SetAngle(uint8(channel), int(val))
 					}
 				}
 				led.High()
@@ -369,31 +346,6 @@ func uartReceiverTask() {
 			time.Sleep(time.Millisecond * 1)
 		}
 	}
-}
-
-func setServoPulse(channel uint8, pulseNs int) {
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
-	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
-	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
-	if val > 4095 {
-		val = 4095
-	}
-	servos.SetPhased(channel, 0, val)
-}
-
-func setServoAngle(channel uint8, angle int) {
-	if angle < 0 {
-		angle = 0
-	}
-	if angle > 180 {
-		angle = 180
-	}
-	target := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(angle)/180
-	setServoPulse(channel, int(target))
 }
 
 func InitJoyStack(ps2 *remote.PlayStation) {
