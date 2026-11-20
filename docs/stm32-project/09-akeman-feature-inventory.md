@@ -1,7 +1,8 @@
 # 09 — AkeMan 已实现功能清单（重写对照基线）
 
-> 入口：`app/stm32/akeman/{car.go,avoid.go}`  
-> 目的：后续重写时「要保留/要重做」的对照表。  
+> 入口（重写前）：`app/stm32/akeman/_bak/{car,avoid}.go.pre-rewrite-20261120`  
+> 入口（重写后）：见 `10-akeman-rewrite-design.md` 与 `app/stm32/akeman/*.go`  
+> 目的：重写对照基线（历史功能与缺陷清单）。  
 > 状态图例：**已实现并接线** / **半成品或刻意关闭** / **仅定义未用** / **已知缺陷风险**
 
 ---

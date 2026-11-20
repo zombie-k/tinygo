@@ -34,12 +34,13 @@ func (t *Tracker) GetErrors() int32 {
 	//println(" ]")
 
 	if activeCount == 0 {
-		//	if t.lastError < 0 {
-		//		return 300
-		//	}
-		//	if t.lastError > 0 {
-		//		return -300
-		//	}
+		// 丢线记忆：沿用上次符号，外推较大误差，避免 PID 瞬间归零抖动
+		if t.lastError < 0 {
+			return 300
+		}
+		if t.lastError > 0 {
+			return -300
+		}
 		return 0
 	}
 
