@@ -116,7 +116,7 @@ func main() {
 	uart.Write([]byte("\r\n[STM32] TinyGo Car System Booting...\r\n"))
 
 	if dwt.Enable() {
-		uart.Write([]byte("[STM32] [Module] DWT Enabled.r\n"))
+		uart.Write([]byte("[STM32] [Module] DWT Enabled.\r\n"))
 	}
 
 	go uartReceiverTask()
@@ -145,7 +145,8 @@ func main() {
 
 	driver = motor.NewL298N(board.MotorPWMTimer, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
 	driver.Stop()
-	uart.Write([]byte("[STM32] [Module] TB6612FNG Loaded.\r\n"))
+	// 软件抽象为 motor.L298N（PWM+双IN 方向）。若 PCB 丝印为 TB6612，引脚语义通常仍兼容；未实测前不改类型名。
+	uart.Write([]byte("[STM32] [Module] L298N motor driver Loaded.\r\n"))
 
 	ultrasonic.Register(trig, echo)
 	ultrasonic.Trigger()
@@ -308,10 +309,8 @@ func UpdateCarState(throttle, turn int16) {
 		driver.SetArcadeDrive(0, 0)
 		return
 	}
-	// 转向舵机：与 AkeMan 共用脉宽算法，Arcade 硬件侧暂未启用 SetPhased
-	_ = servoctrl.TurnPulseFromStick(turn, 0)
-	// servoCtl.SetPulse(TurnChannel, servoctrl.TurnPulseFromStick(turn, 0))
-
+	// 前轮转向舵机 ch0：摇杆 -100..100 → TurnMin/Max 脉宽（无 AkeMan 的 +50µs 偏置）
+	servoCtl.SetPulse(TurnChannel, servoctrl.TurnPulseFromStick(turn, 0))
 	driver.SetArcadeDrive(throttle, turn)
 }
 
