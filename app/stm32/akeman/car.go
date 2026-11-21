@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/binary"
 	"github.com/zombie-k/tinygo/pkg/board"
 	"github.com/zombie-k/tinygo/pkg/device"
 	"github.com/zombie-k/tinygo/pkg/display"
@@ -230,18 +229,30 @@ func main() {
 		select {
 		case <-ticker.C:
 			oled.Clear()
-			if dist != -1 {
-				hub.UpdateMeasures(dist, -1, -1, -1)
-			}
-			obs1 := mask & (1 << ioctrl.BitIrFrontLeft)
-			obs2 := mask & (1 << ioctrl.BitIrFrontRight)
-			// 遥测：构造包但不写出 UART（刻意关闭；需要上位机时再取消下一行注释）
-			pkt := ioctrl.NewTelemetryPacket(hub.Snapshot())
-			_ = pkt
-			// uart.Write(pkt.Serialize()) // telemetry TX disabled by design
-
 			leftRawSpeed := encLeft.Get()
 			rightRawSpeed := encRight.Get()
+			obs1 := mask & (1 << ioctrl.BitIrFrontLeft)
+			obs2 := mask & (1 << ioctrl.BitIrFrontRight)
+
+			// 刷新 SensorHub → 遥测 v1（默认不发 UART；需要上位机时打开 Write）
+			flags := device.FlagWithMode(0, uint8(operateMode))
+			if ready {
+				flags |= device.FlagReady
+			}
+			hub.SetFlags(flags)
+			hub.SetDistance(dist)
+			if mpu != nil {
+				hub.SetYawCenti(mpu.GetYawCentiDeg())
+			}
+			hub.SetEncoders(int32(leftRawSpeed), int32(rightRawSpeed))
+			snap := hub.Snapshot()
+			pkt := ioctrl.NewTelemetryPacket(ioctrl.Telemetry{
+				DistMM: snap.DistMM, YawCenti: snap.YawCenti,
+				EncLeft: snap.EncLeft, EncRight: snap.EncRight,
+				DigitalMask: snap.DigitalMask, Flags: snap.Flags, Seq: snap.Seq,
+			})
+			_ = pkt
+			// uart.Write(pkt.Serialize()) // telemetry TX disabled by design
 
 			modeStr := "M:" + tool.Itoa(operateMode)
 			if operateMode == ModeAuto && avoidState != avoidNone {
@@ -420,11 +431,10 @@ func uartReceiverTask() {
 				led.Low()
 				switch pkt.Type {
 				case ioctrl.DevServo:
-					channel := binary.BigEndian.Uint32(pkt.Payload[0:4])
-					val := binary.BigEndian.Uint32(pkt.Payload[4:8])
+					channel, angle := ioctrl.ParseServoSetAngle(pkt.Payload[:])
 					switch pkt.Cmd {
 					case ioctrl.ServoCmdSetAngle:
-						servoCtl.SetAngle(uint8(channel), int(val))
+						servoCtl.SetAngle(channel, int(angle))
 					}
 				}
 				led.High()

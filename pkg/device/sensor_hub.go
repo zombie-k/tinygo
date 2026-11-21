@@ -5,13 +5,36 @@ import (
 	"sync/atomic"
 )
 
+// SensorHub 是板载传感器的**并发状态仓**（不是线路协议）。
+// 线路编码请用 pkg/ioctrl（TelemetryFromSnapshot）。
+//
+// 数字量：RegisterDigital + 中断/Scan → DigitalMask。
+// 模拟/派生量：SetDistance / SetYawCenti / SetEncoders / SetFlags。
+
+// Snapshot 一次原子可读的全量快照（字段有明确语义）。
+type Snapshot struct {
+	DistMM      uint16 // 毫米；0 且 Flags 无 FlagDistValid → 无效
+	YawCenti    int16  // 偏航 0.01°
+	EncLeft     int16  // 左轮原始计数/速度（由上层约定）
+	EncRight    int16
+	DigitalMask uint32
+	Flags       uint16
+	Seq         uint16 // 每次 Snapshot 自增，便于上位机丢包检测
+}
+
+// Flags 位定义（与 ioctrl 遥测 Flags 一致）
 const (
-	StormWindowUs  = 10000
-	StormThreshold = 5
-	CooldownUs     = 100000
+	FlagDistValid uint16 = 1 << 0
+	FlagReady     uint16 = 1 << 1
+	FlagModeShift        = 8
+	FlagModeMask  uint16 = 0x3 << FlagModeShift // 2 bit 模式
 )
 
-// DigitalSensor 映射配置
+func FlagWithMode(base uint16, mode uint8) uint16 {
+	return (base &^ FlagModeMask) | (uint16(mode&0x3) << FlagModeShift)
+}
+
+// DigitalSensor 一路开关量映射到 mask 的 bit。
 type DigitalSensor struct {
 	Pin       machine.Pin
 	BitIndex  uint8
@@ -19,34 +42,30 @@ type DigitalSensor struct {
 	LastState bool
 }
 
-// SensorHub 硬件配置
+// SensorHub 硬件+派生量配置。
 type SensorHub struct {
 	sensors []*DigitalSensor
 
-	// payload --> measured values
-	// meas12: High16=meas1, Low16=meas2
-	meas12 uint32
-	// meas34: High16=meas3, Low16=meas4
-	meas34 uint32
+	// measPack0: hi=DistMM, lo=uint16(YawCenti)
+	measPack0 uint32
+	// measPack1: hi=uint16(EncLeft), lo=uint16(EncRight)
+	measPack1 uint32
 
 	sensorMask uint32
-	reserved   uint32
+	flags      uint32 // 低 16 位有效
+	seq        uint32
 }
 
 func NewSensorHub() *SensorHub {
-	return &SensorHub{
-		sensors: make([]*DigitalSensor, 0),
-	}
+	return &SensorHub{sensors: make([]*DigitalSensor, 0)}
 }
 
 func (h *SensorHub) SensorMask() uint32 {
 	return atomic.LoadUint32(&h.sensorMask)
 }
 
-// 注册开关量
+// RegisterDigital 注册开关量（上拉输入）。bitIndex 建议用 ioctrl.Bit* 常量。
 func (h *SensorHub) RegisterDigital(pin machine.Pin, bitIndex uint8, activeLow uint8) {
-	//pin.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	//pin.High()
 	pin.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
 	h.sensors = append(h.sensors, &DigitalSensor{
 		Pin:       pin,
@@ -55,41 +74,29 @@ func (h *SensorHub) RegisterDigital(pin machine.Pin, bitIndex uint8, activeLow u
 	})
 }
 
-// EnableDigitalInterrupts 为所有注册的数字传感器开启中断模式
+// EnableDigitalInterrupts 边沿中断更新 mask。
 func (h *SensorHub) EnableDigitalInterrupts() {
 	for _, s := range h.sensors {
 		sensor := s
 		sensor.LastState = sensor.Pin.Get()
-		var initialActive bool
-		if sensor.ActiveLow == 1 {
-			initialActive = !sensor.LastState
-		} else {
-			initialActive = sensor.LastState
-		}
-		h.UpdateDigitalBit(sensor.BitIndex, initialActive)
+		h.UpdateDigitalBit(sensor.BitIndex, activeLevel(sensor.ActiveLow, sensor.LastState))
 
-		callback := func(p machine.Pin) {
-			//sensor.lastTriggerTime = now
-			// 逻辑: Low (false) = 触发 (1), High (true) = 未触发 (0)
-			// 比如红外传感器: 有障碍输出 Low
+		sensor.Pin.SetInterrupt(machine.PinToggle, func(p machine.Pin) {
 			state := p.Get()
 			if state == sensor.LastState {
 				return
 			}
-			s.LastState = state
-
-			var active bool
-			if sensor.ActiveLow == 1 {
-				active = !state
-			} else {
-				active = state
-			}
-			h.UpdateDigitalBit(sensor.BitIndex, active)
-		}
-
-		sensor.Pin.SetInterrupt(machine.PinToggle, callback)
-		//callback(sensor.Pin)
+			sensor.LastState = state
+			h.UpdateDigitalBit(sensor.BitIndex, activeLevel(sensor.ActiveLow, state))
+		})
 	}
+}
+
+func activeLevel(activeLow uint8, state bool) bool {
+	if activeLow == 1 {
+		return !state
+	}
+	return state
 }
 
 func (h *SensorHub) UpdateDigitalBit(bitIndex uint8, active bool) {
@@ -107,75 +114,119 @@ func (h *SensorHub) UpdateDigitalBit(bitIndex uint8, active bool) {
 	}
 }
 
-func (h *SensorHub) UpdateMeasures(meas1, meas2, meas3, meas4 int32) {
-	store := func(addr *uint32, vHigh, vLow int32) {
-		if vHigh < 0 && vLow < 0 {
+// SetDistance mm；传 <0 表示本周期无效（清 FlagDistValid，Dist 置 0）。
+func (h *SensorHub) SetDistance(mm int32) {
+	for {
+		old := atomic.LoadUint32(&h.measPack0)
+		flags := atomic.LoadUint32(&h.flags)
+		var dist uint16
+		var newFlags uint32
+		if mm < 0 {
+			dist = 0
+			newFlags = flags &^ uint32(FlagDistValid)
+		} else {
+			if mm > 65535 {
+				mm = 65535
+			}
+			dist = uint16(mm)
+			newFlags = flags | uint32(FlagDistValid)
+		}
+		newPack := (old & 0x0000FFFF) | (uint32(dist) << 16)
+		if !atomic.CompareAndSwapUint32(&h.flags, flags, newFlags) {
+			continue
+		}
+		if atomic.CompareAndSwapUint32(&h.measPack0, old, newPack) {
 			return
 		}
-		for {
-			oldPacked := atomic.LoadUint32(addr)
-			newPacked := oldPacked
-			if vHigh >= 0 {
-				if vHigh > 65535 {
-					vHigh = 65535
-				}
-				newPacked = (newPacked & 0x0000FFFF) | (uint32(vHigh) << 16)
-			}
-			if vLow >= 0 {
-				if vLow > 65535 {
-					vLow = 65535
-				}
-				newPacked = (newPacked & 0xFFFF0000) | (uint32(vLow))
-			}
-			if oldPacked == newPacked {
-				return
-			}
-			if atomic.CompareAndSwapUint32(addr, oldPacked, newPacked) {
-				return
-			}
+	}
+}
+
+// SetYawCenti 偏航，单位 0.01°（写入时截断到 int16）。
+func (h *SensorHub) SetYawCenti(v int32) {
+	if v > 32767 {
+		v = 32767
+	}
+	if v < -32768 {
+		v = -32768
+	}
+	u := uint16(int16(v))
+	for {
+		old := atomic.LoadUint32(&h.measPack0)
+		newPack := (old & 0xFFFF0000) | uint32(u)
+		if atomic.CompareAndSwapUint32(&h.measPack0, old, newPack) {
+			return
 		}
 	}
-	store(&h.meas12, int32(meas1), int32(meas2))
-	store(&h.meas34, int32(meas3), int32(meas4))
 }
 
-// UpdateSystemState 更新预留字段 (例如电池电压)
-func (h *SensorHub) UpdateSystemState(val uint32) {
+// SetEncoders 左右编码器/速度原始值（int16 范围）。
+func (h *SensorHub) SetEncoders(left, right int32) {
+	cl := clampI16(left)
+	cr := clampI16(right)
+	packed := (uint32(uint16(cl)) << 16) | uint32(uint16(cr))
+	atomic.StoreUint32(&h.measPack1, packed)
 }
 
-func (h *SensorHub) ScanDigital() {
-	var mask uint32 = 0
-	for _, sensor := range h.sensors {
-		state := sensor.Pin.Get()
-		var active bool
+// SetFlags 覆盖 flags（保留调用方组装好的位，含模式）。
+func (h *SensorHub) SetFlags(f uint16) {
+	atomic.StoreUint32(&h.flags, uint32(f))
+}
 
-		if sensor.ActiveLow == 1 {
-			active = !state
-		} else {
-			active = state
+// OrFlags / ClearFlags 按位改。
+func (h *SensorHub) OrFlags(f uint16) {
+	for {
+		old := atomic.LoadUint32(&h.flags)
+		if atomic.CompareAndSwapUint32(&h.flags, old, old|uint32(f)) {
+			return
 		}
-		if active {
+	}
+}
+
+func (h *SensorHub) ClearFlags(f uint16) {
+	for {
+		old := atomic.LoadUint32(&h.flags)
+		if atomic.CompareAndSwapUint32(&h.flags, old, old&^uint32(f)) {
+			return
+		}
+	}
+}
+
+// ScanDigital 轮询刷新全部数字位（不用中断时）。
+func (h *SensorHub) ScanDigital() {
+	var mask uint32
+	for _, sensor := range h.sensors {
+		if activeLevel(sensor.ActiveLow, sensor.Pin.Get()) {
 			mask |= 1 << sensor.BitIndex
 		}
 	}
 	atomic.StoreUint32(&h.sensorMask, mask)
 }
 
-// Snapshot 获取全量快照
-func (h *SensorHub) Snapshot() (uint16, uint16, uint16, uint16, uint32, uint32) {
-	raw12 := atomic.LoadUint32(&h.meas12)
-	raw34 := atomic.LoadUint32(&h.meas34)
-
-	// 2. 拆解数据
-	// 高16位右移，低16位用掩码取
-	d1 := uint16(raw12 >> 16)
-	d2 := uint16(raw12 & 0xFFFF)
-	d3 := uint16(raw34 >> 16)
-	d4 := uint16(raw34 & 0xFFFF)
-
-	// 3. 读取其他状态
+// Snapshot 读取一致视图，并使 Seq++。
+func (h *SensorHub) Snapshot() Snapshot {
+	raw0 := atomic.LoadUint32(&h.measPack0)
+	raw1 := atomic.LoadUint32(&h.measPack1)
 	mask := atomic.LoadUint32(&h.sensorMask)
-	res := atomic.LoadUint32(&h.reserved)
+	flags := uint16(atomic.LoadUint32(&h.flags))
+	seq := uint16(atomic.AddUint32(&h.seq, 1))
 
-	return d1, d2, d3, d4, mask, res
+	return Snapshot{
+		DistMM:      uint16(raw0 >> 16),
+		YawCenti:    int16(uint16(raw0 & 0xFFFF)),
+		EncLeft:     int16(uint16(raw1 >> 16)),
+		EncRight:    int16(uint16(raw1 & 0xFFFF)),
+		DigitalMask: mask,
+		Flags:       flags,
+		Seq:         seq,
+	}
+}
+
+func clampI16(v int32) int16 {
+	if v > 32767 {
+		return 32767
+	}
+	if v < -32768 {
+		return -32768
+	}
+	return int16(v)
 }
