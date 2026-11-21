@@ -146,6 +146,11 @@ func (d *Device) ShowLine(row int, text string) {
 	d.drawString(0, int16(row*8), text)
 }
 
+// DrawText 在像素坐标 (x,y) 画 5x7 ASCII（未 Flush 前只进缓冲）。
+func (d *Device) DrawText(x, y int16, text string) {
+	d.drawString(x, y, text)
+}
+
 func (d *Device) drawString(x, y int16, s string) {
 	cx := x
 	for i := 0; i < len(s); i++ {
