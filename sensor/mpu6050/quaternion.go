@@ -80,8 +80,8 @@ func (d *Dev) UpdateQuaternion() {
 	d.quatTime = now
 
 	// ----- 1. 读取传感器（校准后陀螺、原始加速度）-----
-	gx, gy, gz := d.ReadRotation()            // 单位 µ°/s
-	ax, ay, az := d.Device.ReadAcceleration() // 单位 µg，未校准
+	gx, gy, gz := d.ReadRotation()           // 单位 µ°/s（内部已 RunControl）
+	ax, ay, az := d.ReadAcceleration()       // 单位 µg
 
 	// ----- 2. 将角速度转为 rad/s 的定点表示（约 rad_s * 2^16）-----
 	// omega_i = (µ°/s * 1144) / 1e6，存为 int32，即约 rad/s * 65536

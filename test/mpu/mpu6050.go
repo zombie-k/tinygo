@@ -49,11 +49,14 @@ func main() {
 	time.Sleep(2000 * time.Millisecond)
 	// MPU6050 与 I2C1 同总线 (PB6/PB7)，地址 0x68；水平/垂直安装见 mpu6050 包注释
 	mpu = mpu6050.New(machine.I2C1)
+	if err := mpu.Configure(); err != nil {
+		uart.Write([]byte("[STM32] MPU6050 Configure failed\r\n"))
+	}
 	mpu.SetYawAxis(mpu6050.YawAxisY, 1)
 
 	uart.Write([]byte("[STM32] MPU6050: 2s 后校准陀螺，请保持小车静止...\r\n"))
 	time.Sleep(2 * time.Second)
-	mpu.Calibrate()
+	_ = mpu.Calibrate()
 	uart.Write([]byte("[STM32] [Module] MPU6050 Loaded.\r\n"))
 
 	oled = display.NewOLED(machine.I2C1, 0x3C)

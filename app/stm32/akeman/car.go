@@ -137,11 +137,14 @@ func main() {
 	time.Sleep(200 * time.Millisecond)
 	// MPU6050 与 I2C1 同总线 (PB6/PB7)，地址 0x68
 	mpu = mpu6050.New(machine.I2C1)
+	if err := mpu.Configure(); err != nil {
+		uart.Write([]byte("[STM32] MPU6050 Configure failed\r\n"))
+	}
 	// 垂直安装时用 Y 轴积分偏航，方向反了则改为 -1：mpu.SetYawAxis(mpu6050.YawAxisY, -1)
 	mpu.SetYawAxis(mpu6050.YawAxisY, 1)
 	uart.Write([]byte("[STM32] MPU6050: 2s 后校准陀螺，请保持小车静止...\r\n"))
 	time.Sleep(2 * time.Second)
-	mpu.Calibrate()
+	_ = mpu.Calibrate()
 	uart.Write([]byte("[STM32] [Module] MPU6050 Loaded.\r\n"))
 
 	driver = motor.NewL298N(board.MotorPWMTimer, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
