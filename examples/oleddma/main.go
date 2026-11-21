@@ -1,15 +1,8 @@
 // 板级调用测试：pkg/oleddma（DMA + 双缓冲）+ pkg/i2cbus 控制优先。
 //
-// 接线（AkeMan / BluePill）：
+// 接线：I2C1 PB6/PB7，SSD1306 0x3C，UART1@115200，LED=PC13
 //
-//	I2C1 SCL=PB6 SDA=PB7，SSD1306 地址 0x3C，UART1@115200，LED=PC13
-//
-// 构建 / 烧录：
-//
-//	# 若本机有 OpenCV CGO 污染，先清掉再编：
-//	env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH \
-//	  tinygo build -target=bluepill -o /tmp/oleddma.elf ./examples/oleddma
-//	tinygo flash -target=bluepill ./examples/oleddma
+//	./examples/oleddma/flash.sh
 package main
 
 import (
@@ -36,67 +29,77 @@ func main() {
 		SDA:       machine.PB7,
 	})
 
-	oled := oleddma.New(i2c, 0x3C) // 注册 i2cbus.SetDisplayPreempt(AbortDMA)
-	oled.Init()                    // 阻塞 Flush 首帧黑屏，确认 I2C
-
+	oled := oleddma.New(i2c, 0x3C)
+	oled.Init()
 	uart.Write([]byte("oleddma: I2C1+DMA+dblbuf; control>display\r\n"))
 
-	// ---- 阶段 1：纯显示（无抢占），验证 FlushAsync / 文字 / 计数 ----
-	for n := 0; n < 40; n++ {
-		oled.Clear()
-		oled.ShowLine(0, "oleddma demo")
-		oled.ShowLine(1, "phase1 count")
-		oled.ShowLine(2, "n="+itoa(n))
-		oled.ShowLine(3, "dblbuf+DMA")
-		ok := oled.FlushAsync()
-		// 双缓冲：Flush 启动后 CPU 可立刻画下一帧；Busy 时跳过等待
-		for oled.Busy() {
-			busyWork(50)
-		}
+	// ---- 阶段 1：纯显示，等 DMA 完成，屏上数字应跳动 ----
+	for n := 0; n < 20; n++ {
+		draw(oled, "phase1 count", "n="+itoa(n), "dblbuf+DMA", "")
+		ok := flushWait(oled)
 		led.Set(!led.Get())
 		uart.Write([]byte("p1 n=" + itoa(n) + " flush=" + strconv.FormatBool(ok) + "\r\n"))
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(80 * time.Millisecond)
 	}
 
-	// ---- 阶段 2：控制优先 —— FlushAsync 后立刻 RunControl 抢占 DMA ----
+	// ---- 阶段 2：持续刷新（仍不抢占），确认离开 phase1 ----
+	for n := 0; n < 40; n++ {
+		draw(oled, "phase2 live", "n="+itoa(n), "no preempt", "OK")
+		ok := flushWait(oled)
+		led.Set(!led.Get())
+		uart.Write([]byte("p2 n=" + itoa(n) + " flush=" + strconv.FormatBool(ok) + "\r\n"))
+		time.Sleep(80 * time.Millisecond)
+	}
+
+	// ---- 阶段 3：多数帧完整刷完；每 8 帧才 RunControl 抢一次 ----
+	// 旧 bug：每帧 FlushAsync 后立刻 Abort → 屏永远停在 phase1 最后一帧。
 	preempts := 0
 	for n := 0; ; n++ {
-		oled.Clear()
-		oled.ShowLine(0, "OLED low prio")
-		oled.ShowLine(1, "n="+itoa(n))
-		oled.ShowLine(2, "preempts="+itoa(preempts))
-		oled.ShowLine(3, "i2cbus ctrl")
+		draw(oled, "phase3 preempt", "n="+itoa(n), "preempts="+itoa(preempts), "ctrl>oled")
 		flushed := oled.FlushAsync()
 
-		wasBusy := oled.Busy()
-		ctrlStart := time.Now()
-		i2cbus.RunControl(func() {
-			// 占位：真实车里这里写 PCA9685 / MPU6050
-			time.Sleep(100 * time.Microsecond)
-		})
-		ctrlUs := time.Since(ctrlStart).Microseconds()
-		if wasBusy && ctrlUs < 2000 {
-			preempts++
+		if n%8 == 0 {
+			wasBusy := oled.Busy()
+			i2cbus.RunControl(func() {
+				time.Sleep(100 * time.Microsecond)
+			})
+			if wasBusy {
+				preempts++
+			}
+			// 抢占后阻塞刷一帧干净画面，避免屏卡在残帧/旧帧
+			oled.Clear()
+			draw(oled, "phase3 preempt", "n="+itoa(n), "preempts="+itoa(preempts), "recovered")
+			oled.Flush()
+		} else {
+			oled.WaitIdle()
 		}
 
 		led.Set(!led.Get())
-		busyWork(300)
 		uart.Write([]byte(
-			"p2 n=" + itoa(n) +
+			"p3 n=" + itoa(n) +
 				" flush=" + strconv.FormatBool(flushed) +
-				" ctrlUs=" + strconv.FormatInt(ctrlUs, 10) +
 				" preempts=" + itoa(preempts) + "\r\n",
 		))
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-func busyWork(iters int) {
-	x := 0
-	for i := 0; i < iters; i++ {
-		x += i
+func draw(oled *oleddma.Device, l0, l1, l2, l3 string) {
+	oled.Clear()
+	oled.ShowLine(0, l0)
+	oled.ShowLine(1, l1)
+	if l2 != "" {
+		oled.ShowLine(2, l2)
 	}
-	_ = x
+	if l3 != "" {
+		oled.ShowLine(3, l3)
+	}
+}
+
+func flushWait(oled *oleddma.Device) bool {
+	ok := oled.FlushAsync()
+	oled.WaitIdle()
+	return ok
 }
 
 func itoa(v int) string {

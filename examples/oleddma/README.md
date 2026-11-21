@@ -63,12 +63,12 @@ screen /dev/ttyUSB0 115200
 
 ## 预期现象
 
-1. **上电 ~200ms 后**：OLED 先黑屏（`Init` 阻塞 Flush），UART 打印  
-   `oleddma: I2C1+DMA+dblbuf; control>display`
-2. **阶段 1（约 2s）**：屏上滚动 `oleddma demo` / `phase1 count` / `n=…`；LED 闪烁；UART `p1 n=… flush=true`
-3. **阶段 2（持续）**：屏上 `OLED low prio` + 计数 + `preempts=…`；UART `p2 … ctrlUs=… preempts=…`  
-   - `FlushAsync` 后立刻 `i2cbus.RunControl` 会 Abort 未完成的 DMA（控制优先）  
-   - `preempts` 应随时间增长；偶发 `flush=false`（总线忙丢帧）属正常
+1. **上电**：OLED 黑一下，UART：`oleddma: I2C1+DMA+dblbuf; control>display`
+2. **阶段 1**：`phase1 count` / `n=0..19` 跳动（约 1.6s）
+3. **阶段 2**：应变成 `phase2 live` / `n=…`（若一直停在 `phase1 n=39` 是旧例程 bug：每帧立刻 Abort）
+4. **阶段 3**：`phase3 preempt`，多数帧完整刷新；每 8 帧 `RunControl` 抢一次，随后 `Flush` 恢复；`preempts` 缓增
+
+LED 全程闪烁；UART 对应 `p1` / `p2` / `p3`。
 
 ## 测什么
 
