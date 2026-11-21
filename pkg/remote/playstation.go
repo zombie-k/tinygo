@@ -64,7 +64,8 @@ const (
 	PS_R2        = 20
 )
 
-// --- 控制器类型常量 ---
+// --- 控制器类型（Arduino readType() 的返回码，不是 type_read 的 raw 字节）---
+// raw：0x03=DS2，0x01=DS/Guitar，0x0C=无线 DS。见 GetControllerType。
 const (
 	DS2_Unknown    = 0x00
 	DS2_DualShock  = 0x01
