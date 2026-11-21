@@ -52,12 +52,18 @@ func main() {
 	if err := mpu.Configure(); err != nil {
 		uart.Write([]byte("[STM32] MPU6050 Configure failed\r\n"))
 	}
-	mpu.SetYawAxis(mpu6050.YawAxisY, 1)
-
-	uart.Write([]byte("[STM32] MPU6050: 2s 后校准陀螺，请保持小车静止...\r\n"))
+	uart.Write([]byte("[STM32] MPU6050: 2s 后校准，请平放静止...\r\n"))
 	time.Sleep(2 * time.Second)
+	axis, _, _, _ := mpu.AutoSetYawAxis()
 	_ = mpu.Calibrate()
-	uart.Write([]byte("[STM32] [Module] MPU6050 Loaded.\r\n"))
+	switch axis {
+	case mpu6050.YawAxisX:
+		uart.Write([]byte("[STM32] [Module] MPU6050 Loaded (yaw=X)\r\n"))
+	case mpu6050.YawAxisY:
+		uart.Write([]byte("[STM32] [Module] MPU6050 Loaded (yaw=Y)\r\n"))
+	default:
+		uart.Write([]byte("[STM32] [Module] MPU6050 Loaded (yaw=Z)\r\n"))
+	}
 
 	oled = display.NewOLED(machine.I2C1, 0x3C)
 	oled.ShowLine(0, "Oled inited...")

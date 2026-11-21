@@ -19,10 +19,11 @@ const (
 	MaxUpdateDtMs int64 = 2000
 )
 
-// 偏航积分轴
+// 偏航积分轴：车在平地上左右转时，绕的是「重力方向」那根轴。
 const (
-	YawAxisZ uint8 = 0 // 芯片平放，车左右转 ≈ 绕 Z
-	YawAxisY uint8 = 1 // 垂直安装，车左右转 ≈ 绕 Y
+	YawAxisZ uint8 = 0 // 平放：重力 ≈ ±Z
+	YawAxisY uint8 = 1 // 竖装常见：重力 ≈ ±Y
+	YawAxisX uint8 = 2 // 另一种竖装：重力 ≈ ±X
 )
 
 // ErrNotConnected WHO_AM_I 不是 0x68
@@ -83,11 +84,14 @@ func (d *Dev) Connected() bool {
 	return ok
 }
 
-// SetYawAxis 设置积分轴与符号。axis=YawAxisY|YawAxisZ；sign≥0 → +1，否则 -1。
+// SetYawAxis 设置积分轴与符号。axis=YawAxisX|Y|Z；sign≥0 → +1，否则 -1。
 func (d *Dev) SetYawAxis(axis uint8, sign int32) {
-	if axis == YawAxisY {
+	switch axis {
+	case YawAxisX:
+		d.yawAxis = YawAxisX
+	case YawAxisY:
 		d.yawAxis = YawAxisY
-	} else {
+	default:
 		d.yawAxis = YawAxisZ
 	}
 	if sign < 0 {
@@ -95,6 +99,33 @@ func (d *Dev) SetYawAxis(axis uint8, sign int32) {
 	} else {
 		d.yawSign = 1
 	}
+}
+
+// YawAxis 当前积分轴（YawAxisX/Y/Z）。
+func (d *Dev) YawAxis() uint8 { return d.yawAxis }
+
+// AutoSetYawAxis 车平放静止时，用重力选偏航轴：|accel| 最大的那根。
+// 解决「竖装却用了俯仰轴」：上下抬头 yaw 会动、水平转向 yaw 不动。
+// 保留已有 yawSign；方向反了再 SetYawAxis(axis, -1)。
+func (d *Dev) AutoSetYawAxis() (axis uint8, ax, ay, az int32) {
+	ax, ay, az = d.ReadAcceleration() // µg
+	abs := func(v int32) int32 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	axa, aya, aza := abs(ax), abs(ay), abs(az)
+	axis = YawAxisZ
+	max := aza
+	if axa > max {
+		axis, max = YawAxisX, axa
+	}
+	if aya > max {
+		axis = YawAxisY
+	}
+	d.SetYawAxis(axis, d.yawSign)
+	return axis, ax, ay, az
 }
 
 // SetGyroDeadzone 设置死区（µ°/s）；0 关闭。

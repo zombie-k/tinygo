@@ -15,6 +15,9 @@ func TestApplyDeadzone(t *testing.T) {
 }
 
 func TestSelectAxis(t *testing.T) {
+	if selectAxis(YawAxisX, 1, 2, 3) != 1 {
+		t.Fatal("X")
+	}
 	if selectAxis(YawAxisY, 1, 2, 3) != 2 {
 		t.Fatal("Y")
 	}

@@ -43,16 +43,28 @@ func main() {
 		}
 	}
 
-	mpu.SetYawAxis(mpu6050.YawAxisY, 1) // 垂直安装；平放改 YawAxisZ
-	show(oled, "MPU OK", "hold still", "calibrating", "")
+	show(oled, "MPU OK", "hold still", "auto axis", "")
 	oled.Flush()
-	uart.Write([]byte("mpu: hold still, calibrating...\r\n"))
+	uart.Write([]byte("mpu: hold still, auto yaw axis + calibrate...\r\n"))
 	time.Sleep(1 * time.Second)
+	axis, rax, ray, raz := mpu.AutoSetYawAxis()
 	if err := mpu.Calibrate(); err != nil {
 		uart.Write([]byte("mpu: calibrate warn\r\n"))
 	}
+	axisName := "Z"
+	switch axis {
+	case mpu6050.YawAxisX:
+		axisName = "X"
+	case mpu6050.YawAxisY:
+		axisName = "Y"
+	}
 	ox, oy, oz := mpu.GetGyroOffset()
-	uart.Write([]byte("mpu: bias uDps X=" + itoa(int(ox)) + " Y=" + itoa(int(oy)) + " Z=" + itoa(int(oz)) + "\r\n"))
+	uart.Write([]byte("mpu: yawAxis=" + axisName +
+		" a_ug=" + itoa(int(rax)) + "," + itoa(int(ray)) + "," + itoa(int(raz)) +
+		" bias X=" + itoa(int(ox)) + " Y=" + itoa(int(oy)) + " Z=" + itoa(int(oz)) + "\r\n"))
+	show(oled, "yawAxis="+axisName, "calibrated", "turn L/R", "pitch=ignore")
+	oled.Flush()
+	time.Sleep(800 * time.Millisecond)
 
 	n := 0
 	for {
@@ -61,7 +73,7 @@ func main() {
 		led.Set(!led.Get())
 
 		show(oled,
-			"Yaw "+itoa(int(yaw))+" deg",
+			"Yaw "+itoa(int(yaw))+" "+axisName,
 			"A "+itoa(int(ax))+" "+itoa(int(ay))+" "+itoa(int(az)),
 			"G "+itoa(int(gx))+" "+itoa(int(gy))+" "+itoa(int(gz)),
 			"n="+itoa(n)+" centi="+itoa(int(mpu.GetYawCentiDeg())),

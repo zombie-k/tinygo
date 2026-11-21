@@ -9,7 +9,8 @@
 |------|------|
 | `New(bus)` | 构造（不访问总线） |
 | `Configure()` | 唤醒 + WHO_AM_I |
-| `SetYawAxis(Y\|Z, ±1)` | 安装姿态 |
+| `AutoSetYawAxis()` | 静止重力自动选偏航轴 X/Y/Z |
+| `SetYawAxis(X\|Y\|Z, ±1)` | 手动指定轴与符号 |
 | `Calibrate()` | 静止零偏 |
 | `Update()` | 读数 + 积分 yaw |
 | `GetYawDegrees` / `GetYawCentiDeg` | 读偏航 |

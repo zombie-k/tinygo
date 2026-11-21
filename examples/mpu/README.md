@@ -10,7 +10,7 @@
 | OLED | 同总线 0x3C |
 | UART1 | 115200 |
 
-垂直安装默认 `YawAxisY`；平放改 `YawAxisZ`。
+开机 `AutoSetYawAxis()`：按静止重力选 X/Y/Z。期望：水平转向 yaw 变，抬头俯仰 yaw 基本不变。
 
 ## 烧录
 

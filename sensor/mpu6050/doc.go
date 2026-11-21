@@ -11,8 +11,10 @@
 //
 //	mpu := mpu6050.New(machine.I2C1)
 //	if err := mpu.Configure(); err != nil { … }
-//	mpu.SetYawAxis(mpu6050.YawAxisY, 1) // 垂直安装；方向反了用 -1
-//	// 保持静止
+//	// 车平放静止：按重力自动选偏航轴（竖装常为 X/Y，平放为 Z）
+//	axis, _, _, _ := mpu.AutoSetYawAxis()
+//	_ = axis
+//	// 方向反了：mpu.SetYawAxis(mpu.YawAxis(), -1)
 //	if err := mpu.Calibrate(); err != nil { … }
 //	// 主循环 50~100ms：
 //	yawDeg, ax, ay, az, gx, gy, gz := mpu.Update()

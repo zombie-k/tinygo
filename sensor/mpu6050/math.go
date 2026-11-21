@@ -11,12 +11,16 @@ func applyDeadzone(omega, thr int32) int32 {
 	return omega
 }
 
-// selectAxis 按 yawAxis 取 Y 或 Z 的角速度（已减零偏）。
+// selectAxis 按 yawAxis 取 X / Y / Z 角速度（已减零偏）。
 func selectAxis(yawAxis uint8, gx, gy, gz int32) int32 {
-	if yawAxis == YawAxisY {
+	switch yawAxis {
+	case YawAxisX:
+		return gx
+	case YawAxisY:
 		return gy
+	default:
+		return gz
 	}
-	return gz
 }
 
 // integrateYawµdeg 将角速度积分一步。
