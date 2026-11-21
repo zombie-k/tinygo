@@ -99,11 +99,9 @@ var (
 	set_mode        = []byte{0x01, CommandSetMode, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00}
 	set_bytes_large = []byte{0x01, CommandSetPressures, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00}
 	exit_config     = []byte{0x01, CommandConfig, 0x00, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
-	enable_rumble   = []byte{0x01, CommandSetupRumble, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF}
-	type_read       = []byte{0x01, CommandQueryType, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
-
-	dword  = [9]byte{0x01, CommandRead, 0, 0, 0, 0, 0, 0, 0}
-	dword2 = [12]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	// Arduino-PS2X: {0x01,0x4D,0x00,0x00,0x01} — 必须 5 字节，多发会干扰配置
+	enable_rumble = []byte{0x01, CommandSetupRumble, 0x00, 0x00, 0x01}
+	type_read     = []byte{0x01, CommandQueryType, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
 )
 
 const Debug = false
@@ -218,11 +216,12 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 
 	m1 := byte(0x00)
 	if motor1 {
-		m1 = 0xFF
+		m1 = 0xFF // 小电机：非 0 即开；用 0xFF（Arduino 源码写 bool→1，多数接收器两者皆可）
 	}
 
-	dword[3] = m1
-	dword[4] = motor2
+	// 与 PS2X 一致：读包命令放在栈上，避免包级全局被多实例踩踏
+	dword := [9]byte{0x01, CommandRead, 0, m1, motor2, 0, 0, 0, 0}
+	var dword2 [12]byte
 
 	for retryCnt := 0; retryCnt < 5; retryCnt++ {
 		p.cmd.High()
@@ -315,7 +314,15 @@ func (p *PlayStation) ConfigGamepad(pressures, rumble bool) int {
 		p.send_command(exit_config)
 
 		p.ReadGamepad(false, 0)
-		if (p.ps2data[1] & 0xF0) == 0x70 {
+		// 对齐 PS2X：开 pressures 必须进 0x79；仅模拟则 0x73 即可
+		if pressures {
+			if p.ps2data[1] == ModePressure {
+				break
+			}
+			if p.ps2data[1] == ModeAnalog {
+				return 3 // 进了模拟但压力模式未开
+			}
+		} else if p.ps2data[1] == ModeAnalog || p.ps2data[1] == ModePressure {
 			break
 		}
 		if y == 10 {
@@ -347,22 +354,26 @@ func (p *PlayStation) Analog(button byte) byte {
 	return p.ps2data[button]
 }
 
-// GetControllerType 获取控制器类型名称
+// GetControllerType 获取控制器类型名称。
+// 依据 Arduino-PS2X readType()：用 type_read 返回的 raw controller_type（非 DS2_* 返回码）。
 func (p *PlayStation) GetControllerType() string {
 	switch p.controllerType {
 	case 0x03:
 		return "DualShock2"
-	case 0x01:
-		return "GuitarHero"
 	case 0x0C:
+		return "DualShockWireless" // 2.4G 无线 DS
+	case 0x01:
+		// PS2X：mode==0x42 时另论；多数有线 DS 也报 0x01
+		if p.ps2data[1] == 0x42 {
+			return "GuitarHero"
+		}
 		return "DualShock"
 	default:
 		return "Unknown"
 	}
 }
 
-// GetStick 归一化摇杆数值
-// 将原始的 0~255 转换为 -100 ~ +100，并处理死区
+// GetStick 归一化摇杆数值：原始 0~255 → 约 -90~+90，中位死区。
 func (p *PlayStation) GetStick(button byte) int16 {
 	// 校验 ID：只有进入类比/压力模式（0x73, 0x79等），数据才有效
 	if (p.ps2data[1] & 0xF0) != 0x70 {
@@ -374,8 +385,6 @@ func (p *PlayStation) GetStick(button byte) int16 {
 	if val > 118 && val < 138 {
 		return 0
 	}
-	// int16(-100 + (200*int(val))/255)
-	// 线性映射公式: (val - 128) / 128 * 100
 	return int16((int(val) - 128) * 90 / 128)
 }
 
