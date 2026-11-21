@@ -11,19 +11,29 @@
 | UART1 | PA9/PA10 @ 115200 |
 | LED | PC13（BluePill） |
 
-## 这不是 CGO 依赖
+## 这不是 CGO 依赖（为何 0.39 好、0.44 挂）
 
-固件 / `pkg/oleddma` **不用 CGO**。TinyGo 会用自带 clang + picolibc 编译几份 runtime 小 C 文件（如 `interrupts.c`）。
+固件 / `pkg/oleddma` **不用 CGO**。TinyGo 会用自带 clang + picolibc 编译几份 runtime 小 C（如 `device/arm/interrupts.c`）。
 
-若你的 shell 里有 OpenCV 残留：
+你 shell 里长期有 OpenCV 用的：
 
 ```bash
 echo "$CGO_CPPFLAGS"
-# 常见：-I/usr/include -I/usr/local/include -I/usr/local/include/opencv4
+# -I/usr/include -I/usr/local/include -I/usr/local/include/opencv4
 ```
 
-TinyGo 会把这些 `-I` 带进上述 C 编译 → 误用宿主 `stdint.h` → 再找 `gnu/stubs.h` 失败（Ubuntu multiarch 在 `x86_64-linux-gnu/` 下）。  
-**解法：烧录前清掉 CGO/PKG 相关环境变量**，不是装 CGO 依赖。
+| 版本 | 行为 |
+|------|------|
+| **0.39** | 基本不把 `CGO_CPPFLAGS` 灌进目标板 runtime 的 C 编译 → 无感 |
+| **0.44** | 为对齐 `go` 命令，开始读取并传递 `CGO_CPPFLAGS` / `CGO_CFLAGS`（changelog #5976/#6022）→ **连 stdlib 的 C 也被加上 `-I/usr/include`** → 误用宿主头文件 → `gnu/stubs.h` 找不到 |
+
+上游也确认这是回归/设计漏洞：[tinygo#6316](https://github.com/tinygo-org/tinygo/issues/6316)（`CGO_CPPFLAGS=-I/usr/include` 能弄挂 `blinky1`）。
+
+**解法（任选）：**
+
+1. 烧录前清变量（或用本目录 `./flash.sh`）  
+2. 从 `~/.zshrc` 里去掉全局 `export CGO_CPPFLAGS=...opencv`，只在做 OpenCV 的终端里临时 export  
+3. 等 TinyGo 修 #6316（stdlib 不再吃用户 CGO_*）
 
 ## 构建 / 烧录
 
