@@ -82,6 +82,28 @@ class EncodeDecodeTest(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0], Frame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_PING, 0x2A))
 
+    def test_decoder_keeps_split_sync_byte(self):
+        # A serial read may split the AA 55 sync pair across two chunks.
+        decoder = Decoder()
+        self.assertEqual(decoder.feed(GOLDEN_PING[:1]), [])
+        frames = decoder.feed(GOLDEN_PING[1:])
+        self.assertEqual(frames, [Frame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_PING, 0x2A)])
+
+    def test_decoder_handles_doubled_sync0(self):
+        # AA AA 55 is still a valid start; the lone AA must not be dropped.
+        doubled = b"\xAA" + GOLDEN_PING
+        decoder = Decoder()
+        self.assertEqual(decoder.feed(doubled[:2]), [])
+        frames = decoder.feed(doubled[2:])
+        self.assertEqual(frames, [Frame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_PING, 0x2A)])
+
+    def test_decode_frame_keeps_trailing_sync0(self):
+        # keep_from points at a trailing SYNC0, but only at a real lone sync.
+        self.assertEqual(decode_frame(b"\x00\xAA"), (None, 1))
+        self.assertEqual(decode_frame(b"\x00\xAA\xAA"), (None, 2))
+        self.assertEqual(decode_frame(b"\x00\x55"), (None, 2))
+        self.assertEqual(decode_frame(b""), (None, 0))
+
     def test_decoder_skips_noise(self):
         decoder = Decoder()
         noise = bytes.fromhex("00 FF AA 13 55 AA AA 55 02 99 AA")

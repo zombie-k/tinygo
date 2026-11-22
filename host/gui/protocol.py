@@ -165,6 +165,9 @@ def decode_frame(data: bytes) -> Tuple[Optional[Frame], int]:
     ``(None, keep_from)`` where ``keep_from`` is the offset of a partial frame
     that may complete with more bytes; all bytes before it are garbage and may
     be discarded. When the whole buffer is garbage ``keep_from == len(data)``.
+    A buffer that ends in a lone ``SYNC0`` keeps that byte (``len(data) - 1``)
+    because it may be the start of a frame split across reads, matching the
+    Go decoder's re-sync state.
     """
     buf = bytes(data)
     n = len(buf)
@@ -172,6 +175,8 @@ def decode_frame(data: bytes) -> Tuple[Optional[Frame], int]:
     while True:
         start = buf.find(bytes([SYNC0, SYNC1]), i)
         if start < 0:
+            if n and buf[-1] == SYNC0:
+                return None, n - 1  # lone SYNC0 may start the next frame
             return None, n
         if n - start < 8:
             return None, start  # truncated header
