@@ -1,9 +1,14 @@
+// 本文件覆盖五路循迹与转向：
+// 权重/镜像、多路平均、丢线符号保持与计时、TrackerTurn 的速度相关限幅。
+// 测试名保持英文。
+
 package control
 
 import "testing"
 
-// Brief Step 1 tests, verbatim.
+// 第一阶段的原始用例。
 
+// 验证最左/最右权重绝对值 200，且 Tracking1 在最右时权重镜像取反。
 func TestLineErrorOrders(t *testing.T) {
 	left := [5]bool{true, false, false, false, false}
 	if e, a := LineError(left, LineTracking1Leftmost); e != -200 || a != 1 {
@@ -18,6 +23,7 @@ func TestLineErrorOrders(t *testing.T) {
 	}
 }
 
+// 验证丢线后保持上次误差符号，并放大到固定幅值 300。
 func TestLostLineKeepsLastSign(t *testing.T) {
 	var st LineState
 	// 先看到线在右（+200），再全白
@@ -28,6 +34,7 @@ func TestLostLineKeepsLastSign(t *testing.T) {
 	}
 }
 
+// 验证线在左（负误差）时转向为负，即朝左修正。
 func TestTrackerTurnSign(t *testing.T) {
 	p := NewPID(300, 0, 0, 100000)
 	cfg := Config{TrackerKp: 300, TrackerKd: 0}
@@ -36,8 +43,9 @@ func TestTrackerTurnSign(t *testing.T) {
 	}
 }
 
-// Additional line/tracker coverage.
+// 额外的循迹/误差覆盖。
 
+// 验证中心误差 0、多路取平均、镜像取反与完全无线的 active=0。
 func TestLineErrorCenterAverageAndReversed(t *testing.T) {
 	center := [5]bool{false, false, true, false, false}
 	if e, a := LineError(center, LineTracking1Leftmost); e != 0 || a != 1 {
@@ -59,6 +67,7 @@ func TestLineErrorCenterAverageAndReversed(t *testing.T) {
 	}
 }
 
+// 验证丢线计时从首次丢线的 tick 开始、随 tick 增长，找回后计时与 Lost 清零。
 func TestUpdateLineTracksLostTimeAndRecovery(t *testing.T) {
 	var st LineState
 	center := [5]bool{false, false, true, false, false}
@@ -95,6 +104,7 @@ func TestUpdateLineTracksLostTimeAndRecovery(t *testing.T) {
 	}
 }
 
+// 验证转向上限 = clamp(level*2,30,100)：低速保底 30、高速封顶 100。
 func TestTrackerTurnClampsToLevelRange(t *testing.T) {
 	cfg := Config{}
 

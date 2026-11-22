@@ -1,9 +1,14 @@
+// 本文件覆盖模式仲裁与按键：
+// 手动/循迹/自动/Link 的输出与安全门控、START/SELECT/模式键/速度档行为，
+// 以及非法模式回退。
+
 package control
 
 import "testing"
 
-// Brief Step 1 tests, verbatim.
+// 第一阶段的原始用例。
 
+// 验证手动映射：油门=RY*level/100=45，转向=LX*SteeringGainPct/100=100。
 func TestManualLevelAndTurn(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, SteeringGainPct: 100, IRThrottleLimit: 30, Servo: ServoConfig{}}
 	st := NewState(cfg)
@@ -16,6 +21,7 @@ func TestManualLevelAndTurn(t *testing.T) {
 	}
 }
 
+// 验证线在左（负误差）时循迹转向为负，即向左修正。
 func TestTrackerLineLeftTurnsLeft(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerKd: 0, TrackerLostLineMs: 200, LostLinePolicy: LostLineSearchThenStop}
 	st := NewState(cfg)
@@ -29,6 +35,7 @@ func TestTrackerLineLeftTurnsLeft(t *testing.T) {
 	}
 }
 
+// 验证未武装时 ApplySafety 清零所有运动输出。
 func TestSafetyGate(t *testing.T) {
 	st := NewState(Config{MaxLevel: 90})
 	f := ApplySafety(&st, DriveFrame{Left: 80, Right: 80, Throttle: 80, Steering: 50})
@@ -37,8 +44,9 @@ func TestSafetyGate(t *testing.T) {
 	}
 }
 
-// Brief Step 3 tests, verbatim.
+// 第三阶段的原始用例。
 
+// 验证 PS2 连续 3 次失败后 disarm，且循迹帧被门控清零。
 func TestUpdateSafetyPS2LossStopsTracker(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
@@ -56,6 +64,7 @@ func TestUpdateSafetyPS2LossStopsTracker(t *testing.T) {
 	}
 }
 
+// 验证 SELECT 为电平触发急停，按下即 disarm。
 func TestUpdateSELECTStops(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -67,8 +76,10 @@ func TestUpdateSELECTStops(t *testing.T) {
 	}
 }
 
-// Manual mode.
+// 手动模式。
 
+// 验证手动增益与 IR 限速：前进被限到 30，倒车不限；转向=LX*50/100；
+// LY=-90 映射声呐 9°；IR 触发置 FlagObstacle。
 func TestManualGainAndIRClamp(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, SteeringGainPct: 50, IRThrottleLimit: 30}
 	st := NewState(cfg)
@@ -93,7 +104,7 @@ func TestManualGainAndIRClamp(t *testing.T) {
 		t.Fatal("IR trigger should set FlagObstacle")
 	}
 
-	// Reverse is not limited by the front IR sensors.
+	// 倒车不受前向 IR 限速影响。
 	in.IRLeft = false
 	in.IRRight = true
 	in.PS2.RY = -90
@@ -104,6 +115,7 @@ func TestManualGainAndIRClamp(t *testing.T) {
 	}
 }
 
+// 验证 LY→声呐角分段线性：-100/-90/0/90/100 对应 0/9/90/171/180。
 func TestManualSonarAngleMapping(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, SteeringGainPct: 100}
 	cases := []struct {
@@ -127,8 +139,9 @@ func TestManualSonarAngleMapping(t *testing.T) {
 	}
 }
 
-// Tracker mode.
+// 循迹模式。
 
+// 验证 SearchThenStop：搜索期半速，超过窗口停车但保持武装，找回后恢复满速。
 func TestTrackerLostLineSearchThenStop(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LostLineSearchThenStop}
 	st := NewState(cfg)
@@ -156,7 +169,7 @@ func TestTrackerLostLineSearchThenStop(t *testing.T) {
 		t.Fatalf("tracker stop must not disarm: %+v", st.Safety)
 	}
 
-	// Seeing the line again recovers.
+	// 重新看到线后恢复。
 	in.Line = [5]bool{false, false, true, false, false}
 	f = Update(&st, in, cfg, 260)
 	if f.Throttle != 50 || f.Left != 50 || f.Right != 50 {
@@ -167,6 +180,7 @@ func TestTrackerLostLineSearchThenStop(t *testing.T) {
 	}
 }
 
+// 验证 Continue 策略：超过搜索窗口仍保持半速继续搜索。
 func TestTrackerLostLineContinue(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LostLineContinue}
 	st := NewState(cfg)
@@ -182,6 +196,7 @@ func TestTrackerLostLineContinue(t *testing.T) {
 	}
 }
 
+// 验证 Stop 策略在丢线当 tick 就停车（不等待搜索窗口）。
 func TestTrackerLostLineStopIsImmediate(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LostLineStop}
 	st := NewState(cfg)
@@ -196,8 +211,10 @@ func TestTrackerLostLineStopIsImmediate(t *testing.T) {
 	}
 }
 
-// Auto mode.
+// 自动模式。
 
+// 验证 Auto：Idle 按 level 定速巡航且无标志；IR 触发后进入 Stopping，
+// FSM 独占轮子并置 Avoiding+Obstacle 标志。
 func TestAutoCruiseAndAvoid(t *testing.T) {
 	cfg := Config{
 		Chassis: ChassisAckermann, MaxLevel: 90, AllowAuto: true,
@@ -239,11 +256,12 @@ func TestAutoCruiseAndAvoid(t *testing.T) {
 	}
 }
 
+// 验证未武装的 Auto 不驱动轮子，并把避障 FSM 复位回 Idle。
 func TestAutoDisarmedStops(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, AllowAuto: true, ObstacleDistThresholdMM: 350}
 	st := NewState(cfg)
 	st.Mode = ModeAuto
-	st.Level = 60 // deliberately not armed
+	st.Level = 60 // 故意不武装
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
 
 	f := Update(&st, in, cfg, 0)
@@ -255,6 +273,7 @@ func TestAutoDisarmedStops(t *testing.T) {
 	}
 }
 
+// 验证 Auto 下 PS2 掉线：disarm、锁存 PS2Lost、帧清零并复位避障 FSM。
 func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, AllowAuto: true, StopOnLinkLoss: true, ObstacleDistThresholdMM: 350}
 	st := NewState(cfg)
@@ -278,8 +297,10 @@ func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
 	}
 }
 
-// Link mode.
+// Link 模式。
 
+// 验证 Link 驾驶：DriveSet 按底盘混控，WheelSet 直接给轮速，
+// 无命令时全零，SonarAngle=-1 表示不动舵机。
 func TestLinkDriveAndWheel(t *testing.T) {
 	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90}
 	st := NewState(cfg)
@@ -311,6 +332,7 @@ func TestLinkDriveAndWheel(t *testing.T) {
 	}
 }
 
+// 验证 Link 下 START 被忽略：模式与武装状态都不变（上位机负责武装）。
 func TestLinkStartIgnored(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -323,6 +345,7 @@ func TestLinkStartIgnored(t *testing.T) {
 	}
 }
 
+// 验证 Link 下模式键退出并 disarm；未开 AllowAuto 时 Square 回退 Manual。
 func TestLinkModeKeyExits(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -351,6 +374,7 @@ func TestLinkModeKeyExits(t *testing.T) {
 	}
 }
 
+// 验证 Link 下 SELECT：急停锁存 Disarmed、退出到 Manual，且帧被清零。
 func TestLinkSelectExitsAndStops(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -369,8 +393,9 @@ func TestLinkSelectExitsAndStops(t *testing.T) {
 	}
 }
 
-// Buttons, mode arbitration, and level.
+// 按键、模式仲裁与速度档。
 
+// 验证 START 能清除所有锁存原因（Disarmed/PS2Lost/LinkLost/Protocol）并武装。
 func TestStartClearsFailsafeAndArms(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	reasons := []FailsafeReason{FailsafeDisarmed, FailsafePS2Lost, FailsafeLinkLost, FailsafeProtocol}
@@ -378,8 +403,8 @@ func TestStartClearsFailsafeAndArms(t *testing.T) {
 		st := NewState(cfg)
 		st.Failsafe = true
 		st.Reason = reason
-		// Attempted=false isolates the START rule from UpdateSafety, which is
-		// allowed to clear PS2Lost on a successful read by itself.
+		// Attempted=false 把 START 规则与 UpdateSafety 隔离：后者允许在
+		// 成功读取时自行清除 PS2Lost。
 		in := Inputs{PS2: PS2Input{Present: true, Pressed: BtnStart}}
 		Update(&st, in, cfg, 0)
 		if !st.Armed || st.Failsafe || st.Reason != FailsafeNone {
@@ -388,6 +413,7 @@ func TestStartClearsFailsafeAndArms(t *testing.T) {
 	}
 }
 
+// 验证已武装时 START 反向切换为解除武装。
 func TestStartTogglesOff(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -399,6 +425,7 @@ func TestStartTogglesOff(t *testing.T) {
 	}
 }
 
+// 验证模式切换一律 disarm、置 FlagModeChanged，且切换 tick 被门控清零。
 func TestModeSwitchDisarms(t *testing.T) {
 	cases := []struct {
 		name string
@@ -435,6 +462,7 @@ func TestModeSwitchDisarms(t *testing.T) {
 	}
 }
 
+// 验证同一 tick 同时按 START 与模式键时，切换优先且最终保持 disarm。
 func TestModeSwitchWinsOverSimultaneousStart(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -446,6 +474,7 @@ func TestModeSwitchWinsOverSimultaneousStart(t *testing.T) {
 	}
 }
 
+// 验证未开 AllowAuto 时 Square 被忽略：模式不变且不影响武装状态。
 func TestSquareRequiresAllowAuto(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -460,6 +489,7 @@ func TestSquareRequiresAllowAuto(t *testing.T) {
 	}
 }
 
+// 验证速度档：三角 +10、叉 -10、R1/R2 清零，并在 [0,MaxLevel] 内夹紧。
 func TestLevelButtons(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -504,6 +534,7 @@ func TestLevelButtons(t *testing.T) {
 	}
 }
 
+// 验证未知模式回退 Manual 并 disarm，帧标注新模式与 ModeChanged。
 func TestUnknownModeFallsBackToManual(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)

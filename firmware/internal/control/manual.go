@@ -1,10 +1,13 @@
+// 本文件实现手动模式映射：
+// 油门 = RY * level / 100，转向 = LX * SteeringGainPct / 100，
+// 前向 IR 触发时只把油门限制到 IRThrottleLimit（默认 30），倒车不受限；
+// LY 映射声呐舵机 0..180°（LY=0 时正前方 90°）。
 package control
 
-// updateManual runs one Manual tick. Throttle is scaled by the operator level
-// while turn is not: SteeringGainPct alone sets the steering authority, so a
-// slow car can still steer full lock. PS2Input.RY must already be
-// forward-positive (the hardware applies the legacy GetStick inversion); LX is
-// right-positive. The left stick's Y axis drives the sonar servo.
+// updateManual 执行一个手动 tick。油门按操作员速度档缩放，转向不缩放：
+// 转向权限只由 SteeringGainPct 决定，因此慢速也能打满舵。PS2Input.RY 必须
+// 已经前向为正（硬件层完成旧 GetStick 的反转），LX 右向为正。左摇杆 Y 轴
+// 驱动声呐舵机。
 func updateManual(st *State, in Inputs, cfg Config) DriveFrame {
 	throttle := int32(in.PS2.RY) * int32(st.Level) / 100
 	turn := int32(in.PS2.LX) * int32(cfg.SteeringGainPct) / 100
@@ -12,7 +15,7 @@ func updateManual(st *State, in Inputs, cfg Config) DriveFrame {
 	f := DriveFrame{SonarAngle: sonarAngleFromStick(in.PS2.LY)}
 	if in.IRLeft || in.IRRight {
 		f.Flags |= FlagObstacle
-		// Front IR limits forward speed only; reversing away is allowed.
+		// 前向 IR 只限制前进速度，允许倒车驶离。
 		if throttle > int32(cfg.IRThrottleLimit) {
 			throttle = int32(cfg.IRThrottleLimit)
 		}
@@ -25,9 +28,9 @@ func updateManual(st *State, in Inputs, cfg Config) DriveFrame {
 	return f
 }
 
-// sonarAngleFromStick maps the LY stick [-100, 100] to the sonar servo angle
-// [0, 180]. A zero stick is straight ahead (90). The ±90 range the PS2 driver
-// reports reaches 9..171, matching the legacy SetFromStick pulse span.
+// sonarAngleFromStick 把 LY 摇杆 [-100,100] 映射为声呐舵机角 [0,180]，
+// 公式 angle=(ly+100)*180/200：0 摇杆对应正前方 90°。
+// PS2 驱动报出的 ±90 范围对应 9..171，与旧 SetFromStick 的脉宽跨度一致。
 func sonarAngleFromStick(ly int16) int16 {
 	angle := (int32(ly) + 100) * 180 / 200
 	if angle < 0 {

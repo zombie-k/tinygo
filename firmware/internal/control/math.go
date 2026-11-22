@@ -1,6 +1,9 @@
+// 本文件负责执行器数学：限幅、三种混控和转向舵机脉宽映射。
+// 输入/输出油门与轮速均为 [-100,100]；舵机脉宽统一为 ns。
+// 中间量用 int32/int64，避免增益相乘在 16 位上溢出。
 package control
 
-// Clamp100 limits v to the [-100, 100] actuator range.
+// Clamp100 将任意 int32 夹到执行器范围 [-100,100] 并转成 int16。
 func Clamp100(v int32) int16 {
 	if v > 100 {
 		return 100
@@ -11,15 +14,17 @@ func Clamp100(v int32) int16 {
 	return int16(v)
 }
 
-// ArcadeMix blends throttle and turn for a differential (skid-steer) chassis.
-// The left/right sum may exceed 100; when it does both sides are scaled by the
-// same factor so the turn ratio is preserved instead of clipping one side.
+// ArcadeMix 为差速（滑移转向）底盘混合油门与转向：
+// left = throttle + turn，right = throttle - turn。
+// 若任一侧绝对值超过 100，则两侧按最大绝对值等比缩放到 100，保持转弯比例
+// 而不是只截断一侧（例：50/100 -> 100/-33）。
 func ArcadeMix(throttle, turn int16) (left, right int16) {
 	t := int32(Clamp100(int32(throttle)))
 	u := int32(Clamp100(int32(turn)))
 	l := t + u
 	r := t - u
 
+	// max 取 |l|、|r| 的较大者，作为缩放分母。
 	max := l
 	if max < 0 {
 		max = -max
@@ -36,9 +41,10 @@ func ArcadeMix(throttle, turn int16) (left, right int16) {
 	return Clamp100(l), Clamp100(r)
 }
 
-// AckermannMix keeps the outer wheel at throttle and slows the inner wheel in
-// proportion to turn. turn > 0 is a right turn (right wheel inner), turn < 0
-// is a left turn. Reverse behaves the same by magnitude.
+// AckermannMix 为阿克曼底盘混控：外侧轮保持油门，内侧轮按转向比例减速。
+// turn > 0 为右转（右轮内侧）：left=t，right=t*(100-u)/100；
+// turn < 0 为左转（左轮内侧）：left=t*(100+u)/100，right=t。
+// 反转时 t 为负，公式按幅值同样成立（内轮绝对值更小）。
 func AckermannMix(throttle, turn int16) (left, right int16) {
 	t := int32(Clamp100(int32(throttle)))
 	u := int32(Clamp100(int32(turn)))
@@ -57,8 +63,8 @@ func AckermannMix(throttle, turn int16) (left, right int16) {
 	return Clamp100(l), Clamp100(r)
 }
 
-// TankMix returns counter-rotating wheel speeds for a spin turn. The steering
-// servo should stay centered while this is used.
+// TankMix 返回原地旋转的反向轮速：turnLeft 时 left=-speed、right=+speed，
+// 否则相反。使用期间转向舵机应保持中位。
 func TankMix(speed int16, turnLeft bool) (left, right int16) {
 	s := int32(Clamp100(int32(speed)))
 	if turnLeft {
@@ -67,9 +73,14 @@ func TankMix(speed int16, turnLeft bool) (left, right int16) {
 	return Clamp100(s), Clamp100(-s)
 }
 
-// TurnPulseNs maps turn [-100, 100] to a steering-servo pulse in nanoseconds.
-// The trim offsets the center; the extremes stay pinned to the calibrated
-// MinPulseNs/MaxPulseNs so a trim cannot drive the servo past its limits.
+// TurnPulseNs 把转向量 turn [-100,100] 映射为舵机脉宽（ns）。
+// 中位取 MidPulseNs+TrimNs；负向线性插值到 MinPulseNs，正向插值到
+// MaxPulseNs，公式：
+//
+//	t<0: center + t*(center-MinPulseNs)/100
+//	t>0: center + t*(MaxPulseNs-center)/100
+//
+// 最后再夹到 [MinPulseNs,MaxPulseNs]，保证 Trim 再大也不会越过机械端点。
 func TurnPulseNs(turn int16, cfg ServoConfig) int32 {
 	t := int64(Clamp100(int32(turn)))
 	center := int64(cfg.MidPulseNs) + int64(cfg.TrimNs)

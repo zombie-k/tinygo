@@ -1,9 +1,14 @@
+// 本文件覆盖安全状态机：
+// PS2 三连败判定、Link 超时与宽限、Stop/SetMode 的复位与锁存语义、
+// HostAllows 权限表以及 ApplySafety 最终门控。
+
 package control
 
 import "testing"
 
-// Brief Step 3 tests, verbatim.
+// 第三阶段的原始用例。
 
+// 验证曾连接过的接收机连续 3 次失败会 disarm 并锁存 PS2Lost。
 func TestPS2LossDisarms(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
@@ -18,6 +23,7 @@ func TestPS2LossDisarms(t *testing.T) {
 	}
 }
 
+// 验证上电从未连上过 PS2 时，连续读取失败不算故障、也不会武装。
 func TestBootNoPS2IsNotFailsafe(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -30,6 +36,7 @@ func TestBootNoPS2IsNotFailsafe(t *testing.T) {
 	}
 }
 
+// 验证权限表：读写/停车总是允许，驾驶仅 Link，调参仅未武装或 Link。
 func TestHostAllows(t *testing.T) {
 	st := NewState(Config{MaxLevel: 90})
 	if !HostAllows(&st, PermRead) || !HostAllows(&st, PermStop) {
@@ -48,8 +55,9 @@ func TestHostAllows(t *testing.T) {
 	}
 }
 
-// Additional safety/permission coverage.
+// 额外的安全/权限覆盖。
 
+// 验证成功读取后标记“曾连接”、PS2OK 且失败计数清零。
 func TestPS2SuccessMarksConnectedAndResetsCount(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
@@ -68,6 +76,7 @@ func TestPS2SuccessMarksConnectedAndResetsCount(t *testing.T) {
 	}
 }
 
+// 验证 PS2 恢复只清除 PS2Lost 锁存，绝不自动重新武装。
 func TestPS2SuccessClearsLostButKeepsDisarmed(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
@@ -91,6 +100,7 @@ func TestPS2SuccessClearsLostButKeepsDisarmed(t *testing.T) {
 	}
 }
 
+// 验证 PS2 成功读取不会清除其他原因的锁存（例如 Stop 的 Disarmed）。
 func TestPS2SuccessKeepsOtherFailsafe(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -104,6 +114,7 @@ func TestPS2SuccessKeepsOtherFailsafe(t *testing.T) {
 	}
 }
 
+// 验证未达 3 次失败前恢复读取：不锁存，且武装状态保持。
 func TestPS2TwoFailuresThenSuccessDoesNotLatch(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
@@ -123,6 +134,7 @@ func TestPS2TwoFailuresThenSuccessDoesNotLatch(t *testing.T) {
 	}
 }
 
+// 验证 Link 模式完全忽略 PS2：掉线不锁存、不 disarm、不累计失败次数。
 func TestLinkIgnoresPS2(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
@@ -142,6 +154,7 @@ func TestLinkIgnoresPS2(t *testing.T) {
 	}
 }
 
+// 验证 Link 超时：disarm、锁存 LinkLost、退回 Manual，并清空循迹/避障/PID。
 func TestLinkTimeoutStopsAndExits(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
@@ -153,12 +166,12 @@ func TestLinkTimeoutStopsAndExits(t *testing.T) {
 	st.Avoid = AvoidState{Phase: AvoidTurn, AngleIndex: 2}
 
 	in := Inputs{Host: HostInput{LastDriveMs: 0}}
-	UpdateSafety(&st, in, cfg, 1400) // 400ms since LinkStartMs
+	UpdateSafety(&st, in, cfg, 1400) // 距 LinkStartMs 400ms
 	if st.Mode != ModeLink || !st.Armed || st.Failsafe {
 		t.Fatalf("premature timeout: mode=%d state=%+v", st.Mode, st.Safety)
 	}
 
-	UpdateSafety(&st, in, cfg, 1600) // 600ms since LinkStartMs
+	UpdateSafety(&st, in, cfg, 1600) // 距 LinkStartMs 600ms
 	if st.Mode != ModeManual || st.Armed || !st.Failsafe || st.Reason != FailsafeLinkLost {
 		t.Fatalf("timeout mode=%d state=%+v", st.Mode, st.Safety)
 	}
@@ -170,6 +183,7 @@ func TestLinkTimeoutStopsAndExits(t *testing.T) {
 	}
 }
 
+// 验证超时基准取 max(最近驾驶命令, 进入 Link 时刻)，心跳可延长窗口。
 func TestLinkTimeoutUsesHostOrLinkStart(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
@@ -177,17 +191,18 @@ func TestLinkTimeoutUsesHostOrLinkStart(t *testing.T) {
 	st.Armed = true
 
 	in := Inputs{Host: HostInput{LastDriveMs: 300}}
-	UpdateSafety(&st, in, cfg, 700) // 400ms since host drive
+	UpdateSafety(&st, in, cfg, 700) // 距最近驾驶命令 400ms
 	if st.Mode != ModeLink || !st.Armed {
 		t.Fatalf("premature timeout: mode=%d state=%+v", st.Mode, st.Safety)
 	}
 
-	UpdateSafety(&st, in, cfg, 900) // 600ms since host drive
+	UpdateSafety(&st, in, cfg, 900) // 距最近驾驶命令 600ms
 	if st.Mode != ModeManual || st.Armed || st.Reason != FailsafeLinkLost {
 		t.Fatalf("timeout mode=%d state=%+v", st.Mode, st.Safety)
 	}
 }
 
+// 验证 Stop 锁存 Disarmed 且不改模式；Link 下重启链路宽限窗口。
 func TestStop(t *testing.T) {
 	cfg := Config{MaxLevel: 90, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
@@ -209,16 +224,17 @@ func TestStop(t *testing.T) {
 	if link.Mode != ModeLink || link.Armed || !link.Failsafe {
 		t.Fatalf("link stop mode=%d state=%+v", link.Mode, link.Safety)
 	}
-	// Stop in Link refreshes the link-loss grace window so the host can send
-	// SetReady again.
+	// Link 中的 Stop 会刷新链路丢失计时，给上位机再次发送 SetReady 的机会。
 	UpdateSafety(&link, Inputs{Host: HostInput{LastDriveMs: 0}}, cfg, 650)
 	if link.Mode != ModeLink || link.Reason != FailsafeDisarmed {
 		t.Fatalf("stop grace lost: mode=%d state=%+v", link.Mode, link.Safety)
 	}
 }
 
+// 验证 SetMode：不支持/非法模式回退 Manual，切换一律 disarm 并复位控制器，
+// 且回退不会清除已有故障锁存。
 func TestSetModeResetsAndFallsBack(t *testing.T) {
-	cfg := Config{MaxLevel: 90} // AllowAuto and AllowLink are false
+	cfg := Config{MaxLevel: 90} // AllowAuto 与 AllowLink 均为 false
 	st := NewState(cfg)
 	st.Mode = ModeTracker
 	st.Armed = true
@@ -264,6 +280,7 @@ func TestSetModeResetsAndFallsBack(t *testing.T) {
 	}
 }
 
+// 验证进入 Link 清 PS2Lost 并记录 LinkStartMs、但保持 disarm；离开 Link 保持 disarm。
 func TestSetModeLinkEntryAndExit(t *testing.T) {
 	cfg := Config{MaxLevel: 90, AllowLink: true}
 	st := NewState(cfg)
@@ -297,6 +314,7 @@ func TestSetModeLinkEntryAndExit(t *testing.T) {
 	}
 }
 
+// 验证权限表完整矩阵（含故障状态与未知权限）。
 func TestHostAllowsTable(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 
@@ -331,6 +349,7 @@ func TestHostAllowsTable(t *testing.T) {
 	}
 }
 
+// 验证 ApplySafety 最终门控：未武装或故障时清零运动并回中，武装且无故障时放行。
 func TestApplySafety(t *testing.T) {
 	st := NewState(Config{MaxLevel: 90})
 	f := DriveFrame{

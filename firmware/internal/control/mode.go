@@ -1,35 +1,44 @@
+// 本文件是控制器的模式仲裁入口：按键映射、模式/速度档更新、
+// 各模式输出分发，以及 Safety 门控。固定顺序为
+// UpdateSafety → 按键/模式/level → 模式输出 → ApplySafety。
 package control
 
-// PS2 button masks. Buttons/Pressed in PS2Input use the receiver's raw
-// 16-bit button map; a set bit means the button is down (the driver's
-// Button/ButtonPressed accessors already invert the active-low wire format).
+// PS2 按键掩码。Buttons/Pressed 使用接收机原始 16 位映射，置位表示按下
+// （驱动层的 Button/ButtonPressed 已完成低有效线序取反）。
 const (
-	BtnSelect   uint16 = 0x0001
-	BtnStart    uint16 = 0x0008
-	BtnL2       uint16 = 0x0100
-	BtnR2       uint16 = 0x0200
-	BtnL1       uint16 = 0x0400
-	BtnR1       uint16 = 0x0800
+	// BtnSelect SELECT：急停/停车，电平触发。
+	BtnSelect uint16 = 0x0001
+	// BtnStart START：武装/解除武装，边沿触发。
+	BtnStart uint16 = 0x0008
+	// BtnL2 L2：切到循迹模式。
+	BtnL2 uint16 = 0x0100
+	// BtnR2 R2：速度档清零。
+	BtnR2 uint16 = 0x0200
+	// BtnL1 L1：切到手动模式。
+	BtnL1 uint16 = 0x0400
+	// BtnR1 R1：速度档清零。
+	BtnR1 uint16 = 0x0800
+	// BtnTriangle 三角：速度档 +10。
 	BtnTriangle uint16 = 0x1000
-	BtnCross    uint16 = 0x4000
-	BtnSquare   uint16 = 0x8000
+	// BtnCross 叉：速度档 -10。
+	BtnCross uint16 = 0x4000
+	// BtnSquare 方块：切到自动避障模式（需 AllowAuto）。
+	BtnSquare uint16 = 0x8000
 )
 
-// levelStep is the level increment per Triangle/Cross press.
+// levelStep 是每次三角/叉键调整的速度档步长。
 const levelStep int16 = 10
 
-// Update is the pure controller's single entry point for one 10ms tick. nowMs
-// is the authoritative timestamp (Inputs.NowMs is kept for callers that only
-// carry a snapshot).
+// Update 是纯控制器每个 10ms tick 的唯一入口。nowMs 是权威时间戳
+// （Inputs.NowMs 仅为只携带快照的调用方保留）。
 //
-// Order is deliberately fixed: the safety state machine runs first, then PS2
-// buttons/mode/level are applied, then the active mode produces a frame, and
-// finally the frame passes through ApplySafety. No mode can bypass the gate.
+// 顺序刻意固定：先跑安全状态机，再处理 PS2 按键/模式/速度档，然后由当前
+// 模式产生一帧，最后必须经过 ApplySafety。任何模式都无法绕过这道门控。
 func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	prevMode := st.Mode
 	UpdateSafety(st, in, cfg, nowMs)
 
-	// A receiver that is not present has no meaningful button state.
+	// 接收机不存在时，其按钮状态没有意义，不能据此切换模式或武装。
 	if in.PS2.Present {
 		handleButtons(st, in, cfg, nowMs)
 	}
@@ -45,7 +54,7 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	case ModeManual:
 		f = updateManual(st, in, cfg)
 	default:
-		// Corrupt or unknown mode: fall back to Manual and disarm.
+		// 模式被破坏/未知：回退 Manual 并 disarm。
 		SetMode(st, cfg, ModeManual, nowMs)
 		f = updateManual(st, in, cfg)
 	}
@@ -57,25 +66,24 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	return ApplySafety(st, f)
 }
 
-// handleButtons applies one PS2 sample. SELECT is level-triggered and wins
-// over every other button: it is the emergency stop and, in Link, also leaves
-// Link. All other buttons are edge-triggered through Pressed, so holding a key
-// acts once (Pressed must be a one-tick pulse; see PS2Input).
+// handleButtons 应用一帧 PS2 按钮。SELECT 是电平触发且优先级最高：它是
+// 急停，在 Link 下还会退出 Link。其余按键都通过 Pressed 边沿触发，长按
+// 只生效一次（Pressed 必须是单 tick 脉冲，见 PS2Input）。
 func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) {
 	if in.PS2.Buttons&BtnSelect != 0 {
 		Stop(st, nowMs)
 		if st.Mode == ModeLink {
-			// Emergency stop leaves Link directly. Stop kept the link up;
-			// SetMode now drops it, and the operator must re-arm with START.
+			// 急停直接退出 Link。Stop 刚保持了链路，这里由 SetMode 丢弃，
+			// 之后操作员必须用 START 重新武装。
 			SetMode(st, cfg, ModeManual, nowMs)
 		}
 		return
 	}
 
 	if st.Mode == ModeLink {
-		// START is ignored: the host owns arming in Link. A mode key leaves
-		// Link and disarms via SetMode; an unsupported mode (Auto without
-		// AllowAuto) falls back to Manual inside SetMode.
+		// Link 下忽略 START：武装由上位机负责。模式键会退出 Link 并由
+		// SetMode 完成 disarm；不支持的模式（未开 AllowAuto 的 Auto）在
+		// SetMode 内回退 Manual。
 		switch {
 		case in.PS2.Pressed&BtnL1 != 0:
 			SetMode(st, cfg, ModeManual, nowMs)
@@ -91,17 +99,16 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) {
 		if st.Armed {
 			st.Armed = false
 		} else {
-			// Arming is the operator's acknowledgement of the safety state:
-			// clear every latched reason, including PS2Lost and LinkLost.
+			// 武装代表操作员确认了当前安全状态：清除所有锁存原因，
+			// 包括 PS2Lost 与 LinkLost。
 			st.Armed = true
 			st.Failsafe = false
 			st.Reason = FailsafeNone
 		}
 	}
 
-	// Mode keys run after START so a simultaneous switch always wins and
-	// leaves the car disarmed. SetMode stops the per-mode controllers, so the
-	// operator must press START again after any switch.
+	// 模式键放在 START 之后处理：同一 tick 同时按下时切换优先，并最终
+	// 保持 disarm。SetMode 会停掉各模式控制器，因此切换后必须重新按 START。
 	switch {
 	case in.PS2.Pressed&BtnL1 != 0:
 		SetMode(st, cfg, ModeManual, nowMs)
@@ -121,11 +128,10 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) {
 	}
 }
 
-// updateTracker runs one line-tracking tick. While the line is visible the car
-// runs at the operator level; during the lost-line search window the throttle
-// halves so the car can reacquire gently. Past TrackerLostLineMs the
-// LostLinePolicy decides: SearchThenStop stops, Continue keeps searching, and
-// Stop stops as soon as the line disappears. The sonar servo stays centered.
+// updateTracker 执行一个循迹 tick。看到线时按操作员速度档行驶；丢线搜索
+// 窗口内油门减半，便于平缓找回；超过 TrackerLostLineMs 后由 LostLinePolicy
+// 决定：SearchThenStop 停车、Continue 继续搜索、Stop 一丢线就停。
+// 声呐舵机保持中位。
 func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	f := DriveFrame{SonarAngle: sonarCenterDeg}
 	err, active, lostMs := UpdateLine(&st.Line, in.Line, cfg.LineOrder, nowMs)
@@ -133,6 +139,8 @@ func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		f.Flags |= FlagLineActive
 	}
 
+	// 丢线时先判断是否应该停车：Stop 策略立即停；其余策略在超过搜索
+	// 窗口后停车，只有 Continue 永不因丢线停车。
 	if !active {
 		stop := cfg.LostLinePolicy == LostLineStop
 		if !stop && lostMs > cfg.TrackerLostLineMs {
@@ -145,7 +153,7 @@ func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 
 	throttle := st.Level
 	if !active {
-		// Searching with the last known direction held: slow down.
+		// 沿最后方向搜索时降速。
 		throttle = st.Level / 2
 	}
 
@@ -157,9 +165,8 @@ func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	return f
 }
 
-// updateAuto runs one automatic-avoidance tick. The FSM receives the current
-// arm state directly (a disarmed car resets it) and the operator level as the
-// cruise throttle; the frame only reports what the FSM asks for.
+// updateAuto 执行一个自动避障 tick。FSM 直接接收当前武装状态（未武装时
+// 复位）以及操作员速度档作为巡航油门；本函数只上报 FSM 要求的结果。
 func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	out := UpdateAvoid(&st.Avoid, AvoidInput{
 		NowMs:          nowMs,
@@ -191,7 +198,7 @@ func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	return f
 }
 
-// stepLevel clamps the manual speed level to [0, MaxLevel].
+// stepLevel 把手动速度档夹在 [0,MaxLevel]。
 func stepLevel(st *State, cfg Config, delta int16) {
 	level := st.Level + delta
 	if level > cfg.MaxLevel {
@@ -203,8 +210,8 @@ func stepLevel(st *State, cfg Config, delta int16) {
 	st.Level = level
 }
 
-// mixWheels applies the chassis' drive mixing. Unknown chassis kinds use the
-// Ackermann (inner-wheel slow-down) mix, the safer of the two.
+// mixWheels 按底盘类型选择混控。未知底盘用阿克曼（内轮减速），两种方式中
+// 更保守的一种。
 func mixWheels(kind ChassisKind, throttle, turn int16) (left, right int16) {
 	if kind == ChassisArcade {
 		return ArcadeMix(throttle, turn)
@@ -212,9 +219,8 @@ func mixWheels(kind ChassisKind, throttle, turn int16) (left, right int16) {
 	return AckermannMix(throttle, turn)
 }
 
-// obstacleDetected reports the sensor condition shown as FlagObstacle: either
-// front IR sensor sees something, or the latest sonar reading is inside the
-// avoidance threshold.
+// obstacleDetected 返回 FlagObstacle 对应的传感器条件：任一前向 IR 见障碍，
+// 或最新声呐有效读数小于避障阈值。
 func obstacleDetected(in Inputs, cfg Config) bool {
 	if in.IRLeft || in.IRRight {
 		return true

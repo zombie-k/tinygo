@@ -1,45 +1,48 @@
+// 本文件实现非阻塞自动避障 FSM：
+// Idle → Stopping(100ms) → 四个扇区 [180°,135°,45°,0°] 依次
+// ScanSet → ScanSettle(ScanSettleMs，默认 250ms) → ScanSample
+// → Choose → Turn → Cooldown(AvoidCooldownMs，默认 300ms) → Idle。
+// 声呐中位为 90°；无效回波按 999mm 记录，绝不把缺失读数当成通畅。
+// IR 会否决整侧扇区；45° 扇区带滞回优先；全部阻塞时转 180°；
+// 转向由 yaw 到达判据或时间兜底结束；disarm 立即复位回 Idle。
 package control
 
 const (
-	// avoidStoppingMs is how long the car brakes before the scan starts, so
-	// the sonar's first reading is not polluted by the car's own motion.
+	// avoidStoppingMs 是扫描前的刹车时间，先让车身停稳，避免声呐首读被
+	// 自身运动污染。
 	avoidStoppingMs int64 = 100
-	// avoidInvalidDistanceMM is recorded for a scan sector without a valid
-	// echo. It is larger than any real reading, so a missing echo never makes
-	// a blocked direction look attractive.
+	// avoidInvalidDistanceMM 是无效回波的占位距离：比任何真实读数都大，
+	// 使缺失回波的方向永远不会被误判为通畅。
 	avoidInvalidDistanceMM int32 = 999
 
-	// avoidTarget45CentiDeg / avoidTarget90CentiDeg / avoidTarget180CentiDeg
-	// are the yaw targets in hundredths of a degree.
+	// 转向目标角，单位 0.01°。
 	avoidTarget45CentiDeg  int32 = 4500
 	avoidTarget90CentiDeg  int32 = 9000
 	avoidTarget180CentiDeg int32 = 18000
 )
 
-// avoidScanAngles are the sonar servo angles in scan order: left 90, left 45,
-// right 45, right 90. The servo's straight-ahead angle is 90.
+// avoidScanAngles 是扫描顺序下的声呐舵机角度 180°/135°/45°/0°，对应车体
+// 左侧 90°、左前 45°、右前 45°、右侧 90°；舵机正前方为 90°。
 var avoidScanAngles = [4]int16{180, 135, 45, 0}
 
-// AvoidInput is the complete, hardware-independent snapshot for one avoidance
-// tick. DistValid reports whether DistMM is fresh enough to be trusted (the
-// caller applies SonarValidWindowMs); the FSM treats every invalid sample as
-// 999mm.
+// AvoidInput 是一个避障 tick 的完整、硬件无关快照。DistValid 表示 DistMM
+// 是否足够新（SonarValidWindowMs 由调用方判定）；FSM 把所有无效采样按
+// 999mm 处理。
 type AvoidInput struct {
 	NowMs          int64
 	DistMM         int32
 	DistValid      bool
-	IRLeft         bool
-	IRRight        bool
+	IRLeft         bool // 左前 IR 见障碍
+	IRRight        bool // 右前 IR 见障碍
 	YawCentiDeg    int32
 	IMUOK          bool
 	Armed          bool
-	CruiseThrottle int16
+	CruiseThrottle int16 // Idle 巡航油门（来自操作员速度档）
 	Config         Config
 }
 
-// AvoidOutput is one avoidance tick's actuator command. Avoiding is false only
-// while the FSM is Idle and passing control back to the Auto cruise logic;
-// Left/Right are the final wheel speeds.
+// AvoidOutput 是一个避障 tick 的执行器命令。Avoiding 仅在 FSM 为 Idle 且
+// 把控制权交还 Auto 巡航时为 false；Left/Right 是最终轮速。
 type AvoidOutput struct {
 	Throttle   int16
 	Turn       int16
@@ -50,25 +53,24 @@ type AvoidOutput struct {
 	Avoiding   bool
 }
 
-// ResetAvoid returns the avoidance FSM to Idle and clears all scan/turn memory.
+// ResetAvoid 把避障 FSM 复位回 Idle 并清空所有扫描/转向记忆。
 func ResetAvoid(st *AvoidState) {
 	*st = AvoidState{}
 }
 
-// UpdateAvoid advances the non-blocking obstacle-avoidance FSM by one tick.
+// UpdateAvoid 推进非阻塞避障 FSM 一个 tick。
 //
-// The sequence is Idle -> Stopping (100ms) -> for each of the four scan angles
-// ScanSet -> ScanSettle (ScanSettleMs) -> ScanSample -> Choose -> Turn ->
-// Cooldown (AvoidCooldownMs) -> Idle. While Idle the car cruises at
-// CruiseThrottle; every other phase owns the wheels.
+// 相位顺序：Idle → Stopping(100ms) → 每个扫描角 ScanSet → ScanSettle
+// (ScanSettleMs) → ScanSample → Choose → Turn → Cooldown(AvoidCooldownMs)
+// → Idle。Idle 时按 CruiseThrottle 巡航；其他相位由 FSM 独占轮子。
 //
-// The function is pure: time comes only from in.NowMs. Disarming resets the
-// FSM and returns zero motion immediately, even in the middle of a tank turn.
+// 函数是纯的：时间只来自 in.NowMs。disarm 会立刻复位 FSM 并返回零运动，
+// 即使正在坦克转向中也不例外。
 func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 	cfg := in.Config
 
-	// Never keep turning without an armed operator. ApplySafety is the final
-	// gate, but the FSM must already be stopped here so a re-arm starts clean.
+	// 没有武装的操作员时绝不继续转向。ApplySafety 是最终门控，但这里必须
+	// 主动停止，确保重新武装时从 Idle 干净起步。
 	if !in.Armed {
 		ResetAvoid(st)
 		return AvoidOutput{SonarAngle: sonarCenterDeg}
@@ -86,7 +88,7 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 			out.Avoiding = true
 			break
 		}
-		// No obstacle: hand cruise control back to the caller.
+		// 无障碍：把巡航控制权交还调用方（定速直行）。
 		cruise := Clamp100(int32(in.CruiseThrottle))
 		out.Throttle = cruise
 		out.Left = cruise
@@ -102,8 +104,8 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		}
 
 	case AvoidScanSet:
-		// The angle was commanded when this phase was entered; this tick only
-		// starts the settle window, so the servo gets the full ScanSettleMs.
+		// 进入本相位时已经下发角度，这里只启动稳定计时，保证舵机获得
+		// 完整的 ScanSettleMs。
 		out.Avoiding = true
 		out.SonarAngle = avoidScanAngle(st.AngleIndex)
 		st.Phase = AvoidScanSettle
@@ -114,9 +116,8 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		idx := avoidScanIndex(st)
 		out.SonarAngle = avoidScanAngles[idx]
 		if in.NowMs-st.PhaseStartMs >= cfg.ScanSettleMs {
-			// The reading is taken when the servo has settled; entering
-			// ScanSample and recording in the same tick keeps the phase
-			// observable to callers while the next tick advances the index.
+			// 舵机到位后才采样；进入 ScanSample 的同一 tick 记录读数，
+			// 下一 tick 再推进索引，保证相位对调用方可观测。
 			st.Dists[idx] = avoidSample(in)
 			st.Phase = AvoidScanSample
 			st.PhaseStartMs = in.NowMs
@@ -143,8 +144,8 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		out.Avoiding = true
 		out.SonarAngle = sonarCenterDeg
 		if avoidTurnDone(st, in, cfg) {
-			// Brake on the tick the turn finishes; the cooldown below lets
-			// the sonar settle before Idle may trigger again.
+			// 结束转向的这一 tick 直接刹车；随后 Cooldown 让声呐稳定，
+			// 避免回到 Idle 后立刻再次触发。
 			st.Phase = AvoidCooldown
 			st.PhaseStartMs = in.NowMs
 			st.CooldownStartMs = in.NowMs
@@ -161,16 +162,15 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		out.Avoiding = true
 
 	default:
-		// A corrupted phase must not leave the wheels driven.
+		// 相位被破坏时绝不能继续驱动轮子。
 		ResetAvoid(st)
 	}
 
 	return out
 }
 
-// avoidTriggered reports whether the Auto mode must start an avoidance
-// maneuver: a fresh sonar reading below the threshold, or either front IR
-// sensor seeing an obstacle.
+// avoidTriggered 判断 Auto 是否应启动避障：声呐有效且距离小于阈值，或任一
+// 前向 IR 见障碍。距离等于阈值仍视为可通行。
 func avoidTriggered(in AvoidInput, cfg Config) bool {
 	if in.IRLeft || in.IRRight {
 		return true
@@ -178,19 +178,18 @@ func avoidTriggered(in AvoidInput, cfg Config) bool {
 	return in.DistValid && in.DistMM >= 0 && in.DistMM < cfg.ObstacleDistThresholdMM
 }
 
-// avoidScanAngle returns the servo angle for a scan index, defensively
-// clamping a corrupted index back to the first sector.
+// avoidScanAngle 返回扫描索引对应的舵机角度；损坏的索引防御性夹回首个扇区。
 func avoidScanAngle(idx int) int16 {
 	return avoidScanAngles[avoidScanIndexValue(idx)]
 }
 
-// avoidScanIndex clamps st.AngleIndex in place so a corrupted state can never
-// index past the four scan sectors.
+// avoidScanIndex 就地夹紧 st.AngleIndex，保证损坏状态不会越界访问四个扇区。
 func avoidScanIndex(st *AvoidState) int {
 	st.AngleIndex = avoidScanIndexValue(st.AngleIndex)
 	return st.AngleIndex
 }
 
+// avoidScanIndexValue 把任意索引夹到 [0,len(avoidScanAngles))。
 func avoidScanIndexValue(idx int) int {
 	if idx < 0 || idx >= len(avoidScanAngles) {
 		return 0
@@ -198,7 +197,7 @@ func avoidScanIndexValue(idx int) int {
 	return idx
 }
 
-// avoidSample turns one sonar reading into a stored scan distance.
+// avoidSample 把一次声呐读数转成存入扫描表的距离；无效/负值记 999mm。
 func avoidSample(in AvoidInput) int32 {
 	if !in.DistValid || in.DistMM < 0 {
 		return avoidInvalidDistanceMM
@@ -206,13 +205,11 @@ func avoidSample(in AvoidInput) int32 {
 	return in.DistMM
 }
 
-// avoidChoose fuses the IR sensors into the scan result, picks the least
-// blocked direction, and arms the turn phase.
+// avoidChoose 把 IR 结果融合进扫描结果，选出最通畅的方向，并启动转向相位。
 func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	dists := &st.Dists
-	// An IR trigger vetoes its whole side of the scan: the sonar cone may
-	// have missed a low or narrow obstacle the IR sees. The fused zeroes stay
-	// in the scan state so telemetry shows why a side was rejected.
+	// IR 触发会否决整侧扇区：声呐锥形波束可能漏掉低矮或细窄障碍，而 IR
+	// 看到了。融合后的 0 会保留在状态里，便于遥测解释为何否决该侧。
 	if in.IRLeft {
 		dists[0] = 0
 		dists[1] = 0
@@ -233,8 +230,7 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	st.PhaseStartMs = in.NowMs
 	st.Phase = AvoidTurn
 
-	// Every sector is blocked: turn around. Left is the default; if the right
-	// IR is the only obstacle sensor that fired, turn right instead.
+	// 四个扇区全部阻塞：转 180°。默认向左；若只有右侧 IR 触发则改为向右。
 	if dists[best] < cfg.ObstacleDistThresholdMM {
 		st.TurnLeft = !(in.IRRight && !in.IRLeft)
 		st.TargetCentiDeg = avoidTarget180CentiDeg
@@ -242,8 +238,8 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 		return
 	}
 
-	// Prefer the 45-degree sector when it is almost as clear as the best 90
-	// degree sector: a shorter turn overshoots less and re-centers faster.
+	// 当 45° 扇区与最佳 90° 扇区差距在滞回范围内时优先 45°：短转欠调小、
+	// 回正更快。
 	switch best {
 	case 0:
 		if dists[1] >= dists[0]-cfg.AvoidPrefer45HysteresisMM {
@@ -266,12 +262,12 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	}
 }
 
-// avoidTurnDone reports whether the turn has reached its yaw target (when the
-// IMU is healthy) or its time fallback. The time fallback must still end the
-// turn with IMUOK=false, otherwise a missing MPU would spin forever. YawSign=0
-// effectively disables the yaw check and leaves only the timeout.
+// avoidTurnDone 判断转向是否到达 yaw 目标（IMU 健康时）或时间兜底。
+// 时间兜底在 IMUOK=false 时也必须生效，否则缺失 MPU 会一直旋转。
+// YawSign=0 等于关闭 yaw 判据，只依赖超时。
 func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 	if in.IMUOK && cfg.YawSign != 0 {
+		// 统一到“左转 delta 为负、右转 delta 为正”的约定。
 		delta := (in.YawCentiDeg - st.StartYaw) * cfg.YawSign
 		tolerance := cfg.TurnToleranceCentiDeg
 		if tolerance < 0 {
@@ -292,9 +288,8 @@ func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 	return in.NowMs-st.PhaseStartMs >= st.TurnTimeoutMs
 }
 
-// avoidDriveTurn fills the wheel/steering command for the active turn. Tank
-// mode spins in place with the steering servo centered; Arc mode steers the
-// front wheels and drives an Ackermann mix.
+// avoidDriveTurn 填充当前转向的轮速/舵机命令。坦克模式原地反向旋转、舵机
+// 保持中位；弧线模式打前轮并按阿克曼混控前进。
 func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
 	if cfg.AvoidTurnMode == AvoidTurnArc {
 		turn := int16(100)
@@ -308,8 +303,7 @@ func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
 		return
 	}
 
-	// Tank turn (the default): front wheels stay centered and the wheels
-	// counter-rotate.
+	// 坦克转向（默认）：前轮保持中位，左右轮反向等速。
 	out.Throttle = 0
 	out.Turn = 0
 	out.Steering = 0

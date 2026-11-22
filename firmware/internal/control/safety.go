@@ -1,30 +1,33 @@
+// 本文件是安全状态机与最终执行器门控。
+// 安全优先级：FAILSAFE（锁存故障）> READY（Armed 且无故障）> DISARMED。
+// PS2 连续 3 次读取失败（≈150ms，按 50ms 读取节拍）锁存 PS2Lost；
+// Link 超过 LinkTimeoutMs（默认 500ms）没有驾驶命令锁存 LinkLost 并退回
+// Manual；Stop 锁存 FailsafeDisarmed，只能由操作员显式重新武装。
 package control
 
 const (
-	// ps2FailLimit is the number of consecutive failed PS2 reads that marks a
-	// previously working receiver as lost (~150ms at the 50ms read cadence).
+	// ps2FailLimit 是判定“已工作过的接收机掉线”所需的连续失败次数
+	// （50ms 读取节拍下约 150ms）。
 	ps2FailLimit = 3
-	// sonarCenterDeg is the safe straight-ahead sonar servo angle.
+	// sonarCenterDeg 是声呐舵机安全回中的角度（正前方 90°）。
 	sonarCenterDeg int16 = 90
 )
 
-// UpdateSafety advances the safety state machine for one tick.
+// UpdateSafety 推进一个 tick 的安全状态机。
 //
-// In Link mode the PS2 receiver is ignored entirely: the host is the only
-// control source and may drive without a PS2 present. The link is considered
-// lost once LinkTimeoutMs has elapsed since the later of the last drive
-// command and the moment Link was entered.
+// Link 模式完全忽略 PS2：上位机是唯一控制源，允许无手柄驾驶。链路丢失判据
+// 是 nowMs 减去 max(最近驾驶命令时间, 进入 Link 时间) 超过 LinkTimeoutMs
+// （<=0 表示关闭超时判定）；超时后 disarm、锁存 LinkLost、退回 Manual 并
+// 清空各模式控制器，方便重新进入时从干净状态开始。
 //
-// Outside Link mode every attempted PS2 read updates the failure count. A
-// successful read clears the count and a latched PS2-lost failsafe, marks the
-// receiver as having been connected, but never re-arms the car. Three
-// consecutive failures on a receiver that has worked before latch
-// FailsafePS2Lost; with StopOnLinkLoss (the default) the car is also disarmed.
-// A receiver that has never produced a frame is "not connected", which is not
-// a failsafe at boot.
+// 非 Link 模式只统计真正尝试过的 PS2 读取。成功读取会清零失败计数、只清除
+// PS2Lost 这一种锁存（从不自动重新武装），并标记“曾经连接过”。曾经连上过
+// 的接收机连续 3 次失败会锁存 FailsafePS2Lost；StopOnLinkLoss（默认）同时
+// disarm。从未读到帧的接收机视为“未连接”，上电时不构成故障。
 func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 	if st.Mode == ModeLink {
 		last := in.Host.LastDriveMs
+		// 进入 Link 的时刻也算一次“心跳”，否则刚进入就可能立刻超时。
 		if st.LinkStartMs > last {
 			last = st.LinkStartMs
 		}
@@ -33,8 +36,8 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 			st.Armed = false
 			st.Failsafe = true
 			st.Reason = FailsafeLinkLost
-			// A timed-out host loses control: leave Link and reset the
-			// per-mode controllers so a re-entry starts clean.
+			// 上位机已失去控制权：退出 Link 并复位各模式控制器，
+			// 使重新进入 Link 时从干净状态开始。
 			st.Mode = ModeManual
 			st.LinkStartMs = 0
 			st.PID.Reset()
@@ -46,6 +49,7 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 		return
 	}
 
+	// 本 tick 没有尝试读取 PS2 时，无法判断在线状态，保持计数不变。
 	if !in.PS2.Attempted {
 		return
 	}
@@ -54,6 +58,7 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 		st.PS2EverConnected = true
 		st.PS2OK = true
 		st.PS2FailCount = 0
+		// 只清除 PS2 掉线锁存；其他原因（Stop、协议错误等）必须保留。
 		if st.Failsafe && st.Reason == FailsafePS2Lost {
 			st.Failsafe = false
 			st.Reason = FailsafeNone
@@ -61,6 +66,7 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 		return
 	}
 
+	// 计数封顶，避免长时间掉线后 uint8 回绕。
 	if st.PS2FailCount < ps2FailLimit {
 		st.PS2FailCount++
 	}
@@ -74,10 +80,9 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 	}
 }
 
-// Stop is the emergency stop: it always disarms and latches FailsafeDisarmed.
-// The mode is left alone so an emergency stop inside Link keeps the link up;
-// the link-loss clock is restarted to give the host time to re-arm with
-// SetReady(true). The operator must arm again explicitly.
+// Stop 是急停：总是 disarm 并锁存 FailsafeDisarmed，且不改模式，因此 Link
+// 中的急停仍保持链路。Link 下会重启链路丢失计时，给上位机时间用
+// SetReady(true) 重新武装；操作员必须显式再次武装。
 func Stop(st *State, nowMs int64) {
 	st.Armed = false
 	st.Failsafe = true
@@ -88,12 +93,10 @@ func Stop(st *State, nowMs int64) {
 	}
 }
 
-// SetMode switches the operating mode with the safety resets common to every
-// switch: disarm, clear the tracker PID history, and reset line/avoidance
-// memory. Invalid modes and modes the car does not support fall back to
-// Manual. Entering Link clears the PS2-lost failsafe and starts the link-loss
-// grace window, but keeps the car disarmed until the host sends SetReady(true).
-// Leaving Link always leaves the car disarmed.
+// SetMode 切换运行模式，并执行所有切换共有的安全复位：disarm、清空循迹
+// PID 历史、复位循迹/避障记忆。非法模式或该车不支持的模式回退到 Manual。
+// 进入 Link 会清除所有锁存故障并开始链路宽限窗口，但仍保持 disarm，直到
+// 上位机发送 SetReady(true)。离开 Link 总是保持 disarm 并清 HostOK。
 func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
 	if mode > ModeLink ||
 		(mode == ModeAuto && !cfg.AllowAuto) ||
@@ -123,11 +126,9 @@ func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
 	}
 }
 
-// HostAllows reports whether the host may execute a command requiring the
-// given permission (design §10.4). Reads and stops are always allowed. Tuning
-// actuators and parameters is allowed only while disarmed or while in Link.
-// Driving is allowed only in Link; the command handler additionally requires
-// the car to be armed.
+// HostAllows 判断上位机能否执行某权限级别的命令（设计 §10.4）。
+// 读取与停车总是允许；调参/执行器测试只在未武装或 Link 模式下允许；
+// 驾驶只允许在 Link 模式，且命令处理器还要求车辆已武装。
 func HostAllows(st *State, p HostPermission) bool {
 	switch p {
 	case PermRead, PermStop:
@@ -141,9 +142,9 @@ func HostAllows(st *State, p HostPermission) bool {
 	}
 }
 
-// ApplySafety is the final actuator gate. Unless the car is armed and free of
-// a latched failsafe, every motion output is zeroed and the sonar servo is
-// sent to its center position. Mode and flags are preserved for display.
+// ApplySafety 是最终执行器门控。只有已武装且无锁存故障时原样放行；否则
+// 清零全部运动输出（油门、转向、轮速、舵机转向）并把声呐舵机送回中位。
+// Mode 与 Flags 保留，便于显示本 tick 实际所处的模式。
 func ApplySafety(st *State, f DriveFrame) DriveFrame {
 	if st.Armed && !st.Failsafe {
 		return f
