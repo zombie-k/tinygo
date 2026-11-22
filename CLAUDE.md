@@ -1,0 +1,80 @@
+# CLAUDE.md
+
+本仓库是两台基于 STM32F103C8T6（Blue Pill）的 TinyGo 小车固件。
+
+## 项目事实
+
+- 模块路径：`github.com/zombie-k/tinygo`
+- 入口（两车独立编译、独立烧录）：
+  - `app/stm32/akeman`：前轮转向舵机 + 后轮差速（阿克曼）+ MPU6050 + 自动避障
+  - `app/stm32/arcade`：左右轮差速
+- 共享纯逻辑：`pkg/car`（运动学/模式/避障）与 `pkg/protocol`（v1 协议）；两者不得导入 `machine`，可在电脑上直接测试。
+- 调度：akeman 用 `pkg/dwt.NewTicker(10_000)`（参数单位微秒，即 10ms）驱动主循环，并带 DWT 失效保护；arcade 仍用 `time.NewTicker(10 * time.Millisecond)`。两车任务划分相同（10/20/50/100/250ms）。
+- 最终尺寸（`-size short`）：akeman Flash 36,924 / RAM 7,032；arcade Flash 59,016 / RAM 8,764。
+- 协议：UART1 115200 8N1，协议 v1；`Steering.SetPulse` 载荷单位为微秒；Link 超时 500ms。
+- 遗留工具：`host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧），与当前固件不兼容；新控制请用 `host/ioctrl` 或 `host/gui`。
+- 文档：`docs/requirements.md`、`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md`。
+
+## 黄金命令
+
+```bash
+# 纯逻辑测试（必须全部 PASS）
+go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
+
+# 两车尺寸构建
+tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
+
+# 烧录
+tinygo flash -target=bluepill ./app/stm32/akeman
+tinygo flash -target=bluepill ./app/stm32/arcade
+
+# 上位机 CLI 与 Python 语法检查
+go build -o ./ioctrl ./host/ioctrl
+python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
+```
+
+## 硬约束
+
+- akeman Flash 不得超过 63,000 字节（重构前 62,804/65,536，当前 36,924）；arcade 不得超过 62,000 字节（当前 59,016，余量约 3KB）；两车 RAM ≤12,288。每次改动报告 `-size short`。
+- `pkg/car`、`pkg/protocol` 不得导入 `machine`；控制与协议路径不得堆分配。
+- 两车独立编译、独立烧录；不得引入 `Board` 抽象或构建标签。
+- 不修改 `test/`、`terminal/`、`stm32/`、`xiangqian5/`、`examples/`、`sensor/display` 等遗留目录。
+- 所有 Go 文件必须 `gofmt`；注释/文档用中文，标识符用英文。
+- 控制参数未经实车验证，不得声称“已调好”。
+
+## 改动工作流
+
+1. 先读 `docs/requirements.md` 与 `docs/implementation.md` 的相关章节。
+2. 纯逻辑改动先在 `pkg/car` / `pkg/protocol` 写失败测试，再实现、再跑 `go test`。
+3. 硬件相关改动同步更新 `docs/hardware.md` 与 `docs/verification.md` 清单。
+4. 改完执行：`gofmt -l`、`go test`、两车 `tinygo build -size short`。
+5. 记录 Flash/RAM；超限按设计规格第 11 节（`docs/superpowers/specs/2026-11-22-stm32f103-tinygo-car-refactor-design.md`）的降级顺序处理。
+6. 涉及协议时同步 `pkg/protocol`、`host/link`、`host/ioctrl`、`host/gui/protocol.py` 与 `docs/protocol.md`。
+
+## 常见陷阱
+
+- akeman 旧代码油门 `level` 二次缩放；新模式层只缩放一次。
+- L298N 旧代码把 `-1` 当哨兵忽略；已修复（`-1` 输出反向 1%），勿恢复。
+- PS2 读取约 3ms，勿在中断或 I2C 事务中调用。
+- OLED 全屏刷新在 400kHz 下约 23ms；不要放在 20ms 控制路径里。
+- 超声 `GetDistance()` 返回 `-1` 表示无新数据，不是 0mm；超过 150ms 无新样本距离无效。
+- 舵机脉宽：超声波 0.5–2.5ms，前轮 1.166–1.833ms，不可混用。
+- Link 模式 500ms 无 `SetDrive`/`SetWheel` 即超时回 Manual；GUI 仅在速度非 0 时每 200ms 保活。
+- 改协议时先更新金帧测试 `AA 55 01 01 00 01 01 00 35 ED`，并升级 `VER`。
+- akeman 依赖 DWT 节拍与失效保护；`DWT FAIL`/`DWT STALL` 时只有复位能恢复。
+
+## 验证与诚实
+
+- 没有实车结果，只能写“编译/单测通过”，不能写“实车验证通过”。
+- 所有未通过项写入 `docs/verification.md`，不要隐藏。
+- 若发现设计规格与实现冲突，先更新规格，再改代码。
+
+## 参考
+
+- 需求：`docs/requirements.md`
+- 实现：`docs/implementation.md`
+- 协议：`docs/protocol.md`
+- 硬件：`docs/hardware.md`
+- 验证：`docs/verification.md`
+- 技能：`.claude/skills/stm32-tinygo-car/SKILL.md`
