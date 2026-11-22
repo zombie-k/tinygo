@@ -1,20 +1,69 @@
-"""STM32 小车串口通信协议的 Python 实现。
+"""STM32 双车 v1 串口协议的 Python 实现。
 
-帧格式（多字节字段均为大端），总开销 FRAME_OVERHEAD = 10 字节::
+================================================================================
+一、帧格式（多字节字段均为大端；总长 = 10 + LEN，LEN ≤ 32）
+================================================================================
+偏移      长度   字段       取值 / 说明
+0         1      SYNC0      0xAA
+1         1      SYNC1      0x55
+2         1      VER        0x01
+3         1      TYPE       0x01 REQ / 0x02 RSP / 0x03 EVT
+4         1      DEV        0x00 System / 0x01 Chassis / 0x02 Steering /
+                           0x03 Sonar / 0x04 Tracker / 0x05 IMU
+5         1      CMD        设备内命令号
+6         1      SEQ        请求/应答配对，0..255
+7         1      LEN        载荷长度 0..32
+8         LEN    PAYLOAD    命令参数或遥测
+8+LEN     1      CRC8       CRC-8/ATM，覆盖 VER..PAYLOAD
+9+LEN     1      TAIL       0xED
+--------------------------------------------------------------------------------
+最小帧 10 字节，最大帧 42 字节。CRC 参数：poly=0x07、init=0x00、
+不反射、无输出异或。校验通过示例：crc8(b"123456789") == 0xF4。
 
-    AA 55 | VER | TYPE | DEV | CMD | SEQ | LEN | PAYLOAD[LEN] | CRC | ED
+二、命令总表（TYPE=REQ；RSP 载荷首字节为结果码）
+--------------------------------------------------------------------------------
+System (DEV=0x00):
+  0x00 Stop / 0x01 Ping / 0x02 GetStatus / 0x10 SetMode /
+  0x11 SetTelemetry / 0x12 SetReady / 0xFF Reset
+Chassis (DEV=0x01):
+  0x00 Stop / 0x01 SetDrive(i8,i8) / 0x02 SetWheel(i8,i8) /
+  0x03 SetPID(3×i16) / 0x04 SetLevel(u8) / 0x05 SetSpeedPID(3×i16) /
+  0x06 SetClosedLoop(u8) / 0x07 SetMaxPulses(u16,u16)
+Steering (DEV=0x02):
+  0x01 SetAngle(u8 ch,u8 angle) / 0x02 SetPulse(u8 ch,u16 us) / 0x03 Center(u8 ch)
+Sonar (DEV=0x03): 0x01 Read / 0x02 SetServoAngle(u8 angle)
+Tracker (DEV=0x04): 0x01 Read
+IMU (DEV=0x05): 0x01 ReadYaw / 0x02 ResetYaw
+事件 (TYPE=EVT, DEV=0x00)：0x20 Telemetry（16B），0x21..0x23 预留。
 
-    - AA 55    : 同步头 SYNC
-    - VER      : 协议版本，固定 0x01
-    - TYPE     : 0x01=请求 REQ，0x02=响应 RSP，0x03=事件 EVT
-    - DEV/CMD  : 设备号与命令号
-    - SEQ      : 请求/响应配对序号（uint8）
-    - LEN      : 负载长度，最大 MAX_PAYLOAD = 32
-    - CRC      : CRC-8/ATM，覆盖 VER..PAYLOAD（不含同步头与尾字节）
-    - ED       : 尾字节 TAIL
+三、遥测载荷（16 字节，>BBbbHHHhhh）
+--------------------------------------------------------------------------------
+偏移   类型   字段              说明
+0      u8     mode             0 Manual / 1 Tracker / 2 Auto / 3 Link
+1      u8     flags            bit0 ready, bit1 ps2, bit2 avoiding,
+                              bit3 obstacle, bit4 imu, bit5 line,
+                              bit6 link, bit7 error
+2      i8     throttle         -100..100
+3      i8     turn             -100..100
+4..5   u16    distance_mm      0xFFFF 无效
+6..7   u16    ir_mask          bit0 左红外，bit1 右红外
+8..9   u16    tracker_mask     bit0..4 五路循迹
+10..11 i16    yaw_centideg     0.01°
+12..13 i16    speed_l          脉冲/50ms
+14..15 i16    speed_r          脉冲/50ms
 
-单帧最长 MAX_FRAME = 10 + 32 = 42 字节。
-Parser 负责流式拆帧，可处理任意分片、噪声字节以及坏帧后的重新同步。
+四、真实金帧
+--------------------------------------------------------------------------------
+Ping 请求：       AA 55 01 01 00 01 01 00 35 ED
+Ping 成功应答：   AA 55 01 02 00 01 01 01 00 E5 ED
+进入 Link：       AA 55 01 01 00 10 02 01 03 5B ED
+SetDrive(50,20)： AA 55 01 01 01 01 03 02 32 14 D4 ED
+
+五、Parser 行为
+--------------------------------------------------------------------------------
+feed() 可处理任意分片/粘包/噪声；VER、LEN、CRC、TAIL 任一失败时丢 1 字节
+重新寻找同步头（resync），不会死锁。遥测字段顺序必须与 Go 侧
+pkg/protocol.Telemetry 完全一致；修改协议时同步 Go、Python、CLI 和文档。
 """
 import struct
 

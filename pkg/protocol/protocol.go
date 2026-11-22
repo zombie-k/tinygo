@@ -1,45 +1,167 @@
-// Package protocol 实现上位机与 STM32 小车之间的二进制串口通信协议，
-// 负责数据包的构造、编码、逐字节解析以及遥测载荷的编解码。
+// Package protocol 实现 STM32 双车 v1 串口协议：帧编解码、CRC、流式解析与遥测。
 //
-// # 帧格式
-//
-// 一帧报文由同步头、头字段、变长载荷、校验和帧尾组成，总长为
-// FrameOverhead(10) + LEN 字节，最大 MaxFrameLen(42) 字节：
-//
-//	偏移  0     1     2     3     4     5     6     7     8..8+LEN-1  8+LEN  9+LEN
-//	字段  AA    55    VER   TYPE  DEV   CMD   SEQ   LEN   PAYLOAD     CRC8   ED
-//	      └同步头┘    └────────────── 参与 CRC 计算 ──────────────┘  校验   帧尾
-//
-// 同步头固定为 0xAA 0x55；VER 为协议版本（当前 0x01）；TYPE 区分请求/
-// 应答/事件；DEV 指明逻辑设备；CMD 为设备内的命令号；SEQ 用于请求与
-// 应答配对及丢包统计；LEN 为载荷长度（0..MaxPayload）；帧尾固定 0xED。
-//
-// # CRC-8/ATM 校验
-//
-// CRC 采用 CRC-8/ATM：多项式 x^8+x^2+x+1（0x07），初值 0，不反射，
-// 无输出异或。逐字节计算：先把数据字节异或进 CRC，再循环 8 次——最高位
-// 为 1 时左移并异或 0x07，否则仅左移。这就是对“当前值左移一位再补齐
-// 8 位”的模 2 多项式除法求余，每次处理 1 bit。
-//
-// CRC 覆盖从 VER 到 PAYLOAD 的全部字节，不含同步头与帧尾：同步头只用于
-// 帧定位，不携带信息；把 VER/TYPE/DEV/CMD/SEQ/LEN 也纳入校验，可保证
-// 长度、路由等控制字段被篡改或串扰时同样能检出。校验和位于载荷之后、
-// 帧尾之前，接收端先确认帧尾 0xED 再比对 CRC。
-//
-// # 逐字节解析与重同步
-//
-// Parser 是一个 11 状态的状态机（psSync0..psTail），每收到一个字节推进
-// 一步，凑齐一帧后返回。任何非法输入（VER 不匹配、LEN 超限、帧尾错误、
-// CRC 不匹配）都会调用 reset 回到搜索同步头的状态；reset 会检查当前字节
-// 本身是否为 0xAA，若是则直接进入 psSync1，这样像 AA AA 55 这样的重叠
-// 同步序列不会被漏掉，坏帧之后也能立即重新锁定下一帧。
-//
-// # 零堆分配
-//
-// Packet.Payload 使用定长数组 [MaxPayload]byte 而非切片，Parser 内嵌一个
-// Packet 作为接收缓冲，Encode 写入调用方提供的 dst。整个收发路径不产生
-// 堆分配，适合在 MCU 上长期运行的串口中断/协程。
+// 为避免 gofmt 重排包级 doc 注释里的 ASCII 表，完整协议总表放在 package
+// 声明之后（普通块注释）。先看总表，再看字段/命令/解析器实现。
 package protocol
+
+/*
+================================================================================
+STM32 双车 v1 串口协议总表
+================================================================================
+
+一、帧格式（所有多字节字段均为大端序；总长 = 10 + LEN，LEN ≤ 32）
+--------------------------------------------------------------------------------
+偏移      长度   字段       取值 / 说明
+0         1      SYNC0      0xAA，同步头第 1 字节
+1         1      SYNC1      0x55，同步头第 2 字节
+2         1      VER        0x01，协议版本；参与 CRC
+3         1      TYPE       0x01 = REQ（上位机 → 设备）
+                           0x02 = RSP（设备 → 上位机）
+                           0x03 = EVT（设备主动上报）
+4         1      DEV        0x00 System / 0x01 Chassis / 0x02 Steering /
+                           0x03 Sonar / 0x04 Tracker / 0x05 IMU
+5         1      CMD        设备内命令号（见第三节）
+6         1      SEQ        请求/应答配对序号，0..255 回绕
+7         1      LEN        载荷长度 0..32
+8         LEN    PAYLOAD    命令参数或遥测数据
+8+LEN     1      CRC8       CRC-8/ATM，覆盖 VER..PAYLOAD
+9+LEN     1      TAIL       0xED，帧尾
+--------------------------------------------------------------------------------
+最小帧 10 字节（LEN=0），最大帧 42 字节（LEN=32）。
+CRC 覆盖：[VER, TYPE, DEV, CMD, SEQ, LEN, PAYLOAD...]
+CRC 不覆盖：SYNC0、SYNC1、CRC、TAIL。
+CRC 参数：poly=0x07，init=0x00，refin=false，refout=false，xorout=0x00。
+载荷不加转义；接收端完全依赖 LEN 定界，再由 CRC/TAIL 确认。
+
+二、CRC-8/ATM 计算（逐位模 2 除法）
+--------------------------------------------------------------------------------
+crc = 0x00
+for b in data:                 // data = VER..PAYLOAD
+    crc ^= b
+    for 8 次:
+        if crc & 0x80: crc = (crc << 1) ^ 0x07
+        else:          crc = (crc << 1)
+        crc &= 0xFF
+--------------------------------------------------------------------------------
+等价于：把数据当作大端位流，对生成多项式 x^8+x^2+x+1 做模 2 除法取余。
+校验通过示例：CRC8("123456789") = 0xF4。
+
+三、命令总表（TYPE=REQ；RSP 载荷首字节为结果码）
+--------------------------------------------------------------------------------
+DEV=0x00 System
+  CMD  名称              请求载荷                 应答载荷
+  0x00 Stop              -                        结果码
+  0x01 Ping              -                        结果码
+  0x02 GetStatus         -                        结果码 + 16B Telemetry
+  0x10 SetMode           u8 mode                  结果码
+  0x11 SetTelemetry      u16 period_ms            结果码
+  0x12 SetReady          u8 ready(0/1)            结果码
+  0xFF Reset             -                        结果码
+
+DEV=0x01 Chassis
+  CMD  名称              请求载荷                 说明
+  0x00 Stop              -                        停车
+  0x01 SetDrive          i8 throttle, i8 turn     差速/阿克曼混控
+  0x02 SetWheel          i8 left, i8 right        左右轮目标百分比
+  0x03 SetPID            3×i16 Kp,Ki,Kd           循迹 PID（原始系数）
+  0x04 SetLevel          u8 level                 0..100，固件再按 MaxLevel 限幅
+  0x05 SetSpeedPID       3×i16 Kp,Ki,Kd           编码器速度环 PID
+  0x06 SetClosedLoop     u8 0/1                   开/关编码器闭环
+  0x07 SetMaxPulses      u16 left, u16 right      50ms 满速脉冲数（实车标定）
+
+DEV=0x02 Steering
+  CMD  名称              请求载荷                 说明
+  0x01 SetAngle          u8 channel, u8 angle     0..180
+  0x02 SetPulse          u8 channel, u16 pulse_us 500..2500 µs（固件 ×1000 转 ns）
+  0x03 Center            u8 channel               回中（通常 90°）
+
+DEV=0x03 Sonar
+  CMD  名称              请求载荷                 应答载荷
+  0x01 Read              -                        u16 距离 mm；0xFFFF=无效
+  0x02 SetServoAngle     u8 angle                 结果码
+
+DEV=0x04 Tracker
+  CMD  名称              请求载荷                 应答载荷
+  0x01 Read              -                        i16 error, u16 mask
+
+DEV=0x05 IMU（仅 akeman）
+  CMD  名称              请求载荷                 应答载荷
+  0x01 ReadYaw           -                        i32 偏航 0.01°
+  0x02 ResetYaw          -                        结果码
+
+TYPE=EVT 事件（当前只实现 Telemetry）
+  DEV   CMD   名称           载荷
+  0x00  0x20  Telemetry      16 字节，见第四节
+  0x00  0x21  Obstacle       预留
+  0x00  0x22  ModeChanged    预留
+  0x00  0x23  Error          预留
+
+四、遥测载荷（16 字节，GetStatus 与 EVT Telemetry 共用）
+--------------------------------------------------------------------------------
+偏移   类型   字段              说明
+0      u8     mode             0 Manual / 1 Tracker / 2 Auto / 3 Link
+1      u8     flags            bit0 ready, bit1 ps2, bit2 avoiding,
+                              bit3 obstacle, bit4 imu, bit5 line,
+                              bit6 link, bit7 error
+2      i8     throttle         -100..100
+3      i8     turn             -100..100
+4..5   u16    distance_mm      0xFFFF = 无效
+6..7   u16    ir_mask          bit0 左红外，bit1 右红外
+8..9   u16    tracker_mask     bit0..bit4 对应 5 路循迹
+10..11 i16    yaw_centideg     0.01°；无 IMU 或 arcade 为 0
+12..13 i16    speed_l          左轮实际脉冲/50ms（速度环缓存）
+14..15 i16    speed_r          右轮实际脉冲/50ms（速度环缓存）
+--------------------------------------------------------------------------------
+
+五、真实金帧示例
+--------------------------------------------------------------------------------
+Ping 请求（seq=1，无载荷）：
+  AA 55 01 01 00 01 01 00 35 ED
+Ping 成功应答（seq=1，结果码 0）：
+  AA 55 01 02 00 01 01 01 00 E5 ED
+进入 Link（SetMode(3)，seq=2）：
+  AA 55 01 01 00 10 02 01 03 5B ED
+SetDrive(throttle=50, turn=20)，seq=3：
+  AA 55 01 01 01 01 03 02 32 14 D4 ED
+遥测事件（seq=5，16 字节载荷）：
+  AA 55 01 03 00 20 05 10 02 07 DD 2A 04 D2 00 03 00 11
+  DC D8 00 0C FF F8 8A ED
+--------------------------------------------------------------------------------
+
+六、解析器状态机（Parser）
+--------------------------------------------------------------------------------
+状态        收到字节        动作 / 下一状态
+Sync0       0xAA            -> Sync1
+Sync1       0x55            -> Version；若为 0xAA 保持 Sync1；其他 -> Sync0
+Version     != 0x01         reset（回 Sync0，若当前字节 0xAA 则进 Sync1）
+Type/Dev/Cmd/Seq  任意      记录字段
+Len         > 32            reset
+Payload     任意            收到 LEN 个字节后 -> CRC
+CRC         任意            -> Tail
+Tail        0xED 且 CRC 对  输出 Packet；否则 reset
+--------------------------------------------------------------------------------
+任何失败都重新寻找同步头；reset 会保留当前字节作为新的潜在 0xAA，
+因此 AA AA 55、坏帧后紧跟好帧等序列都能正确重同步，不会死锁。
+
+七、Link 模式时序（上位机主动控制）
+--------------------------------------------------------------------------------
+上位机                                    固件
+SetMode(3)  --------------------------->  mode=Link，ready=true
+SetReady(1) --------------------------->  ready=true（可省略）
+SetDrive/SetWheel（每 150ms） --------->  刷新 lastLink；>500ms 无续期自动停车
+<------------------------------ EVT Telemetry（默认 100ms）
+PS2 L1/L2/Square/SELECT  -------------->  切出 Link；后续 SetDrive 返回 NotReady
+--------------------------------------------------------------------------------
+SetDrive/SetWheel 只在该模式下生效；ready=false 时命令被接受并刷新
+lastLink，但不产生运动。上位机收到 ResultNotReady 应及时停止保活。
+
+八、实现约定
+--------------------------------------------------------------------------------
+- 本包不导入 machine，不依赖硬件；Encode/Feed/ParseTelemetry 不分配堆内存。
+- Packet.Payload 使用定长 [32]byte；Parser 内嵌 Packet，适合 MCU 长期运行。
+- 帧/命令/遥测细节必须与 host/desktop/protocol.py、host/ioctrl、docs/protocol.md 同步。
+================================================================================
+*/
 
 import "encoding/binary"
 
