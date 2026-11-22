@@ -1,0 +1,53 @@
+# 文档索引（唯一真相）
+
+> **本目录下的 `analysis.md`、`requirements.md`、`implementation.md`、`protocol.md`、`hardware.md`、`verification.md` 是当前固件与上位机的唯一权威文档。**
+> 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
+> `docs/superpowers/` 是设计与实施过程记录，`docs/archive/` 是历史快照；两者只用于追溯，**不得作为修改代码的依据**。
+
+## Canonical 文档
+
+| 文档 | 状态 | 内容 |
+|------|------|------|
+| [`analysis.md`](analysis.md) | ✅ 当前 | 2026-11-22 分层重写后的架构、包职责、P0/P1/P2 发现、修复映射、资源基线、风险与验证边界 |
+| [`requirements.md`](requirements.md) | ✅ 当前 | 可作为重新设计唯一输入的需求基线：HR/FR/NFR/IF 编号、用例、状态机、配置默认值、验收标准、追溯矩阵、开放问题 |
+| [`implementation.md`](implementation.md) | ⏳ 计划 Task 19 | 目录职责、启动顺序、10ms 循环时序、模式/避障算法、协议调用链、OLED 页刷新、调参、故障排查 |
+| [`protocol.md`](protocol.md) | ⏳ 计划 Task 19 | 帧格式、CRC-8、命令/结果码、遥测布局、golden 帧、时序、上位机映射 |
+| [`hardware.md`](hardware.md) | ⏳ 计划 Task 19 | 两车引脚、接线、供电、舵机/电机参数、传感器安装、校准、常见故障 |
+| [`verification.md`](verification.md) | ⏳ 计划 Task 19 | 编译、单元测试、逐项实车清单、回归记录；当前未实车验证 |
+
+状态含义：✅ 已与当前代码核对；⏳ 已列入实施计划、尚未创建。⏳ 文档创建后以新内容为准，不再保留“计划”标记。
+
+## 过程文档（设计 / 计划）
+
+| 路径 | 性质 |
+|------|------|
+| [`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md) | 已批准的分层重写设计（本目录需求与分析的输入） |
+| [`superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md`](superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md) | 分阶段实施计划（Task 1–21） |
+| `superpowers/specs/2026-11-20-stm32-cars-refactor-design.md` | 上一版整体规格，**历史** |
+| `superpowers/plans/2026-11-20-*.md` | 上一版计划，**历史** |
+
+过程文档记录“为什么这样改”和当时的取舍；与当前代码不一致时，以 canonical 文档和代码为准。
+
+## 历史归档
+
+| 路径 | 性质 |
+|------|------|
+| [`archive/stm32-project/`](archive/stm32-project/) | 原 `docs/stm32-project/` 的 01–10 号分析/需求/实现文档，**历史/已归档，不再维护** |
+| `legacy/`（仓库根） | 2026-11 分层重写前的实验目录、旧包与 AkeMan 备份；不参与正式构建，不保证可编译 |
+
+历史文档中的迁移前入口路径、22 字节 `pkg/ioctrl` 协议、OLED DMA 方案、5 ticker 调度等均已过时。当前唯一入口是 `firmware/akeman` 与 `firmware/arcade`。
+
+## 阅读顺序
+
+1. 新读者：`analysis.md`（现状）→ `requirements.md`（需求与验收）→ `implementation.md`（怎么实现/调参）。
+2. 改协议：`protocol.md` + `pkg/protocol` + `firmware/internal/comm`。
+3. 接线/烧录：`hardware.md` + `firmware/internal/board`。
+4. 验证/回归：`verification.md` + `requirements.md` 的验收标准与追溯矩阵。
+5. 追溯设计动机：`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`。
+
+## 文档维护规则
+
+- 代码、协议、引脚、默认参数任一变化，必须同步更新对应 canonical 文档；过程文档不要求回填。
+- 需求条目使用稳定 ID（`HR-*`、`FR-*`、`NFR-*`、`IF-*`、`AC-*`、`OI-*`）；新增需求追加新编号，不复用已删除编号。
+- `requirements.md` 是重新设计的需求输入；实现细节、代码路径与测试名放在追溯矩阵和 `implementation.md`，不要把两者混成一份。
+- 文档中的路径一律使用当前路径；只有明确标注“迁移前/历史”时才允许出现旧路径。
