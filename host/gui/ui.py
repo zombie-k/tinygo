@@ -10,28 +10,7 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import matplotlib.animation as animation
 
-# --- 协议常量 ---
-HEADER = b'\x55\xAB'
-TAIL = b'\xED'
-PACKET_LEN = 22
-
-MAGIC0 = 0x55
-MAGIC1 = 0xAA
-EOF = 0xED
-DEV_SERVO = 0x01           # 替换为 ioctrl.DevServo
-SERVO_CMD_SET_ANGLE = 0x01 # 替换为 ioctrl.ServoCmdSetAngle
-
-# 设备类型
-CMD_SERVO = 0x01 # 假设 DevServo 为 0x01
-CMD_MOTOR = 0x02
-
-# 电机指令
-CMD_MOTOR_SET_SPEED = 0x01
-CMD_MOTOR_STOP      = 0x02
-CMD_MOTOR_SET_PID   = 0x03
-
-# 舵机指令 (预留)
-CMD_SERVO_SET_ANGLE = 0x01
+import protocol as proto
 
 class PIDTunerApp:
     def __init__(self, root):
@@ -51,6 +30,8 @@ class PIDTunerApp:
         self.is_connected = False
         self.read_thread = None
         self.running = True
+        self.seq = 0
+        self.decoder = proto.Decoder()
 
         self.max_points = 200
         self.data_l = deque([0]*self.max_points, maxlen=self.max_points)
@@ -213,6 +194,8 @@ class PIDTunerApp:
                 self.ser = serial.Serial(port, baud, timeout=0.1)
                 self.is_connected = True
                 self.btn_connect.config(text="Disconnect")
+                self.decoder = proto.Decoder()
+                self.seq = 0
 
                 self.read_thread = threading.Thread(target=self.read_loop, daemon=True)
                 self.read_thread.start()
@@ -225,28 +208,20 @@ class PIDTunerApp:
                 self.ser.close()
             self.btn_connect.config(text="Connect")
 
-    def send_packet(self, dev_type, cmd, payload):
+    def send_packet(self, dev_type, cmd, payload=b""):
         if not self.is_connected or not self.ser:
             return
 
-        pkt = bytearray(PACKET_LEN)
-        pkt[0] = 0x55
-        pkt[1] = 0xAA
-        pkt[2] = dev_type
-        pkt[3] = cmd
-
-        if len(payload) > 16: payload = payload[:16]
-        pkt[4:4+len(payload)] = payload
-
-        xor = 0
-        for i in range(2, 20):
-            xor ^= pkt[i]
-        pkt[20] = xor
-        pkt[21] = 0xED
+        try:
+            pkt = proto.encode_frame(proto.TYPE_REQ, dev_type, cmd, self.seq, payload)
+        except ValueError as e:
+            print(f"Bad frame: {e}")
+            return
+        self.seq = (self.seq + 1) & 0xFF
 
         try:
             self.ser.write(pkt)
-        except:
+        except Exception:
             self.is_connected = False
             self.btn_connect.config(text="Connect")
 
@@ -255,8 +230,9 @@ class PIDTunerApp:
         ki = int(self.vars_pid['Ki'].get() * 1000)
         kd = int(self.vars_pid['Kd'].get() * 1000)
 
-        payload = struct.pack('>iii', kp, ki, kd)
-        self.send_packet(CMD_MOTOR, CMD_MOTOR_SET_PID, payload)
+        # Chassis.SetPID: three big-endian int16 gains (scaled by 1000).
+        payload = struct.pack('>hhh', kp, ki, kd)
+        self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID, payload)
         print(f"Sent PID: P={kp} I={ki} D={kd}")
 
     def on_speed_change(self, val):
@@ -266,16 +242,16 @@ class PIDTunerApp:
         if self.lbl_speed is not None:
             self.lbl_speed.config(text=f"Speed: {speed}%")
 
-        # 左右轮速度一致
-        payload = struct.pack('>hh', speed, speed)
-        self.send_packet(CMD_MOTOR, CMD_MOTOR_SET_SPEED, payload)
+        # 左右轮速度一致 (Chassis.SetWheel: two int8 percentages)
+        payload = struct.pack('>bb', speed, speed)
+        self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_WHEEL, payload)
 
     def emergency_stop(self):
         self.scale_speed.set(0)
         self.target_speed = 0
         if self.lbl_speed is not None:
             self.lbl_speed.config(text="Speed: 0%")
-        self.send_packet(CMD_MOTOR, CMD_MOTOR_STOP, b'\x00'*4)
+        self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
 
     # --- 舵机控制逻辑 (预留) ---
     def move_servo(self, direction):
@@ -295,37 +271,22 @@ class PIDTunerApp:
 
         self.lbl_servo_status.config(text=f"H: {self.servo_h_angle}°  V: {self.servo_v_angle}°")
 
-        # 发送指令 (Payload: [Channel 4B][Angle 4B] or [H_Angle 2B][V_Angle 2B])
-        # 这里假设直接发两个角度: H (Channel 0), V (Channel 1)
-        # 你可以根据实际协议调整
-        # 例如: 发送 Channel 0 的角度
-        payload = struct.pack('>II', 0, self.servo_h_angle)
-
-        self.send_packet(DEV_SERVO, SERVO_CMD_SET_ANGLE, payload)
+        # 通道 0 = 前轮转向舵机 (Steering.SetAngle)，通道 1 = 声波舵机
+        # (Sonar.SetServoAngle)。载荷都是一个 u8 角度。
+        self.send_packet(proto.DEV_STEERING, proto.CMD_STEERING_ANGLE,
+                         bytes([self.servo_h_angle]))
+        self.send_packet(proto.DEV_SONAR, proto.CMD_SONAR_SET_SERVO,
+                         bytes([self.servo_v_angle]))
 
         print(f"Servo: H={self.servo_h_angle} V={self.servo_v_angle}")
 
     def read_loop(self):
-        buffer = bytearray()
         while self.is_connected:
             try:
                 if self.ser.in_waiting:
                     chunk = self.ser.read(self.ser.in_waiting)
-                    buffer.extend(chunk)
-                    print(buffer)
-
-                    while len(buffer) >= PACKET_LEN:
-                        if buffer[0:2] != HEADER:
-                            buffer.pop(0)
-                            continue
-                        if buffer[PACKET_LEN-1] != TAIL[0]:
-                            buffer.pop(0)
-                            buffer.pop(0)
-                            continue
-
-                        packet = buffer[:PACKET_LEN]
-                        buffer = buffer[PACKET_LEN:]
-                        self.parse_telemetry(packet)
+                    for frame in self.decoder.feed(chunk):
+                        self.handle_frame(frame)
                 else:
                     time.sleep(0.01)
             except Exception as e:
@@ -333,16 +294,21 @@ class PIDTunerApp:
                 self.is_connected = False
                 break
 
-    def parse_telemetry(self, pkt):
-        payload = pkt[4:20]
+    def handle_frame(self, frame):
+        if frame.type == proto.TYPE_EVT and frame.dev == proto.DEV_SYSTEM \
+                and frame.cmd == proto.CMD_EVT_TELEMETRY:
+            tel = proto.decode_telemetry(frame)
+            if tel is not None:
+                self.parse_telemetry(tel)
 
-        dist_ult = struct.unpack('>H', payload[0:2])[0]
-        speed_l = struct.unpack('>H', payload[4:6])[0]
-        speed_r = struct.unpack('>H', payload[6:8])[0]
-        mask = struct.unpack('>I', payload[8:12])[0]
+    def parse_telemetry(self, tel):
+        # 新遥测是 16 字节事件载荷 (pkg/protocol/telemetry.go)。
+        dist_ult = tel.distance_mm if tel.distance_valid else 0
+        speed_l = tel.enc_l
+        speed_r = tel.enc_r
 
-        ir_left = (mask & 1) != 0
-        ir_right = (mask & 2) != 0
+        ir_left = (tel.ir_mask & 1) != 0
+        ir_right = (tel.ir_mask & 2) != 0
 
         self.root.after(0, self.update_ui_labels, dist_ult, speed_l, speed_r, ir_left, ir_right)
 

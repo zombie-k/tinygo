@@ -10,15 +10,7 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import matplotlib.animation as animation
 
-# --- 协议常量 ---
-HEADER = b'\x55\xAA'
-TAIL = b'\xED'
-PACKET_LEN = 22
-CMD_MOTOR = 0x02
-CMD_STOP = 0x00
-CMD_SET_SPEED = 0x01
-CMD_SET_PID = 0x02 # 我们刚添加的指令
-CMD_RESET=0x03
+import protocol as proto
 
 class PIDTunerApp:
     def __init__(self, root):
@@ -38,6 +30,8 @@ class PIDTunerApp:
         self.is_connected = False
         self.read_thread = None
         self.running = True
+        self.seq = 0
+        self.decoder = proto.Decoder()
 
         # 数据缓存 (用于绘图)
         self.max_points = 200
@@ -111,8 +105,7 @@ class PIDTunerApp:
         ttk.Button(frame_ctrl, text="STOP (Space)", command=self.emergency_stop).pack(pady=10)
         self.root.bind('<space>', lambda e: self.emergency_stop())
 
-        ttk.Button(frame_ctrl, text="RESET (Space)", command=self.emergency_reset).pack(pady=10)
-        self.root.bind('<space>', lambda e: self.emergency_reset())
+        ttk.Button(frame_ctrl, text="DISARM", command=self.emergency_reset).pack(pady=10)
 
         # 4. 中部右侧：遥测数据显示
         frame_data = ttk.LabelFrame(frame_mid, text="Telemetry Data")
@@ -160,6 +153,8 @@ class PIDTunerApp:
                 self.ser = serial.Serial(port, baud, timeout=0.1)
                 self.is_connected = True
                 self.btn_connect.config(text="Disconnect")
+                self.decoder = proto.Decoder()
+                self.seq = 0
 
                 # 启动读取线程
                 self.read_thread = threading.Thread(target=self.read_loop, daemon=True)
@@ -173,30 +168,20 @@ class PIDTunerApp:
                 self.ser.close()
             self.btn_connect.config(text="Connect")
 
-    def send_packet(self, cmd, payload):
+    def send_packet(self, dev_type, cmd, payload=b""):
         if not self.is_connected or not self.ser:
             return
 
-        pkt = bytearray(PACKET_LEN)
-        pkt[0] = 0x55
-        pkt[1] = 0xAA
-        pkt[2] = CMD_MOTOR
-        pkt[3] = cmd
-
-        # 填充 payload (最大16字节)
-        if len(payload) > 16: payload = payload[:16]
-        pkt[4:4+len(payload)] = payload
-
-        # 计算校验和 (Type到Payload尾)
-        xor = 0
-        for i in range(2, 20):
-            xor ^= pkt[i]
-        pkt[20] = xor
-        pkt[21] = 0xED # TAIL
+        try:
+            pkt = proto.encode_frame(proto.TYPE_REQ, dev_type, cmd, self.seq, payload)
+        except ValueError as e:
+            print(f"Bad frame: {e}")
+            return
+        self.seq = (self.seq + 1) & 0xFF
 
         try:
             self.ser.write(pkt)
-        except:
+        except Exception:
             self.is_connected = False
             self.btn_connect.config(text="Connect")
 
@@ -206,9 +191,9 @@ class PIDTunerApp:
         ki = int(self.vars_pid['Ki'].get() * 1000)
         kd = int(self.vars_pid['Kd'].get() * 1000)
 
-        # 构造 Payload (3个 int32, BigEndian)
-        payload = struct.pack('>iii', kp, ki, kd)
-        self.send_packet(CMD_SET_PID, payload)
+        # Chassis.SetPID: 3 个 big-endian int16 (已乘 1000)
+        payload = struct.pack('>hhh', kp, ki, kd)
+        self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID, payload)
         print(f"Sent PID: P={kp} I={ki} D={kd}")
 
     def on_speed_change(self, val):
@@ -216,46 +201,30 @@ class PIDTunerApp:
         self.target_speed = speed # 用于绘图参考
         self.lbl_speed.config(text=f"Speed: {speed}%")
 
-        # 构造速度包 (2个 int16)
-        payload = struct.pack('>hh', speed, speed)
-        self.send_packet(CMD_SET_SPEED, payload)
+        # Chassis.SetWheel: 2 个 int8 百分比
+        payload = struct.pack('>bb', speed, speed)
+        self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_WHEEL, payload)
 
     def emergency_stop(self):
         self.scale_speed.set(0)
         self.target_speed = 0
         self.lbl_speed.config(text="Speed: 0%")
-        self.send_packet(CMD_STOP, b'\x00'*4) # MotorCmdStop
+        self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
 
     def emergency_reset(self):
+        # System.Reset 在本版固件不支持；改为有序 disarm。
         self.scale_speed.set(0)
         self.target_speed = 0
         self.lbl_speed.config(text="Speed: 0%")
-        self.send_packet(CMD_RESET, b'\x00'*4) # MotorCmdReset
+        self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, b'\x00')
 
     def read_loop(self):
-        buffer = bytearray()
         while self.is_connected:
             try:
-                print("??")
                 if self.ser.in_waiting:
                     chunk = self.ser.read(self.ser.in_waiting)
-                    print(chunk)
-                    buffer.extend(chunk)
-
-                    while len(buffer) >= PACKET_LEN:
-                        # 找头
-                        if buffer[0:2] != HEADER:
-                            buffer.pop(0)
-                            continue
-                        # 找尾
-                        if buffer[PACKET_LEN-1] != TAIL[0]:
-                            buffer.pop(0)
-                            continue
-
-                        # 提取包
-                        packet = buffer[:PACKET_LEN]
-                        buffer = buffer[PACKET_LEN:]
-                        self.parse_telemetry(packet)
+                    for frame in self.decoder.feed(chunk):
+                        self.handle_frame(frame)
                 else:
                     time.sleep(0.01)
             except Exception as e:
@@ -263,25 +232,21 @@ class PIDTunerApp:
                 self.is_connected = False
                 break
 
-    def parse_telemetry(self, pkt):
-        # Payload start at index 4
-        # Dist1 (Ult): 4-5
-        # Dist2 (Null): 6-7
-        # Dist3 (SpeedL): 8-9  <-- STM32代码里把速度放这儿了
-        # Dist4 (SpeedR): 10-11
-        # Mask: 12-15
+    def handle_frame(self, frame):
+        if frame.type == proto.TYPE_EVT and frame.dev == proto.DEV_SYSTEM \
+                and frame.cmd == proto.CMD_EVT_TELEMETRY:
+            tel = proto.decode_telemetry(frame)
+            if tel is not None:
+                self.parse_telemetry(tel)
 
-        payload = pkt[4:20]
+    def parse_telemetry(self, tel):
+        # 16 字节遥测载荷 (pkg/protocol/telemetry.go)。
+        dist_ult = tel.distance_mm if tel.distance_valid else 0
+        speed_l = tel.enc_l
+        speed_r = tel.enc_r
 
-        dist_ult = struct.unpack('>H', payload[0:2])[0]
-
-        # 注意: 之前 STM32 发送的是 abs32(speed) 并转成了 uint16
-        speed_l = struct.unpack('>H', payload[4:6])[0]
-        speed_r = struct.unpack('>H', payload[6:8])[0]
-
-        mask = struct.unpack('>I', payload[8:12])[0]
-        ir_left = (mask & 1) != 0
-        ir_right = (mask & 2) != 0
+        ir_left = (tel.ir_mask & 1) != 0
+        ir_right = (tel.ir_mask & 2) != 0
 
         # 更新 UI (需要在主线程)
         self.root.after(0, self.update_ui_labels, dist_ult, speed_l, speed_r, ir_left, ir_right)

@@ -1,125 +1,119 @@
+// Command pi4b is an interactive console for a car over UART1 (/dev/serial0
+// on a Raspberry Pi). It uses the shared pkg/protocol frame format.
 package main
 
 import (
 	"bufio"
-	"encoding/binary"
+	"flag"
 	"fmt"
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
-	"go.bug.st/serial"
-	"log"
 	"os"
-	"strconv"
 	"strings"
+	"time"
+
+	"github.com/zombie-k/tinygo/host/internal/link"
+	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-const PortName = "/dev/serial0"
-const BaudRate = 115200
-
-type IOCTLRequest struct {
-	DeviceType uint8
-	Command    uint8
-	Argument   uint32
+func main() {
+	os.Exit(run())
 }
 
-func main() {
-	mode := &serial.Mode{
-		BaudRate: BaudRate, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit,
+func run() int {
+	port := flag.String("port", "/dev/serial0", "serial port")
+	baud := flag.Int("baud", 115200, "baud rate")
+	timeout := flag.Duration("timeout", 1500*time.Millisecond, "response timeout")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: pi4b [-port /dev/serial0] [-baud 115200]")
+		fmt.Fprintln(os.Stderr, link.Usage)
+		fmt.Fprintln(os.Stderr, "  help, q|quit|exit")
 	}
+	flag.Parse()
 
-	uart, err := serial.Open(PortName, mode)
+	conn, err := link.Open(*port, *baud, *timeout)
 	if err != nil {
-		log.Fatalf("打开串口失败: %v", err)
+		fmt.Fprintf(os.Stderr, "pi4b: open %s: %v\n", *port, err)
+		return 3
 	}
-	defer uart.Close()
+	defer conn.Close()
 
-	log.Printf("E-IOCTL 控制台已启动 (%s)\n", PortName)
-	log.Println("命令格式: [dev] [cmd] [arg]")
-	log.Println("示例: servo angle 90  -> 控制舵机90度")
-	log.Println("示例: servo pulse 1500000 -> 控制脉宽")
-	log.Println("示例: motor speed 50  -> 马达50%速度")
-	log.Print("> ")
-
-	go func() {
-		buf := make([]byte, 128)
-		n, err := uart.Read(buf)
-		if err != nil {
-			return
-		}
-		if n > 0 {
-			log.Printf("\n[STM32]: %s> ", string(buf[:n]))
-			buf = buf[:0]
-		}
-	}()
+	fmt.Printf("connected to %s @ %d\n", *port, *baud)
+	fmt.Println("type 'help' for commands, 'q' to quit")
 
 	scanner := bufio.NewScanner(os.Stdin)
-	for scanner.Scan() {
-		line := scanner.Text()
-		parts := strings.Fields(line)
-		if len(parts) < 3 {
-			if line == "q" {
-				break
-			}
-			fmt.Println("参数不足: type cmd arg")
-			fmt.Print("> ")
+	for {
+		fmt.Print("> ")
+		if !scanner.Scan() {
+			break
+		}
+		words := strings.Fields(scanner.Text())
+		if len(words) == 0 {
+			continue
+		}
+		switch words[0] {
+		case "q", "quit", "exit":
+			return 0
+		case "help", "?":
+			fmt.Println(link.Usage)
+			fmt.Println("  help, q|quit|exit")
 			continue
 		}
 
-		// 解析命令
-		req := parseCommand(parts)
+		frame, err := link.ParseCommand(words, conn.NextSeq())
+		if err != nil {
+			fmt.Println("pi4b:", err)
+			continue
+		}
+		resp, err := conn.Request(frame)
+		if err != nil {
+			fmt.Println("pi4b:", err)
+			continue
+		}
+		fmt.Println(link.FormatReply(resp))
+		if resp.Cmd == protocol.CmdSystemStatus {
+			if st, ok := link.DecodeStatus(resp); ok {
+				fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
+					link.ModeName(st.Mode), st.Armed, st.Level, link.FlagNames(st.Flags))
+			}
+		}
 
-		// 发送 IOCTL 包
-		sendIOCTL(uart, req)
+		// Print any telemetry that arrived with the reply, then return to the
+		// prompt. A short window keeps the console responsive.
+		for {
+			ev, ok, err := conn.Poll(30 * time.Millisecond)
+			if err != nil || !ok {
+				break
+			}
+			printEvent(ev)
+		}
 	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "pi4b: stdin:", err)
+		return 1
+	}
+	return 0
 }
 
-func sendIOCTL(uart serial.Port, req IOCTLRequest) {
-	log.Println(req)
-	// [Magic 1] [Dev 1] [Cmd 1] [Arg 4] [Check 1]
-	packet := make([]byte, 8)
-	packet[0] = ioctrl.Magic1
-	packet[1] = req.DeviceType
-	packet[2] = req.Command
-	binary.BigEndian.PutUint32(packet[3:7], req.Argument)
-
-	var checksum byte
-	for i := 0; i < 7; i++ {
-		checksum ^= packet[i]
+// printEvent renders unsolicited telemetry events as one compact line.
+func printEvent(f protocol.Frame) {
+	if f.Type != protocol.TypeEvt || f.Cmd != protocol.CmdEvtTelemetry {
+		return
 	}
-	packet[7] = checksum
-	_, err := uart.Write(packet)
-	if err != nil {
-		log.Println("发送失败:", err)
+	t, ok := protocol.DecodeTelemetry(f)
+	if !ok {
+		return
 	}
-}
-
-func parseCommand(parts []string) IOCTLRequest {
-	req := IOCTLRequest{}
-
-	switch parts[0] {
-	case "servo":
-		req.DeviceType = ioctrl.DevServo
-	case "motor":
-		req.DeviceType = ioctrl.DevMotor
-	default:
-		log.Println("未知设备")
-		return req
+	dist := "invalid"
+	if t.DistanceMM != 0xFFFF {
+		dist = fmt.Sprintf("%dmm", t.DistanceMM)
 	}
-	// 2. 解析动作
-	switch parts[1] {
-	case "angle":
-		req.Command = ioctrl.ServoCmdSetAngle
-	case "pulse":
-		req.Command = ioctrl.ServoCmdSetPulse
-	case "speed":
-		req.Command = ioctrl.MotorCmdSetSpeed
-	default:
-		fmt.Println("未知命令")
-		return req
+	yaw := int(t.YawCenti)
+	sign := ""
+	if yaw < 0 {
+		sign = "-"
+		yaw = -yaw
 	}
-
-	// 3. 解析参数
-	arg, _ := strconv.Atoi(parts[2])
-	req.Argument = uint32(arg)
-
-	return req
+	fmt.Printf("[telemetry] mode=%s dist=%s ir=0x%04X line=0x%04X yaw=%s%d.%02d enc=%d/%d flags=%s\n",
+		link.ModeName(t.Mode), dist, t.IRMask, t.LineMask,
+		sign, yaw/100, yaw%100, t.EncL, t.EncR,
+		link.FlagNames(t.Flags))
 }

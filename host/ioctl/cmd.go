@@ -1,144 +1,84 @@
+// Command ioctl sends one request to a car and prints the reply.
+//
+// The wire format is pkg/protocol (0xAA 0x55 ... CRC8 0xED, at most 42
+// bytes). Both production cars answer every request with a response frame
+// whose first payload byte is the result code.
 package main
 
 import (
-	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
-	"go.bug.st/serial"
-	"log"
+	"os"
 	"time"
+
+	"github.com/zombie-k/tinygo/host/internal/link"
+	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-const (
-	//PortName = "/dev/serial0"
-	//PortName = "/dev/ttyUSB0"
-	PortName = "/dev/rfcomm0"
-	BaudRate = 115200
-)
-
-var (
-	left  int
-	right int
-	stop  bool
-	angle int
-
-	uart serial.Port
-)
-
-func init() {
-	flag.IntVar(&left, "l", 65535, "left of motor")
-	flag.IntVar(&right, "r", 65535, "right of motor")
-	flag.BoolVar(&stop, "s", false, "stop")
-	flag.IntVar(&angle, "a", 90, "angle of servo")
+type options struct {
+	port    string
+	baud    int
+	timeout time.Duration
 }
 
 func main() {
-	flag.Parse()
+	os.Exit(run(os.Args[1:]))
+}
 
-	var err error
-	uart, err = serial.Open(PortName, &serial.Mode{BaudRate: BaudRate})
+func run(argv []string) int {
+	fs := flag.NewFlagSet("ioctl", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	opts := options{}
+	fs.StringVar(&opts.port, "port", "/dev/rfcomm0", "serial port")
+	fs.IntVar(&opts.baud, "baud", 115200, "baud rate")
+	fs.DurationVar(&opts.timeout, "timeout", 1500*time.Millisecond, "response timeout")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: ioctl [-port /dev/rfcomm0] [-baud 115200] <command> [args]")
+		fmt.Fprintln(os.Stderr, link.Usage)
+	}
+	if err := fs.Parse(argv); err != nil {
+		return 2
+	}
+	if fs.NArg() == 0 {
+		fs.Usage()
+		return 2
+	}
+
+	// Parse before opening the port so bad CLI input never touches the car.
+	frame, err := link.ParseCommand(fs.Args(), 1)
 	if err != nil {
-		panic(err)
+		fmt.Fprintln(os.Stderr, "ioctl:", err)
+		fmt.Fprintln(os.Stderr, link.Usage)
+		return 2
 	}
-	defer uart.Close()
 
-	//go readLoop(uartPortName)
-	//sendServo()
-	sendMotor()
-}
-
-func sendMotor() {
-	buf := make([]byte, ioctrl.PacketLen)
-	buf[0] = ioctrl.Magic0
-	buf[1] = ioctrl.Magic1
-	buf[2] = ioctrl.DevMotor
-	buf[3] = ioctrl.MotorCmdSetSpeed
-	binary.BigEndian.PutUint16(buf[4:6], uint16(left))
-	binary.BigEndian.PutUint16(buf[6:8], uint16(right))
-	buf[ioctrl.PacketLen-2] = checksum(buf[:])
-	buf[ioctrl.PacketLen-1] = ioctrl.EOF
-
-	if stop {
-		buf[3] = ioctrl.MotorCmdStop
-		binary.BigEndian.PutUint16(buf[4:6], 0)
-		binary.BigEndian.PutUint16(buf[6:8], 0)
-		buf[ioctrl.PacketLen-2] = checksum(buf[:])
-	}
-	fmt.Printf("stop:%v, %0b\n", stop, buf)
-
-	n, err := uart.Write(buf)
+	conn, err := link.Open(opts.port, opts.baud, opts.timeout)
 	if err != nil {
-		log.Fatal(err)
+		fmt.Fprintf(os.Stderr, "ioctl: open %s: %v\n", opts.port, err)
+		return 3
 	}
-	fmt.Printf("Sent %d bytes.\n", n)
+	defer conn.Close()
 
-	// [核心修复] 必须等待！
-	// 蓝牙传输有延迟，如果发完马上退出，数据会被截断
-	// 1秒足够发送完毕并让对方接收
-	fmt.Println("Waiting for transmission...")
-	time.Sleep(10 * time.Millisecond)
-
-	fmt.Println("Done.")
-}
-
-func sendServo() {
-	buf := make([]byte, ioctrl.PacketLen)
-	buf[0] = ioctrl.Magic0
-	buf[1] = ioctrl.Magic1
-	buf[2] = ioctrl.DevServo
-	buf[3] = ioctrl.ServoCmdSetAngle
-	binary.BigEndian.PutUint16(buf[4:6], uint16(0))
-	binary.BigEndian.PutUint16(buf[6:8], uint16(angle))
-	buf[ioctrl.PacketLen-2] = checksum(buf[:])
-	buf[ioctrl.PacketLen-1] = ioctrl.EOF
-
-	n, err := uart.Write(buf)
+	resp, err := conn.Request(frame)
 	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("Sent %d bytes.\n", n)
-
-	// [核心修复] 必须等待！
-	// 蓝牙传输有延迟，如果发完马上退出，数据会被截断
-	// 1秒足够发送完毕并让对方接收
-	fmt.Println("Waiting for transmission...")
-	time.Sleep(10 * time.Millisecond)
-
-	fmt.Println("Done.")
-}
-
-func readLoop(port serial.Port) {
-	defer port.Close()
-
-	buf := make([]byte, 0, 1024)
-	tmp := make([]byte, 128)
-
-	for {
-		select {
-		default:
+		if errors.Is(err, link.ErrTimeout) {
+			fmt.Fprintf(os.Stderr, "ioctl: %v after %s\n", err, opts.timeout)
+		} else {
+			fmt.Fprintf(os.Stderr, "ioctl: %v\n", err)
 		}
-
-		n, err := port.Read(tmp)
-		if err != nil {
-			log.Printf("串口读取错误: %v (重试中...)", err)
-			time.Sleep(100 * time.Millisecond)
-			continue
-		}
-		if n == 0 {
-			time.Sleep(100 * time.Millisecond)
-			continue
-		}
-		buf = append(buf, tmp[:n]...)
-		fmt.Println(string(buf))
-
+		return 3
 	}
-}
 
-func checksum(pkt []byte) byte {
-	var xor byte
-	for i := 2; i < ioctrl.PacketLen-2; i++ {
-		xor ^= pkt[i]
+	fmt.Println(link.FormatReply(resp))
+	if resp.Cmd == protocol.CmdSystemStatus {
+		if st, ok := link.DecodeStatus(resp); ok {
+			fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
+				link.ModeName(st.Mode), st.Armed, st.Level, link.FlagNames(st.Flags))
+		}
 	}
-	return xor
+	if resp.Len == 0 || resp.Payload[0] != protocol.ResultOK {
+		return 1
+	}
+	return 0
 }

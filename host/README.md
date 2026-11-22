@@ -1,0 +1,127 @@
+# host — 上位机工具
+
+本目录是 PC / 树莓派侧工具。所有工具都与固件共用
+[`pkg/protocol`](../pkg/protocol) 帧格式（`AA 55 ... CRC8 0xED`，最大 42
+字节）。旧的 ioctrl 协议已退出主路径，host 下任何工具都不得再导入它。
+
+## 工具一览
+
+| 路径 | 用途 | 默认串口 |
+|------|------|----------|
+| `ioctl/` | 单条命令 CLI：发一帧 REQ，打印响应结果码/载荷 | `/dev/rfcomm0` |
+| `pi4b/` | 树莓派交互控制台，同一帧格式 | `/dev/serial0` |
+| `gui/protocol.py` | Python 版帧编解码 + 遥测解析（`crc8` / `encode_frame` / `decode_frame` / `Telemetry`） | — |
+| `gui/ui.py`、`gui/pid.py` | Tk PID 调参 GUI，已改用 `protocol.py` 收遥测/发命令 | `/dev/rfcomm0` |
+| `gui/simulator.py` | 旧 PS2 模拟器演示（旧帧，未迁移；不兼容新固件） | — |
+| `gamepad/` | 手柄（Switch/Xbox）经蓝牙驱动小车，20 Hz 发 `Chassis.SetDrive` | `/dev/rfcomm0` |
+| `bluetooth/` | HC-05 配置脚本与 `rfcomm bind` 辅助（纯脚本，协议无关） | — |
+
+## 协议要点
+
+```
+AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
+```
+
+- CRC8：多项式 `0x07`、初值 `0`，覆盖 `VER..PAYLOAD`；`crc8("123456789") = 0xF4`。
+- Golden 帧：`System.Ping`、seq `0x2A` → `AA 55 01 01 00 01 2A 00 0C ED`。
+- 响应载荷首字节为结果码：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、
+  `3 BAD_PARAM`、`4 BUSY`、`5 NOT_ARMED`、`6 UNSUPPORTED`。
+- 遥测为 `EVT System.Telemetry` 的 16 字节载荷（见
+  `pkg/protocol/telemetry.go` / `host/gui/protocol.py`）。
+
+## host/ioctl
+
+```bash
+go build -o /tmp/ioctl ./host/ioctl
+/tmp/ioctl -port /dev/rfcomm0 ping
+/tmp/ioctl -port /dev/rfcomm0 status
+/tmp/ioctl -port /dev/rfcomm0 mode link
+/tmp/ioctl -port /dev/rfcomm0 arm 1
+/tmp/ioctl -port /dev/rfcomm0 drive 40 10
+/tmp/ioctl -port /dev/rfcomm0 wheel 30 -30
+/tmp/ioctl -port /dev/rfcomm0 pid 300 0 0        # 增益已 ×1000
+/tmp/ioctl -port /dev/rfcomm0 level 50
+/tmp/ioctl -port /dev/rfcomm0 servo 0 90         # ch0 转向舵机，ch1 声波舵机
+/tmp/ioctl -port /dev/rfcomm0 servo-pulse 0 1500 # 脉宽单位：微秒
+/tmp/ioctl -port /dev/rfcomm0 sonar
+/tmp/ioctl -port /dev/rfcomm0 stop
+```
+
+- `-port` 默认 `/dev/rfcomm0`，`-baud` 默认 `115200`，
+  `-timeout` 默认 `1.5s`。
+- 成功（结果码 `OK`）退出码 `0`，固件返回非 `OK` 退出码 `1`，
+  参数错误 `2`，串口/超时 `3`。
+- `status` 额外打印 `mode/armed/level/flags` 的解读。
+- `servo <ch>`：`0` = `Steering.SetAngle`，`1` = `Sonar.SetServoAngle`。
+- `servo-pulse <ch> <us>`：仅 `ch 0`（`Steering.SetPulse`），**线上单位是微秒
+  (µs)**；固件内部再换算成 ns。
+
+## host/pi4b
+
+```bash
+go build -o /tmp/pi4b ./host/pi4b
+/tmp/pi4b                 # 默认 /dev/serial0, 115200
+/tmp/pi4b -port /dev/ttyUSB0
+```
+
+交互命令与 `ioctl` 相同（`drive`、`wheel`、`stop`、`mode`、`arm`、`pid`、
+`level`、`servo`、`servo-pulse`、`sonar`、`status`、`ping`），另有
+`help` 与 `q`/`quit`/`exit`。每条命令后会把刚到达的遥测事件打印成一行；
+没有持续后台接收。
+
+## host/gui
+
+```bash
+pip install pyserial matplotlib   # GUI 运行依赖；测试不需要
+python3 host/gui/ui.py            # 或 python3 host/gui/pid.py
+python3 -m unittest discover -s host/gui -p 'test_*.py'
+```
+
+`protocol.py` 与 Go 端逐字节一致；`test_protocol.py` 断言 golden 帧、
+CRC8 金标向量和遥测往返。`ui.py`/`pid.py` 已删除旧的 22 字节自定义帧，
+遥测经 `Decoder` + `Telemetry` 解析，命令改为 `Chassis.SetPID/SetWheel`、
+`System.Stop`、`Steering.SetAngle`、`Sonar.SetServoAngle`。
+`simulator.py` 仍是旧 9 字节 PS2 演示帧，只作历史参考，不兼容新固件。
+GUI 没有 Link/arm 按钮：驱动命令只在 Link 且 armed 时被接受，PID/舵机等
+调参命令只在 disarm 时被接受（结果码见固件权限表）。
+
+## host/gamepad
+
+`gamepad` 保留了手柄依赖（`github.com/simulatedsimian/joystick`），已改用
+`pkg/protocol` 并每 50ms 发一帧 `Chassis.SetDrive`（即使摇杆不动也发，保持
+Link 存活）。使用前需先进入 Link 并 arm：
+
+```bash
+/tmp/ioctl -port /dev/rfcomm0 mode link
+/tmp/ioctl -port /dev/rfcomm0 arm 1
+go run ./host/gamepad -port /dev/rfcomm0
+```
+
+手柄退出时发送 `System.Stop`；若蓝牙掉线，固件 500ms Link 超时也会停车。
+
+## 蓝牙串口
+
+HC-05 配置见 `bluetooth/Configuration.md`。绑定串口：
+
+```bash
+sudo ./host/bluetooth/rfcomm0.sh   # rfcomm release/bind 0 <MAC> 1
+```
+
+之后 `ioctl` / GUI / 手柄默认使用 `/dev/rfcomm0`；树莓派 GPIO UART 用
+`/dev/serial0`（`pi4b` 默认）。
+
+## 命令权限（固件执行，host 只负责展示结果码）
+
+| 命令 | 非 Link | Link |
+|------|---------|------|
+| `System.Stop`、`Chassis.Stop` | 接受；停车并 disarm | 接受；停车并 disarm（留在 Link，可重新 arm） |
+| `Ping/Status/SetTelemetry`、`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw` | 接受（只读） | 接受 |
+| `SetPID/SetLevel`、`Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
+| `SetReady(true)` (arm) | 拒绝 `NOT_ARMED`（PS2 用 START arm） | 接受 |
+| `SetMode(manual/tracker/auto)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Link + disarm |
+| `SetMode(link)` | 需固件允许 Link（默认允许） | — |
+| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED`（只能走 Link） | 接受；500ms 无驱动帧则超时停车 |
+| `System.Reset` | `UNSUPPORTED`（本版不实现） | 同左 |
+
+即：**非 Link 只读 + 急停；调参只在 disarm 时允许；驱动只允许在 Link 且
+armed。** 急停结果码永远是 `OK`，即使其他命令被拒绝。
