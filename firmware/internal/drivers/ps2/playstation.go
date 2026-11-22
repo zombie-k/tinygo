@@ -12,6 +12,7 @@ package ps2
 
 import (
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
+	"github.com/zombie-k/tinygo/firmware/internal/drivers/ps2/buttons"
 	"machine"
 )
 
@@ -109,8 +110,7 @@ type PlayStation struct {
 	dat, cmd, att, clk machine.Pin
 
 	ps2data        [21]byte
-	buttons        uint16
-	lastButtons    uint16
+	btn            buttons.State
 	readDelayMs    uint32
 	controllerType byte
 	lastReadCycle  uint32
@@ -187,7 +187,8 @@ func (p *PlayStation) sendCommand(cmd []byte) {
 // calls Reconfigure. A failed read leaves the previous button state intact so
 // that a noisy packet cannot inject fake presses; callers that need to recover
 // a disconnected controller should call Reconfigure from a slow path (for
-// example while disarmed).
+// example while disarmed). Until the first valid packet arrives, Button and
+// ButtonPressed report nothing pressed.
 func (p *PlayStation) ReadGamepadFast() bool {
 	now := dwt.Get()
 	elapsedUs := dwt.CyclesToMicros(now - p.lastReadCycle)
@@ -224,8 +225,7 @@ func (p *PlayStation) ReadGamepadFast() bool {
 		return false
 	}
 
-	p.lastButtons = p.buttons
-	p.buttons = uint16(p.ps2data[4])<<8 | uint16(p.ps2data[3])
+	p.btn.Apply(uint16(p.ps2data[4])<<8 | uint16(p.ps2data[3]))
 	return true
 }
 
@@ -296,15 +296,18 @@ func (p *PlayStation) configure() int {
 }
 
 // Button reports whether the given button is currently held. The wire format
-// is active-low, so the mask is inverted here.
+// is active-low, so the mask is inverted here. It returns false until the
+// first valid packet arrives, so an absent receiver cannot report phantom
+// presses from the zero-initialized button state.
 func (p *PlayStation) Button(button uint16) bool {
-	return (^p.buttons & button) != 0
+	return p.btn.Down(button)
 }
 
 // ButtonPressed reports whether the button went down since the previous
-// valid packet.
+// valid packet. It returns false until the first valid packet arrives; that
+// first packet only establishes the edge-detection baseline.
 func (p *PlayStation) ButtonPressed(button uint16) bool {
-	return ((p.lastButtons^p.buttons)&button) != 0 && p.Button(button)
+	return p.btn.Pressed(button)
 }
 
 // GetStick returns a stick axis normalized to ±90.

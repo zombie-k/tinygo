@@ -8,7 +8,8 @@
 //
 // Healthy reports whether the most recent sensor read succeeded (or whether
 // Calibrate obtained at least one good sample). A successful Configure write
-// in New is not enough on its own.
+// in New is not enough on its own, but Update always performs a read: the
+// first successful Update after New makes Healthy true.
 package mpu6050
 
 import (
@@ -161,25 +162,35 @@ func (d *Dev) Calibrate() {
 }
 
 // Update integrates one yaw step and returns the current yaw in degrees
-// together with acceleration in mg and rotation in °/s. A failed read leaves
-// the yaw unchanged, returns zeros for the axes and sets Healthy to false.
+// together with acceleration in mg and rotation in °/s.
+//
+// The first call after New (or after a failed Calibrate) reads the sensor
+// once but integrates nothing, because there is no previous sample to form a
+// time step; it still returns the freshly read axes and sets Healthy on
+// success. Every later call integrates over the elapsed time. A failed read
+// leaves the yaw unchanged, returns zeros for the axes and sets Healthy to
+// false.
 func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	now := time.Now()
+
+	// dt stays 0 when there is no integration baseline (first sample) or when
+	// called twice within the same millisecond; the sample is still read so
+	// Healthy and the returned axes reflect the sensor.
+	var dt int64
 	if d.lastTime.IsZero() {
 		d.lastTime = now
-		return d.yawDegrees(), 0, 0, 0, 0, 0, 0
+	} else {
+		dt = now.Sub(d.lastTime).Milliseconds()
+		// Bound the step so a stalled main loop cannot integrate stale
+		// samples for an unbounded amount of time.
+		const maxDtMs int64 = 2000
+		if dt > maxDtMs {
+			dt = maxDtMs
+		}
+		if dt > 0 {
+			d.lastTime = now
+		}
 	}
-	dt := now.Sub(d.lastTime).Milliseconds()
-	if dt <= 0 {
-		return d.yawDegrees(), 0, 0, 0, 0, 0, 0
-	}
-	// Bound the step so a stalled main loop cannot integrate stale samples
-	// for an unbounded amount of time.
-	const maxDtMs int64 = 2000
-	if dt > maxDtMs {
-		dt = maxDtMs
-	}
-	d.lastTime = now
 
 	s, err := d.readSample()
 	if err != nil {
@@ -198,8 +209,10 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 		rot = 0
 	}
 
-	// Increment = (rot / 1000) * sign * dt in (m°/s)*ms; int64 throughout.
-	d.yawAccumulator += int64(rot) * int64(d.yawSign) / 1000 * dt
+	if dt > 0 {
+		// Increment = (rot / 1000) * sign * dt in (m°/s)*ms; int64 throughout.
+		d.yawAccumulator += int64(rot) * int64(d.yawSign) / 1000 * dt
+	}
 
 	return d.yawDegrees(),
 		s.ax / 1000,
