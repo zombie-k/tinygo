@@ -1,8 +1,11 @@
-// Command ioctl sends one request to a car and prints the reply.
+// Command ioctl 向小车发送一条请求并打印响应，适合脚本与手动排障。
 //
-// The wire format is pkg/protocol (0xAA 0x55 ... CRC8 0xED, at most 42
-// bytes). Both production cars answer every request with a response frame
-// whose first payload byte is the result code.
+// 串口默认 /dev/rfcomm0 @115200，响应超时 1.5s；帧格式与固件完全一致
+// （AA 55 ... CRC-8 0xED，整帧最多 42 字节，响应首字节为结果码）。子命令
+// 与参数范围见 link.Usage；命令权限由固件裁决（非 Link 只读+Stop；调参需
+// disarmed 或 Link；驱动需 Link+armed）。
+// 退出码：0 结果 OK；1 固件返回非 OK；2 命令行/参数错误；3 串口打开失败或
+// 响应超时。
 package main
 
 import (
@@ -16,6 +19,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
+// options 是命令行可调参数；初始为空，由 flag 包填入默认值。
 type options struct {
 	port    string
 	baud    int
@@ -26,6 +30,7 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// run 是 main 的可测试入口：解析参数、构造并发送一帧，返回进程退出码。
 func run(argv []string) int {
 	fs := flag.NewFlagSet("ioctl", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -45,7 +50,8 @@ func run(argv []string) int {
 		return 2
 	}
 
-	// Parse before opening the port so bad CLI input never touches the car.
+	// 先校验子命令/参数再开串口：错误输入既不会占用端口，也不会惊动小车。
+	// ioctl 只发一帧，序号固定为 1 即可。
 	frame, err := link.ParseCommand(fs.Args(), 1)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ioctl:", err)
@@ -70,6 +76,7 @@ func run(argv []string) int {
 		return 3
 	}
 
+	// 响应首字节是结果码；Status 额外把 5 字节载荷解码成人可读字段。
 	fmt.Println(link.FormatReply(resp))
 	if resp.Cmd == protocol.CmdSystemStatus {
 		if st, ok := link.DecodeStatus(resp); ok {
@@ -77,6 +84,7 @@ func run(argv []string) int {
 				link.ModeName(st.Mode), st.Armed, st.Level, link.FlagNames(st.Flags))
 		}
 	}
+	// 固件明确拒绝（非 OK）时退出码 1，便于 shell 脚本区分“链路通但命令被拒”。
 	if resp.Len == 0 || resp.Payload[0] != protocol.ResultOK {
 		return 1
 	}

@@ -1,5 +1,10 @@
-// Command pi4b is an interactive console for a car over UART1 (/dev/serial0
-// on a Raspberry Pi). It uses the shared pkg/protocol frame format.
+// Command pi4b 是树莓派上的交互式控制台：从标准输入读子命令，经 UART1
+// （树莓派默认 /dev/serial0）@115200 发给小车并打印响应。
+//
+// 帧格式与固件 pkg/protocol 一致，子命令与 ioctl 相同（见 link.Usage），
+// 另有 help 与 q|quit|exit。每条命令后只短轮询 30ms 打印刚到达的遥测，不做
+// 常驻后台接收；命令权限由固件裁决。退出码：0 正常，1 标准输入错误，
+// 3 串口打开失败。
 package main
 
 import (
@@ -18,6 +23,7 @@ func main() {
 	os.Exit(run())
 }
 
+// run 打开串口并进入读-执行循环，返回进程退出码。
 func run() int {
 	port := flag.String("port", "/dev/serial0", "serial port")
 	baud := flag.Int("baud", 115200, "baud rate")
@@ -58,6 +64,7 @@ func run() int {
 			continue
 		}
 
+		// 每条命令分配新序号，Request 只认回显同一 Dev/Cmd/Seq 的响应。
 		frame, err := link.ParseCommand(words, conn.NextSeq())
 		if err != nil {
 			fmt.Println("pi4b:", err)
@@ -76,8 +83,8 @@ func run() int {
 			}
 		}
 
-		// Print any telemetry that arrived with the reply, then return to the
-		// prompt. A short window keeps the console responsive.
+		// 把随响应一起到达的遥测事件打印出来再回到提示符；30ms 短窗口
+		// 保证控制台不会因等待遥测而显得卡顿。
 		for {
 			ev, ok, err := conn.Poll(30 * time.Millisecond)
 			if err != nil || !ok {
@@ -93,7 +100,8 @@ func run() int {
 	return 0
 }
 
-// printEvent renders unsolicited telemetry events as one compact line.
+// printEvent 把主动上报的遥测事件渲染成一行紧凑文本；非遥测帧直接忽略。
+// 距离 0xFFFF 是固件的“本次读数无效”约定。
 func printEvent(f protocol.Frame) {
 	if f.Type != protocol.TypeEvt || f.Cmd != protocol.CmdEvtTelemetry {
 		return

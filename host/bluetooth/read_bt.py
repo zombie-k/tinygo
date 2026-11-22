@@ -1,3 +1,9 @@
+"""从已绑定的蓝牙串口 /dev/rfcomm0 原始抓包，按十六进制打印收到的字节。
+
+用于确认蓝牙链路是否真的有数据（以及是否是协议帧），不解析帧格式。
+运行前需先绑定串口：``sudo ./host/bluetooth/rfcomm0.sh``。
+"""
+
 import serial
 import time
 import sys

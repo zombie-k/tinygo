@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# 格式检查 + 纯包/驱动测试 + host 构建 + Python 协议测试。
-# 不含实车验证；两车构建见 scripts/build-cars.sh。
+# 上位机/纯逻辑验证流水线：gofmt + 可主机测试的 Go 包 + host 构建 +
+# Python 协议测试。不烧录、不跑实车；两车固件构建见 scripts/build-cars.sh。
 set -euo pipefail
 
+# 统一切到仓库根目录，后续相对路径与 go 包路径才成立。
 cd "$(dirname "$0")/.."
 
+# 1) 格式门禁：任何未 gofmt 的文件都会打印并以 1 退出。
 echo "== gofmt (expect no output) =="
 unformatted="$(gofmt -l firmware pkg host)"
 if [ -n "$unformatted" ]; then
@@ -12,6 +14,7 @@ if [ -n "$unformatted" ]; then
   exit 1
 fi
 
+# 2) 纯逻辑包：不依赖 machine/外设，可在主机直接跑单测。
 echo "== go test: pure packages =="
 go test -count=1 \
   ./firmware/internal/control \
@@ -19,6 +22,7 @@ go test -count=1 \
   ./pkg/protocol \
   ./pkg/textfmt
 
+# 3) 驱动中可主机测试的部分（纯算法/编解码，不碰硬件寄存器）。
 echo "== go test: host-testable drivers =="
 go test -count=1 \
   ./firmware/internal/drivers/oled/fb \
@@ -26,9 +30,11 @@ go test -count=1 \
   ./firmware/internal/drivers/mpu6050 \
   ./firmware/internal/drivers/ps2/buttons
 
+# 4) 上位机 Go 工具编译检查（不运行、不需要串口）。
 echo "== go build: host =="
 go build ./host/ioctl ./host/pi4b ./host/gamepad
 
+# 5) Python 帧编解码/遥测金标测试；不需要 pyserial/matplotlib。
 echo "== python: host/gui protocol tests =="
 python3 -m unittest discover -s host/gui -p 'test_*.py'
 

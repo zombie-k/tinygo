@@ -1,3 +1,9 @@
+"""HC-05 AT 模式交互终端（USB-TTL）。
+
+主线程读键盘并发送指令（自动追加 ``\\r\\n``），后台线程实时打印模块回复。
+AT 模式默认波特率 38400，端口默认 /dev/ttyUSB0；输入 exit 或 Ctrl+C 退出。
+"""
+
 import serial
 import threading
 import sys
@@ -19,6 +25,7 @@ except Exception as e:
 
 # 接收线程：不断读取串口并打印
 def read_from_port(ser):
+    """后台循环：有数据就读空并解码打印，串口关闭（OSError）时退出。"""
     while True:
         try:
             if ser.in_waiting > 0:

@@ -1,3 +1,23 @@
+"""PID 调参 GUI（Tk + matplotlib）：串口连小车，发调参/驱动命令并显示遥测。
+
+默认端口 /dev/rfcomm0 @115200；帧格式见 protocol.py（与固件 pkg/protocol
+一致，AA 55 ... CRC8 0xED）。数据流：
+
+    UI 线程 send_packet 编码请求（seq 自增，不等待响应）
+      → 后台 read_loop 读串口字节
+      → Decoder 增量拆帧
+      → handle_frame 只挑 System.Telemetry 事件
+      → parse_telemetry 刷新标签/波形（root.after 回主线程）
+
+权限前提（由固件裁决，GUI 本身不校验）：
+  - Chassis.SetPID、Steering.SetAngle、Sonar.SetServoAngle：未武装或 Link
+    时受理；armed 且非 Link 时返回 BUSY。
+  - Chassis.SetWheel：仅 Link 且已武装时受理；本 GUI 没有 mode/arm 按钮，
+    需先用 host/ioctl 进入 Link 并 arm，否则电机不会动（界面仍会更新）。
+  - System.Stop 永远受理，固件停车并 disarm。
+结果码不会在界面回显；排查拒绝原因可用 host/ioctl 发同一条命令。
+"""
+
 import tkinter as tk
 from tkinter import ttk, messagebox
 import serial
@@ -13,6 +33,12 @@ import matplotlib.animation as animation
 import protocol as proto
 
 class PIDTunerApp:
+    """PID 调参窗口：管理串口、控件状态和后台收包线程。
+
+    控件回调在 Tk 主线程执行；收包线程只解析遥测并通过 root.after 把界面
+    更新投递回主线程，避免跨线程直接碰 Tk 对象。
+    """
+
     def __init__(self, root):
         self.root = root
         self.root.title("STM32 Smart Car PID Tuner")
@@ -47,6 +73,7 @@ class PIDTunerApp:
         self.setup_ui()
 
     def setup_ui(self):
+        """搭建连接栏、PID 滑杆、电机/舵机控制、遥测标签和底部波形图。"""
         # 1. 顶部：串口连接
         frame_conn = ttk.LabelFrame(self.root, text="Connection")
         frame_conn.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
@@ -178,15 +205,18 @@ class PIDTunerApp:
         self.ani = animation.FuncAnimation(self.fig, self.update_plot, interval=100, blit=False, cache_frame_data=False)
 
     def get_ports(self):
+        """列出系统串口，并保证 /dev/rfcomm0（蓝牙绑定口）始终可选。"""
         ports = [p.device for p in serial.tools.list_ports.comports()]
         if "/dev/rfcomm0" not in ports:
             ports.append("/dev/rfcomm0")
         return ports
 
     def refresh_ports(self):
+        """重新枚举串口并刷新下拉框。"""
         self.combo_port['values'] = self.get_ports()
 
     def toggle_connect(self):
+        """连接/断开串口。连接时重置 Decoder 与 seq，并启动 daemon 读线程。"""
         if not self.is_connected:
             try:
                 port = self.combo_port.get()
@@ -194,6 +224,7 @@ class PIDTunerApp:
                 self.ser = serial.Serial(port, baud, timeout=0.1)
                 self.is_connected = True
                 self.btn_connect.config(text="Disconnect")
+                # 新连接从零开始：清空解码缓冲与序号，避免带入上一次的半帧。
                 self.decoder = proto.Decoder()
                 self.seq = 0
 
@@ -209,6 +240,11 @@ class PIDTunerApp:
             self.btn_connect.config(text="Connect")
 
     def send_packet(self, dev_type, cmd, payload=b""):
+        """编码并发送一帧 TypeReq；未连接直接返回。
+
+        不等待/匹配响应（响应由 read_loop 统一丢弃或处理），seq 每发一帧
+        自增一次；编码失败只打印，不打断界面。
+        """
         if not self.is_connected or not self.ser:
             return
 
@@ -222,31 +258,41 @@ class PIDTunerApp:
         try:
             self.ser.write(pkt)
         except Exception:
+            # 写失败视为链路断开，让读线程自然退出。
             self.is_connected = False
             self.btn_connect.config(text="Connect")
 
     def send_pid(self):
+        """把界面浮点增益 ×1000 取整，以大端 int16×3 发 Chassis.SetPID。
+
+        权限：未武装或 Link 时受理；armed 且非 Link 会得到 BUSY。
+        """
         kp = int(self.vars_pid['Kp'].get() * 1000)
         ki = int(self.vars_pid['Ki'].get() * 1000)
         kd = int(self.vars_pid['Kd'].get() * 1000)
 
-        # Chassis.SetPID: three big-endian int16 gains (scaled by 1000).
+        # Chassis.SetPID：三个大端 int16，增益已 ×1000（Kp=1.5 → 1500）。
         payload = struct.pack('>hhh', kp, ki, kd)
         self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID, payload)
         print(f"Sent PID: P={kp} I={ki} D={kd}")
 
     def on_speed_change(self, val):
+        """速度滑杆回调：左右轮同速，以 int8×2 发 Chassis.SetWheel。
+
+        该命令只在 Link 且已武装时被固件受理；未满足前提时电机不动。
+        """
         speed = int(float(val))
         self.target_speed = speed
 
         if self.lbl_speed is not None:
             self.lbl_speed.config(text=f"Speed: {speed}%")
 
-        # 左右轮速度一致 (Chassis.SetWheel: two int8 percentages)
+        # 左右轮速度一致（Chassis.SetWheel：两个 int8 百分比）。
         payload = struct.pack('>bb', speed, speed)
         self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_WHEEL, payload)
 
     def emergency_stop(self):
+        """急停：滑杆归零并发 System.Stop（永远受理，固件停车并 disarm）。"""
         self.scale_speed.set(0)
         self.target_speed = 0
         if self.lbl_speed is not None:
@@ -255,6 +301,11 @@ class PIDTunerApp:
 
     # --- 舵机控制逻辑 (预留) ---
     def move_servo(self, direction):
+        """舵机十字键：每次 10°，角度夹在 0..180。
+
+        H（水平）发 Steering.SetAngle，V（垂直）发 Sonar.SetServoAngle；
+        两者载荷都是一个 u8 角度，权限为未武装或 Link。
+        """
         step = 10 # 每次移动角度
 
         if direction == 'up':
@@ -281,6 +332,7 @@ class PIDTunerApp:
         print(f"Servo: H={self.servo_h_angle} V={self.servo_v_angle}")
 
     def read_loop(self):
+        """后台接收线程：有多少读多少，整块喂给 Decoder；出错即标记断开。"""
         while self.is_connected:
             try:
                 if self.ser.in_waiting:
@@ -288,6 +340,7 @@ class PIDTunerApp:
                     for frame in self.decoder.feed(chunk):
                         self.handle_frame(frame)
                 else:
+                    # 无数据时小睡，避免空转占满 CPU。
                     time.sleep(0.01)
             except Exception as e:
                 print(f"Read error: {e}")
@@ -295,6 +348,7 @@ class PIDTunerApp:
                 break
 
     def handle_frame(self, frame):
+        """只处理 System.Telemetry 事件；请求响应和其他事件一律忽略。"""
         if frame.type == proto.TYPE_EVT and frame.dev == proto.DEV_SYSTEM \
                 and frame.cmd == proto.CMD_EVT_TELEMETRY:
             tel = proto.decode_telemetry(frame)
@@ -302,7 +356,12 @@ class PIDTunerApp:
                 self.parse_telemetry(tel)
 
     def parse_telemetry(self, tel):
-        # 新遥测是 16 字节事件载荷 (pkg/protocol/telemetry.go)。
+        """把 16 字节遥测映射到界面与波形。
+
+        距离 0xFFFF 表示无效，界面显示 0；IR 位图低两位分别代表左/右；
+        enc_l/enc_r 是编码器 counts/s，直接作为波形速度值。
+        """
+        # 遥测载荷布局见 pkg/protocol/telemetry.go 与 protocol.py 的 Telemetry。
         dist_ult = tel.distance_mm if tel.distance_valid else 0
         speed_l = tel.enc_l
         speed_r = tel.enc_r
@@ -310,13 +369,16 @@ class PIDTunerApp:
         ir_left = (tel.ir_mask & 1) != 0
         ir_right = (tel.ir_mask & 2) != 0
 
+        # 收包线程不能直接改 Tk 控件，用 after(0) 投递到主线程。
         self.root.after(0, self.update_ui_labels, dist_ult, speed_l, speed_r, ir_left, ir_right)
 
         self.data_l.append(speed_l)
         self.data_r.append(speed_r)
+        # 目标线按“100% ≈ 60 counts/s”的粗略换算对齐到速度量纲，仅作参考。
         self.data_target.append(abs(self.target_speed) * 0.6)
 
     def update_ui_labels(self, dist, sl, sr, irl, irr):
+        """在主线程刷新距离/左右轮速度/IR 标签（由 root.after 调度）。"""
         self.lbl_dist.config(text=f"Ultrasonic:\n{dist} mm")
         self.lbl_real_speed.config(text=f"Motor Speed:\nL: {sl}\nR: {sr}")
 
@@ -329,6 +391,7 @@ class PIDTunerApp:
         self.lbl_ir.config(text=f"IR Sensors:\n{ir_text}", foreground=fg_color)
 
     def update_plot(self, frame):
+        """matplotlib 动画回调：画左右轮速度与目标线，Y 轴随最大值扩展。"""
         if not self.is_connected: return
 
         self.line_l.set_data(range(len(self.data_l)), self.data_l)

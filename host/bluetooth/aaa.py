@@ -1,3 +1,10 @@
+"""HC-05 蓝牙模块 AT 模式暴力扫描工具。
+
+依次尝试常见波特率（38400/9600/115200/...）与行结束符组合发送 ``AT``，
+只要收到任何回显就报告，用于忘记模块当前 UART 配置时排障。需要通过
+USB-TTL 直连模块（默认 /dev/ttyUSB0），模块须处于 AT 慢闪模式。
+"""
+
 import serial
 import time
 import sys
@@ -15,6 +22,7 @@ LINE_ENDINGS = [
 ]
 
 def try_connect(baud, end_char, desc):
+    """用给定波特率/结束符发一次 AT，返回 (是否有回显, 原始字节)。"""
     print(f"  ...尝试 {baud} 波特率 + {desc}", end="\r")
     try:
         # timeout 设置短一点，加快扫描速度

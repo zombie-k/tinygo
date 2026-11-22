@@ -1,3 +1,10 @@
+"""HC-05/HC-06 AT 模式连通性诊断。
+
+在常见波特率下发送 ``AT\\r\\n``，找到能返回 ``OK`` 的速率，用于确认
+USB-TTL 接线与模块是否进入 AT 模式（HC-05 需按住按钮上电，指示灯慢闪）。
+端口默认 /dev/ttyUSB0。
+"""
+
 import serial
 import time
 import sys
@@ -13,6 +20,7 @@ PORT = '/dev/ttyUSB0'
 BAUD_RATES = [38400, 9600, 115200, 57600]
 
 def test_baud(baud):
+    """在指定波特率下发 AT 并等待 0.5s，返回 (是否包含 OK, 回复文本)。"""
     print(f"--- 尝试波特率: {baud} ---")
     try:
         ser = serial.Serial(PORT, baud, timeout=1)

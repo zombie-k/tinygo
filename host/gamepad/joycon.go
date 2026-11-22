@@ -1,12 +1,15 @@
-// Command gamepad drives a car in Link mode from a joystick.
+// Command gamepad 用 Switch/Xbox 手柄在 Link 模式下以 20Hz 驱动小车。
 //
-// Enter Link and arm with host/ioctl first:
+// 串口默认 /dev/rfcomm0 @115200，帧格式见 host/internal/link。使用前必须
+// 先用 host/ioctl 进入 Link 并武装：
 //
 //	ioctl -port /dev/rfcomm0 mode link
 //	ioctl -port /dev/rfcomm0 arm 1
 //
-// The gamepad then sends Chassis.SetDrive at 20 Hz; the car's 500 ms link
-// timeout stops it if this program exits or the Bluetooth link drops.
+// 之后每个 50ms tick 都发一帧 Chassis.SetDrive（摇杆不动也发），固件锁存
+// 最后驱动并在 500ms 无新帧时超时停车，因此本程序退出或蓝牙掉线都会自动
+// 停车；退出前还会尽力补发 System.Stop。未满足 Link+armed 时固件返回
+// NOT_ARMED/UNSUPPORTED，车不会动。
 package main
 
 import (
@@ -21,11 +24,11 @@ import (
 )
 
 const (
-	// Axis IDs (Switch Joy-Con / Pro Controller / Xbox usually match).
-	AxisY = 1 // left stick Y: forward/back
-	AxisX = 2 // right stick X: turn
+	// 轴编号（Switch Joy-Con / Pro Controller / Xbox 一般相同）。
+	AxisY = 1 // 左摇杆 Y：前后油门
+	AxisX = 2 // 右摇杆 X：左右转向
 
-	// DeadZone rejects stick jitter around center.
+	// DeadZone 是摇杆回中附近的死区，用来滤掉抖动；小于该值一律映射为 0。
 	DeadZone = 4000
 )
 
@@ -51,8 +54,8 @@ func main() {
 	}
 	defer conn.Close()
 
-	// The car replies to every drive frame. Read and discard those replies so
-	// the host-side serial buffer never backs up; the gamepad ignores them.
+	// 小车对每个驱动帧都会回响应。后台持续读掉这些响应，避免主机侧串口
+	// 缓冲越积越多；手柄逻辑本身不关心结果码（拒绝原因可用 ioctl 排查）。
 	go func() {
 		for {
 			if _, _, err := conn.Poll(100 * time.Millisecond); err != nil {
@@ -63,8 +66,10 @@ func main() {
 
 	log.Println("开始控制! 请先用 ioctl 进入 Link 并 arm。按 Ctrl+C 退出...")
 
+	// 初值取 1：摇杆回中映射为 0，首轮一般会打印一行初始状态。注意帧是
+	// 每 tick 都发的，这两个变量只影响日志是否刷新，不影响控制。
 	var lastThrottle, lastTurn int16
-	lastThrottle, lastTurn = 1, 1 // force the first frame
+	lastThrottle, lastTurn = 1, 1
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -75,12 +80,13 @@ func main() {
 			break
 		}
 
-		// state.AxisData is int16 (-32767..32767). Stick up is negative.
+		// AxisData 为 int16（-32767..32767），摇杆上推是负值，因此 Y 取反后
+		// 再映射为“前进为正”的百分比；X 直接映射为转向。
 		throttle := mapping(-int(state.AxisData[AxisY]))
 		turn := mapping(int(state.AxisData[AxisX]))
 
-		// Send every tick, even unchanged: the car's Link timeout is 500ms,
-		// so a "send only on change" scheme would stop the car while idle.
+		// 每 tick 都发，即使数值未变：固件 Link 超时是 500ms，“仅变化时发送”
+		// 会让车在摇杆保持不动时误判掉线而停车。
 		frame := link.DriveFrame(conn.NextSeq(), int8(throttle), int8(turn))
 		if err := conn.Send(frame); err != nil {
 			log.Printf("发送失败: %v", err)
@@ -92,11 +98,14 @@ func main() {
 		}
 	}
 
-	// Best effort: stop and disarm before leaving.
+	// 退出前尽力补一帧急停（固件收到后停车并 disarm）；发送失败也不阻塞退出，
+	// 因为 500ms Link 超时是最终兜底。
 	_ = conn.Send(link.StopFrame(conn.NextSeq()))
 	fmt.Println()
 }
 
+// mapping 把 int 摇杆值映射为 -100..100 的百分比：死区内归零，按满量程
+// 32767 线性缩放，结果夹紧到 ±100。
 func mapping(val int) int16 {
 	if math.Abs(float64(val)) < DeadZone {
 		return 0

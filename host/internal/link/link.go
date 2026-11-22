@@ -1,8 +1,11 @@
-// Package link is the shared serial transport and command builders for the
-// host tools (host/ioctl, host/pi4b, host/gamepad).
+// Package link 是 host 工具（ioctl / pi4b / gamepad）共用的串口传输与命令构造层。
 //
-// It speaks the same frame format as the firmware (pkg/protocol): 0xAA 0x55
-// header, CRC-8 over VER..payload, 0xED tail, at most 42 bytes per frame.
+// 帧格式与固件 pkg/protocol 完全一致：AA 55 同步头，CRC-8（多项式 0x07、
+// 初值 0）覆盖 VER..PAYLOAD，0xED 帧尾，整帧最多 42 字节；串口 8N1，默认
+// 115200。请求/响应按 TypeRsp + Dev + Cmd + Seq 四项匹配，遥测/障碍等事件
+// 帧不参与匹配。本包只处理字节与帧，不含控制语义。
+// 边界：命令是否生效由固件权限裁决——非 Link 只读+Stop；调参仅在 disarmed
+// 或 Link；驱动仅 Link+armed（500ms 无新驱动则超时停车）。
 package link
 
 import (
@@ -18,24 +21,29 @@ import (
 	"go.bug.st/serial"
 )
 
-// Control modes on the wire. These mirror firmware/internal/control.Mode;
-// host tools cannot import firmware internals, so the values are repeated
-// here and must stay in sync.
+// 线上模式字节，镜像 firmware/internal/control.Mode。host 无法 import 固件
+// 内部包，因此数值在此重复声明，改动时必须与固件保持同步。
 const (
-	ModeManual  uint8 = 0
+	// ModeManual 是手动模式（PS2/手柄直接驱动）。
+	ModeManual uint8 = 0
+	// ModeTracker 是循迹模式。
 	ModeTracker uint8 = 1
-	ModeAuto    uint8 = 2
-	ModeLink    uint8 = 3
+	// ModeAuto 是自动避障模式。
+	ModeAuto uint8 = 2
+	// ModeLink 是上位机 Link 模式：仅此模式下 SetReady(true) 可武装，
+	// 也只有 Link+armed 时驱动命令才被受理。
+	ModeLink uint8 = 3
 )
 
-// ErrTimeout is returned when the car does not answer before the deadline.
+// ErrTimeout 表示小车在截止时间前没有回出与请求匹配的响应帧。
 var ErrTimeout = errors.New("no response from car (timeout)")
 
-// readSlice is how long one port read blocks before Request/Poll re-check
-// their deadline. It keeps Ctrl-C and deadline handling responsive.
+// readSlice 是单次串口 Read 的阻塞上限；Request/Poll 每轮读后都会重新检查
+// 截止时间，短片读让超时判断与 Ctrl-C 都能及时响应。
 const readSlice = 20 * time.Millisecond
 
-// Conn is a serial connection to one car.
+// Conn 是一条到小车的串口连接：持有增量解码器和一个 8 位请求序号。
+// 读侧（Request 或 Poll）应由单个 goroutine 使用；Send 可与读并行。
 type Conn struct {
 	port    serial.Port
 	dec     protocol.Decoder
@@ -44,7 +52,8 @@ type Conn struct {
 	buf     [64]byte
 }
 
-// Open opens the serial port. Timeout bounds Request waits.
+// Open 打开串口并把单次读超时设为 readSlice；timeout 只约束 Request 等待
+// 匹配响应的总时长。设置读超时失败时会关闭刚打开的端口再返回错误。
 func Open(name string, baud int, timeout time.Duration) (*Conn, error) {
 	p, err := serial.Open(name, &serial.Mode{BaudRate: baud})
 	if err != nil {
@@ -57,23 +66,24 @@ func Open(name string, baud int, timeout time.Duration) (*Conn, error) {
 	return &Conn{port: p, timeout: timeout}, nil
 }
 
-// Close releases the serial port.
+// Close 关闭串口。
 func (c *Conn) Close() error { return c.port.Close() }
 
-// NextSeq returns the next 8-bit sequence number (1, 2, ... wrapping at 0).
+// NextSeq 返回下一个 8 位请求序号：从 1 开始，255 后回绕到 0 继续。
 func (c *Conn) NextSeq() uint8 {
 	c.seq++
 	return c.seq
 }
 
-// Send writes one already-built frame. It is fire-and-forget: no response is
-// awaited. Encode failures (payload too large, ...) are reported.
+// Send 写出一个已构造好的帧，属 fire-and-forget：不等待响应。编码失败
+// （载荷超过 32 字节）或写入不足会返回错误。
 func (c *Conn) Send(f protocol.Frame) error {
 	var buf [protocol.MaxFrame]byte
 	n := protocol.Encode(f, buf[:])
 	if n == 0 {
 		return errors.New("frame encode failed (payload too large)")
 	}
+	// 串口写可能短写，循环直到整帧发送完毕。
 	for off := 0; off < n; {
 		m, err := c.port.Write(buf[off:n])
 		if err != nil {
@@ -87,9 +97,9 @@ func (c *Conn) Send(f protocol.Frame) error {
 	return nil
 }
 
-// Request sends f and waits for the response echoing its Dev, Cmd, and Seq.
-// Unsolicited event frames (telemetry, obstacle, ...) and unrelated replies
-// are skipped.
+// Request 发送 f，并等待 Dev、Cmd、Seq 全部回显匹配的 TypeRsp 帧；期间到达
+// 的遥测/障碍事件帧和其他请求的响应一律跳过。超过 c.timeout 仍未匹配则
+// 返回 ErrTimeout。
 func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
 	if err := c.Send(f); err != nil {
 		return protocol.Frame{}, err
@@ -112,8 +122,8 @@ func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
 	}
 }
 
-// Poll waits up to wait for any frame. It returns ok=false when the window
-// expires without a frame. Callers use it to print telemetry while idle.
+// Poll 在 wait 窗口内等待任意一帧；窗口到期仍无帧时返回 ok=false。
+// pi4b 用它打印顺带到达的遥测，gamepad 用它排空响应、避免串口缓冲堆积。
 func (c *Conn) Poll(wait time.Duration) (protocol.Frame, bool, error) {
 	deadline := time.Now().Add(wait)
 	for {
@@ -132,29 +142,31 @@ func (c *Conn) Poll(wait time.Duration) (protocol.Frame, bool, error) {
 	}
 }
 
-// Frame builders. All payload layouts mirror firmware/internal/comm.
+// 以下帧构造函数；载荷布局全部镜像固件 firmware/internal/comm 的约定。
 
-// StopFrame builds System.Stop, the always-accepted emergency stop.
+// StopFrame 构造 System.Stop：永远受理的急停，固件停车并 disarm。
 func StopFrame(seq uint8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemStop, seq, nil)
 }
 
-// PingFrame builds System.Ping.
+// PingFrame 构造 System.Ping（只读探活）。
 func PingFrame(seq uint8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemPing, seq, nil)
 }
 
-// StatusFrame builds System.Status.
+// StatusFrame 构造 System.Status（只读查询）；成功响应载荷为
+// [result,mode,armed,level,flags]。
 func StatusFrame(seq uint8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemStatus, seq, nil)
 }
 
-// ModeFrame builds System.SetMode.
+// ModeFrame 构造 System.SetMode，mode 取 ModeManual..ModeLink。
 func ModeFrame(seq, mode uint8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemSetMode, seq, []byte{mode})
 }
 
-// ArmFrame builds System.SetReady (1 = arm in Link, 0 = disarm anywhere).
+// ArmFrame 构造 System.SetReady：armed=true 仅在 Link 模式内受理（武装并
+// 清除故障锁存）；armed=false 在任何状态都受理（有序解除武装）。
 func ArmFrame(seq uint8, armed bool) protocol.Frame {
 	var p byte
 	if armed {
@@ -163,17 +175,20 @@ func ArmFrame(seq uint8, armed bool) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemSetReady, seq, []byte{p})
 }
 
-// DriveFrame builds Chassis.SetDrive (throttle, turn in -100..100).
+// DriveFrame 构造 Chassis.SetDrive：throttle/turn 为 int8 百分比（-100..100）。
+// 仅 Link 且已武装时受理；固件会锁存最后一条驱动并以 500ms 超时兜底。
 func DriveFrame(seq uint8, throttle, turn int8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisDrive, seq, []byte{byte(throttle), byte(turn)})
 }
 
-// WheelFrame builds Chassis.SetWheel (left, right in -100..100).
+// WheelFrame 构造 Chassis.SetWheel：left/right 为 int8 百分比（-100..100）。
+// 与 SetDrive 一样仅 Link+armed 受理。
 func WheelFrame(seq uint8, left, right int8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisWheel, seq, []byte{byte(left), byte(right)})
 }
 
-// PIDFrame builds Chassis.SetPID with gains scaled by 1000.
+// PIDFrame 构造 Chassis.SetPID：Kp/Ki/Kd 为三个大端 int16，调用方须先把
+// 浮点增益 ×1000（例如 Kp=1.5 → 1500）。仅未武装或 Link 时允许调参。
 func PIDFrame(seq uint8, kp, ki, kd int16) protocol.Frame {
 	p := make([]byte, 6)
 	putBE16(p[0:], kp)
@@ -182,14 +197,14 @@ func PIDFrame(seq uint8, kp, ki, kd int16) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetPID, seq, p)
 }
 
-// LevelFrame builds Chassis.SetLevel.
+// LevelFrame 构造 Chassis.SetLevel（速度档 0..255，固件再按 MaxLevel 夹紧）。
 func LevelFrame(seq, level uint8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetLevel, seq, []byte{level})
 }
 
-// ServoAngleFrame builds a servo angle request. Channel 0 is the steering
-// servo (DevSteering.SetAngle); channel 1 is the sonar servo
-// (DevSonar.SetServoAngle). Angle must be 0..180.
+// ServoAngleFrame 构造舵机角度请求：ch0 = Steering.SetAngle（转向舵机），
+// ch1 = Sonar.SetServoAngle（声呐扫描舵机）；角度 0..180。越界角度或未知
+// 通道在本地直接报错，不会占用串口。调参权限：未武装或 Link。
 func ServoAngleFrame(seq, ch, angle uint8) (protocol.Frame, error) {
 	if angle > 180 {
 		return protocol.Frame{}, fmt.Errorf("angle %d out of range 0..180", angle)
@@ -204,8 +219,8 @@ func ServoAngleFrame(seq, ch, angle uint8) (protocol.Frame, error) {
 	}
 }
 
-// ServoPulseFrame builds Steering.SetPulse. The wire unit is microseconds.
-// Only the steering servo (channel 0) has a pulse command in this protocol.
+// ServoPulseFrame 构造 Steering.SetPulse：载荷为 u16 大端，线上单位是微秒
+// （µs），固件内部再 ×1000 换算成 ns。本协议只有转向舵机（ch0）有脉宽命令。
 func ServoPulseFrame(seq, ch uint8, us uint16) (protocol.Frame, error) {
 	if ch != 0 {
 		return protocol.Frame{}, fmt.Errorf("servo-pulse channel %d unsupported (only 0=steering)", ch)
@@ -215,13 +230,30 @@ func ServoPulseFrame(seq, ch uint8, us uint16) (protocol.Frame, error) {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevSteering, protocol.CmdSteeringPulse, seq, p), nil
 }
 
-// SonarFrame builds Sonar.Read.
+// SonarFrame 构造 Sonar.Read（只读测距）。
 func SonarFrame(seq uint8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevSonar, protocol.CmdSonarRead, seq, nil)
 }
 
-// ParseCommand turns CLI words into a request frame. It is shared by ioctl
-// and the pi4b interactive console. Usage is printed by Usage.
+// ParseCommand 把 CLI 单词序列转成请求帧，ioctl 与 pi4b 交互台共用；seq 由
+// 调用方分配（ioctl 固定为 1，pi4b 用 Conn.NextSeq）。
+//
+// 子命令（参数先经 exact/parseInt 校验，越界输入在开串口/发帧前即报错）：
+//
+//	stop                    System.Stop：永远受理，停车并 disarm
+//	ping / status           System.Ping / Status：只读
+//	drive <t> <turn>        Chassis.SetDrive，int8×2，-100..100；仅 Link+armed
+//	wheel <l> <r>           Chassis.SetWheel，int8×2，-100..100；仅 Link+armed
+//	mode manual|tracker|auto|link   System.SetMode
+//	arm 0|1                 System.SetReady；arm=1 仅 Link 内有效
+//	pid <kp> <ki> <kd>      Chassis.SetPID，int16×3 大端，增益×1000
+//	level <0-255>           Chassis.SetLevel
+//	servo <ch> <angle>      ch0=Steering 角度，ch1=Sonar 角度，0..180
+//	servo-pulse <ch> <us>   ch0=Steering.SetPulse，线上 u16 微秒（µs）
+//	sonar                   Sonar.Read
+//
+// 本函数只做格式与范围校验；权限与状态（BUSY/NOT_ARMED/UNSUPPORTED）由固件
+// 裁决，并通过响应首字节结果码回传。
 func ParseCommand(words []string, seq uint8) (protocol.Frame, error) {
 	if len(words) == 0 {
 		return protocol.Frame{}, errors.New("missing command")
@@ -357,7 +389,7 @@ func ParseCommand(words []string, seq uint8) (protocol.Frame, error) {
 	}
 }
 
-// Usage is the shared command list printed by both tools.
+// Usage 是 ioctl 与 pi4b 共用的命令清单文本；注意 arm 1 必须先 mode link。
 const Usage = `commands:
   stop
   ping
@@ -372,7 +404,7 @@ const Usage = `commands:
   servo-pulse <ch> <us>        ch 0=steering; pulse width in MICROSECONDS
   sonar`
 
-// ResultName names a response result code.
+// ResultName 把响应首字节的结果码翻译成固件定义的名称。
 func ResultName(code uint8) string {
 	switch code {
 	case protocol.ResultOK:
@@ -394,7 +426,7 @@ func ResultName(code uint8) string {
 	}
 }
 
-// ModeName names a mode byte.
+// ModeName 把模式字节翻译成 CLI 使用的名称。
 func ModeName(mode uint8) string {
 	switch mode {
 	case ModeManual:
@@ -410,13 +442,16 @@ func ModeName(mode uint8) string {
 	}
 }
 
-// Status is the decoded System.Status response payload:
-// [result, mode, armed, level, flags].
+// Status 是 System.Status 成功响应的解码结果，对应载荷
+// [result, mode, armed, level, flags]；其中 result 已校验为 ResultOK。
+// Mode 取 ModeManual..ModeLink；Armed 0/1；Level 为速度档；Flags 位定义见
+// FlagNames。
 type Status struct {
 	Mode, Armed, Level, Flags uint8
 }
 
-// DecodeStatus parses a System.Status reply.
+// DecodeStatus 解析 System.Status 响应；载荷不足 5 字节或首字节不是
+// ResultOK 时返回 false。
 func DecodeStatus(f protocol.Frame) (Status, bool) {
 	if f.Len < 5 || f.Payload[0] != protocol.ResultOK {
 		return Status{}, false
@@ -429,7 +464,9 @@ func DecodeStatus(f protocol.Frame) (Status, bool) {
 	}, true
 }
 
-// FlagNames renders the status/telemetry flag bits.
+// FlagNames 渲染状态/遥测的 flags 位：bit0 armed、bit1 ps2、bit2 避障中、
+// bit3 有障碍、bit4 imu、bit5 循迹见线、bit6 link、bit7 failsafe；无置位
+// 返回 "-"。
 func FlagNames(flags uint8) string {
 	var names []string
 	for bit, name := range []string{"armed", "ps2", "avoid", "obstacle", "imu", "line", "link", "failsafe"} {
@@ -443,7 +480,8 @@ func FlagNames(flags uint8) string {
 	return strings.Join(names, ",")
 }
 
-// FormatReply renders a response's result code and payload for printing.
+// FormatReply 把响应渲染成 "result: <名称> (<码>) payload: <HEX>" 一行；
+// 空载荷响应单独提示。
 func FormatReply(f protocol.Frame) string {
 	if f.Len == 0 {
 		return "result: (empty response)"
@@ -452,6 +490,7 @@ func FormatReply(f protocol.Frame) string {
 	return "result: " + ResultName(code) + " (" + textfmt.Itoa(int(code)) + ")  payload: " + hexPayload(f.Payload[:f.Len])
 }
 
+// hexPayload 把字节串渲染成空格分隔的大写十六进制；空输入返回 "(none)"。
 func hexPayload(p []byte) string {
 	const digits = "0123456789ABCDEF"
 	var b strings.Builder
@@ -468,13 +507,15 @@ func hexPayload(p []byte) string {
 	return b.String()
 }
 
-// putBE16 writes a signed 16-bit value big-endian.
+// putBE16 按大端写入有符号 16 位值；先转 uint16 保留补码位模式，因此
+// 超过 32767 的 u16 脉宽（如 65535µs）字节表示依然正确。
 func putBE16(dst []byte, v int16) {
 	u := uint16(v)
 	dst[0] = byte(u >> 8)
 	dst[1] = byte(u)
 }
 
+// exact 校验参数个数；不匹配时用 form 生成 usage 错误文本。
 func exact(args []string, n int, form string) error {
 	if len(args) != n {
 		return fmt.Errorf("usage: %s", form)
@@ -482,6 +523,7 @@ func exact(args []string, n int, form string) error {
 	return nil
 }
 
+// parseInt 解析十进制整数并做闭区间校验，供各子命令在发帧前拦截越界输入。
 func parseInt(s string, lo, hi int64) (int64, error) {
 	v, err := strconv.ParseInt(s, 10, 32)
 	if err != nil {
