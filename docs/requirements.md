@@ -608,7 +608,7 @@
 | Q-15 | `StopOnLinkLoss=true` 时手柄短暂掉线会中断循迹 | 循迹连续性 | 按场景选择策略；可增加去抖/重连窗口 |
 | Q-16 | LED 6 次闪烁自检未实现 | 启动提示弱于需求原文 | 可选补自检，不影响控制 |
 | Q-17 | **所有实车项（AC-003..AC-016 / HW-01..HW-17）尚未执行** | 控制效果未知 | 按 `docs/verification.md` 与 `docs/known-limitations.md` 清单逐项验证并记录 |
-| Q-18 | 混合包中仍有遗留文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`、`software.go`）随活跃包编译 | 不影响两车，但增加维护面 | 已在 `archive/README.md` 与 `docs/known-limitations.md` 说明；后续可拆分/归档 |
+| Q-18 | 混合包遗留文件已全部移入 `archive/`（`sensor/motor/{motor,spec}.go`、`pkg/display/lcd.go`、`pkg/remote/{ir,keyboard}.go`、`pkg/encoder/{encoder,optical,software}.go`） | 已解决；活跃包只保留入口实际使用的文件 | 见 `archive/README.md` 与 `docs/known-limitations.md` |
 
 > 完整、可执行的限制与待实车清单以 `docs/known-limitations.md` 为准；本节仅保留需求层面的开放问题。
 

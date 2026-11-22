@@ -373,6 +373,6 @@ serial.Serial("/dev/ttyUSB0", 115200, timeout=0.5).write(frame)
 10. **循迹丢线直行**：全白时按 level 直行，未实现“丢线停车”。
 11. **闭环参数未标定**：`MaxPulsesL/R=370`、`speedpid=500/800/0` 仅为估算；未完成 HW-13..HW-16 前不得声称速度稳定。闭环默认开启，首次烧录必须架空车轮或先 `closedloop 0`。
 12. **闭环无物理量换算**：`SpeedL/SpeedR` 是每 50ms 脉冲数，不是 mm/s；轮径/减速比变化后需重新标定。低速每周期脉冲少，可能存在轻微顿挫。
-13. **归档代码不保证可编译**：`archive/` 仅作历史参考（独立 `archive/go.mod`）；混合包中的遗留文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`、`software.go`）仍随活跃包编译，但两个入口不使用。
+13. **归档代码不保证可编译**：`archive/` 仅作历史参考（独立 `archive/go.mod`）；原混合包中的未使用文件已全部移入 `archive/`（`sensor/motor/{motor,spec}.go`、`pkg/display/lcd.go`、`pkg/remote/{ir,keyboard}.go`、`pkg/encoder/{encoder,optical,software}.go`），活跃包只保留入口实际使用的文件。
 14. **旧上位机不兼容**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧）；新控制请用 `host/ioctrl` 或 `host/gui`。
 15. **实车行为全部待验证**：本文所有“已通过”仅指编译与纯逻辑单元测试；HW-01..HW-17 / AC-003..AC-016 尚未执行，见第 3 节模板与 `docs/known-limitations.md`。

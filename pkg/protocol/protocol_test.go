@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// 锁定 CRC-8/ATM 对一组手算数据的已知结果。
 func TestCRC8Known(t *testing.T) {
 	data := []byte{0x01, 0x01, 0x00, 0x01, 0x01, 0x00}
 	if got := CRC8(data); got != 0x35 {
@@ -12,6 +13,7 @@ func TestCRC8Known(t *testing.T) {
 	}
 }
 
+// 锁定空载荷 ping 请求的完整黄金帧字节序列。
 func TestEncodePingGoldenFrame(t *testing.T) {
 	p := NewPacket(TypeReq, DevSystem, CmdSystemPing, 1, nil)
 	var buf [MaxFrameLen]byte
@@ -22,6 +24,7 @@ func TestEncodePingGoldenFrame(t *testing.T) {
 	}
 }
 
+// 验证编码后逐字节喂给解析器能还原字段与载荷。
 func TestParserRoundTrip(t *testing.T) {
 	payload := []byte{1, 2, 3, 4}
 	p := NewPacket(TypeReq, DevChassis, CmdChassisSetDrive, 7, payload)
@@ -44,6 +47,7 @@ func TestParserRoundTrip(t *testing.T) {
 	}
 }
 
+// 验证同步头前的噪声（含半个 AA）不会阻止重新同步。
 func TestParserResync(t *testing.T) {
 	p := NewPacket(TypeReq, DevSystem, CmdSystemPing, 9, nil)
 	var buf [MaxFrameLen]byte
@@ -61,6 +65,7 @@ func TestParserResync(t *testing.T) {
 	t.Fatal("did not resync")
 }
 
+// 验证 CRC 被破坏的帧不会交付。
 func TestParserBadCRC(t *testing.T) {
 	p := NewPacket(TypeReq, DevSystem, CmdSystemPing, 1, nil)
 	var buf [MaxFrameLen]byte
@@ -74,6 +79,7 @@ func TestParserBadCRC(t *testing.T) {
 	}
 }
 
+// 验证帧尾不是 0xED 时整帧被丢弃。
 func TestParserBadTail(t *testing.T) {
 	p := NewPacket(TypeReq, DevSystem, CmdSystemPing, 1, nil)
 	var buf [MaxFrameLen]byte
@@ -87,6 +93,7 @@ func TestParserBadTail(t *testing.T) {
 	}
 }
 
+// 验证目标缓冲区不足时 Encode 返回 0 且不写入。
 func TestEncodeSmallBuffer(t *testing.T) {
 	p := NewPacket(TypeReq, DevSystem, CmdSystemPing, 1, nil)
 	var buf [4]byte
@@ -95,6 +102,7 @@ func TestEncodeSmallBuffer(t *testing.T) {
 	}
 }
 
+// 验证遥测结构经编码、解析、解码后完全一致（含负数字段）。
 func TestTelemetryRoundTrip(t *testing.T) {
 	in := Telemetry{
 		Mode:        2,
@@ -134,18 +142,21 @@ func TestTelemetryRoundTrip(t *testing.T) {
 	}
 }
 
+// 验证载荷不足 16 字节时遥测解析被拒绝。
 func TestParseTelemetryShort(t *testing.T) {
 	if _, ok := ParseTelemetry(NewPacket(TypeEvt, DevSystem, EvtTelemetry, 1, []byte{1, 2})); ok {
 		t.Fatal("short telemetry accepted")
 	}
 }
 
+// 验证 CRC-8/ATM 标准校验向量 "123456789" -> 0xF4。
 func TestCRC8StandardVector(t *testing.T) {
 	if got := CRC8([]byte("123456789")); got != 0xF4 {
 		t.Fatalf("CRC8(\"123456789\") = 0x%02X, want 0xF4", got)
 	}
 }
 
+// 锁定遥测帧的黄金字节序列，防止大端布局或有符号字段编码漂移。
 func TestTelemetryGoldenFrame(t *testing.T) {
 	in := Telemetry{
 		Mode:        2,
@@ -180,6 +191,7 @@ func TestTelemetryGoldenFrame(t *testing.T) {
 	}
 }
 
+// 验证超长 LEN 帧被拒绝，且解析器随后能恢复并接收正常帧。
 func TestParserRejectsOversizeLenAndResyncs(t *testing.T) {
 	parser := NewParser()
 	oversize := []byte{0xAA, 0x55, 0x01, 0x01, 0x00, 0x01, 0x01, 0x21}
@@ -206,6 +218,7 @@ func TestParserRejectsOversizeLenAndResyncs(t *testing.T) {
 	}
 }
 
+// 验证 32 字节满载帧（总长 42 字节）可正确编解码。
 func TestMaxPayloadRoundTrip(t *testing.T) {
 	payload := make([]byte, MaxPayload)
 	for i := range payload {
@@ -239,6 +252,7 @@ func TestMaxPayloadRoundTrip(t *testing.T) {
 	}
 }
 
+// 验证手工把 Len 改成 33 后 Encode 拒绝编码。
 func TestEncodeRejectsOversizePacketLen(t *testing.T) {
 	p := NewPacket(TypeReq, DevChassis, CmdChassisSetPID, 1, nil)
 	p.Len = 33
@@ -248,6 +262,7 @@ func TestEncodeRejectsOversizePacketLen(t *testing.T) {
 	}
 }
 
+// 验证构造时超长载荷被截断到 MaxPayload，而非报错或越界。
 func TestNewPacketTruncatesOversizePayload(t *testing.T) {
 	payload := make([]byte, 40)
 	for i := range payload {
@@ -262,6 +277,7 @@ func TestNewPacketTruncatesOversizePayload(t *testing.T) {
 	}
 }
 
+// 验证坏 CRC 帧之后紧跟的好帧仍能被解析（只交付 1 帧）。
 func TestParserRecoversAfterBadCRC(t *testing.T) {
 	bad := NewPacket(TypeReq, DevSystem, CmdSystemPing, 1, nil)
 	var badBuf [MaxFrameLen]byte
@@ -289,6 +305,7 @@ func TestParserRecoversAfterBadCRC(t *testing.T) {
 	}
 }
 
+// 验证连续两帧背靠背发送时都能被顺序解析。
 func TestBackToBackFrames(t *testing.T) {
 	var stream []byte
 	for _, seq := range []uint8{1, 2} {

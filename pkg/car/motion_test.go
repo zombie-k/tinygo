@@ -2,6 +2,7 @@ package car
 
 import "testing"
 
+// TestClamp100 验证限幅在 -100/100 边界饱和，且区间内符号与数值保持不变。
 func TestClamp100(t *testing.T) {
 	cases := []struct {
 		in   int32
@@ -16,6 +17,7 @@ func TestClamp100(t *testing.T) {
 	}
 }
 
+// TestArcadeMix 验证差速混控 left=t+turn、right=t-turn 及逐轮饱和。
 func TestArcadeMix(t *testing.T) {
 	cases := []struct {
 		throttle, turn, left, right int16
@@ -36,6 +38,8 @@ func TestArcadeMix(t *testing.T) {
 	}
 }
 
+// TestAckermannMix 验证仅内侧轮按 (100-|s|)/100 降速、外侧轮保持油门，
+// 并覆盖倒车时符号随油门一起缩放的镜像行为。
 func TestAckermannMix(t *testing.T) {
 	cases := []struct {
 		throttle, turn, left, right int16
@@ -57,6 +61,8 @@ func TestAckermannMix(t *testing.T) {
 	}
 }
 
+// TestWheelToArcade 验证由 left/right 反解 throttle=(l+r)/2、
+// turn=(l-r)/2 的公式。
 func TestWheelToArcade(t *testing.T) {
 	cases := []struct {
 		left, right, throttle, turn int16
@@ -75,6 +81,8 @@ func TestWheelToArcade(t *testing.T) {
 	}
 }
 
+// TestNormalizeMotorSpeed 验证先夹紧再拆分方向/幅值，尤其确认 -1 表示
+// 1% 后退而不是停止。
 func TestNormalizeMotorSpeed(t *testing.T) {
 	cases := []struct {
 		in  int16
@@ -97,6 +105,8 @@ func TestNormalizeMotorSpeed(t *testing.T) {
 	}
 }
 
+// TestServoPulse 验证 -100..100 与 0..180 到脉宽的端点/中点线性映射，
+// 以及越界角度先被夹紧。
 func TestServoPulse(t *testing.T) {
 	cfg := ServoConfig{
 		MinPulseNs:     1_166_666,
@@ -124,6 +134,8 @@ func TestServoPulse(t *testing.T) {
 	}
 }
 
+// TestServoPulseReversed 验证舵机反向安装（Min/Max 对调、数值上
+// Min>Max）时映射自动递减，端点与中点仍然准确。
 func TestServoPulseReversed(t *testing.T) {
 	// 舵机反向安装：对调 Min/Max 后数值上 Min > Max。
 	cfg := ServoConfig{
@@ -152,6 +164,8 @@ func TestServoPulseReversed(t *testing.T) {
 	}
 }
 
+// TestPulseToTickReversed 验证反向配置下 PulseToTick 先归一化数值
+// 上下界再夹紧，两个端点各自映射到正确的 tick。
 func TestPulseToTickReversed(t *testing.T) {
 	cfg := ServoConfig{
 		MinPulseNs:     1_833_333,
@@ -176,6 +190,8 @@ func TestPulseToTickReversed(t *testing.T) {
 	}
 }
 
+// TestPulseToTick 验证 tick=(pulseNs/1000)*4096/20000 的整除取整，
+// 以及超过上限时 tick 不超过 TickResolution-1。
 func TestPulseToTick(t *testing.T) {
 	cfg := ServoConfig{
 		MinPulseNs:     500_000,

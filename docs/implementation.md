@@ -54,7 +54,7 @@
 
 `pkg/car` 与 `pkg/protocol` 不导入 `machine`，可在电脑上直接 `go test`。控制/协议路径使用定长数组与值类型，不做堆分配。
 
-> `archive/` 仅作历史参考，不保证可编译；根目录 `go test ./pkg/...`、`go build ./app/...` 不会进入该目录。混合包中仍随活跃包编译的遗留文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`、`software.go`）见 `archive/README.md` 与 `docs/known-limitations.md`。
+> `archive/` 仅作历史参考，不保证可编译；根目录 `go test ./pkg/...`、`go build ./app/...` 不会进入该目录。原混合包中的未使用文件已全部移入 `archive/`，活跃包只保留入口实际使用的文件；完整清单见 `archive/README.md` 与 `docs/known-limitations.md`。
 
 ---
 

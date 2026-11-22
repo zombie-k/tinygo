@@ -6,6 +6,8 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
+// TestFeedKeepsAllFrames 验证一次 feed 收到两个连续帧时全部保留在待取队列，
+// 而不是只留下最后一帧（对应“一次串口读取可能包含多帧”的场景）。
 func TestFeedKeepsAllFrames(t *testing.T) {
 	var stream []byte
 	for _, seq := range []uint8{1, 2} {
@@ -24,6 +26,8 @@ func TestFeedKeepsAllFrames(t *testing.T) {
 	}
 }
 
+// TestFeedHandlesSplitFrame 验证帧被拆成两段到达时，解析器跨 feed 调用保持状态：
+// 前半段不产生数据包，后半段补齐后恰好产生一个完整包。
 func TestFeedHandlesSplitFrame(t *testing.T) {
 	p := protocol.NewPacket(protocol.TypeRsp, protocol.DevSystem, protocol.CmdSystemPing, 7, []byte{1, 2})
 	var buf [protocol.MaxFrameLen]byte
@@ -45,6 +49,7 @@ func TestFeedHandlesSplitFrame(t *testing.T) {
 }
 
 // ReadOne 必须先返回队列中的包，且不读取串口（此处 port 为 nil）。
+// 按 FIFO 顺序连续取走两个包后，队列应被清空。
 func TestReadOneDrainsPending(t *testing.T) {
 	first := protocol.NewPacket(protocol.TypeRsp, protocol.DevSystem, protocol.CmdSystemPing, 1, nil)
 	second := protocol.NewPacket(protocol.TypeRsp, protocol.DevSystem, protocol.CmdSystemPing, 2, nil)

@@ -171,14 +171,14 @@ DWT 失效保护（两车）：
 | `pkg/tool/tool.go` | 支持负数的 `Itoa`、`BoolStr` | 是（两车） |
 | `pkg/tool/utils.go` | `DisableJTAG`，带 `//go:build tinygo` | 是（两车） |
 | `pkg/display/oled.go` | SSD1306 封装、I2C 恢复 | 是（两车） |
-| `pkg/display/lcd.go` | PCF8574 LCD1602 实验实现（混合包遗留） | 随包编译，符号未被引用则由链接器裁剪 |
+| `archive/pkg/display/lcd.go` | PCF8574 LCD1602 实验实现（已归档） | 否（历史参考） |
 | `pkg/device/sensor_hub.go` | 数字量中断掩码、测量值原子存储 | 是（akeman） |
 | `pkg/remote/playstation.go` | PS2 软件 SPI、按键/摇杆解析 | 是（两车） |
-| `pkg/remote/ir.go`、`keyboard.go` | 其他输入实验 | 随包编译，未引用符号被裁剪 |
+| `archive/pkg/remote/ir.go`、`keyboard.go` | 其他输入实验（已归档） | 否（历史参考） |
 | `pkg/encoder/hardware.go` | TIM2/TIM3 硬件编码器 | 是（两车） |
-| `pkg/encoder/{encoder,optical,software}.go` | 编码器接口与实验实现 | 随包编译 |
+| `archive/pkg/encoder/{encoder,optical,software}.go` | 旧编码器接口与实验实现（已归档） | 否（历史参考） |
 | `sensor/motor/l298n.go` | L298N 双路 PWM/方向驱动 | 是（两车） |
-| `sensor/motor/motor.go`、`spec.go` | 旧编码器闭环控制器与电机规格（未使用；新闭环在 `pkg/car/speed.go`） | 随包编译（混合包遗留） |
+| `archive/sensor/motor/{motor,spec}.go` | 旧编码器闭环控制器与电机规格（已归档；新闭环在 `pkg/car/speed.go`） | 否（历史参考） |
 | `sensor/tracking/track.go` | 5 路循迹误差与掩码 | 是（两车） |
 | `sensor/ultrasonic/hcsr04.go` | HC-SR04 中断计时与距离换算 | 是（两车） |
 | `sensor/mpu6050/*.go` | MPU6050 扩展驱动、偏航积分、四元数 | 是（akeman） |
@@ -322,7 +322,7 @@ DWT 失效保护（两车）：
 | `archive/pkg/playstation/playstation2.go` | 359 行 | 与 `pkg/remote/playstation.go` 重复的实现 | 可删或合并 | 已归档（2026-11-22） |
 | `archive/sensor/display/` | 836 行 | SSD1306/字体/图形重复实现，且 `font.go` 引用缺失的 `font5x7.bin` | 可删 | 已归档（2026-11-22） |
 | `archive/pkg/oled-display/` | 1,739 行 | 另一套 OLED 栈（含 `package main` 的 `main.go`） | 可删 | 已归档（2026-11-22） |
-| `sensor/motor/motor.go`、`spec.go` | 384 行 | 旧编码器闭环电机控制器与规格；新闭环已由 `pkg/car/speed.go` 实现 | 可保留作参考，也可删 | 混合包遗留（未移动） |
+| `archive/sensor/motor/{motor,spec}.go` | 384 行 | 旧编码器闭环电机控制器与规格；新闭环已由 `pkg/car/speed.go` 实现 | 可保留作参考，也可删 | 已归档（2026-11-22） |
 | `archive/sensor/ir/` | 179 行 | 红外驱动重复实现 | 可删 | 已归档（2026-11-22） |
 | `archive/sensor/ir_remote/ir.go` | 124 行 | 另一套红外实现 | 可删 | 已归档（2026-11-22） |
 | `archive/pkg/uart/serial.go`、`archive/host/uart` | 97 行 | 引用不存在的 `github.com/zombie-k/tinygo/protocol` | 可删 | 已归档（2026-11-22） |
@@ -331,7 +331,7 @@ DWT 失效保护（两车）：
 | `archive/stm32/` | — | 大段注释的历史协议/实验实现 | 可删 | 已归档（2026-11-22） |
 | `archive/test/`、`archive/terminal/`、`archive/xiangqian5/`、`archive/examples/`、`archive/sensor/{sound,mpu6050dmp}`、`archive/host/test` | — | 实验与历史工程 | 可整理 | 已归档（2026-11-22） |
 
-> 结论：两个入口及其直接依赖保持清晰、可测；未使用的历史工程已整体移入 `archive/`（保留原相对路径、独立 `archive/go.mod`，不参与构建/测试）。混合包中的少量遗留文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`、`software.go`）仍随活跃包编译，已在 `archive/README.md` 与 `docs/known-limitations.md` 说明。
+> 结论：两个入口及其直接依赖保持清晰、可测；未使用的历史工程与原混合包遗留文件已全部移入 `archive/`（保留原相对路径、独立 `archive/go.mod`，不参与构建/测试）。活跃包只保留入口实际使用的文件，完整清单见 `archive/README.md` 与 `docs/known-limitations.md`。
 
 ---
 

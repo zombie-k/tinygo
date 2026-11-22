@@ -1,3 +1,15 @@
+"""虚拟 PS2 遥控器上位机：用键盘模拟手柄并通过串口驱动 STM32 小车。
+
+按键映射：
+  W/S  前后油门（映射到右摇杆 RY，128 居中，0/255 到底）
+  A/D  左右转向（映射到左摇杆 LX）
+  1/2  L1/L2（手动/循迹模式键位，固件侧解释）
+  Enter START（Ready） | Space 急刹（R2） | I/K 三角/叉
+
+连接成功后先发送 SetMode(3) 进入上位机 Link 模式，随后后台发送线程
+以 20Hz（每 50ms）把摇杆状态换算为约 -100..100 的油门/转向（整数截断），
+通过 SetDrive 下发。当前按键位仅用于界面显示，未随 SetDrive 上报。
+"""
 import tkinter as tk
 from tkinter import ttk
 import serial
@@ -8,7 +20,10 @@ import time
 from protocol import encode_request, DEV_SYSTEM, DEV_CHASSIS, CMD_SYSTEM_SET_MODE, CMD_CHASSIS_SET_DRIVE
 
 class PS2Simulator:
+    """虚拟 PS2 遥控器主类：维护摇杆/按键状态并定时发送 SetDrive。"""
+
     def __init__(self, root):
+        """初始化虚拟手柄状态并启动后台发送线程。"""
         self.root = root
         self.root.title("TinyGo Car - PS2 虚拟上位机")
         self.root.geometry("400x350")
@@ -32,6 +47,7 @@ class PS2Simulator:
         self.send_thread.start()
 
     def setup_ui(self):
+        """搭建串口连接区、按键说明与虚拟状态显示区。"""
         # --- 串口设置区 ---
         frame_serial = tk.LabelFrame(self.root, text="串口连接", padx=10, pady=10)
         frame_serial.pack(fill="x", padx=10, pady=5)
@@ -60,9 +76,15 @@ class PS2Simulator:
         self.lbl_data.pack(pady=15)
 
     def get_ports(self):
+        """列出系统串口设备。"""
         return [port.device for port in serial.tools.list_ports.comports()]
 
     def toggle_serial(self):
+        """连接/断开串口；连接成功后立即发送 SetMode(3) 进入 Link 模式。
+
+        Link 模式下固件接受上位机的 SetDrive；seq 固定用 1，
+        后续发送线程从 2 开始递增。
+        """
         if not self.is_connected:
             try:
                 self.serial_port = serial.Serial(self.cb_ports.get(), 115200, timeout=0.1)
@@ -77,12 +99,14 @@ class PS2Simulator:
             self.btn_connect.config(text="连接", bg="lightcoral")
 
     def bind_keys(self):
+        """绑定键盘按下/松开事件（按下置位，松开复原）。"""
         # 按下事件
         self.root.bind('<KeyPress>', self.on_key_press)
         # 松开事件
         self.root.bind('<KeyRelease>', self.on_key_release)
 
     def on_key_press(self, event):
+        """按键按下：更新摇杆坐标或置位对应按键位掩码。"""
         char = event.keysym.lower()
         # 摇杆映射 (0~255)
         if char == 'w': self.state['RY'] = 0   # 推到底
@@ -101,6 +125,7 @@ class PS2Simulator:
         self.update_ui_state()
 
     def on_key_release(self, event):
+        """按键松开：摇杆回中 128，清除对应按键位。"""
         char = event.keysym.lower()
         # 摇杆回中
         if char in ['w', 's']: self.state['RY'] = 128
@@ -117,9 +142,18 @@ class PS2Simulator:
         self.update_ui_state()
 
     def update_ui_state(self):
+        """刷新界面上的摇杆与按键状态显示。"""
         self.lbl_data.config(text=f"LX: {self.state['LX']:03d} | RY: {self.state['RY']:03d} \nBTN1: {bin(self.state['BTN1'])} | BTN2: {bin(self.state['BTN2'])}")
 
     def serial_tx_loop(self):
+        """后台发送线程：每 50ms（20Hz）把摇杆状态换算为 SetDrive 并下发。
+
+        摇杆值域 0..255、中心 128，换算为 -100..100：
+          throttle = (128 - RY) * 100 / 128（W 推杆为正）
+          turn     = (LX - 128) * 100 / 128（D 向右为正）
+        两个值按 int8 编码后发送，seq 从 2 开始逐帧递增（uint8 回绕）。
+        未连接时跳过发送；写失败静默忽略，等待下一次 tick 重试。
+        """
         seq = 2
         while True:
             if self.is_connected and self.serial_port:
@@ -136,6 +170,7 @@ class PS2Simulator:
             time.sleep(0.05)
 
 if __name__ == "__main__":
+    # Tk 主循环：键盘事件在这里处理，发送线程在后台独立运行。
     root = tk.Tk()
     app = PS2Simulator(root)
     root.mainloop()

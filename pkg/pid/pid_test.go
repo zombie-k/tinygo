@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// 验证纯比例项输出等于误差乘以放大 1000 倍的 Kp。
 func TestComputeBasic(t *testing.T) {
 	// 系数放大 1000 倍：Kp=1000 时输出 = err*1000。
 	ctrl := New(1000, 0, 0)
@@ -13,6 +14,7 @@ func TestComputeBasic(t *testing.T) {
 	}
 }
 
+// 验证正方向 int64 中间结果超出 int32 时饱和到 MaxInt32 而非回绕。
 func TestComputeSaturatesPositiveOverflow(t *testing.T) {
 	ctrl := New(0, 1_000_000, 0)
 	ctrl.SetMaxIntegral(100_000)
@@ -22,6 +24,7 @@ func TestComputeSaturatesPositiveOverflow(t *testing.T) {
 	}
 }
 
+// 验证负方向 int64 中间结果低于 int32 下限时饱和到 MinInt32。
 func TestComputeSaturatesNegativeOverflow(t *testing.T) {
 	ctrl := New(0, 1_000_000, 0)
 	ctrl.SetMaxIntegral(100_000)

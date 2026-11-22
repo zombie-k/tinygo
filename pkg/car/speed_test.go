@@ -2,6 +2,8 @@ package car
 
 import "testing"
 
+// testSpeedConfig 返回小量程、易推算的速度环测试参数
+// （MaxPulses=100，便于把 setpoint 直接看成百分比）。
 func testSpeedConfig() SpeedConfig {
 	return SpeedConfig{
 		Enabled:         true,
@@ -20,6 +22,8 @@ func testSpeedConfig() SpeedConfig {
 	}
 }
 
+// TestSpeedOpenLoopAndDeadzone 验证关闭闭环时目标直通为 PWM，
+// 小幅非零目标被死区抬到 MinPWM，零目标保持 0。
 func TestSpeedOpenLoopAndDeadzone(t *testing.T) {
 	cfg := testSpeedConfig()
 	cfg.Enabled = false
@@ -38,6 +42,8 @@ func TestSpeedOpenLoopAndDeadzone(t *testing.T) {
 	}
 }
 
+// TestSpeedTargetMappingAndSlew 验证每次 Update 的 PWM 变化被限制在
+// SlewLimit 内：目标 50、斜率为 20 时依次输出 20、40。
 func TestSpeedTargetMappingAndSlew(t *testing.T) {
 	cfg := testSpeedConfig()
 	cfg.Kp = 1000
@@ -54,6 +60,9 @@ func TestSpeedTargetMappingAndSlew(t *testing.T) {
 	}
 }
 
+// TestSpeedPIDConverges 验证前馈+P 修正无反馈时饱和到 100，并钉住
+// 增量式 PID 在误差首次归零那一拍产生反向增量（输出跌落）的特性，
+// 下一拍误差历史归零后回到前馈目标 50。
 func TestSpeedPIDConverges(t *testing.T) {
 	cfg := testSpeedConfig()
 	cfg.Kp = 1000
@@ -73,6 +82,8 @@ func TestSpeedPIDConverges(t *testing.T) {
 	}
 }
 
+// TestSpeedDirectionSign 验证编码器符号修正：物理反转的脉冲乘 -1 后
+// Speeds 报告为正向前进。
 func TestSpeedDirectionSign(t *testing.T) {
 	cfg := testSpeedConfig()
 	cfg.EncoderSignL = -1
@@ -86,6 +97,8 @@ func TestSpeedDirectionSign(t *testing.T) {
 	}
 }
 
+// TestSpeedStallLockAndReset 验证持续有 PWM 但无脉冲超过 StallCycles
+// 后锁存、输出清零，且目标清零会解除锁存，重新给目标后不再误锁。
 func TestSpeedStallLockAndReset(t *testing.T) {
 	cfg := testSpeedConfig()
 	cfg.Kp = 1000
@@ -115,6 +128,9 @@ func TestSpeedStallLockAndReset(t *testing.T) {
 	}
 }
 
+// TestSpeedSetPIDAndMaxPulses 验证 setpoint 随 MaxPulses 缩放：
+// Kp=500、MaxPulses=100 时首拍修正 +25（输出 75），
+// MaxPulses=200 时 setpoint 翻倍、修正饱和到 100。
 func TestSpeedSetPIDAndMaxPulses(t *testing.T) {
 	cfg := testSpeedConfig()
 	cfg.Kp = 500
@@ -134,6 +150,8 @@ func TestSpeedSetPIDAndMaxPulses(t *testing.T) {
 	}
 }
 
+// TestSpeedDisableClearsLock 验证关闭闭环会清除堵转锁存，并立即退回
+// 开环输出（目标 50 直通为 PWM 50）。
 func TestSpeedDisableClearsLock(t *testing.T) {
 	cfg := testSpeedConfig()
 	cfg.Kp = 1000

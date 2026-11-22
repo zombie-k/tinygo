@@ -44,6 +44,8 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 - 编码器闭环默认开启；首次烧录必须架起车轮或先 `closedloop 0`，未标定前不得声称速度稳定。
 - 速度环周期固定 50ms；`MaxPulsesL/R`、`EncoderSign`、`speedpid` 变更后必须重新做 HW-13..HW-16。
 - 所有新增/修改的 Go 文件必须 `gofmt`；注释/文档用中文，标识符用英文。
+- 所有活跃代码（`app/`、`pkg/`、`sensor/`、`host/`）必须有中文包注释、函数/类型注释；算法、公式、时序、协议字段、状态机和安全门控必须解释原理与变量，不能只写“做什么”。`archive/` 历史代码不要求。
+- 测试文件也应有中文注释，说明每个用例锁定的行为/公式/边界；新增算法必须同时补纯逻辑测试。
 - 控制参数未经实车验证，不得声称“已调好”。
 
 ## 改动工作流

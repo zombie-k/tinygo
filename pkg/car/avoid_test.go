@@ -2,6 +2,7 @@ package car
 
 import "testing"
 
+// testAvoidConfig 返回一套固定、便于推算的避障测试参数。
 func testAvoidConfig() AvoidConfig {
 	return AvoidConfig{
 		ThresholdMM:          350,
@@ -22,6 +23,8 @@ func testAvoidConfig() AvoidConfig {
 	}
 }
 
+// TestChooseDirection 验证 45° 回差优先、全堵时 180° 兜底，以及红外
+// 遮挡会把对应一侧的两个方向距离清零。
 func TestChooseDirection(t *testing.T) {
 	cfg := testAvoidConfig()
 	cases := []struct {
@@ -48,6 +51,8 @@ func TestChooseDirection(t *testing.T) {
 	}
 }
 
+// TestAvoidIdleAndTrigger 验证空闲时直行输出 BaseThrottle、舵机回中，
+// 距离跌破阈值后立即进入 Stop 并清零输出。
 func TestAvoidIdleAndTrigger(t *testing.T) {
 	a := NewAvoider(testAvoidConfig())
 	out := a.Update(AvoidInput{NowMs: 0, DistanceMM: 500, BaseThrottle: 50})
@@ -60,6 +65,8 @@ func TestAvoidIdleAndTrigger(t *testing.T) {
 	}
 }
 
+// driveUntilTurn 是测试辅助函数：用红外触发避障，再以 20ms 周期推进
+// 状态机（每 50ms 递增 SampleSeq，可选喂入有效距离），直到进入 Turn。
 func driveUntilTurn(t *testing.T, a *Avoider, feedDist bool) (AvoidOutput, int64, uint32) {
 	t.Helper()
 	now := int64(0)
@@ -86,6 +93,8 @@ func driveUntilTurn(t *testing.T, a *Avoider, feedDist bool) (AvoidOutput, int64
 	return AvoidOutput{}, 0, 0
 }
 
+// TestAvoidScanAndArcTurn 验证完整流程：红外触发、四方向扫描、弧线右转、
+// 偏航到位后停车稳定、冷却结束置 Done 并恢复直行。
 func TestAvoidScanAndArcTurn(t *testing.T) {
 	cfg := testAvoidConfig()
 	a := NewAvoider(cfg)
@@ -114,6 +123,8 @@ func TestAvoidScanAndArcTurn(t *testing.T) {
 	}
 }
 
+// TestAvoidTurnTimeoutWithoutIMU 验证无 IMU 时忽略偏航，改由 Turn45Ms
+// 时长兜底结束转向。
 func TestAvoidTurnTimeoutWithoutIMU(t *testing.T) {
 	cfg := testAvoidConfig()
 	a := NewAvoider(cfg)
@@ -130,6 +141,8 @@ func TestAvoidTurnTimeoutWithoutIMU(t *testing.T) {
 	}
 }
 
+// TestAvoidMeasureTimeout 验证测距无新样本时会超时并按无遮挡处理，
+// 状态机仍能走完四个方向进入 Turn。
 func TestAvoidMeasureTimeout(t *testing.T) {
 	a := NewAvoider(testAvoidConfig())
 	out, _, _ := driveUntilTurn(t, a, false)
@@ -138,6 +151,8 @@ func TestAvoidMeasureTimeout(t *testing.T) {
 	}
 }
 
+// TestAvoidTankMode 验证 Tank 模式下转向驱动交给 app：状态机输出的
+// Throttle/Turn 均为 0，只通过 TurnLeft 表达方向。
 func TestAvoidTankMode(t *testing.T) {
 	cfg := testAvoidConfig()
 	cfg.TurnMode = TurnTank
@@ -151,6 +166,7 @@ func TestAvoidTankMode(t *testing.T) {
 	}
 }
 
+// TestAvoidReset 验证 Reset 会中止进行中的流程并回到 Idle。
 func TestAvoidReset(t *testing.T) {
 	a := NewAvoider(testAvoidConfig())
 	a.Update(AvoidInput{NowMs: 0, IRLeft: true})

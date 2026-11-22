@@ -7,6 +7,8 @@ import (
 	"github.com/zombie-k/tinygo/pkg/pid"
 )
 
+// TestTrackerTurn 验证循迹 PID 的符号约定（err>0 输出左转/负值）与
+// level*TurnPerLevel 动态限幅（含 level=0 时落到 MaxTurnMin 下限）。
 func TestTrackerTurn(t *testing.T) {
 	// 用 Kd=0 隔离方向与限幅；默认 Kd=800 会在较大误差时饱和。
 	ctrl := pid.New(300, 0, 0)
@@ -33,6 +35,7 @@ func TestTrackerTurn(t *testing.T) {
 	}
 }
 
+// TestYawTurn 验证偏航比例公式 turn=err(0.01°)*gain/100 及 ±100 饱和。
 func TestYawTurn(t *testing.T) {
 	cases := []struct {
 		err, gain int32
@@ -50,6 +53,8 @@ func TestYawTurn(t *testing.T) {
 	}
 }
 
+// TestDriveAllowed 验证 ready/模式/PS2 连接/stopOnLinkLoss 组合下的
+// 驱动许可真值表。
 func TestDriveAllowed(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -79,6 +84,8 @@ func TestDriveAllowed(t *testing.T) {
 	}
 }
 
+// TestLinkExpired 验证零值时间视为已过期，以及严格大于的超时边界：
+// 恰好等于 timeout 仍有效，超过 1ms 才过期。
 func TestLinkExpired(t *testing.T) {
 	base := time.Unix(1000, 0)
 	const timeout = 500 * time.Millisecond
@@ -101,6 +108,8 @@ func TestLinkExpired(t *testing.T) {
 	}
 }
 
+// TestYawReached 验证左右方向的容差边界，包括恰好落在 threshold
+// （8500/-8500）时即判定到位。
 func TestYawReached(t *testing.T) {
 	cases := []struct {
 		delta, target, tol int32

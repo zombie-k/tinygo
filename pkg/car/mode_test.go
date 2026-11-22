@@ -6,6 +6,8 @@ import (
 	"github.com/zombie-k/tinygo/pkg/pid"
 )
 
+// TestManualOutput 验证 level 只缩放油门一次、转向由 SteeringGainPct
+// 独立缩放，以及障碍上限只压前进、不影响倒车。
 func TestManualOutput(t *testing.T) {
 	cfg := ManualConfig{Level: 50, SteeringGainPct: 100, ObstacleThrottleCap: 30}
 	th, tu := ManualOutput(90, 90, false, cfg)
@@ -26,6 +28,8 @@ func TestManualOutput(t *testing.T) {
 	}
 }
 
+// TestTrackerOutput 验证循迹油门直接等于 level，转向复用 TrackerTurn
+// 的符号与限幅结果。
 func TestTrackerOutput(t *testing.T) {
 	ctrl := pid.New(300, 0, 0)
 	cfg := TrackerConfig{MaxTurnMin: 30, MaxTurnMax: 100, TurnPerLevel: 2}
@@ -35,6 +39,7 @@ func TestTrackerOutput(t *testing.T) {
 	}
 }
 
+// TestLinkOutput 验证 Link 模式越界的油门/转向被夹到 ±100。
 func TestLinkOutput(t *testing.T) {
 	th, tu := LinkOutput(120, -130)
 	if th != 100 || tu != -100 {

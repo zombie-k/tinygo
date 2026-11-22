@@ -1,11 +1,17 @@
 package car
 
+// ===========================================================================
+// 避障常量、配置与状态定义
+// ===========================================================================
+
 // AvoidScanCount 是避障扫描方向数。
+// 4 个方向依次为：左90、左45、右45、右90。
 const AvoidScanCount = 4
 
 // TurnMode 选择避障转向方式。
 type TurnMode uint8
 
+// 可选转向方式。
 const (
 	TurnArc  TurnMode = 0 // 前轮打角 + 差速前行的弧线转向
 	TurnTank TurnMode = 1 // 前轮打角 + 左右轮反向的原地转向
@@ -13,26 +19,53 @@ const (
 
 // AvoidConfig 是避障状态机的全部可调参数。
 type AvoidConfig struct {
-	ThresholdMM          int32
-	ScanAngles           [AvoidScanCount]int
-	SettleMs             int64
-	MeasureTimeoutMs     int64
+	// ThresholdMM 是触发避障、以及判定“无路可走”的距离阈值（毫米）。
+	ThresholdMM int32
+	// ScanAngles 是 4 个扫描方向对应的舵机角度，顺序与 dists 一致：
+	// 左90、左45、右45、右90。具体数值取决于舵机安装方式。
+	ScanAngles [AvoidScanCount]int
+	// SettleMs 是舵机转到扫描角后的稳定等待时间。
+	SettleMs int64
+	// MeasureTimeoutMs 是单次测距等待新样本的超时；超时按无遮挡处理。
+	MeasureTimeoutMs int64
+	// Prefer45HysteresisMM 是优先 45° 的回差：45° 方向距离不低于
+	// 90° 方向距离减去该值时，选 45° 而不是 90°。
 	Prefer45HysteresisMM int32
-	ArcThrottle          int16
-	TankSpeed            int16
-	Turn45Ms             int64
-	Turn90Ms             int64
-	Turn180Ms            int64
-	YawToleranceCenti    int32
-	CooldownMs           int64
-	SettleAfterTurnMs    int64
-	UseYaw               bool
-	TurnMode             TurnMode
+	// ArcThrottle 是弧线转向时的前进油门。
+	ArcThrottle int16
+	// TankSpeed 是原地转向的目标速度（由 app 使用）。
+	TankSpeed int16
+	// Turn45Ms/Turn90Ms/Turn180Ms 是无 IMU 时对应角度的转向兜底时长。
+	Turn45Ms  int64
+	Turn90Ms  int64
+	Turn180Ms int64
+	// YawToleranceCenti 是偏航到位容差（0.01 度）。
+	YawToleranceCenti int32
+	// CooldownMs 是转向结束后的冷却时间，冷却期间直行、不再次触发。
+	CooldownMs int64
+	// SettleAfterTurnMs 是转向结束后的停车稳定时间。
+	SettleAfterTurnMs int64
+	// UseYaw 为 true 且输入带 IMU 时，用偏航角判定转向结束。
+	UseYaw bool
+	// TurnMode 选择弧线还是原地转向。
+	TurnMode TurnMode
 }
 
-// AvoidState 是避障状态机的状态。
+// AvoidState 是避障状态机的状态。完整流程：
+//
+//	AvoidIdle
+//	  → AvoidStop（触发：红外遮挡或距离小于阈值）
+//	  → AvoidScanServo（舵机转向第 i 个扫描角）
+//	  → AvoidSettle（等待舵机稳定 SettleMs）
+//	  → AvoidMeasure（等待 SampleSeq 更新或超时）
+//	  → 回到 AvoidScanServo（i<4）或进入 AvoidDecide（4 个角测完）
+//	  → AvoidTurn（按偏航或时长结束）
+//	  → AvoidSettleAfterTurn（停车稳定 SettleAfterTurnMs）
+//	  → AvoidCooldown（恢复直行 CooldownMs，期间不重复触发）
+//	  → AvoidIdle
 type AvoidState uint8
 
+// 状态常量按流程顺序用 iota 编号。
 const (
 	AvoidIdle AvoidState = iota
 	AvoidStop
@@ -47,6 +80,15 @@ const (
 
 // AvoidInput 是每个控制周期的输入。DistanceMM 为最近一次有效距离，
 // SampleSeq 在每次新样本时递增，用于判断测量是否已更新。
+//
+// 字段说明：
+//   - NowMs：调用方提供的单调毫秒时钟，状态机所有超时都基于它；
+//   - DistanceMM：超声波最近距离，负数表示暂无有效值；
+//   - SampleSeq：测距样本序号，只有序号变化才认为拿到“新”距离，
+//     避免在舵机稳定期间把旧样本误当作当前方向的数据；
+//   - IRLeft/IRRight：左右红外是否被遮挡（有障碍）；
+//   - YawCentiDeg/HasIMU：偏航角及 IMU 是否可用；
+//   - BaseThrottle：直行时希望保持的油门。
 type AvoidInput struct {
 	NowMs        int64
 	DistanceMM   int32
@@ -60,6 +102,7 @@ type AvoidInput struct {
 
 // AvoidOutput 是状态机输出。Tank 模式下 Throttle/Turn 为 0，
 // 由 app 根据 TurnLeft 自行执行原地转向。
+// SonarAngle 是本周期扫描舵机应处的角度；Done 在冷却结束的那一拍置位。
 type AvoidOutput struct {
 	Throttle   int16
 	Turn       int16
@@ -70,13 +113,32 @@ type AvoidOutput struct {
 }
 
 // AvoidChoice 是选向结果。
+// TurnLeft 表示向左转；TargetCentiDeg/TargetDeg 是期望转过的角度大小，
+// 方向由 TurnLeft 决定（YawReached 在 left=true 时按负方向比较）。
 type AvoidChoice struct {
 	TurnLeft       bool
 	TargetCentiDeg int32
 	TargetDeg      int
 }
 
+// ===========================================================================
+// 选向算法
+// ===========================================================================
+
 // ChooseDirection 融合红外并选择转向方向。dists 顺序为左90/左45/右45/右90。
+//
+// 步骤：
+//  1. 拷贝距离数组，把被红外遮挡一侧的两个方向距离置 0（视作堵死）。
+//     左红外遮挡 -> 左90/左45；右红外遮挡 -> 右45/右90。
+//  2. 在 4 个方向中取距离最大者（并列时取更靠左的索引，行为确定）。
+//  3. 若最大值仍小于 ThresholdMM，说明四周都无路，返回 180° 掉头兜底。
+//  4. 45° 优先回差：若最优是左90/右90，而相邻 45° 的距离只比它小
+//     Prefer45HysteresisMM 以内，则改选 45°。这样不会为了几毫米的
+//     距离优势多做一次大角度转向，减少无效摆动。
+//  5. 按最优索引返回方向与目标角度（9000/4500/4500/9000，单位 0.01°）。
+//
+// 红外与超声波是互补的：超声波只能测一个方向，红外能立即发现侧向
+// 近障碍；融合后可以排除“超声看到远处空当、但侧面已被挡住”的方向。
 func ChooseDirection(dists [AvoidScanCount]int32, irLeft, irRight bool, cfg AvoidConfig) AvoidChoice {
 	d := dists
 	if irLeft {
@@ -118,28 +180,37 @@ func ChooseDirection(dists [AvoidScanCount]int32, irLeft, irRight bool, cfg Avoi
 	}
 }
 
-// Avoider 是非阻塞避障状态机。
-type Avoider struct {
-	cfg AvoidConfig
+// ===========================================================================
+// 非阻塞状态机
+// ===========================================================================
 
-	state           AvoidState
-	phaseMs         int64
-	angle           int
-	dists           [AvoidScanCount]int32
-	scanSeq         uint32
-	turnLeft        bool
-	turnTargetCenti int32
-	startYawCenti   int32
+// Avoider 是非阻塞避障状态机。
+// 它不睡眠、不阻塞：每次 Update 只根据 NowMs 判断当前阶段是否结束，
+// 由调用方按固定周期（如 20ms）驱动，适合放在单线程控制循环中。
+type Avoider struct {
+	cfg AvoidConfig // 只读配置
+
+	state           AvoidState            // 当前状态
+	phaseMs         int64                 // 进入当前阶段/状态的时间戳
+	angle           int                   // 当前扫描方向索引 0..3
+	dists           [AvoidScanCount]int32 // 各方向距离，-1 表示尚未测到
+	scanSeq         uint32                // 舵机就位时的样本序号基线
+	turnLeft        bool                  // 本次转向方向
+	turnTargetCenti int32                 // 本次目标角度（0.01°）
+	startYawCenti   int32                 // 开始转向时的偏航角
 }
 
 // NewAvoider 创建并复位避障状态机。
+// 返回指针是因为状态需要跨周期保留；构造时立即 Reset 到 Idle，
+// 因此第一次 Update 也返回确定输出。
 func NewAvoider(cfg AvoidConfig) *Avoider {
 	a := &Avoider{cfg: cfg}
 	a.Reset()
 	return a
 }
 
-// Reset 恢复到空闲状态。
+// Reset 恢复到空闲状态，并清空扫描结果和转向上下文。
+// dists 用 -1 标记“未测量”，与合法距离 0 区分。
 func (a *Avoider) Reset() {
 	a.state = AvoidIdle
 	a.phaseMs = 0
@@ -151,12 +222,14 @@ func (a *Avoider) Reset() {
 	a.startYawCenti = 0
 }
 
-// State 返回当前状态。
+// State 返回当前状态（用于调试/显示）。
 func (a *Avoider) State() AvoidState {
 	return a.state
 }
 
 // currentScanAngle 返回当前扫描舵机角度，越界时回落到 90°。
+// angle 是扫描方向索引，ScanAngles 才是实际舵机角度；回落到 90°
+// 可让异常索引不至于把舵机打到极限。
 func (a *Avoider) currentScanAngle() int {
 	if a.angle < 0 || a.angle >= AvoidScanCount {
 		return 90
@@ -166,6 +239,8 @@ func (a *Avoider) currentScanAngle() int {
 
 // turnReached 判断偏航是否到达目标。有 IMU 时按偏航结束转向；
 // 无 IMU（或未启用偏航）时返回 false，由转向时长兜底。
+// 偏航增量 = 当前偏航 - 开始转向时的偏航；方向与目标角度一起交给
+// YawReached 做带容差的方向相关比较。
 func (a *Avoider) turnReached(in AvoidInput) bool {
 	if !a.cfg.UseYaw || !in.HasIMU {
 		return false
@@ -175,6 +250,7 @@ func (a *Avoider) turnReached(in AvoidInput) bool {
 }
 
 // turnDurationMs 返回当前目标角度对应的转向兜底时长。
+// 4500、18000 有专用参数，其余（9000）使用 Turn90Ms。
 func (a *Avoider) turnDurationMs() int64 {
 	switch a.turnTargetCenti {
 	case 4500:
@@ -187,6 +263,7 @@ func (a *Avoider) turnDurationMs() int64 {
 }
 
 // turnCommand 按转向模式给出驱动量。Tank 模式返回 0，由 app 原地转向。
+// Arc 模式：固定 ArcThrottle 前进，转向量按方向取 ±100，走弧线。
 func (a *Avoider) turnCommand() (throttle, turn int16) {
 	if a.cfg.TurnMode == TurnTank {
 		return 0, 0
@@ -199,6 +276,24 @@ func (a *Avoider) turnCommand() (throttle, turn int16) {
 }
 
 // Update 推进状态机。每次调用最多返回一个 20ms 控制周期的输出。
+//
+// 各状态职责：
+//   - Idle：直行输出 BaseThrottle、舵机回中；红外遮挡或距离小于阈值
+//     时立刻清零输出并进入 Stop。
+//   - Stop：输出停车一拍，为扫描做准备，随后进入 ScanServo。
+//   - ScanServo：把舵机指向第 angle 个扫描角，记录当前 SampleSeq
+//     作为基线，然后进入 Settle 等舵机稳定。
+//   - Settle：等待 SettleMs，让超声波波束稳定后再测。
+//   - Measure：只有 SampleSeq 变化且距离非负才收下样本；超时则按
+//     999（视为无遮挡）记录，避免状态机因传感器无回波而卡死。
+//     每收一个方向前进一个索引，4 个方向测完进入 Decide。
+//   - Decide：调用 ChooseDirection 选向，记录起始偏航；本拍立即给出
+//     转向驱动，少空转一个控制周期。
+//   - Turn：持续输出转向驱动，直到偏航到位（有 IMU）或兜底时长到。
+//   - SettleAfterTurn：先停车稳定，避免刚转完就测量带入车体晃动。
+//   - Cooldown：恢复直行油门并保持 CooldownMs，避免刚避障完又因
+//     同一障碍立即触发；冷却结束时置 Done=true。
+//   - default：状态异常时防御性 Reset，保证恢复到 Idle。
 func (a *Avoider) Update(in AvoidInput) AvoidOutput {
 	out := AvoidOutput{State: a.state, SonarAngle: a.currentScanAngle()}
 
