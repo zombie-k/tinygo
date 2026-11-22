@@ -1,62 +1,79 @@
 # 验证记录
 
-## 基线（2026-11-22，重构前）
+- 日期：2026-11-22
+- 适用固件：`app/stm32/akeman`、`app/stm32/arcade`
+- 当前口径：**编译与纯逻辑单元测试已执行；实车清单尚未执行，本文不声称已通过硬件验收。**
 
-| 固件 | code | data | bss | Flash | RAM |
-|---|---:|---:|---:|---:|---:|
-| akeman | 56,580 | 6,224 | 2,632 | 62,804 / 65,536 | 8,856 / 20,480 |
-| arcade | 51,796 | 6,204 | 2,584 | 58,000 / 65,536 | 8,788 / 20,480 |
+---
 
-构建命令：
+## 1. 构建命令与尺寸记录
+
+### 1.1 构建命令
 
 ```bash
 tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 ```
 
-## 重构后阶段记录
+约束（来自 `docs/requirements.md` NFR-001/NFR-002）：
 
-### Task 9：arcade 入口重构（2026-11-22）
+- akeman Flash ≤ 63,000 字节；
+- arcade Flash ≤ 62,000 字节；
+- 两车 RAM ≤ 12,288 字节。
 
-构建命令：
+### 1.2 尺寸总表（基线 → 最终）
 
-```bash
-tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
+| 阶段 | 日期 | 固件 | code | data | bss | Flash | RAM |
+|---|---|---|---:|---:|---:|---:|---:|
+| 重构前基线 `ab1ee67` | 2026-11-22 | akeman | 56,580 | 6,224 | 2,632 | 62,804 | 8,856 |
+| 重构前基线 `ab1ee67` | 2026-11-22 | arcade | 51,796 | 6,204 | 2,584 | 58,000 | 8,788 |
+| Task 9 初版 | 2026-11-22 | arcade | 52,372 | 6,196 | 2,568 | 58,568 | 8,764 |
+| Task 9 修复 | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | 59,016 | 8,764 |
+| Task 10 最终 | 2026-11-22 | akeman | 32,420 | 4,504 | 2,528 | **36,924** | **7,032** |
+| Task 14 复测（最终） | 2026-11-22 | akeman | 32,420 | 4,504 | 2,528 | **36,924** | **7,032** |
+| Task 14 复测（最终） | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | **59,016** | **8,764** |
+
+余量：
+
+| 固件 | Flash 余量 | RAM 余量 |
+|---|---:|---:|
+| akeman | 63,000 − 36,924 = 26,076 字节 | 12,288 − 7,032 = 5,256 字节 |
+| arcade | 62,000 − 59,016 = 2,984 字节 | 12,288 − 8,764 = 3,524 字节 |
+
+> arcade Flash 余量仅约 3KB，是后续加功能的主要瓶颈；新增功能必须先测尺寸。
+
+### 1.3 阶段记录
+
+#### 基线（2026-11-22，重构前）
+
+```text
+akeman  code 56580  data 6224  bss 2632 | flash 62804  ram 8856
+arcade  code 51796  data 6204  bss 2584 | flash 58000  ram 8788
 ```
 
-`-size short` 输出：
+#### Task 9：arcade 入口重构（2026-11-22）
 
 ```text
    code    data     bss |   flash     ram
   52372    6196    2568 |   58568    8764
 ```
 
-Flash 58,568 / 65,536 字节，满足 arcade ≤ 62,000 字节的约束。
+Flash 58,568 / 65,536，满足 arcade ≤ 62,000。
 
-### Task 9 修复：评审问题（2026-11-22）
+#### Task 9 修复：评审问题（2026-11-22）
 
 修复舵机通道校验、声呐距离过期、Link 停止清理、PID Reset 与 SetTelemetry。
-
-构建命令：
-
-```bash
-tinygo build -target=bluepill -size short -o /tmp/arcade_fix.elf ./app/stm32/arcade
-```
-
-`-size short` 输出：
 
 ```text
    code    data     bss |   flash     ram
   52820    6196    2568 |   59016    8764
 ```
 
-Flash 59,016 / 65,536 字节（较修复前 +448），满足 arcade ≤ 62,000 字节的约束；RAM 8,764 / 20,480 字节。
+Flash 59,016 / 65,536（较修复前 +448），RAM 8,764 / 20,480。
 
-### Task 10：akeman 入口重构（2026-11-22）
+#### Task 10：akeman 入口重构（2026-11-22）
 
 新增 `app/stm32/akeman/config.go` 与 `main.go`，删除旧入口 `car.go`、`car.go.bak`、`car.go.bak2`。
-
-实测尺寸（bluepill，可复现）：
 
 | 构建 | Flash | RAM | 说明 |
 |---|---:|---:|---|
@@ -67,36 +84,194 @@ Flash 59,016 / 65,536 字节（较修复前 +448），满足 arcade ≤ 62,000 �
 
 > Task 10 初版报告中的 65,144 / 63,352 / 63,864 行属于不可复现的中间尝试，已废弃；以上表实测为准。
 
-最终构建命令与输出：
+```text
+akeman  code 32420  data 4504  bss 2528 | flash 36924  ram 7032
+arcade  code 52820  data 6196  bss 2568 | flash 59016  ram 8764
+```
+
+根因：`time.NewTicker` 会连带链接 `time.Now → Local → tzdata` 及 `reflectlite`/`sync`/`hashmap` 等依赖，约 28KB Flash。akeman 主循环改由 `pkg/dwt` 周期计数器驱动 10ms 节拍（1ms 轮询），其余节拍（50/20/100/250ms）不变；DWT 不可用或计数停摆时进入最小失效保护循环。
+
+#### Task 14：文档交付复测（2026-11-22）
+
+用同一命令重新构建两车，尺寸与任务记录一致：
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman_fix.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/task14_akeman.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/task14_arcade.elf ./app/stm32/arcade
 ```
 
 ```text
-   code    data     bss |   flash     ram
-  32420    4504    2528 |   36924    7032
+akeman  code 32420  data 4504  bss 2528 | flash 36924  ram 7032
+arcade  code 52820  data 6196  bss 2568 | flash 59016  ram 8764
 ```
 
-Flash 36,924 / 65,536 字节（≤ 63,000），RAM 7,032 / 20,480 字节。
+---
 
-根因：`time.NewTicker` 会连带链接 `time.Now → Local → tzdata` 及 `reflectlite`/`sync`/`hashmap` 等依赖，约 28KB Flash。主循环现由 `pkg/dwt` 周期计数器驱动 10ms 节拍（1ms 轮询），其余节拍（50/20/100/250ms）不变；DWT 不可用或计数停摆时进入最小失效保护循环（停止电机、前轮回中、仅响应 UART Ping/Status/Stop/SetTelemetry 并上报无效距离），不裁剪控制功能。
+## 2. 测试命令与单元测试
 
-arcade 复验（两车独立编译）：
+### 2.1 命令
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/arcade_check.elf ./app/stm32/arcade
+# 纯逻辑测试（不需要硬件）
+go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
+
+# 详细输出
+go test -v ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
+
+# 格式检查（已知遗留未格式化文件：sensor/mpu6050/mpu6050.go、
+# sensor/ir_remote/ir.go、sensor/mpu6050dmp/registers.go）
+gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui
+
+# 上位机构建
+go build ./host/link ./host/ioctrl
+
+# Python 语法检查
+python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
 ```
+
+### 2.2 测试清单
+
+`pkg/car`（20 项）：
+
+| 文件 | 测试 | 覆盖点 |
+|---|---|---|
+| `motion_test.go` | `TestClamp100` | -100..100 限幅 |
+| | `TestArcadeMix` | 差速混控与限幅 |
+| | `TestAckermannMix` | 阿克曼内侧轮降速 |
+| | `TestWheelToArcade` | 左右轮反解油门/转向 |
+| | `TestNormalizeMotorSpeed` | -1 不再被哨兵忽略 |
+| | `TestServoPulse` | 转向/角度脉宽端点与夹紧 |
+| | `TestPulseToTick` | 500/1500/2500µs → 102/307/512 tick |
+| `control_test.go` | `TestTrackerTurn` | PID 方向与 `level×2` 限幅 |
+| | `TestYawTurn` | 偏航比例转向 |
+| | `TestYawReached` | 5° 容差、左右方向 |
+| `mode_test.go` | `TestManualOutput` | level 单次缩放、红外限速、倒车不限 |
+| | `TestTrackerOutput` | 循迹油门=level、转向 |
+| | `TestLinkOutput` | Link 下发值限幅 |
+| `avoid_test.go` | `TestChooseDirection` | 45° 优先、90°、180°、红外融合 |
+| | `TestAvoidIdleAndTrigger` | Idle 直行与触发 |
+| | `TestAvoidScanAndArcTurn` | 扫描→弧线→停车→冷却→Idle |
+| | `TestAvoidTurnTimeoutWithoutIMU` | 无 IMU 时间兜底 |
+| | `TestAvoidMeasureTimeout` | 测量超时按 999mm 继续 |
+| | `TestAvoidTankMode` | Tank 模式输出交给 app |
+| | `TestAvoidReset` | Reset 回 Idle |
+
+`pkg/protocol`（17 项）：
+
+| 测试 | 覆盖点 |
+|---|---|
+| `TestCRC8Known` | ping CRC = 0x35 |
+| `TestCRC8StandardVector` | `"123456789"` → 0xF4 |
+| `TestEncodePingGoldenFrame` | 金帧 `AA 55 01 01 00 01 01 00 35 ED` |
+| `TestParserRoundTrip` | 编解码一致性 |
+| `TestParserResync` | 噪声后重同步 |
+| `TestParserBadCRC` | 坏 CRC 帧被拒绝 |
+| `TestParserBadTail` | 坏尾字节被拒绝 |
+| `TestEncodeSmallBuffer` | dst 过小返回 0 |
+| `TestTelemetryRoundTrip` | 16B 遥测编解码 |
+| `TestParseTelemetryShort` | 短遥测被拒绝 |
+| `TestTelemetryGoldenFrame` | 遥测金帧（26 字节） |
+| `TestParserRejectsOversizeLenAndResyncs` | LEN>32 丢帧并重同步 |
+| `TestMaxPayloadRoundTrip` | 32B 载荷、42B 最大帧 |
+| `TestEncodeRejectsOversizePacketLen` | LEN=33 拒绝编码 |
+| `TestNewPacketTruncatesOversizePayload` | 超长载荷截断 |
+| `TestParserRecoversAfterBadCRC` | 坏帧后紧跟好帧可恢复 |
+| `TestBackToBackFrames` | 连续两帧全部解析 |
+
+`pkg/tool`（2 项）：`TestItoa`（负数）、`TestBoolStr`。
+
+`host/link`（3 项）：`TestFeedKeepsAllFrames`（一次读取多帧不丢）、`TestFeedHandlesSplitFrame`（跨块帧）、`TestReadOneDrainsPending`（先取队列）。
+
+可选：`sensor/mpu6050` 的 `TestQuatScale`（四元数定点换算）。
+
+### 2.3 当前结果
+
+2026-11-22 执行 `go test -v ./pkg/car ./pkg/protocol ./pkg/tool ./host/link`：**全部 PASS**（42 项）。这仅证明纯逻辑与编解码正确，不覆盖硬件与实时行为。
+
+---
+
+## 3. 实车验证清单（12 项模板）
+
+> 本表为**待执行模板**，当前“结果”均为“待验证”。执行时填写实际结果、记录人和日期，并在第 4 节记录未通过项。
+
+| 编号 | 项目 | 步骤 | 预期 | 结果 | 记录人/日期 |
+|---:|---|---|---|---|---|
+| HW-01 | 上电与自检（AC-003） | 两车分别上电；观察 OLED、UART、LED；拔掉 PS2 接收器再上电 | 1s 后初始化；OLED 出现 `System Init...`；akeman 串口出现 MPU 校准提示；无 PS2 时 OLED 显示 `No PS2`；LED 指示符合定义 | 待验证 | |
+| HW-02 | 手动模式与 level（AC-004） | 按 START 使能；推右摇杆 Y、拨左摇杆 X；三角/叉调 level；R1/R2 清零；akeman 遮挡红外 | 前进/后退/左右方向正确；level 只缩放一次（同 level 车速明显高于旧版）；红外触发时前进油门 ≤30、倒车不受限 | 待验证 | |
+| HW-03 | 安全联锁与急停（AC-010） | 不按 START 推摇杆；SELECT；发 `SetMode(9)`；发越界舵机通道 | 车轮不转；SELECT 立即停；未知模式回 Manual；越界返回错误码且舵机不动 | 待验证 | |
+| HW-04 | 循迹模式（AC-005） | 按 L2；直道、左右弯、全白丢线；切模式后重新压线 | 不脱线；转向方向正确；转向限幅有效；全白直行；切模式无积分残留 | 待验证 | |
+| HW-05 | 自动避障触发与扫描（AC-006） | 按 Square 进入 Auto；正前方放 30cm 纸板；观察云台顺序 | 进入避障；扫描顺序左 90/左 45/右 45/右 90；单方向约 450ms 内完成 | 待验证 | |
+| HW-06 | 避障选向与结束（AC-006） | 分别遮挡左/右/正前/三面；观察转向 | 单侧遮挡不向该侧转；45° 优先；三面围堵 180° 调头；到角或超时后停车 300ms、直行 300ms 回 Idle | 待验证 | |
+| HW-07 | Link 模式与超时（AC-007） | `host/ioctrl mode 3`；循环发 `drive/wheel`；停止发送；按 L1 | 远程可控；停止 0.5s 后停车、mode 回 0、ready=0；L1 立即回 Manual | 待验证 | |
+| HW-08 | 协议端到端与鲁棒性（AC-008） | `ping/status/sonar/tracker/yaw`；发送坏 CRC/坏尾字节/超长 LEN 帧后再发正常命令 | 请求/响应/遥测互通；坏帧被丢弃；后续好帧仍可解析；越界参数返回错误码 | 待验证 | |
+| HW-09 | 遥测与 OLED 一致性（AC-009） | `monitor` 同时观察 OLED 4 分钟 | 默认 100ms 周期；字段一致；无回波时距离 0xFFFF；标志位与状态一致 | 待验证 | |
+| HW-10 | PS2 失联与 DWT 保护（AC-010） | Manual/Tracker/Auto 中拔掉接收器；akeman 人为制造 DWT 停摆后复位 | 非 Link 模式立即停车；Link 由 500ms 超时停；akeman 进入失效保护后仅 Ping/Status/Stop/SetTelemetry 可用；复位恢复 | 待验证 | |
+| HW-11 | OLED 显示（AC-011） | 两车各运行 4 分钟观察 | 250ms 刷新；akeman 8 行、arcade 7 行；负值正常显示；无明显闪烁 | 待验证 | |
+| HW-12 | 10 分钟长跑与配置记录（AC-012） | 连续运行 10 分钟；检查复位、I2C 死锁、PS2 掉线；记录任何参数变更 | 无异常复位；控制可用；配置变更与验证结果写入本文件 | 待验证 | |
+
+### 3.1 执行约定
+
+1. 首次上电架空车轮，确认方向与限位后再落地。
+2. 每项测试前确认电池电量与共地；测试后断电检查接线。
+3. 失败项登记到第 4 节，不得删除或跳过。
+4. 任何 `config.go` 默认值变更必须记录日期、旧值/新值、验证结果。
+
+---
+
+## 4. 未通过项记录模板
+
+复制以下模板为每个失败项建档：
 
 ```text
-   code    data     bss |   flash     ram
-  52820    6196    2568 |   59016    8764
+### 失败项 <编号>：<一句话标题>
+
+- 日期：
+- 固件/提交：
+- 车型：akeman / arcade
+- 关联需求/验收：<FR/AC 编号>
+- 环境：电池电压、场地、地面、负载、蓝牙/串口方式
+
+**现象**
+<实际观察到的行为，附 OLED/串口输出、遥测字段、视频/照片路径>
+
+**复现步骤**
+1. ...
+2. ...
+3. ...
+
+**怀疑原因**
+- [ ] 参数（PID/阈值/舵机范围/level）
+- [ ] 接线/供电/共地
+- [ ] 传感器/执行器故障
+- [ ] 固件逻辑/时序
+- [ ] 协议/上位机
+- [ ] 其他：
+
+**下一步**
+<最小复现实验、需采集的数据、责任人/期限>
+
+**处理结果**
+<修复提交、参数变更、验证日期与结论；未解决则写明当前规避方案>
 ```
 
-## 单元测试
+---
 
-（待填）
+## 5. 已知限制
 
-## 实车清单
+以下限制来自最终代码与需求分析（详见 `docs/requirements.md` 第 12 节、`docs/analysis.md` 第 7 节），在实车验证前不应视为缺陷：
 
-（待填，模板见 Task 17）
+1. **arcade 无 DWT 失效保护**：主节拍为 `time.NewTicker(10ms)`；DWT 失败时超声波/PS2 时序异常，但没有最小安全循环（akeman 有）。
+2. **无独立看门狗**：主循环若被 I2C/PS2 长时间阻塞，PWM 会保持最后值；未启用 IWDG。
+3. **无编码器闭环**：编码器仅用于遥测，`SpeedL/SpeedR` 是原始增量，不参与速度控制。
+4. **旧上位机工具不兼容**：`host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧），与 v1 固件不兼容；新的控制请用 `host/ioctrl` 或 `host/gui`。
+5. **MPU 缺失不可检测**：`mpu6050.New` 总是返回非 nil，`HasIMU` 实际恒为 true；无 IMU 时可能按错误偏航结束转向。可临时 `UseYaw=false` 走时间兜底。
+6. **偏航积分漂移**：长时间运行偏航会漂移；需要时 `ResetYaw` 或重新上电校准。
+7. **Cooldown 盲行**：避障转向后 300ms Cooldown 内不重新检测障碍。
+8. **OLED 行宽**：极端数值可能超过约 21 个半角字符，被 SSD1306 裁剪。
+9. **PS2 边沿检测**：50ms 轮询 + 边沿检测，极短点按可能漏检。
+10. **配置不持久**：参数只存在 RAM，复位后恢复 `config.go` 默认值。
+11. **协议无重传/认证**：8 位 SEQ 回绕；UART 命令队列（容量 4）满时丢弃新包。
+12. **EVT 未发送**：`Obstacle/ModeChanged/Error` 事件已定义但未实现，主机只能轮询/看遥测。
+13. **循迹丢线直行**：全白时按 level 直行，未实现“丢线停车”。
+14. **arcade Flash 余量小**：约 3KB，新功能易超限。
+15. **实车行为全部待验证**：本文所有“已通过”仅指编译与纯逻辑单元测试；AC-003..AC-012 尚未执行，见第 3 节模板。
