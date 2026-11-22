@@ -24,7 +24,7 @@ tinygo flash -target=bluepill ./app/stm32/arcade
 ## 测试
 
 ```bash
-go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
+go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
 ```
 
 ## 文档

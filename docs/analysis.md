@@ -1,12 +1,12 @@
 # STM32F103 双车项目代码分析报告
 
 - 日期：2026-11-22
-- 分析对象：重构前基线 `ab1ee67` 与重构后最终实现 `d3f672a`
+- 分析对象：重构前基线 `ab1ee67` 与重构后最终实现 `ea600e2`
 - 入口：`app/stm32/akeman`、`app/stm32/arcade`
 - 目标硬件：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
 - 验证状态：两车编译、纯逻辑单元测试与上位机语法检查已执行；**实车验证尚未执行**，见 `docs/verification.md`。
 
-本报告以“重构前的问题”和“最终代码的事实”两条线并行记录：第 4 节列出重构前问题及分级，第 8 节给出每条问题对应的任务编号与目标行为。文中描述的“当前实现”均指 `d3f672a` 的代码，不引用旧计划中已废止的中间方案。
+本报告以“重构前的问题”和“最终代码的事实”两条线并行记录：第 4 节列出重构前问题及分级，第 8 节给出每条问题对应的任务编号与目标行为。文中描述的“当前实现”均指 `ea600e2`（final fix wave 后）的代码，不引用旧计划中已废止的中间方案。
 
 ---
 
@@ -28,7 +28,7 @@
 | 自动避障 | 支持（Square 进入） | 不支持 |
 | 模式 | Manual / Tracker / Auto / Link | Manual / Tracker / Link |
 | 调度实现 | DWT 周期计数器 10ms 节拍，1ms 轮询；DWT 失效保护 | `time.NewTicker(10ms)` |
-| 最终 Flash / RAM | 36,924 / 7,032 字节 | 59,016 / 8,764 字节 |
+| 最终 Flash / RAM | 37,356 / 7,032 字节 | 59,112 / 8,764 字节 |
 
 控制链路：
 
@@ -349,24 +349,24 @@ DWT 失效保护（仅 akeman）：
 | akeman | 56,580 | 6,224 | 2,632 | 62,804 / 65,536（96%） | 8,856 / 20,480 |
 | arcade | 51,796 | 6,204 | 2,584 | 58,000 / 65,536（89%） | 8,788 / 20,480 |
 
-### 6.2 重构后最终（`d3f672a`）
+### 6.2 重构后最终（`ea600e2`，final fix wave）
 
 | 固件 | code | data | bss | Flash | RAM | 约束 | 余量 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| akeman | 32,420 | 4,504 | 2,528 | **36,924 / 65,536** | **7,032 / 20,480** | ≤63,000 | 26,076 字节（约 39.8%） |
-| arcade | 52,820 | 6,196 | 2,568 | **59,016 / 65,536** | **8,764 / 20,480** | ≤62,000 | 2,984 字节（约 4.6%） |
+| akeman | 32,852 | 4,504 | 2,528 | **37,356 / 65,536** | **7,032 / 20,480** | ≤63,000 | 25,644 字节（约 39.1%） |
+| arcade | 52,916 | 6,196 | 2,568 | **59,112 / 65,536** | **8,764 / 20,480** | ≤62,000 | 2,888 字节（约 4.4%） |
 
 构建命令：
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman_final.elf ./app/stm32/akeman
-tinygo build -target=bluepill -size short -o /tmp/arcade_final.elf ./app/stm32/arcade
+tinygo build -target=bluepill -size short -o /tmp/akeman_finalfix.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade_finalfix.elf ./app/stm32/arcade
 ```
 
 关键结论：
 
-- akeman 的 Flash 从 62,804 降到 36,924，主要原因是主节拍由 `time.NewTicker` 改为 DWT 周期计数器，避免了 `time.Now → Local → tzdata`、`reflect`、`sync` 等约 28KB 的依赖链；同时移除 `strconv`、旧协议与重复脉宽换算。
-- arcade 仍使用 `time.NewTicker`，Flash 比基线增加约 1,016 字节（新协议 + `pkg/car` + 安全校验），仍在 62,000 约束内，但余量只有约 3KB，是后续加功能的主要瓶颈。
+- akeman 的 Flash 从 62,804 降到 37,356，主要原因是主节拍由 `time.NewTicker` 改为 DWT 周期计数器，避免了 `time.Now → Local → tzdata`、`reflect`、`sync` 等约 28KB 的依赖链；同时移除 `strconv`、旧协议与重复脉宽换算。
+- arcade 仍使用 `time.NewTicker`，Flash 比基线增加约 1,112 字节（新协议 + `pkg/car` + 安全校验），仍在 62,000 约束内，但余量只有约 2.9KB，是后续加功能的主要瓶颈。
 - RAM 均低于 12,288 字节目标；新增状态均为定长结构，未引入动态分配。
 
 ---
@@ -375,8 +375,8 @@ tinygo build -target=bluepill -size short -o /tmp/arcade_final.elf ./app/stm32/a
 
 | 风险 | 影响 | 当前缓解 | 状态 |
 |---|---|---|---|
-| akeman Flash 余量 | 中：余量约 26KB，但若恢复 `time.NewTicker`/`strconv` 会迅速超限 | DWT 节拍、`tool.Itoa`、定长协议；构建时检查尺寸 | 已验证编译尺寸 |
-| arcade Flash 余量仅约 3KB | 高：后续新增功能可能超 62KB/64KB | 已移除 `strconv`、复用 `pkg/car`；超限优先降 OLED/遥测频率 | 风险未消除，需持续监控 |
+| akeman Flash 余量 | 中：余量约 25KB，但若恢复 `time.NewTicker`/`strconv` 会迅速超限 | DWT 节拍、`tool.Itoa`、定长协议；构建时检查尺寸 | 已验证编译尺寸 |
+| arcade Flash 余量仅约 2.9KB | 高：后续新增功能可能超 62KB/64KB | 已移除 `strconv`、复用 `pkg/car`；超限优先降 OLED/遥测频率 | 风险未消除，需持续监控 |
 | I2C 400kHz 线长/干扰 | 中：OLED/MPU/PCA9685 同总线，长线或上拉不足会 NACK/死锁 | 启动 I2C 恢复；仍可在 `config.go` 回退 100kHz 并把 OLED 调到 500ms | 实车待验证 |
 | PS2 兼容性/供电 | 中：不同副厂接收器时序差异，3.3V 供电不稳 | 6 次握手重试、1.5s 自动重配置、读取延迟自适应；OLED 提示 `No PS2` | 实车待验证 |
 | 超声波回波串扰/盲区 | 中：连续 50ms Ping 可能收到上一次回波；软障碍吸收声波 | `SampleSeq` 只接受新样本，150ms 无新数据判无效，测量超时按 999mm | 实车待验证 |

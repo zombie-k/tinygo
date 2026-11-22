@@ -155,8 +155,8 @@
 
 最终方案：
 
-- **akeman**：`dwt.NewTicker(10_000)`（参数单位为微秒，即 10ms）驱动主循环，未到期时睡 1ms 轮询；Flash 从 62,804 降到 36,924。
-- **arcade**：仍使用 `time.NewTicker(10ms)`（Flash 余量约 3KB，尚未迁移）；两车任务划分保持一致。
+- **akeman**：`dwt.NewTicker(10_000)`（参数单位为微秒，即 10ms）驱动主循环，未到期时睡 1ms 轮询；Flash 从 62,804 降到 37,356。
+- **arcade**：仍使用 `time.NewTicker(10ms)`（Flash 余量约 2.9KB，尚未迁移）；两车任务划分保持一致。
 
 ### 3.3 DWT 失效保护（仅 akeman）
 
@@ -520,14 +520,14 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 ```
 
-当前最终尺寸（Task 14 复测）：
+当前最终尺寸（final fix wave 实测）：
 
 ```text
-akeman: code 32420  data 4504  bss 2528 | flash 36924  ram 7032
-arcade: code 52820  data 6196  bss 2568 | flash 59016  ram 8764
+akeman: code 32852  data 4504  bss 2528 | flash 37356  ram 7032
+arcade: code 52916  data 6196  bss 2568 | flash 59112  ram 8764
 ```
 
-约束：akeman Flash ≤ 63,000、arcade ≤ 62,000；RAM ≤ 12,288。arcade 余量仅约 3KB，新增功能前先测尺寸。
+约束：akeman Flash ≤ 63,000、arcade ≤ 62,000；RAM ≤ 12,288。arcade 余量仅约 2.9KB，新增功能前先测尺寸。
 
 ### 9.2 烧录
 
@@ -541,8 +541,8 @@ tinygo flash -target=bluepill ./app/stm32/arcade
 ### 9.3 测试
 
 ```bash
-go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
-gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui
+go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
+gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui
 python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
 go build ./host/link
 go build -o ./ioctrl ./host/ioctrl   # 生成可执行文件；多包 go build 只做编译检查
@@ -665,7 +665,7 @@ python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
 | 自动避障转不停 | 偏航未到角且时间未到；检查 IMU 安装/符号；临时 `UseYaw=false` |
 | 遥测距离恒 0xFFFF | 超声波无回波/DWT 未启用；见硬件文档 |
 | 手柄按键偶尔无反应 | 50ms 轮询 + 边沿检测，极短点按可能漏检；多按一次或改用 UART |
-| 烧录后 Flash 超限 | arcade 余量约 3KB；先降 OLED/遥测频率或裁剪功能 |
+| 烧录后 Flash 超限 | arcade 余量约 2.9KB；先降 OLED/遥测频率或裁剪功能 |
 | akeman 串口显示 `DWT FAIL/STALL` | DWT 不可用/停摆，进入失效保护；复位重试，仍失败检查时钟配置 |
 
 ---
