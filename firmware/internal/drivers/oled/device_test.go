@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// fakeI2C records every transaction and can fail one chosen call. failAt is
-// the zero-based call index to reject; -1 never fails.
+// fakeI2C 记录每一笔事务，并可让指定下标的调用失败。failAt 是零基调用序号，
+// -1 表示永不失败。
 type fakeI2C struct {
 	calls  [][]byte
 	addrs  []uint16
@@ -16,6 +16,7 @@ type fakeI2C struct {
 
 func newFakeI2C() *fakeI2C { return &fakeI2C{failAt: -1} }
 
+// Tx 复制并保存写入数据与目标地址，再按 failAt 决定是否报错。
 func (f *fakeI2C) Tx(addr uint16, w, r []byte) error {
 	cp := make([]byte, len(w))
 	copy(cp, w)
@@ -27,20 +28,20 @@ func (f *fakeI2C) Tx(addr uint16, w, r []byte) error {
 	return nil
 }
 
-// TestFlushPageTwoTransactions pins the SSD1306 wire format: a command window
-// and a data window, each starting with its own control byte. A single
-// transaction would execute the 0x40 as "set start line" and treat the pixels
-// as commands.
+// TestFlushPageTwoTransactions 锁定 SSD1306 的线上格式：命令窗口和数据窗口
+// 必须各成一笔事务、各带自己的控制字节。若合成一笔，0x40 会被当成"设置起始
+// 行"命令，像素数据也会被当成命令执行。
 func TestFlushPageTwoTransactions(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
 
-	d.Buffer().Clear()               // all pages zeroed and dirty
-	d.Buffer().SetPixel(0, 24, true) // page 3, byte 0, bit 0
+	d.Buffer().Clear()               // 全部页清零并标脏
+	d.Buffer().SetPixel(0, 24, true) // y=24 -> page 3，x=0，bit 0
 	if !d.FlushPage(3) {
 		t.Fatal("FlushPage reported failure")
 	}
 
+	// 每页恰好两笔事务，且都发往 0x3C。
 	if len(f.calls) != 2 {
 		t.Fatalf("Tx calls = %d, want 2", len(f.calls))
 	}
@@ -62,6 +63,7 @@ func TestFlushPageTwoTransactions(t *testing.T) {
 	if data[0] != 0x40 {
 		t.Fatalf("data control byte = 0x%02X, want 0x40", data[0])
 	}
+	// 字节 0 的 bit0 对应 (0,24)，其余像素应为 0。
 	if data[1] != 0x01 {
 		t.Fatalf("data[1] = 0x%02X, want 0x01", data[1])
 	}
@@ -76,14 +78,14 @@ func TestFlushPageTwoTransactions(t *testing.T) {
 	}
 }
 
-// TestFlushPageDataFailureRetries checks that a failed data window leaves the
-// page dirty and that a later success clears it.
+// TestFlushPageDataFailureRetries 验证数据窗口失败时页面保持 dirty，
+// 之后成功刷新才清除。
 func TestFlushPageDataFailureRetries(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
 	d.Buffer().Clear()
 
-	f.failAt = 1 // second call (the data window) fails
+	f.failAt = 1 // 第二笔调用（数据窗口）失败
 	if d.FlushPage(2) {
 		t.Fatal("FlushPage must report a data-window failure")
 	}
@@ -106,8 +108,8 @@ func TestFlushPageDataFailureRetries(t *testing.T) {
 	}
 }
 
-// TestFlushPageCommandFailure checks that a failed command window never sends
-// the data window and keeps the page dirty.
+// TestFlushPageCommandFailure 验证命令窗口失败后不会再发数据窗口，
+// 并保持该页 dirty。
 func TestFlushPageCommandFailure(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
@@ -125,7 +127,7 @@ func TestFlushPageCommandFailure(t *testing.T) {
 	}
 }
 
-// TestFlushPageOutOfRange rejects invalid pages without touching the bus.
+// TestFlushPageOutOfRange 验证非法页号在碰总线之前就被拒绝。
 func TestFlushPageOutOfRange(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
@@ -137,8 +139,7 @@ func TestFlushPageOutOfRange(t *testing.T) {
 	}
 }
 
-// TestInit checks the setup sequence and the blanking flush: one command
-// transaction followed by two transactions per page.
+// TestInit 验证初始化序列与清屏刷新：1 笔配置事务，加上每页 2 笔，共 17 笔。
 func TestInit(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
@@ -149,6 +150,7 @@ func TestInit(t *testing.T) {
 	if want := 1 + 2*8; len(f.calls) != want {
 		t.Fatalf("Tx calls = %d, want %d", len(f.calls), want)
 	}
+	// 第一笔必须以命令控制字节开头，后接完整 initCommands。
 	init := f.calls[0]
 	if init[0] != 0x00 {
 		t.Fatalf("init control byte = 0x%02X", init[0])
@@ -157,6 +159,7 @@ func TestInit(t *testing.T) {
 		t.Fatal("init command payload mismatch")
 	}
 
+	// 其余 16 笔按页交替：命令窗口 + 129 字节全零数据窗口，且 dirty 已清。
 	for page := 0; page < 8; page++ {
 		cmd := f.calls[1+2*page]
 		wantCmd := []byte{0x00, 0xB0 | byte(page), 0x00, 0x10}
@@ -178,7 +181,7 @@ func TestInit(t *testing.T) {
 	}
 }
 
-// TestInitFailureStopsEarly checks that the first I2C error aborts Init.
+// TestInitFailureStopsEarly 验证第一笔 I²C 错误就会终止 Init，不再继续清屏。
 func TestInitFailureStopsEarly(t *testing.T) {
 	f := newFakeI2C()
 	f.failAt = 0

@@ -1,15 +1,11 @@
-// Package mpu6050 drives the MPU6050 accelerometer and gyroscope over I²C and
-// integrates the selected gyro axis into a yaw angle.
-//
-// The driver is all-integer and has no calibration output: call Calibrate once
-// while the car is standing still, then call Update periodically. The yaw
-// accumulator is int64, so long sessions cannot overflow it; GetYawCentiDeg
-// exposes the angle in 0.01° units for control loops.
-//
-// Healthy reports whether the most recent sensor read succeeded (or whether
-// Calibrate obtained at least one good sample). A successful Configure write
-// in New is not enough on its own, but Update always performs a read: the
-// first successful Update after New makes Healthy true.
+// Package mpu6050 通过 I²C 驱动 MPU6050 六轴传感器，并把选定陀螺轴积分成 yaw。
+// 硬件接口：7 位地址 0x68，PWR_MGMT_1 写 0x00 选择内部 8 MHz 振荡器并唤醒；
+// 量程保持默认 ±2 g（16384 LSB/g）与 ±250 °/s（131.072 LSB/(°/s)）。
+// 时序：一次从 0x3B 起突发读 14 字节（三轴加速度+温度+三轴陀螺），保证同一
+// 采样帧；内部单位 µg 和 µ°/s，yaw 累加器 1e-6°，对外 0.01°。
+// 校准：Calibrate 取 256 次静止样本均值作零偏；积分时用 1.5 °/s 死区。
+// 边界：首次 Update 只读不积分；失败读清零轴值、保留 yaw；Healthy 表示最近
+// 一次读或校准是否成功；int64 累加避免旧版 int32 几圈就溢出。
 package mpu6050
 
 import (
@@ -18,54 +14,53 @@ import (
 	"tinygo.org/x/drivers"
 )
 
-// I²C address of the device.
+// MPU6050 的 7 位 I²C 地址。
 const address uint16 = 0x68
 
-// MPU6050 registers used by this driver.
+// 本驱动用到的 MPU6050 寄存器。
 const (
-	regPWRMgmt1   = 0x6B // power management 1
-	regAccelXout  = 0x3B // first accelerometer data byte (14 bytes to gyro Z)
-	clockInternal = 0x00
+	regPWRMgmt1   = 0x6B // 电源管理 1：bit6 睡眠，时钟源在低 3 位
+	regAccelXout  = 0x3B // 加速度 X 高字节，连续 14 字节到陀螺 Z 低字节
+	clockInternal = 0x00 // 时钟源=内部 8 MHz RC；同时清 SLEEP 位
 )
 
-// CalibrateGyroSamples is the number of still samples averaged into the gyro
-// zero offsets by Calibrate.
+// CalibrateGyroSamples 是 Calibrate 用来求陀螺零偏的静止样本数。
 const CalibrateGyroSamples = 256
 
-// GyroDeadzoneDefault filters tiny angular rates during integration.
-// The unit is µ°/s: 1.5 °/s = 1,500,000.
+// GyroDeadzoneDefault 是积分时滤除微小角速度的死区，单位 µ°/s：
+// 1.5 °/s = 1,500,000。
 const GyroDeadzoneDefault int32 = 1500000
 
-// Yaw integration axis: Z for a flat board, Y for a vertically mounted board.
+// YawAxisZ、YawAxisY 选择 yaw 积分轴：水平放置用 Z，竖直安装的板子用 Y。
 const (
 	YawAxisZ = 0
 	YawAxisY = 1
 )
 
-// Dev is an MPU6050 connected to an I²C bus.
+// Dev 是挂在一条 I²C 总线上的 MPU6050。
 type Dev struct {
 	bus     drivers.I2C
 	address uint16
 
-	gyroX0 int32 // gyro X zero offset, µ°/s
-	gyroY0 int32 // gyro Y zero offset, µ°/s
-	gyroZ0 int32 // gyro Z zero offset, µ°/s
+	gyroX0 int32 // 陀螺 X 零偏，单位 µ°/s
+	gyroY0 int32 // 陀螺 Y 零偏，单位 µ°/s
+	gyroZ0 int32 // 陀螺 Z 零偏，单位 µ°/s
 
-	// yawAccumulator is in (m°/s)*ms, i.e. 1e-6 °. int64 avoids the overflow
-	// the legacy int32 accumulator hit after only a few full rotations.
+	// yawAccumulator 的单位是 (m°/s)*ms，即 1e-6 °。用 int64 保存，长时间
+	// 运行不会像旧版 int32 那样转几圈就溢出。
 	yawAccumulator int64
 	lastTime       time.Time
 
-	gyroDeadzone int32 // µ°/s; 0 disables the filter
+	gyroDeadzone int32 // 单位 µ°/s；0 表示关闭死区
 
-	yawAxis uint8 // YawAxisZ or YawAxisY
-	yawSign int32 // 1 or -1
+	yawAxis uint8 // YawAxisZ 或 YawAxisY
+	yawSign int32 // 1 或 -1
 
-	healthy bool // last sensor read or calibration succeeded
+	healthy bool // 最近一次传感器读取或校准是否成功
 }
 
-// New creates the device and writes the initial configuration. It returns the
-// Configure error so callers can continue without an IMU when none is fitted.
+// New 创建设备并写入初始配置。配置失败时返回错误而不是半初始化的设备，
+// 调用方可以据此在没有 IMU 的情况下继续运行。
 func New(bus drivers.I2C) (*Dev, error) {
 	d := &Dev{
 		bus:          bus,
@@ -80,45 +75,55 @@ func New(bus drivers.I2C) (*Dev, error) {
 	return d, nil
 }
 
-// configure selects the internal 8 MHz oscillator and wakes the device.
+// configure 选择内部 8 MHz 振荡器并唤醒设备（PWR_MGMT_1=0x00）。
+// 没有写量程寄存器，所以换算常数对应默认的 ±2 g 与 ±250 °/s；若要改量程，
+// 必须同步修改 readSample 里的换算。
 func (d *Dev) configure() error {
 	return d.bus.Tx(d.address, []byte{regPWRMgmt1, clockInternal}, nil)
 }
 
-// sample is one coherent burst read of acceleration and rotation.
-// Acceleration is in µg, rotation in µ°/s.
+// sample 是一次突发读得到的加速度与角速度。
+// 加速度单位 µg，角速度单位 µ°/s。
 type sample struct {
 	ax, ay, az int32
 	gx, gy, gz int32
 }
 
-// readSample reads all six axes in one I²C transaction and updates Healthy.
+// readSample 用一次 I²C 事务读完六轴并更新 Healthy。
+// 缓冲区布局：0-1 ax，2-3 ay，4-5 az，6-7 温度，8-9 gx，10-11 gy，12-13 gz，
+// 均为大端有符号 16 位。
 func (d *Dev) readSample() (sample, error) {
 	var s sample
-	var buf [14]byte // accel X/Y/Z, temperature, gyro X/Y/Z
+	var buf [14]byte // accel X/Y/Z、温度、gyro X/Y/Z
 	if err := d.bus.Tx(d.address, []byte{regAccelXout}, buf[:]); err != nil {
 		d.healthy = false
 		return s, err
 	}
 	d.healthy = true
 
+	// 加速度：raw * 15625 / 256 µg = raw * 61.035 µg，
+	// 等价于 raw * 1000 / 16384 mg（16384 LSB/g）。
+	// raw 最大 32767，raw*15625 ≈ 5.1e8，仍在 int32 范围内。
 	s.ax = int32(be16(buf[0], buf[1])) * 15625 / 256
 	s.ay = int32(be16(buf[2], buf[3])) * 15625 / 256
 	s.az = int32(be16(buf[4], buf[5])) * 15625 / 256
+	// 陀螺：raw * 15625 / 2048 * 1000 µ°/s = raw * 7629.39 µ°/s。
+	// ±250 °/s 档的灵敏度是 131.072 LSB/(°/s)，其倒数正好是 7629.39 µ°/s。
+	// 先除后乘是刻意为之：raw*15625*1000 会溢出 int32，分两步则安全。
 	s.gx = int32(be16(buf[8], buf[9])) * 15625 / 2048 * 1000
 	s.gy = int32(be16(buf[10], buf[11])) * 15625 / 2048 * 1000
 	s.gz = int32(be16(buf[12], buf[13])) * 15625 / 2048 * 1000
 	return s, nil
 }
 
-// be16 combines a big-endian register pair into a signed 16-bit value.
+// be16 把大端高/低字节拼成有符号 16 位；转 int16 即按补码解释符号位。
 func be16(hi, lo byte) int16 {
 	return int16(uint16(hi)<<8 | uint16(lo))
 }
 
-// SetYawAxis selects the gyro axis and sign used for yaw integration.
-// A flat board uses YawAxisZ; a vertically mounted board usually uses
-// YawAxisY with sign -1 when the turn direction is reversed.
+// SetYawAxis 选择用于 yaw 积分的陀螺轴与符号。
+// 水平放置用 YawAxisZ；竖直安装且转向相反时通常用 YawAxisY 加 sign=-1。
+// 非 YawAxisY 的轴值都归一为 Z，sign 非负归一为 +1。
 func (d *Dev) SetYawAxis(axis uint8, sign int32) {
 	if axis == YawAxisY {
 		d.yawAxis = YawAxisY
@@ -132,9 +137,9 @@ func (d *Dev) SetYawAxis(axis uint8, sign int32) {
 	}
 }
 
-// Calibrate averages still gyro samples into the zero offsets and clears the
-// yaw accumulator. The car must not move while it runs. Failed samples are
-// skipped; Healthy stays false if none succeed. It prints nothing.
+// Calibrate 把静止时的陀螺样本均值写入零偏，并清零 yaw 累加器。
+// 运行期间小车必须完全静止；失败的样本被跳过，若一次都没成功则保持
+// Healthy=false。函数不打印任何内容，适合放在启动自检里。
 func (d *Dev) Calibrate() {
 	var sumX, sumY, sumZ int64
 	var n int64
@@ -143,6 +148,7 @@ func (d *Dev) Calibrate() {
 		if err != nil {
 			continue
 		}
+		// 用 int64 求和：256 个 ~1.6e7 的样本累加会超过 int32。
 		sumX += int64(s.gx)
 		sumY += int64(s.gy)
 		sumZ += int64(s.gz)
@@ -157,36 +163,32 @@ func (d *Dev) Calibrate() {
 	d.gyroY0 = int32(sumY / n)
 	d.gyroZ0 = int32(sumZ / n)
 	d.yawAccumulator = 0
-	d.lastTime = time.Now() // avoid a huge dt on the first Update
+	d.lastTime = time.Now() // 避免首次 Update 拿到一个巨大的 dt
 	d.healthy = true
 }
 
-// Update integrates one yaw step and returns the current yaw in degrees
-// together with acceleration in mg and rotation in °/s.
+// Update 积分一步 yaw，并返回当前 yaw（整度）、加速度（mg）与角速度（°/s）。
 //
-// The first call after New (or after a failed Calibrate) reads the sensor
-// once but integrates nothing, because there is no previous sample to form a
-// time step; it still returns the freshly read axes and sets Healthy on
-// success. Every later call integrates over the elapsed time. A failed read
-// leaves the yaw unchanged, returns zeros for the axes and sets Healthy to
-// false.
+// 首次调用（或校准失败后的首次调用）只读一次传感器、不积分，因为没有上一
+// 次采样可构成时间步；它仍返回刚读到的轴值，并在成功时置 Healthy。之后每
+// 次调用按经过的毫秒数积分。读取失败时 yaw 保持不变、七个返回值中的轴值全
+// 为 0，并把 Healthy 置 false。
 func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	now := time.Now()
 
-	// dt stays 0 when there is no integration baseline (first sample) or when
-	// called twice within the same millisecond; the sample is still read so
-	// Healthy and the returned axes reflect the sensor.
+	// 没有积分基线（首次）或同一毫秒内重复调用时 dt=0，但样本照读，
+	// 以保证 Healthy 与返回轴值反映真实传感器。
 	var dt int64
 	if d.lastTime.IsZero() {
 		d.lastTime = now
 	} else {
 		dt = now.Sub(d.lastTime).Milliseconds()
-		// Bound the step so a stalled main loop cannot integrate stale
-		// samples for an unbounded amount of time.
+		// 限制单步时长：主循环卡顿后不能把陈旧样本积分到无限长的时间上。
 		const maxDtMs int64 = 2000
 		if dt > maxDtMs {
 			dt = maxDtMs
 		}
+		// 只在 dt>0 时推进基线，否则同毫秒内的多次调用会把时间吃掉。
 		if dt > 0 {
 			d.lastTime = now
 		}
@@ -205,15 +207,19 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	if d.yawAxis == YawAxisY {
 		rot = rotY
 	}
+	// 死区：|rot| < 1.5 °/s 时视为静止；边界值本身不滤除。
 	if d.gyroDeadzone > 0 && rot > -d.gyroDeadzone && rot < d.gyroDeadzone {
 		rot = 0
 	}
 
 	if dt > 0 {
-		// Increment = (rot / 1000) * sign * dt in (m°/s)*ms; int64 throughout.
+		// 增量 = rot(µ°/s)/1000 * sign * dt(ms)
+		//      = (m°/s) * ms，即 1e-6 °；全程 int64，不会溢出。
+		// 整数除法先截断到 m°/s，亚 m°/s 的部分丢失（死区已覆盖该量级）。
 		d.yawAccumulator += int64(rot) * int64(d.yawSign) / 1000 * dt
 	}
 
+	// 加速度 µg→mg、角速度 µ°/s→°/s 均截断；yaw 返回整度。
 	return d.yawDegrees(),
 		s.ax / 1000,
 		s.ay / 1000,
@@ -223,23 +229,27 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 		rotZ / 1_000_000
 }
 
-// yawDegrees returns the integrated yaw in whole degrees.
+// yawDegrees 返回积分的整度 yaw。
+// 累加器是 int64，但返回值是 int32：累计超过约 ±2147° 后转换会溢出，
+// 长时间运行应周期性 ResetYaw。
 func (d *Dev) yawDegrees() int32 {
 	return int32(d.yawAccumulator / 1_000_000)
 }
 
-// GetYawCentiDeg returns the integrated yaw in 0.01° units (9000 = 90.00°),
-// which is the unit used by the avoidance controller.
+// GetYawCentiDeg 返回 0.01° 为单位的 yaw（9000 = 90.00°），与避障控制器
+// 使用的单位一致。与 yawDegrees 相同，int32 输出在约 ±2147° 处溢出。
 func (d *Dev) GetYawCentiDeg() int32 {
 	return int32(d.yawAccumulator / 10_000)
 }
 
-// ResetYaw clears the integrated yaw angle.
+// ResetYaw 清零积分得到的 yaw。注意它不改 lastTime：下一次 Update 仍按
+// 上次采样到当时的间隔积分（单步上限 2 s）。
 func (d *Dev) ResetYaw() {
 	d.yawAccumulator = 0
 }
 
-// Healthy reports whether the last sensor read or the calibration succeeded.
+// Healthy 报告最近一次传感器读取或 Calibrate 是否成功。
+// New 里的配置写成功不算：需要至少一次成功的 Update/Calibrate 才为 true。
 func (d *Dev) Healthy() bool {
 	return d.healthy
 }

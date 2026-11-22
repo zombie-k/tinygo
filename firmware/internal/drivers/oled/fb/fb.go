@@ -1,12 +1,13 @@
-// Package fb is a pure 128x64 monochrome framebuffer laid out like SSD1306
-// GDDRAM: 8 pages of 128 bytes, byte index page*128+x, bit y&7 (bit 0 is the
-// top pixel of the page).
+// Package fb 是纯 Go 的 128x64 单色显存，布局与 SSD1306 GDDRAM 一致：
+// 8 页、每页 128 字节，字节下标 page*128+x，位 y&7（bit0 是该页最上面的像素）。
 //
-// It has no machine, time or allocation dependencies so it can be unit tested
-// on the host. The oled package owns a Buffer and flushes dirty pages to an
-// I2C display one page at a time.
+// 本包不依赖 machine、time 或内存分配，因此可在主机上直接单元测试。
+// oled 包持有一个 Buffer，并按页把 dirty 的页面刷到 I²C 显示屏。
+// 单位：坐标 x∈[0,127]、y∈[0,63]，页号 row∈[0,7]，每页 8 个像素高。
 package fb
 
+// Width、Height、Pages、BufLen 描述屏幕尺寸与显存大小：128x64 像素、
+// 8 页、1024 字节（每页 128 字节，每字节竖排 8 个像素）。
 const (
 	Width  = 128
 	Height = 64
@@ -14,14 +15,14 @@ const (
 	BufLen = Width * Pages
 )
 
-// Buffer is one full-screen image plus a per-page dirty flag.
+// Buffer 是一整屏图像，外加每页一个 dirty 标志。
 type Buffer struct {
-	pix   [BufLen]byte
+	pix   [BufLen]byte // 1024 字节显存
 	dirty [Pages]bool
 }
 
-// Clear blanks the image and marks every page dirty: blanking visible pixels
-// is a change that the display still has to receive.
+// Clear 清空图像并把所有页标脏：把可见像素擦掉也是对屏幕的一次修改，
+// 必须让显示端收到。
 func (b *Buffer) Clear() {
 	for i := range b.pix {
 		b.pix[i] = 0
@@ -29,44 +30,43 @@ func (b *Buffer) Clear() {
 	b.MarkAllDirty()
 }
 
-// SetPixel turns one pixel on or off, clipping coordinates outside the
-// screen. A page is marked dirty only when the byte actually changes.
+// SetPixel 打开或关闭一个像素，越界坐标直接裁剪。
+// 只有字节内容真的变化时才把该页标脏，避免无意义的 I²C 刷新。
 func (b *Buffer) SetPixel(x, y int16, on bool) {
 	if x < 0 || x >= Width || y < 0 || y >= Height {
 		return
 	}
+	// 页内布局：页号 = y/8，页内位 = y%8（bit0 在最上）。
 	page := int(y >> 3)
 	i := page*Width + int(x)
 	mask := byte(1) << uint(y&7)
 	if on {
 		if b.pix[i]&mask != 0 {
-			return
+			return // 已经是亮的，不算变化
 		}
 		b.pix[i] |= mask
 	} else {
 		if b.pix[i]&mask == 0 {
-			return
+			return // 已经是灭的，不算变化
 		}
 		b.pix[i] &^= mask
 	}
 	b.dirty[page] = true
 }
 
-// ShowLine draws text on one of the 8 pages (row 0..7, 8 pixels tall) using
-// the built-in 5x7 font with a 6-pixel advance. Text wider than the screen is
-// truncated; out-of-range rows and characters are ignored or drawn as '?'.
-// The row is not cleared first: callers redraw the whole screen on their own
-// schedule.
+// ShowLine 在第 row 页（0..7，每页 8 像素高）上绘制文本，使用内置 5x7 字体、
+// 6 像素步进（5 列字形 + 1 列间隔）。超出屏幕宽度的文本被截断；行号越界则
+// 什么都不画，字符超出 32..126 时画成 '?'。本函数不先清行：调用方按自己的
+// 节奏整屏重绘。
 //
-// It delegates to ShowLineBytes; the string-to-slice conversion may allocate,
-// so firmware hot paths build into a []byte and call ShowLineBytes directly.
+// 它转调 ShowLineBytes；string 到 []byte 的转换可能分配内存，所以固件热路径
+// 应预先构造 []byte 并直接调用 ShowLineBytes。
 func (b *Buffer) ShowLine(row int, text string) {
 	b.ShowLineBytes(row, []byte(text))
 }
 
-// ShowLineBytes is ShowLine over a caller-owned byte slice. It performs no
-// allocation when the caller's slice already exists, which makes it safe for
-// the periodic UI redraw.
+// ShowLineBytes 是 ShowLine 的字节切片版本。调用方切片已存在时完全不分配
+// 内存，适合周期性的 UI 重绘。
 func (b *Buffer) ShowLineBytes(row int, text []byte) {
 	if row < 0 || row >= Pages {
 		return
@@ -75,7 +75,7 @@ func (b *Buffer) ShowLineBytes(row int, text []byte) {
 	x := 0
 	for i := 0; i < len(text); i++ {
 		if x >= Width {
-			return
+			return // 行满，截断剩余字符
 		}
 		ch := text[i]
 		if ch < 32 || ch > 126 {
@@ -85,23 +85,23 @@ func (b *Buffer) ShowLineBytes(row int, text []byte) {
 		for col := 0; col < 5; col++ {
 			line := g[col]
 			for r := int16(0); r < 7; r++ {
+				// 字模每列的 bit0 对应最上面一行，与 SetPixel 的页内布局一致。
 				b.SetPixel(int16(x+col), top+r, line>>uint(r)&1 != 0)
 			}
 		}
-		x += 6 // 5 pixel glyph + 1 column gap
+		x += 6 // 5 列字形 + 1 列字符间隔
 	}
 }
 
-// MarkAllDirty flags every page for flushing.
+// MarkAllDirty 把全部页标记为待刷新。
 func (b *Buffer) MarkAllDirty() {
 	for page := range b.dirty {
 		b.dirty[page] = true
 	}
 }
 
-// Page returns the 128-byte slice of page (0..7) backed by the framebuffer,
-// without allocating. It returns nil for an out-of-range page. The slice is a
-// view: callers must not modify it.
+// Page 返回第 page 页（0..7）的 128 字节切片，直接指向显存，不分配内存。
+// 页号越界返回 nil。该切片是视图，调用方不得修改。
 func (b *Buffer) Page(page int) []byte {
 	if page < 0 || page >= Pages {
 		return nil
@@ -109,7 +109,7 @@ func (b *Buffer) Page(page int) []byte {
 	return b.pix[page*Width : (page+1)*Width]
 }
 
-// Dirty reports whether page has changed since it was last flushed.
+// Dirty 报告该页自上次成功刷新后是否发生过变化。页号越界返回 false。
 func (b *Buffer) Dirty(page int) bool {
 	if page < 0 || page >= Pages {
 		return false
@@ -117,7 +117,7 @@ func (b *Buffer) Dirty(page int) bool {
 	return b.dirty[page]
 }
 
-// ClearDirty records that page has been flushed to the display.
+// ClearDirty 记录该页已经成功刷新到显示屏。页号越界时为空操作。
 func (b *Buffer) ClearDirty(page int) {
 	if page < 0 || page >= Pages {
 		return

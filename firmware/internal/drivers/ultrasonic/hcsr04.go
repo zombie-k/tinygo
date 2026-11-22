@@ -1,10 +1,11 @@
-// Package ultrasonic drives an HC-SR04-style ultrasonic ranger with a DWT
-// cycle-counter timebase.
+// Package ultrasonic 驱动 HC-SR04 类超声波测距模块，用 DWT 周期计数器计时。
 //
-// Trigger starts a 2 µs low / 10 µs high pulse. The echo interrupt measures
-// the returned pulse width in CPU cycles, and Take converts the newest pulse
-// to millimetres exactly once: the new-data flag is cleared atomically, so a
-// measurement is never reported twice.
+// 硬件接口：Trig 为输出，Echo 为下拉输入并挂双沿中断。
+// 时序：Trigger 先发 2 µs 低电平，再发 10 µs 高电平；模块随后把 Echo 拉高，
+// 高电平宽度就是声波往返时间。上升沿记录起始周期，下降沿用周期差得到脉宽。
+// 单位：内部用 CPU cycles 和 ns，对外的距离单位是 mm。
+// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃；Take 用原子
+// 交换保证一次测量只被消费一次；DWT 未启用时不安装 Echo 中断，Trigger 空转。
 package ultrasonic
 
 import (
@@ -18,13 +19,16 @@ var (
 	trigger = machine.PB12
 	echo    = machine.PB13
 
-	startCycle uint32 // cycle count of the echo rising edge
-	lastPulse  uint32 // cycle width of the last complete echo pulse
-	hasNewData uint32 // 1 when lastPulse holds an unconsumed measurement
+	// startCycle 是 Echo 上升沿的周期数。主循环 Trigger 会清零它，ISR 会
+	// 写它；竞态最多丢掉一次半程测量，不会产出错误距离。
+	startCycle uint32 // Echo 上升沿的 cycle 计数
+	lastPulse  uint32 // 最近一次完整 Echo 脉宽的 cycle 数
+	hasNewData uint32 // 1 表示 lastPulse 有未被消费的测量
 )
 
-// Register configures the trigger/echo pins and enables the echo interrupt.
-// The DWT cycle counter is enabled here because the echo timing depends on it.
+// Register 配置 Trig/Echo 引脚并使能 Echo 中断。
+// Echo 用下拉输入，避免模块未接时引脚悬空误触发。DWT 是计时基准，所以在这里
+// 一并启用；DWT 启用失败则不挂中断，后续 Trigger/Take 都不会产生数据。
 func Register(_trigger, _echo machine.Pin) {
 	trigger = _trigger
 	echo = _echo
@@ -33,23 +37,25 @@ func Register(_trigger, _echo machine.Pin) {
 	trigger.Configure(machine.PinConfig{Mode: machine.PinOutput})
 
 	if dwt.Enable() {
-		echo.SetInterrupt(machine.PinToggle, echoISP)
+		echo.SetInterrupt(machine.PinToggle, echoISP) // 上升、下降沿都进中断
 	}
 }
 
-// echoISP measures the echo pulse: the rising edge stores the start cycle and
-// the falling edge publishes the pulse width.
+// echoISP 测量 Echo 脉宽：上升沿保存起始周期，下降沿发布宽度。
+// 该函数在中断上下文运行，只做寄存器读取和原子写，不做打印或浮点。
 func echoISP(pin machine.Pin) {
 	now := dwt.Get()
 	if pin.Get() {
-		// Rising edge: echo went high, start timing.
+		// 上升沿：Echo 变高，开始计时。
 		startCycle = now
 		return
 	}
-	// Falling edge: echo went low, finish timing.
+	// 下降沿：Echo 变低，结束计时。
 	if startCycle != 0 {
 		diff := now - startCycle
+		// 小于 500 cycles 的脉冲是噪声；无符号减法同时正确处理 CYCCNT 回绕。
 		if diff > 500 {
+			// 先写宽度再置标志：Take 先清标志再读宽度，保证两者配对。
 			atomic.StoreUint32(&lastPulse, diff)
 			atomic.StoreUint32(&hasNewData, 1)
 		}
@@ -57,8 +63,9 @@ func echoISP(pin machine.Pin) {
 	}
 }
 
-// Trigger emits the HC-SR04 trigger pulse (2 µs low, 10 µs high, then low).
-// It also discards any half-finished echo measurement.
+// Trigger 发出 HC-SR04 触发脉冲：低 2 µs、高 10 µs、再拉低。
+// 同时清零 startCycle，丢弃可能残留的半程测量。DWT 未启用时直接返回，因为
+// 没有时基就无法生成精确脉冲，也没有安装 Echo 中断。
 func Trigger() {
 	if !dwt.IsEnabled() {
 		return
@@ -73,9 +80,8 @@ func Trigger() {
 	trigger.Low()
 }
 
-// Take returns the newest distance in millimetres and whether a new
-// measurement was available. A measurement is consumed exactly once: the
-// flag is cleared with an atomic swap before the pulse is read.
+// Take 返回最新距离（mm）以及是否有新测量。测量只消费一次：先用原子交换
+// 清掉标志，再读取脉宽，两个并发调用者最多只有一个能拿到数据。
 func Take() (mm int32, ok bool) {
 	if atomic.SwapUint32(&hasNewData, 0) != 1 {
 		return 0, false
@@ -84,7 +90,8 @@ func Take() (mm int32, ok bool) {
 	pulseCycles := atomic.LoadUint32(&lastPulse)
 	pulseNs := dwt.CyclesToNanos(pulseCycles)
 
-	// Speed of sound ~343 m/s = 343,000 mm/s = 0.000343 mm/ns.
-	// distance = pulseNs * 0.000343 / 2 = pulseNs * 1715 / 10,000,000.
+	// 声速约 343 m/s = 343000 mm/s = 0.000343 mm/ns。
+	// 距离 = pulseNs * 0.000343 / 2 = pulseNs * 1715 / 10^7（往返除以 2）。
+	// 用 int64 做乘法：pulseNs 可达数秒量级，pulseNs*1715 会溢出 int32。
 	return int32(int64(pulseNs) * 1715 / 10_000_000), true
 }

@@ -1,13 +1,11 @@
-// Package ps2 drives a PlayStation 1/2 controller over its bidirectional
-// serial protocol (an SPI-like link with a dedicated attention line).
-//
-// The driver splits the protocol into a fast path and a slow path:
-// ReadGamepadFast performs exactly one 0x42 frame exchange and returns false
-// on a bad packet; it never reconfigures the controller. Reconfigure (and
-// ConfigGamepad) run the full handshake and analog-mode configuration and are
-// meant for a slow path, e.g. while the car is disarmed.
-//
-// Reference: https://github.com/madsci1016/Arduino-PS2X
+// Package ps2 通过 PlayStation 1/2 手柄双向串行协议（类 SPI + ATT 片选）读按键与摇杆。
+// 硬件：CLK/ATT/CMD 输出、DAT 上拉输入，全部软件位操作。
+// 时序：CMD 在 CLK 高电平期间建立，CLK 拉低 20 µs 后采样 DAT，再拉高 20 µs；
+// 字节间隔 16 µs，ATT 拉低后也等 16 µs，包间至少 readDelayMs ms，LSB first。
+// 快慢路径：ReadGamepadFast 只发一次 0x42，失败不重试不重配；ConfigGamepad/
+// Reconfigure 才跑 0x43/0x44/0x45/0x4D/0x4F 完整配置，供上锁等慢路径调用。
+// 单位/边界：摇杆 0..255 映射 ±90，按键低有效；坏包保留旧状态，首包只作基线。
+// 参考：https://github.com/madsci1016/Arduino-PS2X
 package ps2
 
 import (
@@ -16,14 +14,15 @@ import (
 	"machine"
 )
 
-// Controller modes reported in byte 1 of a reply.
+// ModeDigital、ModeAnalog、ModePressure 是回复第 1 字节里报告的手柄模式。
 const (
-	ModeDigital  = 0x41 // digital (green LED) mode, 3 data bytes
-	ModeAnalog   = 0x73 // analog (red LED) mode, 9 data bytes
-	ModePressure = 0x79 // pressure-sensitive mode, 21 data bytes
+	ModeDigital  = 0x41 // 数字（绿灯）模式，3 个数据字节
+	ModeAnalog   = 0x73 // 模拟（红灯）模式，9 个数据字节
+	ModePressure = 0x79 // 压力感应模式，21 个数据字节
 )
 
-// PlayStation buttons (digital).
+// PSB_* 是 PlayStation 数字按键位。线上低有效：位为 0 表示按下；取反由
+// buttons 包完成。
 const (
 	PSB_SELECT    = 0x0001
 	PSB_L3        = 0x0002
@@ -37,23 +36,21 @@ const (
 	PSB_R2        = 0x0200
 	PSB_L1        = 0x0400
 	PSB_R1        = 0x0800
-	PSB_TRIANGLE  = 0x1000 // green triangle
-	PSB_CIRCLE    = 0x2000 // red circle
-	PSB_CROSS     = 0x4000 // blue cross (X)
-	PSB_SQUARE    = 0x8000 // pink square
+	PSB_TRIANGLE  = 0x1000 // 绿色三角
+	PSB_CIRCLE    = 0x2000 // 红色圆圈
+	PSB_CROSS     = 0x4000 // 蓝色叉
+	PSB_SQUARE    = 0x8000 // 粉色方块
 )
 
-// PlayStation sticks. These are indexes into the reply buffer and read as
-// raw values in 0..255.
+// PSS_RX 等是摇杆在回复缓冲区中的下标，原始范围 0..255，中心约 128。
 const (
-	PSS_RX = 5 // right stick X (left/right)
-	PSS_RY = 6 // right stick Y (up/down)
-	PSS_LX = 7 // left stick X (left/right)
-	PSS_LY = 8 // left stick Y (up/down)
+	PSS_RX = 5 // 右摇杆 X（左右）
+	PSS_RY = 6 // 右摇杆 Y（上下）
+	PSS_LX = 7 // 左摇杆 X（左右）
+	PSS_LY = 8 // 左摇杆 Y（上下）
 )
 
-// PlayStation pressure values. Only valid in ModePressure; each is the force
-// (0..255) with which the button is held.
+// PS_* 是压力值下标。仅 ModePressure 有效，表示按键受力 0..255。
 const (
 	PS_PAD_RIGHT = 9
 	PS_PAD_LEFT  = 10
@@ -69,7 +66,8 @@ const (
 	PS_R2        = 20
 )
 
-// Controller types reported by the 0x45 type query.
+// DS2_* 是 0x45 类型查询报告的手柄类型。注意 GetControllerType 的映射与
+// 这些常量存在出入（见该函数注释），此处保留协议原始编码。
 const (
 	DS2_Unknown    = 0x00
 	DS2_DualShock  = 0x01
@@ -77,50 +75,58 @@ const (
 	DS2_DualShock2 = 0x03
 )
 
-// Controller commands.
+// commandRead 等是手柄命令字。
 const (
-	commandRead         byte = 0x42 // read data
-	commandConfig       byte = 0x43 // enter/exit config mode
-	commandSetMode      byte = 0x44 // set analog/digital mode
-	commandQueryType    byte = 0x45 // query controller type
-	commandSetupRumble  byte = 0x4D // set up rumble motors
-	commandSetPressures byte = 0x4F // enable pressure reporting
+	commandRead         byte = 0x42 // 读取数据
+	commandConfig       byte = 0x43 // 进入/退出配置模式
+	commandSetMode      byte = 0x44 // 设置模拟/数字模式
+	commandQueryType    byte = 0x45 // 查询手柄类型
+	commandSetupRumble  byte = 0x4D // 映射震动马达
+	commandSetPressures byte = 0x4F // 使能压力上报
 )
 
-// Timing constants in microseconds.
+// 软件时序常量，单位微秒。
 const (
-	ctrlClk       = 20
-	ctrlClkHigh   = 20
-	ctrlByteDelay = 16
+	ctrlClk       = 20 // CLK 低电平相
+	ctrlClkHigh   = 20 // CLK 高电平相
+	ctrlByteDelay = 16 // 字节/整包之间的间隔
 )
 
 var (
-	enterConfig   = []byte{0x01, commandConfig, 0x00, 0x01, 0x00}
-	setMode       = []byte{0x01, commandSetMode, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00}
+	// enterConfig：0x01 起始，0x43 进入配置模式，第 4 字节 0x01 为固定魔数。
+	enterConfig = []byte{0x01, commandConfig, 0x00, 0x01, 0x00}
+	// setMode：0x44 设置模式，第 3 字节 0x01 = 模拟模式，其余为模式掩码。
+	setMode = []byte{0x01, commandSetMode, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00}
+	// setBytesLarge：0x4F 打开所有按键的压力上报（0xFF 0xFF），0x03=启用。
 	setBytesLarge = []byte{0x01, commandSetPressures, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00}
-	exitConfig    = []byte{0x01, commandConfig, 0x00, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
-	enableRumble  = []byte{0x01, commandSetupRumble, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF}
-	typeRead      = []byte{0x01, commandQueryType, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
-	readCommand   = [9]byte{0x01, commandRead}
+	// exitConfig：0x43 退出配置模式，魔数 0x00 + 五个 0x5A。
+	exitConfig = []byte{0x01, commandConfig, 0x00, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
+	// enableRumble：0x4D 映射震动，0x01 启用，0xFF 为两路马达占位。
+	enableRumble = []byte{0x01, commandSetupRumble, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF}
+	// typeRead：0x45 查询类型，0x5A 为协议规定的填充字节。
+	typeRead = []byte{0x01, commandQueryType, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
+	// readCommand：9 字节读包模板，只有前两字节有命令，其余补 0 时钟。
+	readCommand = [9]byte{0x01, commandRead}
+	// pressureDummy：压力模式下再发 12 个 0 字节，把手柄的附加数据时钟出来。
 	pressureDummy = [12]byte{}
 )
 
-// PlayStation is a PS2 controller connected to four GPIO pins.
+// PlayStation 是接在四个 GPIO 上的 PS2 手柄。
 type PlayStation struct {
 	dat, cmd, att, clk machine.Pin
 
-	ps2data        [21]byte
+	ps2data        [21]byte // 最近一次回复（9 字节头 + 可选 12 字节压力）
 	btn            buttons.State
-	readDelayMs    uint32
-	controllerType byte
-	lastReadCycle  uint32
+	readDelayMs    uint32 // 包间最小间隔，失败时自适应增大
+	controllerType byte   // 0x45 查询得到的类型字节
+	lastReadCycle  uint32 // 上次读包结束时的 DWT 周期数
 	enRumble       bool
 	enPressures    bool
 }
 
-// NewPlayStation configures the controller pins and waits for the receiver to
-// stabilise. The pin order matches the hardware wiring: clock, attention,
-// command (MOSI) and data (MISO).
+// NewPlayStation 配置手柄引脚并等待接收器稳定。
+// 引脚顺序与硬件接线一致：clock、attention、command (MOSI)、data (MISO)。
+// 三个输出先置空闲高电平，然后等 10 ms 让手柄接收器上电稳定。
 func NewPlayStation(clk, att, cmd, dat machine.Pin) *PlayStation {
 	dat.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
 	cmd.Configure(machine.PinConfig{Mode: machine.PinOutput})
@@ -140,11 +146,15 @@ func NewPlayStation(clk, att, cmd, dat machine.Pin) *PlayStation {
 	p.clk.High()
 	p.att.High()
 
-	dwt.DelayUs(10000) // 10 ms for the receiver to settle
+	// DWT 未启用时 DelayUs 立即返回，这里的稳定等待会失效。
+	dwt.DelayUs(10000) // 10 ms 接收器稳定时间
 	return p
 }
 
-// gamepadShiftinout exchanges one byte (SPI mode 3).
+// gamepadShiftinout 交换一个字节：LSB first。
+// 每位顺序：在 CLK 高电平期间建立 CMD 位 → CLK 拉低并等 20 µs → 采样 DAT →
+// CLK 拉高并等 20 µs。采样发生在时钟低电平相中，返回值同样按 LSB first 组装。
+// 字节结束把 CMD 拉回空闲高，并留出 16 µs 字节间隔。
 func (p *PlayStation) gamepadShiftinout(command byte) byte {
 	var res byte
 	for i := uint8(0); i < 8; i++ {
@@ -156,6 +166,7 @@ func (p *PlayStation) gamepadShiftinout(command byte) byte {
 		p.clk.Low()
 		dwt.DelayUs(ctrlClk)
 
+		// 时钟低电平期间数据已稳定，读取该位。
 		if p.dat.Get() {
 			res |= 1 << i
 		}
@@ -167,8 +178,8 @@ func (p *PlayStation) gamepadShiftinout(command byte) byte {
 	return res
 }
 
-// sendCommand sends a complete command packet and waits for the configured
-// inter-read delay.
+// sendCommand 发送一个完整命令包，并等待配置的包间隔。
+// ATT 拉低后先等 16 µs 再发首字节；整包发完拉高 ATT，再等 readDelayMs ms。
 func (p *PlayStation) sendCommand(cmd []byte) {
 	p.att.Low()
 	dwt.DelayUs(ctrlByteDelay)
@@ -181,20 +192,16 @@ func (p *PlayStation) sendCommand(cmd []byte) {
 	dwt.DelayUs(p.readDelayMs * 1000)
 }
 
-// ReadGamepadFast reads one 0x42 packet and reports whether it was valid.
+// ReadGamepadFast 读取一个 0x42 包并报告是否有效。
 //
-// It performs exactly one packet attempt: there are no retries and it never
-// calls Reconfigure. A failed read leaves the previous button state intact so
-// that a noisy packet cannot inject fake presses; callers that need to recover
-// a disconnected controller should call Reconfigure from a slow path (for
-// example while disarmed). Until the first valid packet arrives, Button and
-// ButtonPressed report nothing pressed.
+// 只尝试一次：不重试、不调用 Reconfigure。读包失败时保留上一次按键状态，
+// 避免噪声包凭空制造按键；需要恢复掉线手柄时，应由慢路径（例如上锁时）调用
+// Reconfigure。首个有效包到达之前，Button/ButtonPressed 都不会报告按下。
 func (p *PlayStation) ReadGamepadFast() bool {
 	now := dwt.Get()
 	elapsedUs := dwt.CyclesToMicros(now - p.lastReadCycle)
 
-	// Enforce a minimum gap between packets; the adaptive delay grows when
-	// packets are lost and is reset by the configuration path.
+	// 强制包间最小间隔；丢包时 readDelayMs 会自增，配置路径会把它复位。
 	if elapsedUs < p.readDelayMs*1000 {
 		dwt.DelayUs(p.readDelayMs*1000 - elapsedUs)
 	}
@@ -208,7 +215,7 @@ func (p *PlayStation) ReadGamepadFast() bool {
 		p.ps2data[i] = p.gamepadShiftinout(readCommand[i])
 	}
 
-	// Pressure mode replies with 12 extra bytes after the 9-byte header.
+	// 压力模式的回复在 9 字节头之后还有 12 字节。
 	if p.ps2data[1] == ModePressure {
 		for i := 0; i < 12; i++ {
 			p.ps2data[i+9] = p.gamepadShiftinout(pressureDummy[i])
@@ -218,6 +225,8 @@ func (p *PlayStation) ReadGamepadFast() bool {
 	p.att.High()
 	p.lastReadCycle = dwt.Get()
 
+	// 只校验模式字节的高半字节 0x70（0x73 模拟 / 0x79 压力）；首字节等其他
+	// 字段不校验。坏包不更新按键，并把间隔逐步加大到 10 ms。
 	if p.ps2data[1]&0xF0 != 0x70 {
 		if p.readDelayMs < 10 {
 			p.readDelayMs++
@@ -225,42 +234,45 @@ func (p *PlayStation) ReadGamepadFast() bool {
 		return false
 	}
 
+	// 回复第 3、4 字节组成 16 位按键字，线上低有效。
 	p.btn.Apply(uint16(p.ps2data[4])<<8 | uint16(p.ps2data[3]))
 	return true
 }
 
-// ConfigGamepad performs the initial handshake and switches the controller to
-// analog mode. It returns 0 on success, 1 when no controller answers and 2
-// when configuration fails. The pressures/rumble flags select the optional
-// pressure-reporting and rumble-mapping setup packets.
+// ConfigGamepad 执行初始握手并把手柄切到模拟模式。
+// 返回 0 成功、1 无手柄应答、2 配置失败。pressures/rumble 选择是否额外发送
+// 压力上报与震动映射配置包。
 func (p *PlayStation) ConfigGamepad(pressures, rumble bool) int {
 	p.enPressures = pressures
 	p.enRumble = rumble
 	return p.configure()
 }
 
-// Reconfigure re-runs the handshake and configuration with the modes selected
-// by the last ConfigGamepad call. It is intended for a slow path only; the
-// fast read path never calls it. Return codes match ConfigGamepad.
+// Reconfigure 用最近一次 ConfigGamepad 选择的模式重跑握手与配置。
+// 只供慢路径调用，快读路径永远不会调用它；返回码与 ConfigGamepad 相同。
 func (p *PlayStation) Reconfigure() int {
 	return p.configure()
 }
 
+// configure 是完整的配置流程：先探测两次，再最多重试 11 轮配置。
 func (p *PlayStation) configure() int {
 	p.cmd.High()
 	p.clk.High()
 
-	// Probe the controller with two reads before reconfiguring it.
+	// 先读两包探测手柄是否存在、当前处于什么模式。
 	p.ReadGamepadFast()
 	p.ReadGamepadFast()
 
+	// 0x42 不是正式模式值，但探测阶段可能读到，予以容忍。
 	if p.ps2data[1] != ModeDigital && p.ps2data[1] != 0x42 &&
 		p.ps2data[1] != ModeAnalog && p.ps2data[1] != ModePressure {
-		return 1
+		return 1 // 无应答
 	}
 
 	var temp [9]byte
 	p.readDelayMs = 1
+	// 最多 11 轮：进入配置、查类型、设模式、可选震动/压力、退出配置，再读包
+	// 验证。每失败一轮就把包间隔加 1 ms 后重试。
 	for y := 0; y <= 10; y++ {
 		p.sendCommand(enterConfig)
 		dwt.DelayUs(ctrlByteDelay)
@@ -285,56 +297,56 @@ func (p *PlayStation) configure() int {
 
 		p.ReadGamepadFast()
 		if p.ps2data[1]&0xF0 == 0x70 {
-			return 0
+			return 0 // 配置成功，手柄已进入模拟/压力模式
 		}
 		if y == 10 {
-			return 2
+			return 2 // 重试耗尽
 		}
 		p.readDelayMs++
 	}
 	return 2
 }
 
-// Button reports whether the given button is currently held. The wire format
-// is active-low, so the mask is inverted here. It returns false until the
-// first valid packet arrives, so an absent receiver cannot report phantom
-// presses from the zero-initialized button state.
+// Button 报告给定按键当前是否被按下。线上格式低有效，取反在 buttons.State
+// 内完成。首个有效包到达前恒为 false，因此接收器缺失时不会把零初始化状态
+// 误报成"全部按下"。
 func (p *PlayStation) Button(button uint16) bool {
 	return p.btn.Down(button)
 }
 
-// ButtonPressed reports whether the button went down since the previous
-// valid packet. It returns false until the first valid packet arrives; that
-// first packet only establishes the edge-detection baseline.
+// ButtonPressed 报告自上一个有效包以来按键是否发生"按下"边沿。
+// 首个有效包只建立边沿检测基线，故此前及该包本身都不会报告按下。
 func (p *PlayStation) ButtonPressed(button uint16) bool {
 	return p.btn.Pressed(button)
 }
 
-// GetStick returns a stick axis normalized to ±90.
+// GetStick 返回归一化到 ±90 的摇杆轴。
 //
-// The raw axis is a 0..255 value with 128 at centre. The middle dead zone
-// (118..138) reads as 0, and the remaining range is mapped linearly:
+// 原始轴是 0..255，中心 128。中间死区为开区间 (118,138)，落在其中读作 0；
+// 其余按线性映射：
 //
 //	stick = (raw - 128) * 90 / 128
 //
-// The result is 0 when the last packet was not from an analog/pressure-mode
-// controller. The hardware layer is responsible for inverting the Y axes so
-// that forward is positive.
+// 整数除法向零截断，所以实际范围是 -90..+89，而不是严格的 ±90。若最近一包
+// 不是模拟/压力模式，返回 0。Y 轴取反由应用层负责，使"前"为正。
 func (p *PlayStation) GetStick(button byte) int16 {
-	// Only analog and pressure modes carry stick data.
+	// 只有模拟和压力模式携带摇杆数据。
 	if p.ps2data[1]&0xF0 != 0x70 {
 		return 0
 	}
 
 	val := p.ps2data[button]
+	// 死区端点 118/138 本身不滤除，分别映射到 -7/+7。
 	if val > 118 && val < 138 {
 		return 0
 	}
 	return int16((int(val) - 128) * 90 / 128)
 }
 
-// GetControllerType returns the human-readable controller type detected by
-// the last configuration handshake.
+// GetControllerType 返回最近一次配置握手检测到的手柄类型名称。
+// 映射以本函数的 switch 为准：0x03 DualShock2、0x01 GuitarHero、0x0C
+// DualShock，其余 Unknown。注意这与上方 DS2_* 常量并不一致（常量把 0x01
+// 定义为 DualShock），调用方不要混用两套编码。
 func (p *PlayStation) GetControllerType() string {
 	switch p.controllerType {
 	case 0x03:

@@ -6,7 +6,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled/fb"
 )
 
-// TestPageLayout pins the GDDRAM layout: index page*128+x, bit y&7.
+// TestPageLayout 锁定 GDDRAM 布局：字节下标 page*128+x，位 y&7。
 func TestPageLayout(t *testing.T) {
 	var b fb.Buffer
 	b.SetPixel(0, 0, true)
@@ -26,7 +26,7 @@ func TestPageLayout(t *testing.T) {
 	}
 }
 
-// TestPageSlices checks the constants and that Page returns a view, not a copy.
+// TestPageSlices 验证常量取值，并确认 Page 返回的是显存视图而非拷贝。
 func TestPageSlices(t *testing.T) {
 	var b fb.Buffer
 	if fb.Width != 128 || fb.Height != 64 || fb.Pages != 8 || fb.BufLen != 1024 {
@@ -37,6 +37,7 @@ func TestPageSlices(t *testing.T) {
 			t.Fatalf("page %d len=%d", page, got)
 		}
 	}
+	// 直接改 Page 的返回值应能反映到下一次 Page 读取（别名关系）。
 	b.Page(3)[0] = 0xFF
 	if b.Page(3)[0] != 0xFF {
 		t.Fatal("Page does not alias the buffer")
@@ -48,7 +49,7 @@ func TestPageSlices(t *testing.T) {
 
 var pageSink []byte
 
-// TestPageNoAlloc guards the contract that Page is an in-buffer view.
+// TestPageNoAlloc 守住"Page 是缓冲内视图"的契约：调用不得分配内存。
 func TestPageNoAlloc(t *testing.T) {
 	var b fb.Buffer
 	if n := testing.AllocsPerRun(100, func() { pageSink = b.Page(3) }); n != 0 {
@@ -56,6 +57,7 @@ func TestPageNoAlloc(t *testing.T) {
 	}
 }
 
+// TestSetPixelClips 验证四个方向的越界坐标都被忽略，既不写显存也不标脏。
 func TestSetPixelClips(t *testing.T) {
 	var b fb.Buffer
 	b.SetPixel(-1, 0, true)
@@ -74,6 +76,7 @@ func TestSetPixelClips(t *testing.T) {
 	}
 }
 
+// TestSetPixelOff 验证关灯会真的清位并标脏，而重复关灯是无变化操作。
 func TestSetPixelOff(t *testing.T) {
 	var b fb.Buffer
 	b.SetPixel(5, 5, true)
@@ -86,23 +89,24 @@ func TestSetPixelOff(t *testing.T) {
 		t.Fatal("clearing a lit pixel must mark the page dirty")
 	}
 	b.ClearDirty(0)
-	b.SetPixel(5, 5, false) // already off: no change, no dirty
+	b.SetPixel(5, 5, false) // 已经是灭的：无变化，不应标脏
 	if b.Dirty(0) {
 		t.Fatal("no-op write marked the page dirty")
 	}
 }
 
-// TestShowLineGlyph checks glyph orientation: 5 columns at 6px pitch, LSB is
-// the top row of the page.
+// TestShowLineGlyph 验证字形方向：5 列、6 像素步进，字模 bit0 是页内最上面
+// 一行。
 func TestShowLineGlyph(t *testing.T) {
 	var b fb.Buffer
 	b.ShowLine(1, "A")
-	want := [5]byte{0x7E, 0x11, 0x11, 0x11, 0x7E} // font5x7 'A'
+	want := [5]byte{0x7E, 0x11, 0x11, 0x11, 0x7E} // font5x7 的 'A'
 	for col, w := range want {
 		if got := b.Page(1)[col]; got != w {
 			t.Fatalf("col %d = %02X, want %02X", col, got, w)
 		}
 	}
+	// 第 5 列是字符间隔，应保持空白，说明步进为 6。
 	for _, v := range b.Page(1)[5:] {
 		if v != 0 {
 			t.Fatalf("unexpected pixels beyond glyph: %02X", v)
@@ -113,6 +117,7 @@ func TestShowLineGlyph(t *testing.T) {
 	}
 }
 
+// TestShowLineClips 验证超宽文本被截断，不会越界写显存。
 func TestShowLineClips(t *testing.T) {
 	var b fb.Buffer
 	b.ShowLine(0, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
@@ -121,8 +126,7 @@ func TestShowLineClips(t *testing.T) {
 	}
 }
 
-// TestShowLineBytesMatchesShowLine checks that the byte-slice entry point
-// paints exactly what the string entry point does.
+// TestShowLineBytesMatchesShowLine 验证字节切片入口与字符串入口绘制结果完全一致。
 func TestShowLineBytesMatchesShowLine(t *testing.T) {
 	var want, got fb.Buffer
 	text := "Lv:90 T:10101 ~ok"
@@ -138,8 +142,7 @@ func TestShowLineBytesMatchesShowLine(t *testing.T) {
 	}
 }
 
-// TestShowLineBytesNoAlloc guards the UI hot path: drawing a prepared line
-// must not allocate.
+// TestShowLineBytesNoAlloc 守住 UI 热路径：绘制已准备好的行必须零分配。
 func TestShowLineBytesNoAlloc(t *testing.T) {
 	var b fb.Buffer
 	text := []byte("Enc L:1234 R:-5678")
@@ -150,6 +153,7 @@ func TestShowLineBytesNoAlloc(t *testing.T) {
 	}
 }
 
+// TestShowLineRowBounds 验证越界行号被忽略，不产生任何 dirty。
 func TestShowLineRowBounds(t *testing.T) {
 	var b fb.Buffer
 	b.ShowLine(-1, "A")
@@ -161,6 +165,7 @@ func TestShowLineRowBounds(t *testing.T) {
 	}
 }
 
+// TestClear 验证清屏把 1024 字节全部归零，并把所有页标脏以便刷到屏幕。
 func TestClear(t *testing.T) {
 	var b fb.Buffer
 	b.SetPixel(0, 0, true)
@@ -178,6 +183,7 @@ func TestClear(t *testing.T) {
 	}
 }
 
+// TestMarkAllDirty 验证批量标脏、逐页清脏，以及越界页的 Dirty 查询。
 func TestMarkAllDirty(t *testing.T) {
 	var b fb.Buffer
 	b.MarkAllDirty()
