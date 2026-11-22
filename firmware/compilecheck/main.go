@@ -7,7 +7,10 @@ import (
 	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
 	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/encoder"
 	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/motor"
+	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/mpu6050"
+	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/ps2"
 	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/tracking"
+	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/ultrasonic"
 )
 
 func main() {}
