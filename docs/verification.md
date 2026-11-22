@@ -122,8 +122,9 @@ go test -v ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
 # sensor/ir_remote/ir.go、sensor/mpu6050dmp/registers.go）
 gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui
 
-# 上位机构建
-go build ./host/link ./host/ioctrl
+# 上位机构建（多包 go build 只做编译检查；-o 才会生成可执行文件）
+go build ./host/link
+go build -o ./ioctrl ./host/ioctrl
 
 # Python 语法检查
 python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
@@ -198,18 +199,36 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 |---:|---|---|---|---|---|
 | HW-01 | 上电与自检（AC-003） | 两车分别上电；观察 OLED、UART、LED；拔掉 PS2 接收器再上电 | 1s 后初始化；OLED 出现 `System Init...`；akeman 串口出现 MPU 校准提示；无 PS2 时 OLED 显示 `No PS2`；LED 指示符合定义 | 待验证 | |
 | HW-02 | 手动模式与 level（AC-004） | 按 START 使能；推右摇杆 Y、拨左摇杆 X；三角/叉调 level；R1/R2 清零；akeman 遮挡红外 | 前进/后退/左右方向正确；level 只缩放一次（同 level 车速明显高于旧版）；红外触发时前进油门 ≤30、倒车不受限 | 待验证 | |
-| HW-03 | 安全联锁与急停（AC-010） | 不按 START 推摇杆；SELECT；发 `SetMode(9)`；发越界舵机通道 | 车轮不转；SELECT 立即停；未知模式回 Manual；越界返回错误码且舵机不动 | 待验证 | |
+| HW-03 | 安全联锁与急停（AC-010） | 不按 START 推摇杆；SELECT；发 `SetMode(9)`；发越界舵机通道 | 车轮不转；SELECT 立即停；`SetMode(9)` 返回 `ResultBadArg` 且模式保持原值（内部 default 回退分支协议不可达，需注入/单测覆盖）；越界返回错误码且舵机不动 | 待验证 | |
 | HW-04 | 循迹模式（AC-005） | 按 L2；直道、左右弯、全白丢线；切模式后重新压线 | 不脱线；转向方向正确；转向限幅有效；全白直行；切模式无积分残留 | 待验证 | |
 | HW-05 | 自动避障触发与扫描（AC-006） | 按 Square 进入 Auto；正前方放 30cm 纸板；观察云台顺序 | 进入避障；扫描顺序左 90/左 45/右 45/右 90；单方向约 450ms 内完成 | 待验证 | |
 | HW-06 | 避障选向与结束（AC-006） | 分别遮挡左/右/正前/三面；观察转向 | 单侧遮挡不向该侧转；45° 优先；三面围堵 180° 调头；到角或超时后停车 300ms、直行 300ms 回 Idle | 待验证 | |
-| HW-07 | Link 模式与超时（AC-007） | `host/ioctrl mode 3`；循环发 `drive/wheel`；停止发送；按 L1 | 远程可控；停止 0.5s 后停车、mode 回 0、ready=0；L1 立即回 Manual | 待验证 | |
-| HW-08 | 协议端到端与鲁棒性（AC-008） | `ping/status/sonar/tracker/yaw`；发送坏 CRC/坏尾字节/超长 LEN 帧后再发正常命令 | 请求/响应/遥测互通；坏帧被丢弃；后续好帧仍可解析；越界参数返回错误码 | 待验证 | |
+| HW-07 | Link 模式与超时（AC-007） | `./ioctrl -p <port> mode 3`；循环发 `drive/wheel`；停止发送；按 L1 | 远程可控；停止 0.5s 后停车、mode 回 0、ready=0；L1 立即回 Manual | 待验证 | |
+| HW-08 | 协议端到端与鲁棒性（AC-008） | `./ioctrl -p <port> ping/status/sonar/tracker/yaw`；用 Python 注入坏 CRC/坏尾字节/超长 LEN 帧（见 3.1）后再发正常命令 | 请求/响应/遥测互通；坏帧被丢弃；后续好帧仍可解析；越界参数返回错误码 | 待验证 | |
 | HW-09 | 遥测与 OLED 一致性（AC-009） | `monitor` 同时观察 OLED 4 分钟 | 默认 100ms 周期；字段一致；无回波时距离 0xFFFF；标志位与状态一致 | 待验证 | |
-| HW-10 | PS2 失联与 DWT 保护（AC-010） | Manual/Tracker/Auto 中拔掉接收器；akeman 人为制造 DWT 停摆后复位 | 非 Link 模式立即停车；Link 由 500ms 超时停；akeman 进入失效保护后仅 Ping/Status/Stop/SetTelemetry 可用；复位恢复 | 待验证 | |
+| HW-10 | PS2 失联与 DWT 保护（AC-010） | Manual/Tracker/Auto 中拔掉接收器；akeman 人为制造 DWT 停摆后复位 | 非 Link 模式立即停车；Link 由 500ms 超时停；akeman 进入失效保护后仅 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry 可用；复位恢复 | 待验证 | |
 | HW-11 | OLED 显示（AC-011） | 两车各运行 4 分钟观察 | 250ms 刷新；akeman 8 行、arcade 7 行；负值正常显示；无明显闪烁 | 待验证 | |
 | HW-12 | 10 分钟长跑与配置记录（AC-012） | 连续运行 10 分钟；检查复位、I2C 死锁、PS2 掉线；记录任何参数变更 | 无异常复位；控制可用；配置变更与验证结果写入本文件 | 待验证 | |
 
-### 3.1 执行约定
+### 3.1 坏帧注入（HW-08）
+
+`host/ioctrl` 只生成合法帧，坏 CRC/坏尾字节/超长 LEN 需用 Python（`host/gui/protocol.py`）+ `pyserial` 构造并直接写串口：
+
+```python
+import sys, serial
+sys.path.insert(0, "host/gui")
+import protocol
+
+frame = bytearray(protocol.encode_request(0x00, 0x01, 7))  # System.Ping, seq=7
+frame[-2] ^= 0xFF        # 坏 CRC
+# frame[-1] = 0x00       # 坏尾字节
+# frame[7] = 33          # 超长 LEN（> MaxPayload）
+serial.Serial("/dev/ttyUSB0", 115200, timeout=0.5).write(frame)
+```
+
+发送坏帧后立即执行 `./ioctrl -p <port> ping`，确认固件丢弃坏帧后仍能解析好帧并响应。
+
+### 3.2 执行约定
 
 1. 首次上电架空车轮，确认方向与限位后再落地。
 2. 每项测试前确认电池电量与共地；测试后断电检查接线。

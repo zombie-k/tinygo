@@ -155,7 +155,7 @@
 
 最终方案：
 
-- **akeman**：`dwt.NewTicker(10_000)`（10ms 的 CPU 周期数）驱动主循环，未到期时睡 1ms 轮询；Flash 从 62,804 降到 36,924。
+- **akeman**：`dwt.NewTicker(10_000)`（参数单位为微秒，即 10ms）驱动主循环，未到期时睡 1ms 轮询；Flash 从 62,804 降到 36,924。
 - **arcade**：仍使用 `time.NewTicker(10ms)`（Flash 余量约 3KB，尚未迁移）；两车任务划分保持一致。
 
 ### 3.3 DWT 失效保护（仅 akeman）
@@ -247,7 +247,7 @@ turn     = clamp100((left - right) / 2)
 - `Compute(0, err)` 返回 `-Kp*err + ...`，再除以 1000 得到 turn。
 - 限幅：`maxTurn = clamp(level × TurnPerLevel, MaxTurnMin=30, MaxTurnMax=100)`，turn 再夹到 `±maxTurn`。
 - 符号：左侧压线 → err 为正 → turn 为负（左转），与转向约定一致。
-- 切模式或 `SetPID` 后调用 `Reset()` 清积分与历史误差。
+- 仅在进入 Tracker（`SetMode(1)` / PS2 `L2`）或 `SetPID` 后调用 `Reset()` 清积分与历史误差；其他模式切换不重置。
 
 ### 4.6 偏航
 
@@ -318,7 +318,7 @@ PulseToTick(ns):       先夹到 [min,max]；
 | 任意 | `SetMode(3)` | Link | `ready=true`、`lastLink=now`、下发值清零 |
 | 任意 | PS2 失联 | 不变 | 非 Link 且策略要求时 `ready=false` |
 | Link | 500ms 无新 SetDrive/SetWheel（仅 `ready=true`） | Manual | `ready=false`、停车；akeman 清 Link |
-| Link | PS2 L1/L2/Square | 对应模式 | PS2 优先；akeman 离开 Link 时清 Link |
+| Link | PS2 L1/L2/Square | 对应模式 | PS2 优先；两车直接改 `mode`，不调用 `clearLink()`（残留下发值在下次 `SetMode(3)` 时清零） |
 | Link | Stop/SELECT | Link（ready=false） | 清 lastLink；超时分支不评估，保持 Link |
 | 任意 | `System.Reset` | Manual | `ready=false`、清下发值；akeman 复位避障/清 Link |
 | 任意 | 内部模式非法 | Manual | `ready=false`，停车 |
@@ -356,6 +356,7 @@ app 侧：
 
 - 进入：仅 `SetMode(3)`；`ready=true`。
 - 刷新：`SetDrive`、`SetWheel`（`SetMode(3)` 也刷新）。
+- `ready=false` 时 `SetDrive/SetWheel` 仍被接受并刷新 `lastLink`、保存下发值，但不产生运动；重新使能后按最近值运动。
 - 输出：`LinkOutput` 限幅后混控。
 - 超时：`ready=true` 且 `now-lastLink>500ms` → Manual、`ready=false`、停车。
 - Stop/SELECT 后 `ready=false`，超时分支不评估，模式保持 Link；重新使能后下一次控制会超时回 Manual。
@@ -457,7 +458,7 @@ execute(packet, now)
 | 分支 | 要点 |
 |---|---|
 | `SetMode` | 0/1/2/3；arcade 的 2 返回 BadArg；进入 Link 强制 ready |
-| `SetDrive/SetWheel` | 非 Link 返回 NotReady；成功后刷新 `lastLink` |
+| `SetDrive/SetWheel` | 非 Link 返回 NotReady；Link 下即使 `ready=false` 也接受并刷新 `lastLink`，但不运动 |
 | `SetPID` | 3×i16；写入后 `Reset()` |
 | `SetLevel` | u8，夹到 0..MaxLevel |
 | `SetTelemetry` | u16 ms → div=ms/10 夹 1..100 |
@@ -484,12 +485,14 @@ execute(packet, now)
 |---:|---|---|
 | 0 | `AkeMan M:<mode>` | `AkeMan M:0` |
 | 1 | `Conn:<bool> Rdy:<bool>` | `Conn:true Rdy:false` |
-| 2 | `Dist:<mm> OL:<bool> OR:<bool>` | `Dist:450 OL:false OR:false` |
+| 2 | `Dist:<mm> OL:<bool> OR:<bool>` | `Dist:45 OL:false` |
 | 3 | `Thr:<throttle> Turn:<turn>` | `Thr:45 Turn:-10` |
 | 4 | `Yaw:<centideg> Lvl:<level>` | `Yaw:9000 Lvl:50` |
 | 5 | `Err:<trackerErr> Avo:<state>` | `Err:0 Avo:0` |
 | 6 | `T:<5 路电平>` | `T: 1 1 0 1 1` |
 | 7 | `Spd L:<speedL> R:<speedR>` | `Spd L:12 R:-8` |
+
+> 完整一行为 `Dist:<mm> OL:<bool> OR:<bool>`；`BoolStr` 输出 `true/false`，两个布尔字段会使该行超过约 21 个字符，实车右侧（`OR` 字段）会被裁剪，表中示例为可见前缀。
 
 ### 8.2 arcade（7 行）
 
@@ -504,7 +507,7 @@ execute(packet, now)
 | 6 | `T:<5 路电平>` |
 | 7 | 未使用 |
 
-OLED 字段与遥测同源（同一 `app` 状态），可用于对照 `host/ioctrl monitor` 检查一致性与时序。
+OLED 字段与遥测同源（同一 `app` 状态），可用于对照 `./ioctrl monitor` 检查一致性与时序。
 
 ---
 
@@ -541,7 +544,8 @@ tinygo flash -target=bluepill ./app/stm32/arcade
 go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
 gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui
 python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
-go build ./host/link ./host/ioctrl
+go build ./host/link
+go build -o ./ioctrl ./host/ioctrl   # 生成可执行文件；多包 go build 只做编译检查
 ```
 
 ### 9.4 串口与 CLI
@@ -550,20 +554,21 @@ go build ./host/link ./host/ioctrl
 # 任意串口终端
 screen /dev/ttyUSB0 115200
 
-# 新 CLI（默认 /dev/rfcomm0）
-host/ioctrl -p /dev/ttyUSB0 ping
-host/ioctrl -p /dev/ttyUSB0 status
-host/ioctrl -p /dev/ttyUSB0 monitor
-host/ioctrl -p /dev/ttyUSB0 mode 3
-host/ioctrl -p /dev/ttyUSB0 drive 50 0
-host/ioctrl -p /dev/ttyUSB0 wheel 40 60
-host/ioctrl -p /dev/ttyUSB0 pid 300 0 800
-host/ioctrl -p /dev/ttyUSB0 level 50
-host/ioctrl -p /dev/ttyUSB0 servo 1 90
-host/ioctrl -p /dev/ttyUSB0 pulse 0 1500
-host/ioctrl -p /dev/ttyUSB0 sonar
-host/ioctrl -p /dev/ttyUSB0 tracker
-host/ioctrl -p /dev/ttyUSB0 yaw
+# 新 CLI（默认 /dev/rfcomm0）；先执行 go build -o ./ioctrl ./host/ioctrl，
+# 或把下面的 ./ioctrl 换成 go run ./host/ioctrl
+./ioctrl -p /dev/ttyUSB0 ping
+./ioctrl -p /dev/ttyUSB0 status
+./ioctrl -p /dev/ttyUSB0 monitor
+./ioctrl -p /dev/ttyUSB0 mode 3
+./ioctrl -p /dev/ttyUSB0 drive 50 0
+./ioctrl -p /dev/ttyUSB0 wheel 40 60
+./ioctrl -p /dev/ttyUSB0 pid 300 0 800
+./ioctrl -p /dev/ttyUSB0 level 50
+./ioctrl -p /dev/ttyUSB0 servo 1 90
+./ioctrl -p /dev/ttyUSB0 pulse 0 1500
+./ioctrl -p /dev/ttyUSB0 sonar
+./ioctrl -p /dev/ttyUSB0 tracker
+./ioctrl -p /dev/ttyUSB0 yaw
 ```
 
 Link 模式需要持续发送：单条 `drive/wheel` 只续期 500ms；连续驾驶请用 GUI 的保活，或自行循环。
@@ -611,7 +616,7 @@ python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
 | `MaxTurnMin/Max` | 30/100 | 最低/最高转向限幅 |
 | `TurnPerLevel` | 2 | 限幅 = clamp(level×2, 30, 100) |
 
-在线调整：`host/ioctrl pid <kp> <ki> <kd>`（写入后自动 Reset），或在 `host/gui` 中拖动滑块。
+在线调整：`./ioctrl pid <kp> <ki> <kd>`（写入后自动 Reset），或在 `host/gui` 中拖动滑块。
 
 ### 10.3 避障
 

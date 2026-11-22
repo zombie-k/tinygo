@@ -75,7 +75,7 @@ func crc8Update(crc, b byte) byte {
 
 ```text
 参与 CRC 的字节：01 01 00 01 01 00
-逐字节迭代结果： 01 → 01 → ... → 0x35
+逐字节迭代结果： 07 → 12 → 7E → 7A → 66 → 35
 完整帧：AA 55 01 01 00 01 01 00 35 ED
 ```
 
@@ -147,7 +147,7 @@ AA 55 01 03 00 20 05 10 02 07 DD 2A 04 D2 00 03 00 11 DC D8 00 0C FF F8 8A ED
 | 2 | `ResultBadCmd` | 未知设备号/命令号 |
 | 3 | `ResultBadArg` | 载荷长度不足、参数越界或模式不支持 |
 | 4 | `ResultBusy` | 保留，当前未使用 |
-| 5 | `ResultNotReady` | 条件不满足（非 Link 下 SetDrive/SetWheel、失效保护模式、arcade 无 IMU 等） |
+| 5 | `ResultNotReady` | 条件不满足（非 Link 下 SetDrive/SetWheel、失效保护模式等） |
 
 ### 3.2 一般响应
 
@@ -283,7 +283,7 @@ u8 ready：0=false，非 0=true
 
 - 直接设置 `ready`，不改变模式。
 - `ready=false` 时下一控制周期停车；akeman 前轮回中。
-- 在 Link 模式下重新置 `true` 时，若 `lastLink` 已被 Stop/SELECT 清零，下一控制周期会立即超时回 Manual（除非同周期先收到新的 `SetDrive/SetWheel`）。
+- 在 Link 模式下重新置 `true` 时：若 `lastLink` 已被 Stop/SELECT 清零且之后没有新的 `SetDrive/SetWheel`，下一控制周期会立即超时回 Manual；若 `ready=false` 期间收到过 `SetDrive/SetWheel`（命令会被接受并刷新 `lastLink`，但不产生运动），重新使能后会按最近一次下发值运动，直到 500ms 无新命令。
 
 ### 5.7 System.Reset（0x00/0xFF）
 
@@ -296,8 +296,8 @@ i8 throttle：-100（后退）..100（前进）
 i8 turn：    -100（左）..100（右）
 ```
 
-- **仅在 Link 模式且 `ready=true` 时生效**；否则返回 `ResultNotReady`。
-- 生效时保存为 `linkThrottle/linkTurn` 并刷新 `lastLink`；输出前再经 `LinkOutput` 限幅到 -100..100。
+- **仅在 Link 模式生效**；`ready=false` 时命令被接受并刷新 `lastLink`，但不产生运动，直到 `ready=true`。非 Link 模式返回 `ResultNotReady`。
+- 被接受时保存为 `linkThrottle/linkTurn` 并刷新 `lastLink`；输出前再经 `LinkOutput` 限幅到 -100..100。
 - 控制周期 20ms：油门/转向 → 混控（akeman `AckermannMix`，arcade `ArcadeMix`）。
 
 ### 5.9 Chassis.SetWheel（0x01/0x02）
@@ -307,7 +307,7 @@ i8 left： 左轮速度 -100..100
 i8 right：右轮速度 -100..100
 ```
 
-- 仅 Link 模式生效，否则 `ResultNotReady`；生效时刷新 `lastLink`。
+- 仅在 Link 模式生效；`ready=false` 时命令被接受并刷新 `lastLink`（同时保存反解后的油门/转向），但不产生运动，直到 `ready=true`。非 Link 模式返回 `ResultNotReady`。
 - 固件用 `WheelToArcade` 反解：`throttle=(left+right)/2`，`turn=(left-right)/2`，再做本车混控。注意经过反解再混控后，最终轮速不一定逐位等于输入（限幅顺序导致，见 `docs/implementation.md`）。
 
 ### 5.10 Chassis.SetPID（0x01/0x03）
@@ -493,18 +493,18 @@ if mode == Link && ready && now - lastLink > 500ms:
 
 - 三者都会置 `ready=false`、清下发值和 `lastLink`，但**不改变模式**。
 - 由于 `control()` 在 `!ready` 时提前返回，500ms 超时分支不会被评估，因此模式**保持 Link**：遥测 `mode=3`、`FlagLink=1`、`FlagReady=0`。
-- 之后 `SetReady(1)` / PS2 START 重新使能时，`lastLink` 已为 0，下一个控制周期会超时回 Manual（除非同周期先收到 `SetDrive/SetWheel`）；要重新进入 Link 需再发 `SetMode(3)`。
+- 之后 `SetReady(1)` / PS2 START 重新使能时：若期间没有新的 `SetDrive/SetWheel`，`lastLink` 仍为 0，下一个控制周期会超时回 Manual；若 `ready=false` 期间收到过 `SetDrive/SetWheel`，它们会被接受、刷新 `lastLink` 并保存下发值，重新使能后车辆按该值运动（`ready=false` 时不产生运动）。要重新进入 Link 需再发 `SetMode(3)`。
 - 主动 `SetMode(0/1/2)` 退出 Link：akeman 在离开 Link 时 `clearLink()`；arcade 直接切换模式、不清 `lastLink`。
 
 ### 7.4 PS2 优先级
 
-Link 模式下 PS2 模式键仍然有效且**优先**：按 `L1`→Manual、`L2`→Tracker、`Square`→Auto（akeman），立即退出 Link 并恢复手柄控制；PS2 掉线时 Link 不受影响（`mode == ModeLink` 时不因失联置 `ready=false`）。
+Link 模式下 PS2 模式键仍然有效且**优先**：按 `L1`→Manual、`L2`→Tracker、`Square`→Auto（akeman），立即退出 Link 并恢复手柄控制；PS2 掉线时 Link 不受影响（`mode == ModeLink` 时不因失联置 `ready=false`）。这些按键直接修改 `mode`，**不调用 `clearLink()`**；残留的 Link 下发值在下次 `SetMode(3)` 时归零。
 
 ### 7.5 上位机保活策略
 
 | 工具 | 行为 |
 |---|---|
-| `host/ioctrl drive/wheel` | 单次发送；一条命令只续期 500ms，远程驾驶需循环调用或使用 GUI |
+| `./ioctrl drive/wheel` | 单次发送；一条命令只续期 500ms，远程驾驶需循环调用或使用 GUI |
 | `host/gui/ui.py`、`pid.py` | 仅在 `target_speed != 0` 时每 200ms 重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link（急停先发 `Chassis.Stop`，之后保持 Link/ready=false） |
 | `host/gui/simulator.py` | 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive`（含中位 0），持续续期 |
 
@@ -514,8 +514,11 @@ Link 模式下 PS2 模式键仍然有效且**优先**：按 `L1`→Manual、`L2`
 
 ### 8.1 Go CLI：`host/ioctrl`
 
+先在仓库根目录构建 CLI（注意：`go build` 一次传入多个包时只做编译检查，**不会生成可执行文件**）：
+
 ```bash
-host/ioctrl [-p PORT] [-b BAUD] <命令> [参数...]
+go build -o ./ioctrl ./host/ioctrl   # 或每次使用 go run ./host/ioctrl
+./ioctrl [-p PORT] [-b BAUD] <命令> [参数...]
 # 默认 -p /dev/rfcomm0 -b 115200，等待响应 2s
 ```
 
@@ -574,7 +577,7 @@ CLI 的 SEQ 取 `time.Now().UnixNano()` 低 8 位，发送后等待同 SEQ 的 R
 | 坏帧后紧跟好帧 | 解析器可恢复并解析出好帧（`TestParserRecoversAfterBadCRC`） | — |
 | 连续多帧同一 `read` | 全部解析（Go `link.feed` 修复） | — |
 | 遥测 SEQ 回绕 | u8 自然回绕 | 不需要连续 |
-| 失效保护模式 | 只处理 Ping/Status/Stop/Chassis.Stop/SetTelemetry，其余 `ResultNotReady` | 复位恢复 |
+| 失效保护模式 | 只处理 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry，其余 `ResultNotReady` | 复位恢复 |
 
 ---
 

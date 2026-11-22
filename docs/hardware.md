@@ -99,7 +99,7 @@
 | L298N 电机电源 | 电池电压（如 7.4–12V） | 按电机额定选择 |
 | PCA9685 | 5V（VCC）；舵机电源 V+ 单独 5–6V | 大电流舵机不要从主控 5V 取电 |
 | HC-SR04 | 5V | Echo 为 5V 电平，PB11 为 5V 容忍（FT）引脚；不确定时加电阻分压 |
-| 红外模块 | 3.3–5V | 输出低有效，接 3.3V GPIO |
+| 红外模块 | **3.3V** | PC15/PB1 非 5V 容忍，禁止 5V 推挽输出；5V 模块需开漏 + 3.3V 上拉或电平转换 |
 | 循迹模块 | 3.3–5V | 低有效；5V 输出建议确认模块为开漏/加分压 |
 | PS2 接收器 | **3.3V** | DAT/CMD/CLK/SEL 直接接 3.3V GPIO，禁止 5V 供电 |
 | MPU6050 | 3.3V | 模块自带稳压者可接 5V，按模块说明 |
@@ -182,12 +182,14 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 
 ### 5.2 前轮中位与左右极限
 
+> 以下 `./ioctrl` 需先在仓库根目录执行 `go build -o ./ioctrl ./host/ioctrl`；也可把 `./ioctrl` 换成 `go run ./host/ioctrl`。
+
 1. 上电进入 Manual（默认 `ready=false`，前轮应回中）。
-2. 用 `host/ioctrl center 0` 归中，观察前轮是否机械对正。若不正，微调舵机安装齿位，或把 `TurnServo` 的 `MinPulseNs/MaxPulseNs` 同时平移相同纳秒数（保持中心约 1.5ms）。
-3. 用 `host/ioctrl servo 0 0` 与 `host/ioctrl servo 0 180` 检查左右极限是否卡死或顶到机械限位：
+2. 用 `./ioctrl center 0` 归中，观察前轮是否机械对正。若不正，微调舵机安装齿位，或把 `TurnServo` 的 `MinPulseNs/MaxPulseNs` 同时平移相同纳秒数（保持中心约 1.5ms）。
+3. 用 `./ioctrl servo 0 0` 与 `./ioctrl servo 0 180` 检查左右极限是否卡死或顶到机械限位：
    - 若到不了极限，可扩大范围（例如 `MinPulseNs=1_100_000`、`MaxPulseNs=1_900_000`）；
    - 若顶到限位，缩小范围。**任何调整后都要重新验证左右极限。**
-4. `host/ioctrl pulse 0 <500..2500>` 可直接写脉宽，但固件会按 `TurnServo` 范围夹紧：通道 0 超出 1166–1833µs 的值会被夹到端点。
+4. `./ioctrl pulse 0 <500..2500>` 可直接写脉宽，但固件会按 `TurnServo` 范围夹紧：通道 0 超出 1166–1833µs 的值会被夹到端点。
 
 ### 5.3 超声波云台
 
@@ -224,6 +226,7 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 | 右 | PB1 | bit1 | 上拉输入，低=有障碍 |
 
 - 通过 `pkg/device.SensorHub` 注册为中断，任意电平跳变原子更新掩码。
+- **PC15/PB1 不是 5V 容忍（FT）引脚**：红外模块应用 3.3V 供电；若模块只能 5V 供电，输出必须为开漏并上拉到 3.3V，或经电平转换/分压，禁止直接连接 5V 推挽输出。
 - 手动模式：任一红外触发时，前进油门上限 `ManualObstacleThrottleCap=30`，倒车不受限。
 - 自动模式：触发直接进入避障；触发侧的两个扫描方向距离置 0，禁止向该侧转。
 - 调试：OLED 第 3 行显示 `OL:true/false OR:true/false`；遥测 `ir_mask`。
@@ -292,7 +295,7 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 ## 9. DWT 与调度相关硬件事实
 
 - DWT（Data Watchpoint and Trace）的 `CYCCNT` 每 CPU 周期 +1，72MHz 下约 13.8ns 分辨率；用于微秒延时、HC-SR04 计时、PS2 时序。
-- akeman 的主 10ms 节拍也由 DWT 提供（`pkg/dwt.NewTicker`）；若 `dwt.Enable()` 失败或计数停摆约 1s，进入失效保护：停车、前轮回中、只响应 Ping/Status/Stop/SetTelemetry。
+- akeman 的主 10ms 节拍也由 DWT 提供（`pkg/dwt.NewTicker`）；若 `dwt.Enable()` 失败或计数停摆约 1s，进入失效保护：停车、前轮回中、只响应 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry。
 - arcade 的主节拍使用 `time.NewTicker(10ms)`，DWT 仅用于传感器时序；**arcade 没有 DWT 失效保护**。
 - 两车都没有独立看门狗（IWDG）。若 I2C/PS2 长时间阻塞，PWM 会保持最后值。
 
@@ -305,7 +308,7 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 | 上电 OLED 无显示 | 3.3V 缺失、I2C 接反、地址不对 | 测 PB6/PB7 电压；`i2cdetect` 看 0x3C；检查 SDA/SCL 是否接反 |
 | 启动卡在 `System Init...` | I2C 从机拉死、PCA9685 未接、上拉不足 | 断开 PCA9685/MPU 单独测试 OLED；检查总线上拉；固件已做 9 脉冲恢复 |
 | OLED 花屏/偶尔白屏 | 400kHz 线长/干扰 | 降 100kHz、缩短线、OLED 刷新改 500ms |
-| 串口无遥测 | 波特率/接线错误、TX/RX 未交叉、蓝牙未连接 | 用 `host/ioctrl -p <port> monitor`；确认 115200；交换 TX/RX 试 |
+| 串口无遥测 | 波特率/接线错误、TX/RX 未交叉、蓝牙未连接 | 用 `go run ./host/ioctrl -p <port> monitor`；确认 115200；交换 TX/RX 试 |
 | `monitor` 有乱码 | 波特率不匹配或非 v1 帧 | 确认 115200；检查是否旧固件（22 字节帧） |
 | 手柄无反应 / `No PS2` | 接收器 5V 供电、SEL 未接低、时序不兼容 | 确认 3.3V 供电与四线顺序；换接收器；观察 LED 是否熄灭 |
 | 前轮往反方向打 | 舵机安装方向或 `TurnServo` 范围反向 | 机械翻转舵机臂；或对调 `TurnMin/MaxPulseNs` |
@@ -318,7 +321,7 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 | 自动避障不触发 | 距离无效（>150ms 无新样本）或红外误判 | 看遥测 `dist` 与 `ir_mask`；确认 `0<=dist<350` |
 | 自动避障原地转个不停 | 偏航漂移/IMU 方向错、`UseYaw` 与转向模式不匹配 | 静止校准；修正 `MPUYawSign`；临时 `UseYaw=false` 验证时间兜底 |
 | 舵机抖动/复位 | 舵机电源不足、共地不良 | 独立 5–6V 电源、加大电容、单点接地 |
-| Link 模式 0.5s 后自动停 | 主机未按 ≤500ms 频率发送 SetDrive/SetWheel | 检查 GUI 保活；`host/ioctrl` 单条命令只续期 500ms |
+| Link 模式 0.5s 后自动停 | 主机未按 ≤500ms 频率发送 SetDrive/SetWheel | 检查 GUI 保活；`./ioctrl`（或 `go run ./host/ioctrl`）单条命令只续期 500ms |
 | Stop 后仍显示 mode=3 | 这是设计行为（Link + ready=false） | 用 `SetMode(3)` 重新进入或切其他模式 |
 | 烧录后无反应 | 未共地、BOOT0 状态、SWD 接线 | 检查 BOOT0=0；用 ST-Link 重新烧录；确认 3.3V |
 | 运行一段时间复位 | 电机/舵机电流拉低电源 | 分离电源、加电容、检查电池容量 |

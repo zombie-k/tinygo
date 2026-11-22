@@ -127,7 +127,7 @@
 | PCA9685 | 0x40 | 0x40 | 通道 0 转向、通道 1 超声波；arcade 仅通道 1 |
 | MPU6050 | 0x68 | 无 | 垂直安装 Y 轴 |
 
-> 引脚表最终以 `app/stm32/akeman/main.go` 与 `app/stm32/arcade/main.go` 为准；`docs/hardware.md`（Task 14 待交付）提供接线与故障排查细节。
+> 引脚表最终以 `app/stm32/akeman/main.go` 与 `app/stm32/arcade/main.go` 为准；`docs/hardware.md` 提供接线与故障排查细节。
 
 ---
 
@@ -142,7 +142,7 @@
 | BOOT-003 | P0 | akeman 上电静止 2s 完成 MPU 陀螺零偏校准（256 次采样） | 串口提示后等待 2s；校准后静止偏航漂移小于实车约定阈值 |
 | BOOT-004 | P0 | PS2 握手失败重试 6 次，每次间隔 500ms；失败后 OLED 提示 `No PS2`，系统继续运行 | 拔掉手柄上电，约 3s 后 OLED 出现提示，串口/遥测仍可用 |
 | BOOT-005 | P0 | 上电默认 `ready=false`，电机不输出，akeman 前轮回中 | 上电后不按 START，车轮不转；遥测 `FlagReady=0` |
-| BOOT-006 | P0 | akeman DWT 自检：`dwt.Enable()` 失败或连续 1000 次（约 1s）未得到 10ms tick 时进入失效保护最小循环 | 人为制造 DWT 失败/停摆，车辆停车回中，仅 Ping/Status/Stop/SetTelemetry 可用；复位后恢复 |
+| BOOT-006 | P0 | akeman DWT 自检：`dwt.Enable()` 失败或连续 1000 次（约 1s）未得到 10ms tick 时进入失效保护最小循环 | 人为制造 DWT 失败/停摆，车辆停车回中，仅 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry 可用；复位后恢复 |
 
 > 当前未实现“6 次 LED 闪烁自检”；BOOT-001 以运行/连接指示为准，闪烁自检列为可选改进。
 
@@ -161,7 +161,7 @@
 
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
-| TRK-001 | P0 | PS2 `L2` 进入 Tracker；切模式时 PID 复位（akeman 同时复位避障） | 按 L2 后遥测 mode=1；积分/历史误差清零 |
+| TRK-001 | P0 | PS2 `L2` 进入 Tracker；进入 Tracker（`SetMode(1)` / `L2`）时 PID 复位（akeman 同时复位避障） | 按 L2 后遥测 mode=1；积分/历史误差清零 |
 | TRK-002 | P0 | 5 路误差权重 200/100/0/-100/-200；全部未触发时误差为 0 | 单元/实车检查：左压线为正误差，右压线为负误差，全白为 0 |
 | TRK-003 | P0 | 转向 = `PID(0, err)/1000`，限幅 `clamp(level×2, 30, 100)` | 单元测试 `TestTrackerTurn`；实车不出现原地打转 |
 | TRK-004 | P0 | 油门 = `level`；level 只缩放一次 | 单元测试 `TestTrackerOutput`；level 与车速单调对应 |
@@ -187,8 +187,8 @@
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
 | LINK-001 | P0 | UART `System.SetMode(3)` 进入 Link，自动 `ready=true` | 发送命令后遥测 `FlagLink=1`、`FlagReady=1` |
-| LINK-002 | P0 | Link 下 `Chassis.SetDrive` / `SetWheel` 生效；PS2 模式键优先（L1/L2/Square 可切出） | `drive/wheel` 子命令能控制；按 L1 立即回 Manual |
-| LINK-003 | P0 | 仅在 `ready=true` 时评估：500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual；`ready=false`（如 Stop/SELECT 后）时该分支不执行，模式保持 Link | `ready=true` 时停止发送 0.5s 后车辆停、遥测 mode=0、ready=0；Stop/SELECT 后则保持 mode=3、ready=0 |
+| LINK-002 | P0 | Link 下 `Chassis.SetDrive` / `SetWheel` 生效；`ready=false` 时命令仍被接受并刷新 `lastLink`、保存下发值，但不产生运动，直到 `ready=true`；PS2 模式键优先（L1/L2/Square 可切出） | `drive/wheel` 子命令能控制；`ready=false` 时返回 OK 但车轮不动；按 L1 立即回 Manual |
+| LINK-003 | P0 | 仅在 `ready=true` 时评估：500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual；`ready=false`（如 Stop/SELECT 后）时该分支不执行，模式保持 Link；期间的 SetDrive/SetWheel 仍刷新 `lastLink` | `ready=true` 时停止发送 0.5s 后车辆停、遥测 mode=0、ready=0；Stop/SELECT 后则保持 mode=3、ready=0；重新使能前若有新 SetDrive/SetWheel，车辆按该值运动 |
 | LINK-004 | P0 | `SetMode(0/1/2)` 退出 Link，恢复 PS2；arcade 仅支持 0/1/3 | 主动切模式后 PS2 可再次控制 |
 
 > 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。超时分支仅在 `ready=true` 时评估。`host/gui/ui.py`、`pid.py` 仅在目标速度非 0 时以 200ms 周期重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link。`host/gui/simulator.py` 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
@@ -199,7 +199,7 @@
 |---|---|---|---|
 | TELEM-001 | P0 | 默认每 100ms 发送 16 字节遥测事件帧；`SetTelemetry` 可设 10–1000ms（载荷毫秒，固件除以 10 后夹到 1–100） | 串口 monitor 默认约 10 帧/秒；设置 200ms 后约 5 帧/秒 |
 | TELEM-002 | P0 | 遥测含模式、标志、油门、转向、距离、红外掩码、循迹掩码、偏航、左右轮速 | 字段与 8.5 节布局一致；OLED 与遥测数值一致 |
-| TELEM-003 | P0 | `System.Status` 响应 = 结果码 + 16 字节遥测 | `host/ioctrl status` 能打印完整遥测 |
+| TELEM-003 | P0 | `System.Status` 响应 = 结果码 + 16 字节遥测 | `./ioctrl -p <port> status` 能打印完整遥测 |
 | TELEM-004 | P0 | 所有多字节字段大端序；距离无效为 `0xFFFF` | 单元测试 `TestTelemetryGoldenFrame`；无回波时距离字段为 `0xFFFF` |
 
 ### 5.7 显示（UI）
@@ -219,7 +219,7 @@
 | SAFE-001 | P0 | `ready=false` 时电机停止；akeman 前轮回中；arcade 无转向舵机 | 不按 START 时车轮不转；akeman 前轮在中位 |
 | SAFE-002 | P0 | 手动/Link 失联立即停车；循迹/自动默认也停车（`StopOnLinkLoss=true`，可配）；手动模式始终停车 | 拔掉 PS2：Manual/Tracker/Auto 立即停；Link 由 500ms 超时停 |
 | SAFE-003 | P0 | 所有输出限幅 -100..100；舵机脉宽夹在目标通道配置范围内 | 单元测试 `TestClamp100`/`TestPulseToTick`；异常命令不能写出范围 |
-| SAFE-004 | P0 | 未知模式回到 Manual 并停车；协议未知模式返回 `ResultBadArg` | 发送 `SetMode(9)` 收到错误码；内部异常模式下一周期停车 |
+| SAFE-004 | P0 | 协议未知模式返回 `ResultBadArg` 且模式保持不变；内部 `control(default)` 异常模式回退到 Manual 并停车（协议不可达，需注入/单测验证） | 发送 `SetMode(9)` 收到错误码且 mode 不变；内部 default 分支通过注入测试覆盖 |
 | SAFE-005 | P0 | 协议 CRC/尾字节/长度错误时丢帧并重新同步 | 单元测试 `TestParserResync`、`TestParserBadCRC`、`TestParserBadTail`、`TestParserRejectsOversizeLenAndResyncs` |
 | SAFE-006 | P0 | 控制与协议解析路径禁止堆分配 | 代码审查：`pkg/car`、`pkg/protocol`、UART 命令通道均为定长/值类型；无 `make`/`new` 在控制路径 |
 | SAFE-007 | P0 | 避障状态机不可死锁；每个等待状态必须有超时并最终回 Idle | 单元测试 `TestAvoidMeasureTimeout`、`TestAvoidTurnTimeoutWithoutIMU`、`TestAvoidReset` |
@@ -246,7 +246,7 @@
 | NFR-005 | P0 | 纯逻辑包可在电脑上 `go test`，不依赖 `machine` | `go test ./pkg/car ./pkg/protocol ./pkg/tool` 通过 |
 | NFR-006 | P0 | 协议在噪声/截断/错误 CRC 下能重同步 | `pkg/protocol` 重同步测试通过 |
 | NFR-007 | P0 | 两车可独立编译、独立烧录，互不依赖构建标签 | 两条 `tinygo build` 命令分别成功 |
-| NFR-008 | P1 | 文档可让新开发者完成构建、烧录、调试与参数调整 | README、`docs/verification.md` 已具备；`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md` 为 Task 14 待交付 |
+| NFR-008 | P1 | 文档可让新开发者完成构建、烧录、调试与参数调整 | README、`docs/verification.md` 已具备；实现/协议/硬件见 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md` |
 
 ---
 
@@ -254,10 +254,10 @@
 
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
-| IF-001 | P0 | 两车引脚表见 `docs/hardware.md`（Task 14 待交付），当前以 `app/stm32/*/main.go` 为准 | 文档与代码一致；差异（循迹第 5 路、红外、MPU）明确标注 |
+| IF-001 | P0 | 两车引脚表见 `docs/hardware.md`，当前以 `app/stm32/*/main.go` 为准 | 文档与代码一致；差异（循迹第 5 路、红外、MPU）明确标注 |
 | IF-002 | P0 | UART 帧：`AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD CRC8 ED` | `pkg/protocol` 编解码与 golden 帧测试一致 |
-| IF-003 | P0 | 命令表见 `docs/protocol.md`（Task 14 待交付）；`SetPulse` 参数单位为微秒（推荐 500–2500），固件乘 1000 后按目标通道配置范围夹紧 | CLI `pulse` 子命令范围 500–2500；越界/未知通道返回错误 |
-| IF-004 | P0 | 遥测 16 字节布局见 `docs/protocol.md`（Task 14 待交付）与 8.5 节 | Go/Python 解析一致；golden 帧通过 |
+| IF-003 | P0 | 命令表见 `docs/protocol.md`；`SetPulse` 参数单位为微秒（推荐 500–2500），固件乘 1000 后按目标通道配置范围夹紧 | CLI `pulse` 子命令范围 500–2500；越界/未知通道返回错误 |
+| IF-004 | P0 | 遥测 16 字节布局见 `docs/protocol.md` 与 8.5 节 | Go/Python 解析一致；golden 帧通过 |
 | IF-005 | P1 | 上位机 CLI 为 `host/ioctrl`，支持 ping/status/stop/mode/ready/level/drive/wheel/pid/servo/pulse/center/sonar/tracker/yaw/reset-yaw/monitor | 帮助信息完整；无串口时给出明确错误 |
 | IF-006 | P1 | 上位机 GUI 为 `host/gui`（Python，依赖 `pyserial`、`matplotlib`） | `python3 -m py_compile` 通过；协议常量与 Go 一致 |
 | IF-007 | P2 | 蓝牙 HC-05 115200、从机模式、配对码 1234 | 与 `utils/bluetooth/Configuration.md` 一致；`/dev/rfcomm0` 可收发 |
@@ -289,8 +289,8 @@
 | Manual / Tracker / Auto | PS2 失联 | 不变 | 若 `StopOnLinkLoss` 或 Manual，则 `ready=false` |
 | Link | `SetMode(0/1/2)` | 对应模式 | akeman 离开 Link 时 `clearLink()`；arcade 仅切换模式（`lastLink` 保留）；恢复 PS2 控制 |
 | Link | 500ms 无 SetDrive/SetWheel（仅 `ready=true` 时评估） | Manual | `ready=false`、停车；akeman `clearLink()`，arcade 保留 `lastLink` |
-| Link | PS2 L1/L2/Square | 对应模式 | PS2 模式键优先，退出 Link；akeman 离开 Link 时 `clearLink()`，arcade 不清 |
-| Link | PS2 SELECT / `System.Stop` / `Chassis.Stop` | Link（ready=false） | 清下发值与 `lastLink`；`control()` 因 `!ready` 提前返回，超时分支不执行：保持 Link（遥测 mode=3、FlagLink=1、FlagReady=0）。之后 START/SetReady 重新使能时 `lastLink` 已为 0，下一控制周期会超时回 Manual（除非同周期先收到 SetDrive/SetWheel）；`SetMode(3)` 重新进入 Link |
+| Link | PS2 L1/L2/Square | 对应模式 | PS2 模式键优先，退出 Link；两车直接改 `mode`，不调用 `clearLink()`（残留下发值在下次 `SetMode(3)` 时清零） |
+| Link | PS2 SELECT / `System.Stop` / `Chassis.Stop` | Link（ready=false） | 清下发值与 `lastLink`；`control()` 因 `!ready` 提前返回，超时分支不执行：保持 Link（遥测 mode=3、FlagLink=1、FlagReady=0）。之后 START/SetReady 重新使能时：若无新 SetDrive/SetWheel，下一控制周期超时回 Manual；若 ready=false 期间收到过 SetDrive/SetWheel，它们刷新 lastLink 并保存下发值，重新使能后车辆按该值运动；`SetMode(3)` 重新进入 Link |
 | 任意 | `System.Reset` | Manual | `ready=false`、清下发值；akeman `clearLink()` 并复位避障；arcade 不清 `lastLink` |
 | 任意 | 内部模式值非法 | Manual | `ready=false`，停车 |
 | Auto | PS2 START 使能 | Auto | `avoider.Reset()`，从 Idle 重新开始 |
@@ -376,8 +376,8 @@
 | 0x00 | 0x12 | SetReady | u8 | 结果码 | 0=false，非 0=true |
 | 0x00 | 0xFF | Reset | 无 | 结果码 | Manual + ready=false + 复位避障 |
 | 0x01 Chassis | 0x00 | Stop | 无 | 结果码 | `ready=false`、清 Link |
-| 0x01 | 0x01 | SetDrive | i8 throttle, i8 turn | 结果码 | 仅 Link 生效，否则 NotReady |
-| 0x01 | 0x02 | SetWheel | i8 left, i8 right | 结果码 | 仅 Link；反解为油门/转向 |
+| 0x01 | 0x01 | SetDrive | i8 throttle, i8 turn | 结果码 | 仅 Link 生效，否则 NotReady；`ready=false` 时接受并刷新 lastLink，但不运动 |
+| 0x01 | 0x02 | SetWheel | i8 left, i8 right | 结果码 | 仅 Link；反解为油门/转向；`ready=false` 时同上 |
 | 0x01 | 0x03 | SetPID | 3×i16（Kp,Ki,Kd） | 结果码 | 设置后 `PID.Reset()` |
 | 0x01 | 0x04 | SetLevel | u8 level | 结果码 | 夹到 0..MaxLevel |
 | 0x02 Steering | 0x01 | SetAngle | u8 ch, u8 angle | 结果码 | ch≤15；角度 0–180 |
@@ -455,15 +455,15 @@
 | ID | 优先级 | 验收项 | 方法 | 通过条件 | 当前状态 |
 |---|---|---|---|---|---|
 | AC-001 | P0 | 两车独立编译与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman ≤63,000B、arcade ≤62,000B | 已通过（36,924 / 59,016） |
-| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui`（已知遗留未格式化：`sensor/mpu6050/mpu6050.go`、`sensor/ir_remote/ir.go`、`sensor/mpu6050dmp/registers.go`）、`go test ./pkg/car ./pkg/protocol ./pkg/tool`、`go build ./host/link ./host/ioctrl`、Python `py_compile` | 变更目录无格式输出；测试 PASS；构建/语法检查通过 | 分任务已通过；Task 16 复验 |
+| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui`（已知遗留未格式化：`sensor/mpu6050/mpu6050.go`、`sensor/ir_remote/ir.go`、`sensor/mpu6050dmp/registers.go`）、`go test ./pkg/car ./pkg/protocol ./pkg/tool`、`go build ./host/link`、`go build -o ./ioctrl ./host/ioctrl`、Python `py_compile` | 变更目录无格式输出；测试 PASS；构建/语法检查通过 | 分任务已通过；Task 16 复验 |
 | AC-003 | P0 | 上电与自检 | 实车上电；观察 OLED、UART、LED；拔手柄上电 | 1s 后初始化；PS2 失败有提示；akeman 有 MPU 校准提示；LED 状态正确 | 实车待验证 |
 | AC-004 | P0 | 手动模式 | 实车：摇杆、level、START/SELECT、红外（akeman） | 油门/转向方向正确；level 单次缩放；SELECT 立即停；红外限速 30 | 实车待验证 |
 | AC-005 | P0 | 循迹模式 | 实车：直道、左右弯、全白丢线 | 不脱线；PID 限幅有效；丢线直行；切模式无积分残留 | 实车待验证 |
 | AC-006 | P0 | 自动避障（akeman） | 实车：正前/左/右/双侧障碍、45°/90°/180° | 扫描顺序正确；选向合理；到角或超时停止；不进入不可达状态 | 实车待验证 |
-| AC-007 | P0 | Link 模式 | `host/ioctrl mode 3`、`drive/wheel`；停止发送 | 车辆受控；500ms 后停车；L1 恢复 PS2 | 实车待验证 |
+| AC-007 | P0 | Link 模式 | `./ioctrl -p <port> mode 3`、`drive/wheel`；停止发送 | 车辆受控；500ms 后停车；L1 恢复 PS2 | 实车待验证 |
 | AC-008 | P0 | 协议健壮性 | 单元测试 + CLI 端到端（有串口时） | 请求/响应/遥测互通；错误 CRC/尾字节后能重同步；越界参数被拒绝 | 单测已通过；端到端待执行 |
-| AC-009 | P1 | 遥测一致性 | `host/ioctrl monitor` 与 OLED 对比 | 100ms 周期；字段一致；距离无效为 0xFFFF | 实车待验证 |
-| AC-010 | P0 | 安全联锁 | 实车：不按 START、拔手柄、未知模式、越界舵机命令 | 电机停/akeman 回中；失联停车；未知模式回 Manual；越界返回错误码 | 实车待验证 |
+| AC-009 | P1 | 遥测一致性 | `./ioctrl -p <port> monitor` 与 OLED 对比 | 100ms 周期；字段一致；距离无效为 0xFFFF | 实车待验证 |
+| AC-010 | P0 | 安全联锁 | 实车：不按 START、拔手柄、`SetMode(9)`、越界舵机命令 | 电机停/akeman 回中；失联停车；`SetMode(9)` 返回 BadArg 且模式不变；越界返回错误码 | 实车待验证 |
 | AC-011 | P1 | OLED 显示 | 实车观察 4 分钟 | 250ms 刷新；8/7 行字段完整；负值正常；无明显闪烁 | 实车待验证 |
 | AC-012 | P1 | 回归与记录 | 连续运行 10 分钟；检查复位/I2C 死锁/PS2 掉线；记录配置变更 | 无异常复位；控制可用；配置变更与结果写入 `docs/verification.md` | 实车待验证 |
 
@@ -516,7 +516,7 @@
 | SAFE-001 | 两车 `control(!ready)`；akeman `stop` | — | AC-010 |
 | SAFE-002 | 两车 `pollPS2`；`control` Link 超时 | — | AC-007、AC-010 |
 | SAFE-003 | `pkg/car/motion.go:Clamp100/NormalizeMotorSpeed/PulseToTick` | `TestClamp100`、`TestNormalizeMotorSpeed`、`TestPulseToTick` | AC-010 |
-| SAFE-004 | 两车 `control(default)`；`execute` 默认分支 | — | AC-010 |
+| SAFE-004 | 两车 `control(default)`（协议不可达，需注入测试）；`execute` 默认分支 | — | AC-010 |
 | SAFE-005 | `pkg/protocol/protocol.go:Parser` | `TestParserResync`、`TestParserBadCRC`、`TestParserBadTail`、`TestParserRejectsOversizeLenAndResyncs` | AC-008 |
 | SAFE-006 | `pkg/car/*`、`pkg/protocol/*`、两车 UART 通道与定长缓冲 | 代码审查；`go test` | AC-002 |
 | SAFE-007 | `pkg/car/avoid.go:Update` | `TestAvoidMeasureTimeout`、`TestAvoidTurnTimeoutWithoutIMU`、`TestAvoidReset` | AC-006 |
@@ -536,7 +536,7 @@
 | NFR-005 | `go test ./pkg/car ./pkg/protocol ./pkg/tool`；AC-002 |
 | NFR-006 | `pkg/protocol` 重同步测试；AC-008 |
 | NFR-007 | 两条独立构建命令；AC-001 |
-| NFR-008 | README 与 `docs/verification.md` 已有；其余 `docs/`（`implementation.md`、`protocol.md`、`hardware.md`）为 Task 14 待交付；AC-002、AC-012 |
+| NFR-008 | README 与 `docs/verification.md` 已有；实现/协议/硬件见 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`；AC-002、AC-012 |
 
 ---
 
