@@ -98,7 +98,7 @@ AkeMan 额外在第 5 步后执行 `calibrateMPU()`：先 `Update()` 探测健�
 1. `ReadInputs(tick, nowMs)`：按周期采样 PS2/超声/循迹/IR/IMU/编码器，并保留上一次有效距离。
 2. 主环从 mailbox `Pop` **最多 4 帧**，`comm.Handler.HandleBatch` 处理：修改 `control.State`、生成应答/动作、返回 `HostInput` 快照；`in.Host = batch.Host`。
 3. `control.Update(&st, in, cfg, nowMs)`：`UpdateSafety` → PS2 按键/模式/level → 当前模式产出 `DriveFrame` → `ApplySafety`。
-4. `hw.ApplyDrive(&st, frame)`：唯一电机/舵机写点；电机仅在 `Armed && !Failsafe` 时输出，否则 `Stop()`。AkeMan 随后执行 batch 动作（舵机/声呐/ResetYaw），使主机定位覆盖本拍安全中位。
+4. `hw.ApplyDrive(&st, frame)`：唯一电机/舵机写点；电机仅在 `Armed && !Failsafe` 时输出，否则 `Stop()`。两车随后都执行 batch 动作（AkeMan：Steering/Sonar/ResetYaw；Arcade：仅 SonarAngle），使主机定位覆盖本拍安全中位。AkeMan 缓存上次舵机脉宽/角度，未变化时跳过 I2C；Arcade 当前每个控制拍都重写声呐角（OI-19）。
 5. 主环写应答帧（唯一 UART 写者）。
 6. AkeMan/Arcade 的慢路径 PS2 恢复：仅 disarmed 且本地无接收器时，最多 1 次/秒 `Reconfigure()`。
 7. 每 100ms 发遥测 EVT（`st.TelemetryEnabled` 为 true 时），序号自增。
@@ -174,11 +174,11 @@ UART RX goroutine ──> Mailbox ──> comm.HandleBatch ──> HostInput / R
 
 | ID | 现象（设计 §1.2） | 证据（基线/现存） | 现状与处理 |
 |----|-------------------|-------------------|------------|
-| P1-05 | `SensorHub` 中断回调比较的是 `sensor := s` 副本，`LastState` 永不更新，IR 掩码可能永久锁死 | `pkg/device/sensor_hub.go:60-79`：`sensor := s`（62 行初始化副本）、回调 `state == sensor.LastState`（76 行）但写 `s.LastState`（79 行） | **主路径消除**：生产不再使用 `SensorHub`，IR 改为 50ms 直接轮询低有效 GPIO（`firmware/akeman/hardware.go:124-125,236-241`）。旧包未修复，Task 21 整体归档；不把旧 bug 带入 internal。 |
+| P1-05 | `SensorHub` 中断回调比较的是 `sensor := s` 副本，`LastState` 永不更新，IR 掩码可能永久锁死 | `pkg/device/sensor_hub.go:60-79`：`sensor := s`（61 行初始化副本）、回调 `state == sensor.LastState`（76 行）但写 `s.LastState`（79 行） | **主路径消除**：生产不再使用 `SensorHub`，IR 改为 50ms 直接轮询低有效 GPIO（`firmware/akeman/hardware.go:124-125,236-241`）。旧包未修复，Task 21 整体归档；不把旧 bug 带入 internal。 |
 | P1-06 | 循迹丢线方向反了：`lastError<0` 返回 `+300`、`>0` 返回 `-300`，向反方向打满 | `sensor/tracking/track.go:36-45`（旧包仍在根目录，生产不导入） | **已修复**：`UpdateLine` 保持上次误差符号外推 ±300（`firmware/internal/control/line.go:43-72`）；驱动只读原始电平（`firmware/internal/drivers/tracking/track.go:30-36`）。测试：`TestLostLineKeepsLastSign`、`TestUpdateLineTracksLostTimeAndRecovery` |
 | P1-07 | L298N 把 `uint16(speed)==0xFFFF` 当哨兵，合法 `-1` 被静默忽略 | `sensor/motor/l298n.go:100-103`（旧包） | **已修复**：新驱动只按 `>0/<0/0` 处理并 clamp（`firmware/internal/drivers/motor/l298n.go:53-99`），注释明确 `-1` 是合法低速倒车。 |
 | P1-08 | 协议三端不一致：固件 22 字节 `0x55 0xAA`；旧 `host/pi4b` 8 字节 `ioctrl.Magic1` 帧；两车 RX 只处理舵机角；AkeMan 遥测被注释 | 旧 `pkg/ioctrl/defs.go:27-33`（`PacketLen=22`、`Magic0=0x55`、`Magic1=0xAA`）；旧 `host/pi4b/main.go:75-82` 8 字节包（`git show be4520e^:host/pi4b/main.go`）；设计 §1.2(8) | **已修复**：唯一 `pkg/protocol`（`AA 55` + VER + TYPE/DEV/CMD/SEQ/LEN + CRC8 + `0xED`，最大 42 字节）；`host/ioctl`、`host/pi4b`、`host/gamepad`、`host/gui/protocol.py` 全部改用；两车遥测默认 100ms 开启（`firmware/akeman/main.go:116-122`、`arcade/main.go:104-110`）。旧 `host/gui/simulator.py` 仍是历史 9 字节演示，已在 `host/README.md` 标注不兼容。 |
-| P1-09 | Itoa 不支持负数；超声 `GetDistance` 未就绪返回 `-1` 覆盖上次有效值；MPU int32 偏航累加约 2147° 溢出且无健康标志 | 旧 `pkg/tool/tool.go`（现已委托 `textfmt`）；旧 `sensor/ultrasonic/*.go:51-68`；设计 §1.2(9) | **已修复**：`pkg/textfmt.Itoa` 支持负数/最小 int（`pkg/textfmt/textfmt.go`，`TestItoa`）；超声 `Take()` 单次消费（`drivers/ultrasonic/hcsr04.go:79-90`），硬件保存 `sonarLastMM/sonarLastMs` 并用 150ms 有效窗（`akeman/hardware.go:243-255`）；MPU 用 int64 累加（`drivers/mpu6050/mpu6050.go:54-56,214`）并提供 `Healthy()`（`:242-245`）；AkeMan 用锁存校准标志决定 `IMUOK`（`akeman/hardware.go:169-196,257-265`）。 |
+| P1-09 | Itoa 不支持负数；超声 `GetDistance` 未就绪返回 `-1` 覆盖上次有效值；MPU int32 偏航累加约 2147° 溢出且无健康标志 | 旧 `pkg/tool/tool.go`（现已委托 `textfmt`）；旧 `sensor/ultrasonic/*.go:51-68`；设计 §1.2(9) | **已修复**：`pkg/textfmt.Itoa` 支持负数/最小 int（`pkg/textfmt/textfmt.go`，`TestItoa`）；超声 `Take()` 单次消费（`drivers/ultrasonic/hcsr04.go:79-90`），硬件保存 `sonarMM/sonarMs` 并用 150ms 有效窗（`akeman/hardware.go:243-255`）；MPU 用 int64 累加（`drivers/mpu6050/mpu6050.go:54-56,214`）并提供 `Healthy()`（`:242-245`）；AkeMan 用锁存校准标志决定 `IMUOK`（`akeman/hardware.go:169-196,257-265`）。 |
 | P1-10 | 5 个 ticker + `select` 顺序随机；Arcade 阻塞 OLED 100ms 拖住 10ms 循迹 | 迁移前 `legacy/akeman-bak/main.go.pre-internal-rewrite-20261122:63-124`；设计 §1.2(10) | **已修复**：两车全部收敛到单 10ms 循环；控制先于显示；OLED 20ms 最多刷 1 页、250ms 重绘。AkeMan 用固定网格 `Sleep`（`akeman/main.go:56-75`）。Arcade 仍用单 `time.Ticker`（`arcade/main.go:55-62`），见 P2-16。 |
 
 ### 4.3 P2（结构/资源）与重构后新发现
@@ -209,7 +209,7 @@ UART RX goroutine ──> Mailbox ──> comm.HandleBatch ──> HostInput / R
 | L298N `-1` 哨兵 | `drivers/motor/l298n.go:53-99` 删除哨兵 | 已修复 |
 | 协议三端不一致 | `pkg/protocol` 单一实现；`host/ioctl`、`host/pi4b`、`host/gamepad`、`host/gui/protocol.py` 同步 | 已修复 |
 | 负 Itoa 空白 | `pkg/textfmt/textfmt.go` + `TestItoa`；旧 `pkg/tool.Itoa` 委托 | 已修复 |
-| 声呐 `-1` 覆盖 | `drivers/ultrasonic.Take()` + `sonarLastMM/sonarLastMs` + 150ms 有效窗 | 已修复 |
+| 声呐 `-1` 覆盖 | `drivers/ultrasonic.Take()` + `sonarMM/sonarMs` + 150ms 有效窗 | 已修复 |
 | 调度不确定 | 单 10ms 环；控制先于显示；显示页刷新让位 | 已修复（Arcade ticker 见 P2-16） |
 | 中位 50µs 不一致 | `control.TurnPulseNs` + `ServoConfig.TrimNs`；stop/center 统一 | 已修复，测试覆盖 |
 | MPU 溢出/无健康 | int64 累加 + `Healthy()` + 校准锁存 | 已修复 |
@@ -286,7 +286,7 @@ gofmt -l firmware pkg host
 
 - PS2 实际失联到停车的 150ms 时序、重新连接后的 START 行为；
 - 舵机机械端点、中位 trim、声呐 0/90/180° 与车头方向；
-- 循迹 `LineSensorOrder`、PID 参数、丢线搜索方向；
+- 循迹 `LineOrder`、PID 参数、丢线搜索方向；
 - 避障 4 角扫描、IR 融合、45° 优先、Tank/Arc 转向、MPU `YawSign`；
 - 超声 4m/无效回波、I2C 400kHz 线长稳定性、OLED 页刷新视觉；
 - 电机方向、PWM 100Hz 噪声/发热、电池压降与双电机+双舵机堵转；

@@ -1,6 +1,6 @@
 # 文档索引（唯一真相）
 
-> **本目录下的 `analysis.md`、`requirements.md`、`implementation.md`、`protocol.md`、`hardware.md`、`verification.md` 是当前固件与上位机的唯一权威文档。**
+> **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。** `implementation.md`、`protocol.md`、`hardware.md`、`verification.md` 计划于 Task 19 创建；创建前以 `analysis.md`、`requirements.md` 与代码为准。
 > 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/archive/` 是历史快照；两者只用于追溯，**不得作为修改代码的依据**。
 

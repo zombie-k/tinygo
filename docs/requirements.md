@@ -2,7 +2,7 @@
 
 - 版本：1.0（2026-11-22）
 - 状态：当前实现基线；可作为重新设计的需求输入
-- 适用仓库：`/home/kekys/github/tinygo-claude`
+- 适用仓库：本仓库（根目录）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
 - 正式入口：`firmware/akeman`、`firmware/arcade`
@@ -188,7 +188,7 @@
 | ID | 需求 | 验证 |
 |----|------|------|
 | HR-I2C-01 | I2C1 400kHz；OLED SSD1306 0x3C、PCA9685 0x40、MPU6050 0x68 共用；必须有上拉与共地 | `i2cdetect` 类扫描/实车；三器件可同时工作 |
-| HR-I2C-02 | 单次 I2C 事务必须有界：OLED 页 133B、PCA 4B、MPU 6B 读；不得使用 DMA/中断刷屏 | 代码审查；实车不卡控制 |
+| HR-I2C-02 | 单次 I2C 事务必须有界：OLED 页 133B、PCA 4B、MPU 14B 读；不得使用 DMA/中断刷屏 | 代码审查；实车不卡控制 |
 | HR-UART-01 | UART1 115200 8N1；TTL 电平（蓝牙模块/树莓派需电平兼容） | 上位机 `ping` 有响应；长时间无丢帧 |
 | HR-PS2-01 | PS2 接收器四线软件 SPI；依赖 DWT 微秒延时；3.3V 兼容 | 手柄配置成功；`ReadGamepadFast` 单次 ≤5ms |
 | HR-PS2-02 | PS2 摇杆原始 0..255 映射为约 ±90（不是 ±100）；死区 118..138 归零 | `GetStick` 输出范围；OI-06 |
@@ -266,14 +266,14 @@
 | FR-SAFE-01 | **唯一最终安全门**：任何电机/舵机输出只有 `Armed && !Failsafe` 才允许；不满足时左右轮 0、转向中位、声呐 90°。所有模式/FSM 不得绕过 | `ApplySafety` + `hw.ApplyDrive`；`TestSafetyGate`、`TestApplySafety` |
 | FR-SAFE-02 | 上电不自动 arm；未接 PS2 不算 failsafe，只显示 `DISARMED`；电机 PWM=0、方向脚低 | `TestBootNoPS2IsNotFailsafe`；实车 |
 | FR-SAFE-03 | 非 Link 下 PS2 连续 3 次快速读失败（约 150ms，50ms 周期）→ `PS2OK=false`、`Failsafe=true`、`Reason=PS2Lost`；`StopOnLinkLoss=true` 时同时 `Armed=false`；立即停车、转向/声呐回中 | `TestPS2LossDisarms`、`TestUpdateSafetyPS2LossStopsTracker` |
-| FR-SAFE-04 | PS2 恢复后不自动 arm：一次成功读取只清除 `PS2Lost`/Failsafe 并保持 disarmed；操作者必须重新按 START 才 arm。START 清除所有锁存原因 | `TestPS2SuccessClearsLostButKeepsDisarmed`、`TestStartClearsFailsafeAndArms` |
-| FR-SAFE-05 | SELECT 是电平触发急停，优先级最高：任何模式立即停车、disarm、`Reason=Disarmed`；Link 中同时退出到 Manual | `TestUpdateSELECTStops`、`TestLinkSelectExitsAndStops` |
-| FR-SAFE-06 | START 在非 Link 下切换 arm：arm 时清 `Failsafe`/`Reason`；disarm 时只 disarm。Link 中 START 被忽略（arm 由主机 `SetReady` 决定） | `TestStartTogglesOff`、`TestLinkStartIgnored` |
-| FR-SAFE-07 | 切模式（按键或主机）一律 `Armed=false`、PID `Reset()`、Line/Avoid 清空、舵机由安全帧回中；操作者需重新 START | `TestModeSwitchDisarms`、`TestSetModeResetsAndFallsBack` |
-| FR-SAFE-08 | 非法/不支持模式回退 Manual 并 disarm；不支持的 Auto/Link 由配置拒绝；当前不锁存 `ModeChange` 原因（OI-16） | `TestSetModeResetsAndFallsBack`、`TestSetModeUnsupportedByConfig` |
+| FR-SAFE-04 | PS2 恢复不自动 arm，且只清除 `PS2Lost` 锁存：一次成功读取仅在 `Reason==PS2Lost` 时清 `Failsafe`/`Reason`；`Disarmed`/`LinkLost` 等其它原因保持。默认 `StopOnLinkLoss=true` 时车辆已 disarmed，操作者必须重新按 START（非 Link）。START 清除所有锁存原因。`StopOnLinkLoss=false` 时 `PS2Lost` 期间保持 Armed，恢复后回到 READY | `TestPS2SuccessClearsLostButKeepsDisarmed`、`TestPS2SuccessKeepsOtherFailsafe`、`TestStartClearsFailsafeAndArms` |
+| FR-SAFE-05 | SELECT 是电平触发急停，优先级最高：任何模式立即停车、disarm、`Failsafe=true`、`Reason=Disarmed`；Link 中同时退出到 Manual | `TestUpdateSELECTStops`、`TestLinkSelectExitsAndStops` |
+| FR-SAFE-06 | START 在非 Link 下切换 arm：arm 时清 `Failsafe`/`Reason`；disarm 时只清 `Armed`（不清 `Failsafe`/`Reason`）。Link 中 START 被忽略（arm 由主机 `SetReady` 决定） | `TestStartTogglesOff`、`TestLinkStartIgnored` |
+| FR-SAFE-07 | 被接受的切模式（按键；主机在 disarmed 非 Link 或 Link 中发出的 `SetMode(0/1/2)`；任意状态下的 `SetMode(Link)`）一律 `Armed=false`、PID `Reset()`、Line/Avoid 清空、舵机由安全帧回中；操作者需重新 START。被拒绝的主机模式请求不改变状态（FR-SAFE-08） | `TestModeSwitchDisarms`、`TestSetModeResetsAndFallsBack` |
+| FR-SAFE-08 | 模式拒绝与回退分离：主机 `SetMode` 非法值返回 `BAD_PARAM`、不支持的 Auto/Link 返回 `UNSUPPORTED`、非 Link armed 的 `SetMode(0/1/2)` 返回 `BUSY`，三者都不改变 `control.State`；`control.SetMode` 是唯一回退路径（PS2 按键/控制层兜底），非法或不支持模式回退 Manual 并 disarm。当前不锁存 `ModeChange` 原因（OI-16） | `TestSetModeResetsAndFallsBack`、`TestSetModeUnsupportedByConfig`、`TestSetModeRequiresDisarmOutsideLink` |
 | FR-SAFE-09 | Link 模式 500ms 无有效 `SetDrive`/`SetWheel`（从进入 Link 或最后驱动命令计）→ 停车、disarm、`Reason=LinkLost`、退回 Manual、PID/Line/Avoid 复位 | `TestLinkTimeoutStopsAndExits`、`TestLinkTimeoutUsesHostOrLinkStart` |
 | FR-SAFE-10 | 所有运动输出先 `Clamp100(-100..100)`；电机驱动不得使用 `-1` 哨兵；安全停车时舵机中位/声呐 90° | `TestClamp100`、`TestApplySafety`；代码审查 |
-| FR-SAFE-11 | Failsafe 是带原因的锁存位：`Disarmed`（SELECT/Stop）、`PS2Lost`、`LinkLost` 当前实际使用；上电是 `Failsafe=false/Reason=None`，不是锁存 `Disarmed`；`ModeChange`/`Protocol` 常量存在但未锁存（OI-16）。清除不等于自动 arm | `TestNewState`、`TestStop`、`TestPS2Success...`、`TestSetModeLinkEntryAndExit` |
+| FR-SAFE-11 | Failsafe 是带原因的锁存位：`Disarmed`（SELECT/Stop）、`PS2Lost`、`LinkLost` 当前实际使用；上电是 `Failsafe=false/Reason=None`，不是锁存 `Disarmed`；`ModeChange`/`Protocol` 常量存在但未锁存（OI-16）。清除不等于自动 arm；`SetReady(false)` 只清 `Armed`，不清 `Failsafe`/`Reason` | `TestNewState`、`TestStop`、`TestPS2Success...`、`TestSetModeLinkEntryAndExit` |
 | FR-SAFE-12 | 主机 `System.Stop`/`Chassis.Stop` 始终接受：立即停车、disarm、`Reason=Disarmed`；Link 中保持 Link 并重启 500ms grace，主机可再 `SetReady(true)` | `TestStopAlwaysAccepted`、`TestChassisStopAlwaysAcceptedAndDisarms`、`TestSetReadyClearsLinkLost` |
 | FR-SAFE-13 | 避障 FSM 每拍读取 `Armed`；失联/未 arm 立即回 Idle 并输出 0；执行器层仍兜底 | `TestAvoidDisarmStopsTurn`、`TestUpdateAutoDisarmOnPS2Loss` |
 
@@ -310,9 +310,9 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| FR-AUTO-01 | 仅 `AllowAuto=true` 的车可用；Arcade 拒绝 Auto（按键忽略，主机返回 UNSUPPORTED） | `TestSquareRequiresAllowAuto`、`TestSetModeAutoUnsupported` |
+| FR-AUTO-01 | 仅 `AllowAuto=true` 的车可用。Arcade 非 Link 时 Square 按键无效；Link 中 Square 退出 Link 并由 `control.SetMode` 回退到 Manual；主机 `SetMode(Auto)` 返回 `UNSUPPORTED` 且状态不变 | `TestSquareRequiresAllowAuto`、`TestSetModeAutoUnsupported`、`TestLinkModeKeyExits` |
 | FR-AUTO-02 | 触发条件：`SonarValid && 0 ≤ dist < ObstacleDistThresholdMM(350)` 或左/右 IR 任一触发 | `TestAvoidScanAndTurn`、`TestAutoCruiseAndAvoid` |
-| FR-AUTO-03 | FSM：Idle → Stopping(100ms) → 4×[ScanSet → ScanSettle(250ms) → ScanSample] → Choose → Turn → Cooldown(300ms) → Idle；扫描期间每 50ms 仍触发 Ping | `TestAvoidScanAndTurn`；代码审查 |
+| FR-AUTO-03 | FSM：Idle → Stopping(100ms) → 4×[ScanSet → ScanSettle(250ms) → ScanSample] → Choose → Turn → Cooldown(300ms) → Idle；扫描期间每 50ms 仍调用超声 `Trigger()`（与协议命令 `System.Ping` 无关） | `TestAvoidScanAndTurn`；代码审查 |
 | FR-AUTO-04 | 扫描角顺序 `[180,135,45,0]`（左90/左45/右45/右90），中心 90°；每角等待 `ScanSettleMs=250ms` 后采样 | `TestAvoidScanAndTurn` |
 | FR-AUTO-05 | 采样有效窗 150ms；无效/无回波记 999mm；最近有效距离由硬件保存，`-1` 不得覆盖 | 代码审查；`TestAvoidScanAndTurn` |
 | FR-AUTO-06 | IR 融合：左 IR 将 0/1 扇区（左90/左45）置 0；右 IR 将 2/3（右45/右90）置 0 | 代码审查 + 实车 |
@@ -338,18 +338,18 @@
 | FR-LINK-06 | Link 中 `System.Stop`/`Chassis.Stop`：停车、disarm、`Reason=Disarmed`，但仍留在 Link；重启 grace，主机可再 `SetReady(true)` | `TestStopAlwaysAccepted`、`TestSetReadyClearsLinkLost` |
 | FR-LINK-07 | Link 期间忽略 PS2 健康状态（可无手柄）；但 PS2 SELECT 仍有效 | `TestLinkIgnoresPS2`、`TestLinkSelectExitsAndStops` |
 | FR-LINK-08 | 驱动命令按车种混控：Drive 用 `mixWheels`；Wheel 直接给左右轮；无驱动命令时输出 0 | `TestLinkDriveAndWheel` |
-| FR-LINK-09 | Link 不持久化到 Flash；`AllowLink` 可在配置中关闭；关闭时 `SetMode(Link)` 返回 UNSUPPORTED | `TestSetModeUnsupportedByConfig` |
+| FR-LINK-09 | Link 不持久化到 Flash；`AllowLink` 可在配置中关闭；关闭时 `SetMode(Link)` 返回 UNSUPPORTED 且状态不变 | `TestSetModeUnsupportedByConfig` |
 
 ### 6.7 FR-ACT：执行器
 
 | ID | 需求 | 验证 |
 |----|------|------|
 | FR-ACT-01 | L298N：`SetSpeed(left,right)` 接收 -100..100；`>0` 正转、`<0` 反转、`0` 两方向脚低；无 `-1` 哨兵；越界 clamp | 代码审查；`TestClamp100` |
-| FR-ACT-02 | 唯一写入点：电机的所有写入只在 `hw.ApplyDrive`；`Armed && !Failsafe` 才 `SetSpeed`，否则 `Stop()` | 代码审查；`TestSafetyGate` |
+| FR-ACT-02 | 初始化完成后，运行时电机写入只在 `hw.ApplyDrive`（构造阶段 `newHardware` 会额外调用一次 `motor.Stop()` 置上电安全态）；`Armed && !Failsafe` 才 `SetSpeed`，否则 `Stop()` | 代码审查；`TestSafetyGate` |
 | FR-ACT-03 | 转向舵机：`TurnPulseNs` 以 `MidPulseNs+TrimNs` 为中位；`turn=-100/+100` 固定到 `MinPulseNs`/`MaxPulseNs`；`turn=0` 与停车同一中位；AkeMan trim=50,000ns | `TestTurnPulseNs` |
 | FR-ACT-04 | 主机 `Steering.SetAngle` 把 0..180 映射到标定转向范围；`SetPulse` 线单位 µs，固件换 ns 并夹到 `MinPulseNs..MaxPulseNs`；`Center` 回中；均不得越过机械端点 | `TestActuatorActionsWhileDisarmed`；代码审查 |
 | FR-ACT-05 | 声呐舵机：`SetAngle(0..180)`；安全帧强制 90°；主机 `Sonar.SetServoAngle` 仅在允许调参时执行 | `TestApplySafety`、`TestActuatorActionsWhileDisarmed` |
-| FR-ACT-06 | 舵机写入缓存：与上次相同的脉宽/角度跳过 I2C，减少总线占用 | 代码审查 |
+| FR-ACT-06 | 仅 AkeMan 做舵机写入缓存：与上次相同的脉宽/角度跳过 I2C，减少总线占用。Arcade 当前每个控制拍都重写声呐舵机角（无转向舵机、无缓存）；是否增加缓存见 OI-19 | 代码审查（`akeman/hardware.go` 的 `setSteering`/`setSonarAngle` 对比 `arcade/hardware.go` 的 `ApplyDrive`） |
 | FR-ACT-07 | Arcade 不写 ch0；`ApplyAction` 只处理 SonarAngle，Steering/ResetYaw 动作被忽略 | 代码审查 |
 | FR-ACT-08 | AkeMan 主机舵机定位在 `!Armed 或 Link` 期间作为持久覆盖，直到 disarm→arm（非 Link）、Stop、切模式时清除；清除后由控制帧重新接管 | 代码审查；实车 |
 
@@ -371,7 +371,7 @@
 | FR-COMM-01 | 帧格式/CRC/尾字节按 IF-UART-02；`Encode` 写调用方固定数组，容量不足返回 0；`NewFrame` 截断 >32B payload | `TestEncodeGoldenPing`、`TestEncodeTooSmall`、`TestMaxFrameSize`、`TestNewFrameCopiesPayload` |
 | FR-COMM-02 | 解码器逐字节状态机；VER 不符、LEN>32、CRC 错、TAIL 错均重同步到 `AA 55`；截断/噪声不得 panic；坏帧直接丢弃，不产生 BAD_FRAME 响应（该结果码预留给未来显式校验） | `TestDecoderBadCRCResync`、`TestDecoderTruncatedFrameDoesNotEmit`、`TestDecoderNeverPanicsOnArbitraryBytes` |
 | FR-COMM-03 | 响应首字节结果码：0 OK、1 BAD_FRAME、2 UNKNOWN_CMD、3 BAD_PARAM、4 BUSY、5 NOT_ARMED、6 UNSUPPORTED；响应回填 DEV/CMD/SEQ | `TestReplyEchoesRequest`、`TestUnknownCommands`、`TestBadPayloadLengthsAndValues` |
-| FR-COMM-04 | 权限表：只读/急停总接受；调参仅 `!Armed 或 Link`；驱动仅 Link+armed；`SetReady(true)` 仅 Link；非 Link `SetMode` 仅 disarmed；Auto/Link 受 Allow 配置限制；`System.Reset` 不支持 | `TestHostAllowsTable`、`TestDriveOnlyInLink`、`TestPIDTuningWhileArmedRejected`、`TestSetModeRequiresDisarmOutsideLink` |
+| FR-COMM-04 | 权限表：只读/急停总接受；调参仅 `!Armed 或 Link`；驱动仅 Link+armed；`SetReady(true)` 仅 Link；非 Link `SetMode` 仅 disarmed；Auto/Link 受 Allow 配置限制；`System.Reset` 不支持。被拒绝的请求不改变 `control.State` | `TestHostAllowsTable`、`TestDriveOnlyInLink`、`TestPIDTuningWhileArmedRejected`、`TestSetModeRequiresDisarmOutsideLink` |
 | FR-COMM-05 | Mailbox：8 槽 SPSC，`head/tail` 原子；满时丢新帧并置 overflow；零值可用；不阻塞 | `TestMailboxFIFOAndOverflow`、`TestMailboxConcurrentSPSC`、`TestMailboxClearOverflow` |
 | FR-COMM-06 | 主环每 10ms 最多 drain 4 帧；每批最多 4 应答/4 动作；应答只在主环写 | `TestBatchCapsAtFourFrames`；代码审查 |
 | FR-COMM-07 | 命令只修改 `control.State` 或产生 `Action`；应用层在 `ApplyDrive` 后执行动作；SetPID/SetLevel 立即生效并附 Action；不分配 | `TestHandleBatchDoesNotAllocate`、`TestActuatorActionsWhileDisarmed` |
@@ -415,7 +415,7 @@
 | NFR-TIM-03 | 控制先于显示；显示页刷在控制/执行/通信之后；若某拍超时，后续 tick 合并/跳过，不补跑 | 代码审查；AkeMan `Sleep` 网格 |
 | NFR-TIM-04 | PS2 主路径单次快速读 ≤5ms，不 reconfig；reconfig 只在 `Armed=false` 时、≤1 次/秒 | `ReadGamepadFast`；实车计时 |
 | NFR-TIM-05 | 每拍最多 drain 4 条 UART 命令，避免命令风暴饿死控制 | `main.go`；`TestBatchCapsAtFourFrames` |
-| NFR-TIM-06 | I2C 事务有界：OLED 页 133B（约 3.3ms@400k）、PCA 4B、MPU 6B 读；无 DMA/中断刷屏 | 代码审查；实车 |
+| NFR-TIM-06 | I2C 事务有界：OLED 页 133B（约 3.3ms@400k）、PCA 4B、MPU 14B 读（约 0.4ms@400k）；无 DMA/中断刷屏 | 代码审查；实车 |
 | NFR-TIM-07 | 最坏单拍预算目标 ≤10ms：PS2 ≤5ms + MPU ≤1.5ms + 页刷 ≤3.3ms 不应叠加在控制前；显示可让位 | 实车/示波器；OI-18 |
 
 ### 7.2 NFR-RES：资源
@@ -465,41 +465,74 @@
 
 ### 8.1 顶层模式状态机
 
-状态：`Manual`、`Tracker`、`Auto`（仅 AkeMan）、`Link`。
+状态：`Manual`、`Tracker`、`Auto`（仅 AkeMan）、`Link`。模式切换有两条入口，行为不同：PS2 按键/控制层兜底走 `control.SetMode`（会回退 Manual）；主机请求走 `comm` 校验（拒绝且**不改变状态**）。
+
+**A. PS2 按键与控制层（`control.SetMode`）**
 
 | 当前 | 事件 | 守卫 | 新状态 | 动作 |
 |------|------|------|--------|------|
 | 上电 | — | — | `DefaultMode`（AkeMan Manual / Arcade Tracker） | disarmed，level=0，PID/line/avoid 复位 |
-| 任意非 Link | L1 或主机 `SetMode(Manual)` | 主机：`Armed=false`，否则 BUSY | Manual | disarm、PID/line/avoid 复位、舵机回中 |
-| 任意非 Link | L2 或主机 `SetMode(Tracker)` | 同上 | Tracker | 同上 |
-| 任意非 Link | Square 或主机 `SetMode(Auto)` | `AllowAuto=true`；主机还需 disarmed | Auto | 同上 |
-| 任意非 Link | 主机 `SetMode(Link)` | `AllowLink=true` | Link | disarm、清 PS2Lost/Failsafe、记录 LinkStartMs |
-| 任意 | `SetMode(非法/不支持)` | — | Manual | disarm、PID/line/avoid 复位；不锁存 ModeChange（OI-16） |
-| Link | PS2 L1/L2/Square | — | Manual/Tracker/Auto | disarm；Square 在 `AllowAuto=false` 时回 Manual |
-| Link | 主机 `SetMode(0/1/2)` | 任意 armed 也接受 | 对应模式 | 退出 Link、disarm |
+| 任意非 Link | L1 | — | Manual | disarm、PID/line/avoid 复位、舵机回中 |
+| 任意非 Link | L2 | — | Tracker | 同上 |
+| 任意非 Link | Square | `AllowAuto=true` | Auto | 同上 |
+| 任意非 Link | Square | `AllowAuto=false` | 原模式 | 忽略（Arcade 无 Auto） |
+| Link | L1 / L2 | — | Manual / Tracker | 退出 Link、disarm、复位 |
+| Link | Square | `AllowAuto=true` | Auto | 退出 Link、disarm、复位 |
+| Link | Square | `AllowAuto=false` | Manual | 退出 Link、disarm、复位（`control.SetMode` 回退） |
 | Link | 500ms 无驱动 | — | Manual | disarm、LinkLost、PID/line/avoid 复位 |
-| 任意 | SELECT | — | 原模式（Link→Manual） | Stop（disarm、Disarmed）；Link 中退出 |
+| 任意 | SELECT | — | 原模式（Link→Manual） | `Stop`（disarm、Disarmed）；Link 中退出 |
 | Link | START | — | Link | 忽略 |
-| 任意非 Link | START | — | 原模式 | 切换 armed；arm 时清 Failsafe/Reason |
+| 任意非 Link | START（`Armed=false`） | — | 原模式 | Armed=true，清 Failsafe/Reason |
+| 任意非 Link | START（`Armed=true`） | — | 原模式 | Armed=false；不清 Failsafe/Reason |
+| 任意（控制层兜底） | `control.SetMode` 非法/不支持 | — | Manual | disarm、PID/line/avoid 复位；不锁存 ModeChange（OI-16） |
+
+`control.SetMode` 是唯一的“回退 Manual”路径，只在按键处理和控制层未知模式兜底时被调用；主机请求不会走到回退（见 B）。
+
+**B. 主机 `System.SetMode`（`comm.Handler` 校验）**
+
+| 当前 | 请求 | 结果码 | 状态变化 |
+|------|------|--------|----------|
+| 任意 | `SetMode(>Link)` | `BAD_PARAM` | 无 |
+| 任意 | `SetMode(Auto)` 且 `AllowAuto=false` | `UNSUPPORTED` | 无 |
+| 任意 | `SetMode(Link)` 且 `AllowLink=false` | `UNSUPPORTED` | 无 |
+| 非 Link、`Armed=true` | `SetMode(Manual/Tracker)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `BUSY` | 无 |
+| 非 Link、`Armed=false` | `SetMode(Manual/Tracker)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `OK` | 对应模式，disarm、复位 |
+| Link、任意 Armed | `SetMode(Manual/Tracker)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `OK` | 退出 Link、disarm、复位 |
+| 任意 | `SetMode(Link)` | `OK` | Link、disarm、清 Failsafe、记录 LinkStartMs |
+
+主机校验顺序为：长度 → 非法值 → `AllowAuto`/`AllowLink` → 非 Link armed 的 BUSY；因此不支持的模式在 armed 时仍返回 `UNSUPPORTED` 而非 `BUSY`。
 
 ### 8.2 安全状态机
 
-状态：`DISARMED`（Armed=false）、`ARMED`（Armed=true 且 Failsafe=false）、`FAILSAFE`（Failsafe=true，Armed 可为 false）。
+安全状态由 `Armed`/`Failsafe` 两个标志派生（代码中没有独立枚举），按以下优先级判定：
+
+| 状态 | 条件 | 执行器 | 说明 |
+|------|------|--------|------|
+| `FAILSAFE` | `Failsafe=true`（无论 `Armed`） | 强制 0 / 中位 | 锁存原因见 `Reason` |
+| `READY` | `Failsafe=false` 且 `Armed=true` | 输出控制帧 | 可行驶 |
+| `DISARMED` | `Failsafe=false` 且 `Armed=false` | 强制 0 / 中位 | 正常待命 |
+
+`FAILSAFE` 优先于 `READY`：`StopOnLinkLoss=false` 时 `PS2Lost` 可以锁存而 `Armed` 仍为 true，此时状态是 `FAILSAFE` 而不是 `READY`。OLED 仍只显示 `ARMED`/`DISARMED`（`armedName`），failsafe 由原因行与遥测 bit7 表达。
 
 | 当前 | 事件 | 守卫/动作 | 新状态 |
 |------|------|-----------|--------|
 | 上电 | — | Armed=false, Failsafe=false, Reason=None；PWM=0、方向低 | DISARMED |
-| DISARMED | START（非 Link） | Armed=true，清 Failsafe/Reason | ARMED |
-| DISARMED | `SetReady(true)`（Link） | Armed=true，清 Failsafe/Reason，HostOK=true，刷新 grace | ARMED |
-| ARMED | START（非 Link） | Armed=false | DISARMED |
-| ARMED | SELECT / `System.Stop` / `Chassis.Stop` | Armed=false，Failsafe=true，Reason=Disarmed；Link 中重启 grace | FAILSAFE |
-| ARMED | 非 Link 连续 3 次 PS2 失败 | Failsafe=true，Reason=PS2Lost；`StopOnLinkLoss` 时 Armed=false | FAILSAFE |
-| ARMED | Link 500ms 无驱动 | Failsafe=true，Reason=LinkLost，Armed=false，Mode=Manual | FAILSAFE |
-| FAILSAFE | 成功 PS2 读取 | 清 PS2Lost/Failsafe/Reason，但不 arm | DISARMED |
-| FAILSAFE | START（非 Link，PS2 在线） | Armed=true，清 Failsafe/Reason（包括 PS2Lost/LinkLost） | ARMED |
-| FAILSAFE | `SetReady(true)`（Link） | Armed=true，清 Failsafe/Reason，刷新 grace | ARMED |
-| FAILSAFE | `SetReady(false)` | Armed=false | DISARMED |
-| 任意 | 模式切换 | Armed=false；进入 Link 清 Failsafe；退出 Link 只保持 disarm。若切换前已锁存 Failsafe 且未进入 Link，则仍为 FAILSAFE | DISARMED 或保持 FAILSAFE |
+| DISARMED | START（非 Link） | Armed=true，清 Failsafe/Reason | READY |
+| DISARMED | `SetReady(true)`（Link） | Armed=true，清 Failsafe/Reason，HostOK=true，刷新 grace | READY |
+| READY | START（非 Link） | Armed=false；不触碰 Failsafe/Reason | DISARMED |
+| READY | `SetReady(false)`（Link） | Armed=false；不清 Failsafe/Reason | DISARMED |
+| READY | SELECT / `System.Stop` / `Chassis.Stop` | Armed=false，Failsafe=true，Reason=Disarmed；Link 中保持 Link 并重启 grace | FAILSAFE |
+| READY | 非 Link 连续 3 次 PS2 失败 | Failsafe=true，Reason=PS2Lost；`StopOnLinkLoss=true`（默认）时 Armed=false，否则保持 Armed=true | FAILSAFE |
+| READY | Link 500ms 无驱动 | Failsafe=true，Reason=LinkLost，Armed=false，Mode=Manual，复位 PID/line/avoid | FAILSAFE |
+| FAILSAFE | 成功 PS2 读取，`Reason==PS2Lost` | 只清 PS2Lost/Failsafe；不改变 Armed | Armed=false → DISARMED；Armed=true（`StopOnLinkLoss=false`）→ READY |
+| FAILSAFE | 成功 PS2 读取，`Reason!=PS2Lost` | 原因保持 | FAILSAFE |
+| FAILSAFE（Armed=false） | START（非 Link） | Armed=true，清 Failsafe/Reason（含 Disarmed/LinkLost/PS2Lost） | READY |
+| FAILSAFE（Armed=true） | START（非 Link） | Armed=false；不清 Failsafe/Reason | FAILSAFE（需再按一次 START） |
+| FAILSAFE | `SetReady(true)`（Link） | Armed=true，清 Failsafe/Reason，刷新 grace | READY |
+| FAILSAFE | `SetReady(false)` | 只清 Armed；Failsafe/Reason 保持 | FAILSAFE |
+| FAILSAFE | SELECT / Stop | Armed=false，Reason 覆盖为 Disarmed（仍锁存） | FAILSAFE |
+| DISARMED | SELECT / Stop | Armed=false，Failsafe=true，Reason=Disarmed | FAILSAFE |
+| 任意 | 模式切换（`control.SetMode`） | Armed=false；进入 Link 清 Failsafe/Reason；退出 Link 或其它切换不清 | 进入 Link → DISARMED；已有锁存 → FAILSAFE；否则 DISARMED |
 
 ### 8.3 避障 FSM（仅 AkeMan Auto）
 
@@ -523,12 +556,15 @@
 |------|------|------|--------|
 | NotLink | 主机 `SetMode(Link)`（AllowLink） | 清 PS2Lost/Failsafe，LinkStartMs=now，Armed=false | LinkDisarmed |
 | LinkDisarmed | `SetReady(true)` | Armed=true，清 Failsafe，HostOK=true，刷新 grace | LinkArmed |
-| LinkArmed | `SetReady(false)` / Stop | Armed=false；Stop 置 Disarmed、重启 grace；保持 Link | LinkDisarmed |
+| LinkArmed | `SetReady(false)` | Armed=false；Failsafe/Reason 不变；保持 Link | LinkDisarmed（无锁存）/FAILSAFE（有锁存） |
+| LinkArmed | 主机 `Stop` | Armed=false，Failsafe=true，Reason=Disarmed，重启 grace；保持 Link | FAILSAFE（Link 保持） |
 | LinkArmed | Drive/Wheel（Link 且 armed） | 更新 HostInput，刷新 LastDriveMs | LinkArmed |
 | 任意 Link | PS2 L1/L2/Square | 退出 Link + disarm | NotLink（对应模式） |
 | 任意 Link | PS2 SELECT | Stop + 退出 Manual | NotLink |
 | 任意 Link | 500ms 无驱动 | 停车、disarm、LinkLost | NotLink（Manual） |
 | 任意 Link | 主机 `SetMode(0/1/2)` | 退出 Link + disarm | NotLink（对应模式） |
+
+`LinkDisarmed`/`LinkArmed` 是链路子状态，与 §8.2 的安全状态正交：`Stop` 后 Link 保持但安全状态是 `FAILSAFE`；`SetReady(false)` 只清 `Armed`，若已有锁存则仍为 `FAILSAFE`。进入 Link 会清 `Failsafe`，退出 Link 不会。
 
 ### 8.5 主机命令权限矩阵
 
@@ -547,6 +583,8 @@
 | `System.Reset` | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |
 | 未知 DEV/CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD |
 | 长度/参数非法 | BAD_PARAM | BAD_PARAM | BAD_PARAM | BAD_PARAM |
+
+表中的 `BUSY`/`NOT_ARMED`/`UNSUPPORTED`/`BAD_PARAM` 均不改变 `control.State`；被拒绝的 Drive/Wheel 仍刷新 Link 保活时间戳但不产生驱动。只有 `control.SetMode`（按键/控制层兜底，非主机路径）会回退 Manual。
 
 ## 9. 配置默认值
 
@@ -628,7 +666,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | AC-09 | `docs/requirements.md` 可独立作为重新设计输入；`docs/analysis.md` 描述与当前代码一致 | ✅ 本次交付 |
 | AC-10 | PS2 快速读 ≤5ms；拔出约 150ms 内停车 disarm；armed 时无 reconfig 长阻塞 | ⏳ 实车待验证 |
 | AC-11 | Link 不依赖 PS2 可进入/驱动；权限表按 §8.5；Stop 始终急停；退出 Link disarm | ✅ host 测试；实车待验证 |
-| AC-12 | `LineSensorOrder` 可配；线放 Tracking1 下时 `LineError<0` 且向左修正；两种顺序有测试 | ✅ host 测试；实车标定待验证 |
+| AC-12 | `LineOrder` 可配；线放 Tracking1 下时 `LineError<0` 且向左修正；两种顺序有测试 | ✅ host 测试；实车标定待验证 |
 | AC-13 | 最终根目录布局符合计划（Task 21）；`firmware/{akeman,arcade}` 构建路径生效；`pkg/` 只含 `protocol`、`textfmt`；`legacy/` 有 README | ⏳ Task 21 |
 | AC-14 | 两车遥测默认 100ms 开启；16B 布局/flags 与 host 一致 | ✅ 代码/测试；实车抓包待验证 |
 | AC-15 | 舵机中位/端点、MPU YawSign、PID、阈值实车可调并记录，不以“改符号”修方向 | ⏳ 实车 |
@@ -672,6 +710,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
 | 1.0 | 2026-11-22 | 首次建立当前实现需求基线（Task 18）：HR/IF/FR/NFR/AC/OI 编号、两车画像、状态机、配置默认值、追溯矩阵 |
 | — | 2026-11-22 | 设计批准：分层重写、单 10ms 环、页级 OLED、统一协议、Link 权限表 |
 | — | 2026-11-20 | 历史版本：`docs/archive/stm32-project/06-requirements-from-code.md`（已归档，不再维护） |
@@ -698,3 +737,4 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-16 | `FailsafeModeChange`/`FailsafeProtocol` 未使用 | 模式切换/未知模式只 disarm，不锁原因 | 开发者 | 诊断信息 |
 | OI-17 | 丢线停车未 `PID.Reset()` | 当前只在切模式/Link 超时 Reset | 开发者 | 恢复瞬间微分冲击 |
 | OI-18 | 显示页刷与 10ms 预算 | 页刷在控制后阻塞，未显式“超预算让位” | 开发者 | 最坏节拍抖动 |
+| OI-19 | Arcade 舵机写入是否缓存 | 当前每个控制拍都重写声呐舵机角；AkeMan 已缓存脉宽/角度 | 开发者 | 总线占用/一致性（当前无转向舵机，影响有限） |
