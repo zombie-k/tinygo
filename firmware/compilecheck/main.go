@@ -4,6 +4,10 @@ package main
 
 import (
 	_ "github.com/zombie-k/tinygo/firmware/internal/board"
+	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
+	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/encoder"
+	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/motor"
+	_ "github.com/zombie-k/tinygo/firmware/internal/drivers/tracking"
 )
 
 func main() {}
