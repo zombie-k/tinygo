@@ -26,6 +26,10 @@ func TestTrackerTurn(t *testing.T) {
 	if got := TrackerTurn(200, 0, ctrl, cfg); got != -30 {
 		t.Fatalf("err=200 level=0: got %d, want -30", got)
 	}
+	ctrl.Reset()
+	if got := TrackerTurn(300, 30, ctrl, cfg); got != -60 {
+		t.Fatalf("err=300 level=30: got %d, want -60", got)
+	}
 }
 
 func TestYawTurn(t *testing.T) {
