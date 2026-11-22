@@ -199,7 +199,7 @@
 | LINK-003 | P0 | 仅在 `ready=true` 时评估：500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual；`ready=false`（如 Stop/SELECT 后）时该分支不执行，模式保持 Link；期间的 SetDrive/SetWheel 仍刷新 `lastLink` | `ready=true` 时停止发送 0.5s 后车辆停、遥测 mode=0、ready=0；Stop/SELECT 后则保持 mode=3、ready=0；重新使能后仅当最后一次命令距使能不超过 500ms 时车辆按该值运动，否则回 Manual 不运动 |
 | LINK-004 | P0 | `SetMode(0/1/2)` 退出 Link，恢复 PS2；arcade 仅支持 0/1/3 | 主动切模式后 PS2 可再次控制 |
 
-> 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。超时分支仅在 `ready=true` 时评估。`host/gui/ui.py`、`pid.py` 仅在速度 0→非 0，或 PS2 接管（收到 `ResultNotReady`）后用户再次调速时发送一次 `SetMode(3)` 显式进入 Link；进入后每 200ms 只重发 `SetWheel` 保活，不再重发 `SetMode(3)`（后者会每 200ms 强制 `ready=true`，覆盖 PS2 的 L1/L2/Square/SELECT）。收到 `ResultNotReady` 后置 `link_engaged=False` 并停止保活驱动，PS2 保持控制；速度为 0 时停止保活，车辆约 500ms 后超时退出 Link；断开连接时取消定时链，重连时重置解析器并只调度一条保活链。`host/gui/simulator.py` 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
+> 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。超时分支仅在 `ready=true` 时评估。`host/desktop` 的 UART 驾驶必须由用户显式“启用 UART 驾驶”（`SetMode(3)` + `SetReady(1)`），之后每 150ms 仅用 `SetDrive`/`SetWheel` 续期；收到 `ResultNotReady`、遥测离开 Link、断线或急停时停止续期并发 `Chassis.Stop`，不覆盖 PS2 接管。旧 `host/gui`（legacy）的行为为：`ui.py`、`pid.py` 仅在速度 0→非 0，或 PS2 接管（收到 `ResultNotReady`）后用户再次调速时发送一次 `SetMode(3)` 显式进入 Link；进入后每 200ms 只重发 `SetWheel` 保活，不再重发 `SetMode(3)`（后者会每 200ms 强制 `ready=true`，覆盖 PS2 的 L1/L2/Square/SELECT）。收到 `ResultNotReady` 后置 `link_engaged=False` 并停止保活驱动，PS2 保持控制；速度为 0 时停止保活，车辆约 500ms 后超时退出 Link；断开连接时取消定时链，重连时重置解析器并只调度一条保活链。旧 `host/gui/simulator.py` 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
 
 ### 5.6 遥测与协议（TELEM）
 
@@ -268,13 +268,13 @@
 | IF-003 | P0 | 命令表见 `docs/protocol.md`；`SetPulse` 参数单位为微秒（推荐 500–2500），固件乘 1000 后按目标通道配置范围夹紧 | CLI `pulse` 子命令范围 500–2500；越界/未知通道返回错误 |
 | IF-004 | P0 | 遥测 16 字节布局见 `docs/protocol.md` 与 8.5 节 | Go/Python 解析一致；golden 帧通过 |
 | IF-005 | P1 | 上位机 CLI 为 `host/ioctrl`，支持 ping/status/stop/mode/ready/level/drive/wheel/pid/speedpid/closedloop/maxpulses/servo/pulse/center/sonar/tracker/yaw/reset-yaw/monitor | 帮助信息完整；无串口时给出明确错误 |
-| IF-006 | P1 | 上位机 GUI 为 `host/gui`（Python，依赖 `pyserial`、`matplotlib`） | `python3 -m py_compile` 通过；协议常量与 Go 一致 |
+| IF-006 | P1 | 上位机 GUI 为 `host/desktop`（Tkinter，依赖 Python 系统 `tkinter`、`pyserial`、`matplotlib`）；功能覆盖连接、驾驶、调参、舵机/传感器、监视日志与曲线；UART 驾驶须显式 Link + Ready 并 150ms 保活 | `python3 -m py_compile host/desktop/*.py`（legacy `host/gui/*.py` 一并检查）通过；`python3 host/desktop/main.py --self-test` PASS；`--list-ports` 可用；协议常量与 Go 一致 |
 | IF-007 | P2 | 蓝牙 HC-05 115200、从机模式、配对码 1234 | 与 `utils/bluetooth/Configuration.md` 一致；`/dev/rfcomm0` 可收发 |
 | IF-008 | P0 | `Chassis.SetSpeedPID(0x05)`：载荷 3×i16（Kp,Ki,Kd），非负原始系数 | 固件拒绝负值（`ResultBadArg`）；设置后速度环 PID 与积分状态复位 |
 | IF-009 | P0 | `Chassis.SetClosedLoop(0x06)`：载荷 u8，0=开环、非 0=闭环 | 设置后速度环锁定/堵转计数清零；默认闭环 |
 | IF-010 | P0 | `Chassis.SetMaxPulses(0x07)`：载荷 u16 左、u16 右（每 50ms 满速脉冲数） | 任一侧为 0 返回 `ResultBadArg`；设置后速度环状态复位 |
 
-> `host/pi4b` 与 `host/gamepad` 仍基于旧 `pkg/ioctrl`（22 字节/8 字节帧），**与当前固件不兼容**，已归档到 `archive/host/`；新控制请使用 `host/ioctrl` 或 `host/gui`。
+> `host/pi4b` 与 `host/gamepad` 仍基于旧 `pkg/ioctrl`（22 字节/8 字节帧），**与当前固件不兼容**，已归档到 `archive/host/`；新控制请使用 `host/ioctrl` 或 `host/desktop`。`host/gui` 为旧版 GUI（legacy），仅作参考并复用 `host/desktop/protocol.py`。
 
 ---
 
@@ -482,7 +482,7 @@
 | ID | 优先级 | 验收项 | 方法 | 通过条件 | 当前状态 |
 |---|---|---|---|---|---|
 | AC-001 | P0 | 两车独立编译与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman ≤63,000B、arcade ≤62,000B | 已通过（39,420 / 34,092） |
-| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui`（`archive/` 不在范围）、`go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`、`go build ./host/link`、`go build -o ./ioctrl ./host/ioctrl`、Python `py_compile` | 变更目录无格式输出；测试 PASS；构建/语法检查通过 | 已通过（56 项；闭环/DWT/归档后复验） |
+| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl`（`archive/` 不在范围）、`go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`、`go build ./host/link`、`go build -o ./ioctrl ./host/ioctrl`、`python3 -m py_compile host/desktop/*.py host/gui/*.py`（`host/gui` 为 legacy）、`python3 host/desktop/main.py --self-test` | 变更目录无格式输出；测试 PASS；构建/语法检查/桌面协议自检通过 | 已通过（56 项；桌面 `--self-test` PASS；闭环/DWT/归档后复验） |
 | AC-003 | P0 | 上电与自检 | 实车上电；观察 OLED、UART、LED；拔手柄上电 | 1s 后初始化；PS2 失败有提示；akeman 有 MPU 校准提示；LED 状态正确 | 实车待验证 |
 | AC-004 | P0 | 手动模式 | 实车：摇杆、level、START/SELECT、红外（akeman） | 油门/转向方向正确；level 单次缩放；SELECT 立即停；红外限速 30 | 实车待验证 |
 | AC-005 | P0 | 循迹模式 | 实车：直道、左右弯、全白丢线 | 不脱线；PID 限幅有效；丢线直行；切模式无积分残留 | 实车待验证 |
@@ -661,7 +661,7 @@
 
 1. 需求 ID 一经发布保持稳定；废弃需求标记“已废弃”，不复用编号。
 2. 修改 `config.go` 默认值必须在 `docs/verification.md` 记录日期、旧值/新值、验证结果（CFG-003）。
-3. 修改 `pkg/protocol` 帧格式或命令表必须提升 `Version` 并同步 `host/link`、`host/ioctrl`、`host/gui/protocol.py`。
+3. 修改 `pkg/protocol` 帧格式或命令表必须提升 `Version` 并同步 `host/link`、`host/ioctrl`、`host/desktop/protocol.py`（旧 `host/gui` 复用同一实现）。
 4. 任何影响控制输出的改动必须先通过 AC-001、AC-002、AC-013、AC-014，再进入实车 AC-003..AC-012 与 AC-015、AC-016。
 5. 未经实车验证的参数不得在文档或提交信息中表述为“已调好/已通过”。
 6. 闭环相关参数（`MaxPulsesL/R`、`EncoderSign`、`speedpid`）变更后必须重新执行 HW-13..HW-16。

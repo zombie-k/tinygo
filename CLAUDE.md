@@ -13,7 +13,8 @@
 - 编码器闭环：`pkg/car/speed.go`，50ms 周期，默认开启；目标轮速 -100..100%，增量 PID + 前馈 + 斜率限制 + 堵转保护；`MaxPulsesL/R` 默认 370（JBG520 估算），**必须实车标定**。
 - 最终尺寸（`-size short`）：akeman Flash 39,420 / RAM 7,032；arcade Flash 34,092 / RAM 7,024。
 - 协议：UART1 115200 8N1，协议 v1；`Steering.SetPulse` 载荷单位为微秒；Link 超时 500ms；闭环命令 `Chassis.SetSpeedPID(0x05)`、`SetClosedLoop(0x06)`、`SetMaxPulses(0x07)`。
-- 归档：`archive/` 保存旧工程代码（含 `archive/host/pi4b`、`archive/host/gamepad`、`archive/test/`、`archive/terminal/`、`archive/pkg/ioctrl` 等），保留原相对路径且不参与构建；新控制请用 `host/ioctrl` 或 `host/gui`。
+- 上位机：规范 GUI 为 `host/desktop`（Tkinter；`protocol.py` 是唯一 Python 协议实现，`client.py` 负责 pyserial 读线程/事件队列，`app.py` 为界面，`main.py` 支持 `--self-test`/`--list-ports`/`--port`/`--baud`）；依赖 Python 系统 `tkinter`、`pyserial>=3.5`、`matplotlib>=3.5`。`host/gui` 为 legacy 参考，其脚本复用 `host/desktop/protocol.py`；新功能只改 `host/desktop`。
+- 归档：`archive/` 保存旧工程代码（含 `archive/host/pi4b`、`archive/host/gamepad`、`archive/test/`、`archive/terminal/`、`archive/pkg/ioctrl` 等），保留原相对路径且不参与构建；新控制请用 `host/ioctrl` 或 `host/desktop`（`host/gui` 为 legacy）。
 - 文档：`docs/requirements.md`、`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md`、`docs/known-limitations.md`。
 
 ## 黄金命令
@@ -30,10 +31,13 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 tinygo flash -target=bluepill ./app/stm32/akeman
 tinygo flash -target=bluepill ./app/stm32/arcade
 
-# 上位机 CLI 与 Python 语法检查
+# 上位机 CLI、Python 语法检查与桌面协议自检
 go build -o ./ioctrl ./host/ioctrl
-python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
+python3 -m py_compile host/desktop/*.py host/gui/*.py  # host/gui 为 legacy，仅做语法检查
+python3 host/desktop/main.py --self-test
 ```
+
+> `host/desktop` 需要系统 `tkinter` 与 pip 包 `pyserial`、`matplotlib`。PyPI 上的 `serial` 0.0.97 是无关库；若 `serial.tools` 缺失，安装 `pyserial`。
 
 ## 硬约束
 
@@ -54,11 +58,13 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 2. 纯逻辑改动先在 `pkg/car` / `pkg/protocol` 写失败测试，再实现、再跑 `go test`。
 3. 硬件相关改动同步更新 `docs/hardware.md` 与 `docs/verification.md` 清单。
 4. 改完执行：
-   - `gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui`
+   - `gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl`
+   - `python3 -m py_compile host/desktop/*.py host/gui/*.py`（`host/gui` 为 legacy）
+   - `python3 host/desktop/main.py --self-test`
    - `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`
    - 两车 `tinygo build -size short`。
 5. 记录 Flash/RAM；超限按设计规格第 11 节（`docs/superpowers/specs/2026-11-22-stm32f103-tinygo-car-refactor-design.md`）的降级顺序处理。
-6. 涉及协议时同步 `pkg/protocol`、`host/link`、`host/ioctrl`、`host/gui/protocol.py` 与 `docs/protocol.md`。
+6. 涉及协议时同步 `pkg/protocol`、`host/link`、`host/ioctrl`、`host/desktop/protocol.py`（旧 `host/gui` 复用同一实现）与 `docs/protocol.md`。
 
 ## 常见陷阱
 
@@ -68,7 +74,7 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 - OLED 全屏刷新在 400kHz 下约 23ms（旧 100kHz 配置约 90ms）；不要放在 20ms 控制路径里。
 - 超声 `GetDistance()` 返回 `-1` 表示无新数据，不是 0mm；超过 150ms 无新样本距离无效。
 - 舵机脉宽：超声波 0.5–2.5ms，前轮 1.166–1.833ms，不可混用。
-- Link 模式下 `ready=true` 时，500ms 无 `SetDrive`/`SetWheel` 续期超时回 Manual；Stop/SELECT 后 `ready=false` 会保持 Link，重新使能后的下一控制周期再判定；GUI 仅在速度 0→非 0 或 PS2 接管后再次调速时发送一次 `SetMode(3)`，之后每 200ms 只发 `SetWheel` 保活；收到 `ResultNotReady` 后停止保活，避免覆盖 PS2 优先权。
+- Link 模式下 `ready=true` 时，500ms 无 `SetDrive`/`SetWheel` 续期超时回 Manual；Stop/SELECT 后 `ready=false` 会保持 Link，重新使能后的下一控制周期再判定。`host/desktop` 必须显式“启用 UART 驾驶”（`SetMode(3)`+`SetReady(1)`），之后每 150ms 仅发 `SetDrive`/`SetWheel` 保活；收到 `ResultNotReady`、遥测离开 Link、断线或急停时停止保活并发 `Chassis.Stop`，避免覆盖 PS2 优先权。旧 `host/gui`（legacy）在速度 0→非 0 或 PS2 接管后再次调速时发一次 `SetMode(3)`，之后每 200ms 只发 `SetWheel`。
 - 改协议时先更新金帧测试 `AA 55 01 01 00 01 01 00 35 ED`，并升级 `VER`。
 - 两车都依赖 DWT 节拍与失效保护；`DWT FAIL`/`DWT STALL` 时只有复位能恢复。
 - 闭环默认开启：`SpeedL/SpeedR` 现在来自 50ms 速度环缓存，不要再在遥测里调用 `enc.Get()`（会吞掉速度环的脉冲）。

@@ -173,7 +173,7 @@ arcade  code 29596  data 4496  bss 2528 | flash 34092  ram 7024
 # 格式检查（final fix wave 最终范围；无输出即通过）
 # 已知遗留未格式化文件不在该范围：sensor/mpu6050/mpu6050.go、
 # sensor/ir_remote/ir.go、sensor/mpu6050dmp/registers.go
-gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui
+gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl
 
 # 纯逻辑测试（不需要硬件）
 go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
@@ -185,7 +185,17 @@ go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
 go build -o /tmp/ioctrl-check ./host/ioctrl
 
 # Python 语法检查（避免在工作树生成 __pycache__）
-PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
+PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/desktop/*.py host/gui/*.py  # host/gui 为 legacy
+
+# 桌面协议自检（无需显示器/硬件；依赖 pyserial/matplotlib 仅用于 GUI，自检本身不导入 Tk）
+python3 host/desktop/main.py --self-test
+
+# 串口列表（无 pyserial 时回退 glob，不会崩溃）
+python3 host/desktop/main.py --list-ports
+
+# 如需启动 GUI（本验证环境无显示器，未执行）：
+# python3 -m pip install -r host/desktop/requirements.txt
+# python3 host/desktop/main.py
 ```
 
 ### 2.2 测试清单
@@ -264,7 +274,9 @@ PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host
 
 ### 2.3 当前结果
 
-2026-11-22（闭环 + arcade DWT + 归档后）执行 `go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`：**全部 PASS**（56 项：pkg/car 31、pkg/protocol 17、pkg/pid 3、pkg/tool 2、host/link 3）。`gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui` 无输出；Python `py_compile` 通过；`archive/` 为独立模块，不参与上述测试与构建。这仅证明纯逻辑与编解码正确，不覆盖硬件与实时行为。
+2026-11-22（闭环 + arcade DWT + 归档后）执行 `go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`：**全部 PASS**（56 项：pkg/car 31、pkg/protocol 17、pkg/pid 3、pkg/tool 2、host/link 3）。`gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl` 无输出；Python `py_compile` 通过；`archive/` 为独立模块，不参与上述测试与构建。这仅证明纯逻辑与编解码正确，不覆盖硬件与实时行为。
+
+2026-11-22（桌面上位机实现后）：`python3 -m py_compile host/desktop/*.py host/gui/*.py`（`host/gui` 为 legacy，仅语法检查）通过；`python3 host/desktop/main.py --self-test` **PASS**（CRC、金帧、分片、坏帧重同步、遥测往返）；`--list-ports` 在 pyserial 缺失时回退 glob 可用。安装 pyserial 后使用 PTY 假设备验证了 TX/RX 帧与遥测解析。当前环境无显示器，**GUI 未启动**；界面交互未验证，待按 3.3 手动检查。
 
 ---
 
@@ -280,7 +292,7 @@ PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host
 | HW-04 | 循迹模式（AC-005） | 按 L2；直道、左右弯、全白丢线；切模式后重新压线 | 不脱线；转向方向正确；转向限幅有效；全白直行；切模式无积分残留 | 待验证 | |
 | HW-05 | 自动避障触发与扫描（AC-006） | 按 Square 进入 Auto；正前方放 30cm 纸板；观察云台顺序 | 进入避障；扫描顺序左 90/左 45/右 45/右 90；单方向约 450ms 内完成 | 待验证 | |
 | HW-06 | 避障选向与结束（AC-006） | 分别遮挡左/右/正前/三面；观察转向 | 单侧遮挡不向该侧转；45° 优先；三面围堵 180° 调头；到角或超时后停车 300ms、直行 300ms 回 Idle | 待验证 | |
-| HW-07 | Link 模式与超时（AC-007） | `./ioctrl -p <port> mode 3`；循环发 `drive/wheel`；停止发送；按 L1；再用 GUI（`ui.py`/`pid.py`）调速进入 Link 后按 PS2 L1 | 远程可控；停止 0.5s 后停车、mode 回 0、ready=0；L1 立即回 Manual；GUI 的 200ms 保活收到 `ResultNotReady` 后停止发送，不再用 `SetMode(3)` 把模式拉回 Link，用户再次调速才重新进入；断开 GUI 串口后无残留保活帧 | 待验证 | |
+| HW-07 | Link 模式与超时（AC-007） | `./ioctrl -p <port> mode 3`；循环发 `drive/wheel`；停止发送；按 L1；再用 `host/desktop` 显式“启用 UART 驾驶”后按 PS2 L1 | 远程可控；停止 0.5s 后停车、mode 回 0、ready=0；L1 立即回 Manual；`host/desktop` 的 150ms 保活收到 `ResultNotReady` 或遥测离开 Link 后停止发送并退出 UART 驾驶，不再用 `SetMode(3)` 把模式拉回 Link；断开串口后无残留保活帧 | 待验证 | |
 | HW-08 | 协议端到端与鲁棒性（AC-008） | 分别执行 `./ioctrl -p <port> ping`、`status`、`sonar`、`tracker`、`yaw`、`speedpid 500 800 0`、`closedloop 1`、`maxpulses 370 370`；用 Python 注入坏 CRC/坏尾字节/超长 LEN 帧（见 3.1）后再发正常命令 | 请求/响应/遥测互通；闭环命令返回 OK；负 PID/0 脉冲返回 BadArg；坏帧被丢弃；后续好帧仍可解析 | 待验证 | |
 | HW-09 | 遥测与 OLED 一致性（AC-009） | `monitor` 同时观察 OLED 4 分钟 | 默认 100ms 周期；字段一致；无回波时距离 0xFFFF；标志位与状态一致 | 待验证 | |
 | HW-10 | PS2 失联与 DWT 保护（AC-010） | Manual/Tracker/Auto 中拔掉接收器；拔掉后再发 `SetReady(1)` 与 `SetDrive`；两车分别人为制造 DWT 停摆后复位 | 非 Link 模式立即停车；PS2 失联后即使 `SetReady(1)`（遥测 `FlagReady=1`）也不得运动（`DriveAllowed`：Manual 必须连接 PS2；Tracker/Auto 在 `StopOnLinkLoss=true` 时必须连接）；Link 由 500ms 超时停；两车进入失效保护后仅 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry 可用；复位恢复 | 待验证 | |
@@ -294,11 +306,11 @@ PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host
 
 ### 3.1 坏帧注入（HW-08）
 
-`host/ioctrl` 只生成合法帧，坏 CRC/坏尾字节/超长 LEN 需用 Python（`host/gui/protocol.py`）+ `pyserial` 构造并直接写串口：
+`host/ioctrl` 只生成合法帧，坏 CRC/坏尾字节/超长 LEN 需用 Python（`host/desktop/protocol.py`）+ `pyserial` 构造并直接写串口：
 
 ```python
 import sys, serial
-sys.path.insert(0, "host/gui")
+sys.path.insert(0, "host/desktop")
 import protocol
 
 frame = bytearray(protocol.encode_request(0x00, 0x01, 7))  # System.Ping, seq=7
@@ -316,6 +328,24 @@ serial.Serial("/dev/ttyUSB0", 115200, timeout=0.5).write(frame)
 2. 每项测试前确认电池电量与共地；测试后断电检查接线。
 3. 失败项登记到第 4 节，不得删除或跳过。
 4. 任何 `config.go` 默认值变更必须记录日期、旧值/新值、验证结果。
+
+### 3.3 上位机 GUI 手动检查（`host/desktop`，待执行）
+
+> 当前验证环境无显示器，**GUI 未启动**。自动化部分仅覆盖 `py_compile`、`--self-test`、`--list-ports` 以及 PTY 假设备的 TX/RX/遥测解析；下表全部待手动执行。
+
+| 编号 | 项目 | 步骤 | 预期 | 结果 |
+|---:|---|---|---|---|
+| GUI-01 | 连接与端口 | 启动 `python3 host/desktop/main.py`；刷新并选择串口；连接/断开 | 端口列表正确；115200；状态与 TX/RX/ERR 正常更新；断开无异常 |
+| GUI-02 | 遥测 | 连接后观察状态页与监视页 | 约 10 帧/秒；模式/Ready/Link/距离/轮速/偏航与 OLED 一致；距离无效显示合理 |
+| GUI-03 | UART Link 驾驶 | 点击“启用 UART 驾驶”；给油门/转向；停车；断线或关闭 Link | 车辆受控；每 150ms 续期；停止约 500ms 后停车并退出 Link；断线无残留运动 |
+| GUI-04 | PS2 接管 | UART 驾驶中按 PS2 L1/L2/Square | PS2 立即接管；GUI 收到 `ResultNotReady` 或遥测离开 Link 后停止续期，不再抢回控制 |
+| GUI-05 | 急停 | 驾驶中按空格或红色急停 | 立即发送 `Chassis.Stop`；界面清空驾驶输入；车辆停车 |
+| GUI-06 | 调参 | 设置循迹/速度 PID、闭环开关、最大脉冲、遥测周期；Ping/Status/Reset/ResetYaw | 均返回成功码；监视页可见结果；掉电后恢复固件 `config.go` 默认值 |
+| GUI-07 | 舵机/传感器 | 设置转向角度/脉宽/回中、超声波云台角度；读取距离/循迹/偏航 | 舵机动作正确；读数与遥测/OLED 一致 |
+| GUI-08 | 日志与 CSV | 保存日志；开启 CSV 遥测记录 | 日志含 TX/RX 帧与结果码；CSV 可按时间追加且无损坏 |
+| GUI-09 | 曲线 | 观察速度 L/R、距离、偏航曲线；暂停/清空 | 滚动 60s；倒车负速度可见；清空后正常重绘 |
+
+手动检查通过后在本表填写日期、车型与结果；失败项按第 4 节模板登记，不得删除或跳过。
 
 ---
 
@@ -374,5 +404,5 @@ serial.Serial("/dev/ttyUSB0", 115200, timeout=0.5).write(frame)
 11. **闭环参数未标定**：`MaxPulsesL/R=370`、`speedpid=500/800/0` 仅为估算；未完成 HW-13..HW-16 前不得声称速度稳定。闭环默认开启，首次烧录必须架空车轮或先 `closedloop 0`。
 12. **闭环无物理量换算**：`SpeedL/SpeedR` 是每 50ms 脉冲数，不是 mm/s；轮径/减速比变化后需重新标定。低速每周期脉冲少，可能存在轻微顿挫。
 13. **归档代码不保证可编译**：`archive/` 仅作历史参考（独立 `archive/go.mod`）；原混合包中的未使用文件已全部移入 `archive/`（`sensor/motor/{motor,spec}.go`、`pkg/display/lcd.go`、`pkg/remote/{ir,keyboard}.go`、`pkg/encoder/{encoder,optical,software}.go`），活跃包只保留入口实际使用的文件。
-14. **旧上位机不兼容**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧）；新控制请用 `host/ioctrl` 或 `host/gui`。
+14. **旧上位机不兼容**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧）；新控制请用 `host/ioctrl` 或 `host/desktop`。`host/gui` 为 legacy 参考，复用 `host/desktop/protocol.py`；上位机 GUI 尚未在无显示器环境启动验证（见 3.3）。
 15. **实车行为全部待验证**：本文所有“已通过”仅指编译与纯逻辑单元测试；HW-01..HW-17 / AC-003..AC-016 尚未执行，见第 3 节模板与 `docs/known-limitations.md`。

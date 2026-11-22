@@ -4,7 +4,7 @@
 - 分析对象：重构前基线 `ab1ee67` 与重构后最终实现（final fix wave `ea600e2` + 2026-11-22 闭环/DWT/归档补充）
 - 入口：`app/stm32/akeman`、`app/stm32/arcade`
 - 目标硬件：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
-- 验证状态：两车编译、56 项纯逻辑单元测试与上位机语法检查已执行；**实车验证尚未执行**，见 `docs/verification.md` 与 `docs/known-limitations.md`。
+- 验证状态：两车编译、56 项纯逻辑单元测试、上位机语法检查与 `host/desktop --self-test` 已执行；**实车验证与 GUI 界面手动验证尚未执行**，见 `docs/verification.md` 与 `docs/known-limitations.md`。
 
 本报告以“重构前的问题”和“最终代码的事实”两条线并行记录：第 4 节列出重构前问题及分级，第 8 节给出每条问题对应的任务编号与目标行为。文中描述的“当前实现”指重构后的活跃代码；重构基线之后又在 2026-11-22 增加了编码器闭环、arcade DWT 调度与 `archive/` 归档（见第 10 节），不引用旧计划中已废止的中间方案。
 
@@ -182,8 +182,9 @@ DWT 失效保护（两车）：
 | `sensor/tracking/track.go` | 5 路循迹误差与掩码 | 是（两车） |
 | `sensor/ultrasonic/hcsr04.go` | HC-SR04 中断计时与距离换算 | 是（两车） |
 | `sensor/mpu6050/*.go` | MPU6050 扩展驱动、偏航积分、四元数 | 是（akeman） |
-| `host/link`、`host/ioctrl` | 上位机串口客户端与 CLI | 否 |
-| `host/gui` | Python GUI 与模拟器 | 否 |
+| `host/link`、`host/ioctrl` | 上位机串口客户端与 Go CLI | 否 |
+| `host/desktop` | 规范 Tkinter 上位机：`protocol.py`（唯一 Python 协议实现）、`client.py`（串口/事件队列）、`app.py`（界面）、`main.py`（入口/自检） | 否 |
+| `host/gui` | 旧版 Python GUI 与模拟器（legacy，复用 `host/desktop/protocol.py`） | 否 |
 | `archive/host/pi4b`、`archive/host/gamepad` | 遗留上位机（旧 `pkg/ioctrl`） | 否，且与当前固件不兼容 |
 | `archive/pkg/ioctrl`、`archive/pkg/uart`、`archive/pkg/dma` 等 | 旧协议与旧工具 | 否（独立 `archive/go.mod`） |
 | `archive/test/`、`archive/terminal/`、`archive/stm32/`、`archive/xiangqian5/`、`archive/examples/`、`archive/sensor/*` | 实验与历史代码 | 否 |
@@ -250,7 +251,7 @@ DWT 失效保护（两车）：
 2. `Chassis.SetDrive` / `SetWheel` 仅在 Link 下生效，并刷新 `lastLink`；`SetWheel` 用 `WheelToArcade` 反解为油门/转向。
 3. 仅在 `ready=true` 时评估超时：超过 500ms 没有新的 SetDrive/SetWheel（`time.Now` 实时判断）时自动回 Manual、`ready=false`、停车；akeman 同时 `clearLink()`，arcade 只切换模式（不清 `lastLink`）。
 4. SELECT / `System.Stop` / `Chassis.Stop` 置 `ready=false`、油门/转向清零并 `clearLink()`。由于 `control()` 在 `!ready` 时提前返回，Link 超时分支不会被评估：模式保持 Link，遥测 `mode=3`、`FlagLink=1`、`FlagReady=0`，直到 START/SetReady 重新使能或 SetMode 切换。此时 `lastLink` 已被清零，仅 START/SetReady 重新使能后，且最后一次 SetDrive/SetWheel 距使能不超过 500ms 时，下一个控制周期才会继续执行；否则按超时回 Manual；`SetMode(3)` 则重新进入 Link（`ready=true`、`lastLink=now`）。`SetMode(0/1/2)` 主动退出 Link：akeman 在离开 Link 时 `clearLink()`，arcade 直接切换模式、不清 `lastLink`。
-5. `host/gui/ui.py`、`pid.py` 仅在 `target_speed != 0` 时每 200ms 重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，若此时 `ready=true`，车辆在 500ms 后因超时退出 Link（急停会先 `Chassis.Stop` 置 `ready=false`，之后超时不评估，保持 Link/ready=false）。`simulator.py` 连接时只发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
+5. `host/desktop` 必须由用户显式“启用 UART 驾驶”（`SetMode(3)` + `SetReady(1)`），之后每 150ms 仅发送 `SetDrive`/`SetWheel` 续期；收到 `ResultNotReady`、遥测离开 Link、断线或急停时停止续期并发 `Chassis.Stop`，不覆盖 PS2 接管。旧 `host/gui`（legacy）行为不同：`ui.py`、`pid.py` 仅在 `target_speed != 0` 时每 200ms 重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，若此时 `ready=true`，车辆在 500ms 后因超时退出 Link（急停会先 `Chassis.Stop` 置 `ready=false`，之后超时不评估，保持 Link/ready=false）。`simulator.py` 连接时只发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
 
 ### 3.6 UART 与遥测
 
@@ -282,7 +283,7 @@ DWT 失效保护（两车）：
 | ID | 问题 | 重构前证据 | 后果 | 最终状态 |
 |---|---|---|---|---|
 | P0-01 | akeman 油门 `level` 二次缩放 | 旧 `car.go` 手动先算 `throttle=摇杆×level/100`（约 389 行），`UpdateCarState` 再算 `baseSpeed=throttle×level/100`（497 行）；循迹 `throttle=level`（435 行）后同样再乘一次 | 实际等效 `level²`，低速档位几乎不可用；level 越高非线性越明显 | 已修复：`ManualOutput`/`TrackerOutput` 只缩放一次，底盘混控不再乘 level（Task 5/9/10） |
-| P0-02 | 串口协议三端不一致 | 固件 `pkg/ioctrl` 为 22 字节 `0x55 0xAA` 帧（XOR 校验、0xED 尾）；`host/pi4b/main.go` 发送 8 字节简化帧（首字节 `Magic1=0xAA`）；旧 GUI 模拟器使用 `AA 55 ... CC`；akeman 用 `Uint32(payload[0:4])` 解析舵机通道/值，arcade 用 `Uint16(payload[4:8])` | 上位机无法与固件互通，且两车对同一载荷的解释不同；旧文档与实现脱节 | 已修复：统一 `pkg/protocol` v1（`AA 55 ... CRC8 ED`），`host/link`、`host/ioctrl`、`host/gui` 同步迁移；`host/pi4b`、`host/gamepad` 标记为遗留（Task 8/11/12） |
+| P0-02 | 串口协议三端不一致 | 固件 `pkg/ioctrl` 为 22 字节 `0x55 0xAA` 帧（XOR 校验、0xED 尾）；`host/pi4b/main.go` 发送 8 字节简化帧（首字节 `Magic1=0xAA`）；旧 GUI 模拟器使用 `AA 55 ... CC`；akeman 用 `Uint32(payload[0:4])` 解析舵机通道/值，arcade 用 `Uint16(payload[4:8])` | 上位机无法与固件互通，且两车对同一载荷的解释不同；旧文档与实现脱节 | 已修复：统一 `pkg/protocol` v1（`AA 55 ... CRC8 ED`），`host/link`、`host/ioctrl`、`host/desktop` 同步迁移；旧 `host/gui` 复用 `host/desktop/protocol.py`；`host/pi4b`、`host/gamepad` 标记为遗留（Task 8/11/12） |
 | P0-03 | akeman I2C 100kHz + OLED 每 100ms 全屏刷新阻塞控制环 | 旧 `car.go` I2C 配置 `Frequency: 100_000`（约 193 行）；100ms telemetry ticker 内 `oled.Clear()` + 8 行 + `Display()`（约 281–309 行），全屏 1024 字节约 90ms | 50ms 避障环与 10ms 循迹环被拉长，超声/PS2 采样抖动，控制响应变慢 | 已修复：I2C 400kHz，OLED 250ms，控制/显示顺序固定（Task 10） |
 | P0-04 | PS2 失联后循迹模式继续行驶 | 旧两车 `handleModeTracker`/tracker ticker 不检查 `conn`；只有手动/自动分支在失联时停车 | 手柄断连后车辆按最后 level 持续直行，存在失控风险 | 已修复：默认 `StopOnLinkLoss=true`，非 Link 模式失联即 `ready=false`；手动模式始终停车（Task 9/10） |
 | P0-05 | 两车 ready 按键语义不一致 | akeman `START` 切换（`ready=!ready`，旧 350 行）；arcade `START` 只置 true、`SELECT` 置 false（旧 246–251 行） | 同一按键在两车行为不同，操作员易误判 | 已修复：两车均为 START 切换、SELECT 强制停车（Task 9/10） |
@@ -379,7 +380,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade_loop.elf ./app/stm32/ar
 | MPU 偏航漂移/安装方向 | 中：积分漂移、Y 轴符号或垂直安装误差导致转向结束不准 | 上电 2s 静止校准、1.5°/s 死区、`YawAxis/Sign` 可配；无 IMU 时按时间兜底 | 实车待验证；运行时无法识别 MPU 缺失 |
 | 默认弧线转向未实车调参 | 中：ArcThrottle=60、转向 ±100、超时参数可能不适合地面/轮胎 | `TurnMode` 可切回坦克式；参数集中在 `config.go` | 实车待验证 |
 | 失联停车策略误伤循迹 | 低：`StopOnLinkLoss=true` 时手柄短暂掉线会中断循迹 | 可配置为 false（手动模式仍强制停车） | 需按使用场景确认 |
-| 新协议与旧上位机不兼容 | 中：`archive/host/pi4b`、`archive/host/gamepad` 仍使用旧 `pkg/ioctrl` | 已归档并标记遗留；新工具为 `host/ioctrl`、`host/gui` | 已知限制 |
+| 新协议与旧上位机不兼容 | 中：`archive/host/pi4b`、`archive/host/gamepad` 仍使用旧 `pkg/ioctrl` | 已归档并标记遗留；新工具为 `host/ioctrl`、`host/desktop`（`host/gui` 为 legacy） | 已知限制 |
 | DWT 依赖 | 低：两车均依赖 DWT 10ms 节拍；DWT 失败时传感器时序也异常 | 两车均有 `failSafe`（停车、最小 UART 命令集）；`DWT FAIL`/`DWT STALL` 只能复位恢复 | 已实现，实车待验证 |
 | 无看门狗 | 高：主循环若因 I2C/PS2 阻塞卡死，PWM 保持最后值 | 两车只有 DWT 停摆检测；未启用独立看门狗 | 已知限制 |
 | 闭环参数未标定 | 中：`MaxPulsesL/R=370`、`speedpid=500/800/0` 为估算；方向/满速错误会导致速度不稳或堵转锁定 | 默认值可关闭闭环；按 HW-13..HW-16 标定并写回 `config.go` | 实车待验证 |
@@ -394,7 +395,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade_loop.elf ./app/stm32/ar
 | 问题 ID | 对应任务 | 目标行为 / 需求 ID | 结果 |
 |---|---|---|---|
 | P0-01 | Task 5、Task 9、Task 10 | level 只在模式层缩放一次（MAN-004、TRK-004） | 已实现并单测 |
-| P0-02 | Task 8、Task 11、Task 12 | 统一 v1 协议与上位机（IF-002–IF-006、SAFE-005） | 已实现并单测/语法检查 |
+| P0-02 | Task 8、Task 11、Task 12 | 统一 v1 协议与上位机（IF-002–IF-006、SAFE-005） | 已实现并单测/语法检查；`host/desktop --self-test` PASS |
 | P0-03 | Task 10 | I2C 400kHz，OLED 250ms（NFR-004、UI-001） | 已实现，实车待验证 |
 | P0-04 | Task 9、Task 10 | PS2 失联默认停车（SAFE-002） | 已实现，实车待验证 |
 | P0-05 | Task 9、Task 10 | START 切换、SELECT 停车（MAN-006） | 已实现 |

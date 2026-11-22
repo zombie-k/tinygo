@@ -47,8 +47,11 @@
 | `sensor/mpu6050/*.go` | MPU6050 驱动、零偏校准、偏航积分 | akeman |
 | `host/link/link.go` | Go 串口客户端与帧队列 | 上位机 |
 | `host/ioctrl/cmd.go` | Go CLI | 上位机 |
-| `host/gui/protocol.py` | Python 协议库 | 上位机 |
-| `host/gui/ui.py`、`pid.py`、`simulator.py` | GUI、PID 调参、虚拟手柄 | 上位机 |
+| `host/desktop/protocol.py` | Python 协议库（唯一实现；旧 `host/gui` 复用） | 上位机（规范） |
+| `host/desktop/client.py` | pyserial 连接、读线程、事件队列、发送/序号、TX/RX 统计 | 上位机（规范） |
+| `host/desktop/app.py` | Tkinter 界面：连接/驾驶/调参/舵机/传感器/监视/曲线 | 上位机（规范） |
+| `host/desktop/main.py` | 入口与 `--self-test`、`--list-ports`、`--port`、`--baud` | 上位机（规范） |
+| `host/gui/ui.py`、`pid.py`、`simulator.py` | 旧版 GUI、PID 调参、虚拟手柄（legacy，复用 `../desktop/protocol.py`） | 上位机（参考） |
 | `archive/` | 旧工程、实验目录、旧上位机与旧二进制（保留原相对路径，独立 `archive/go.mod`） | 不进入固件 |
 | `archive/host/pi4b`、`archive/host/gamepad`、`archive/pkg/ioctrl` | 旧协议遗留工具，**与当前固件不兼容** | 不进入固件 |
 
@@ -632,8 +635,10 @@ tinygo flash -target=bluepill ./app/stm32/arcade
 
 ```bash
 go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link   # 56 项
-gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui
-python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
+gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl
+python3 -m py_compile host/desktop/*.py host/gui/*.py  # host/gui 为 legacy，仅做语法检查
+python3 host/desktop/main.py --self-test   # 协议自检，无需显示器/硬件
+python3 host/desktop/main.py --list-ports  # 串口列表（无 pyserial 时回退 glob）
 go build ./host/link
 go build -o ./ioctrl ./host/ioctrl   # 生成可执行文件；多包 go build 只做编译检查
 ```
@@ -666,24 +671,32 @@ screen /dev/ttyUSB0 115200
 ./ioctrl -p /dev/ttyUSB0 yaw
 ```
 
-Link 模式需要持续发送：单条 `drive/wheel` 只续期 500ms；连续驾驶请用 GUI 的保活，或自行循环。
+Link 模式需要持续发送：单条 `drive/wheel` 只续期 500ms；连续驾驶请用 `host/desktop` 的 150ms 保活，或自行循环。
 
-### 9.5 GUI
+### 9.5 上位机 GUI：`host/desktop`（规范）
 
 ```bash
-cd host/gui
-python3 ui.py          # 连接、遥测、波形、舵机/急停
-python3 pid.py         # PID 调参与速度波形
-python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
+# 依赖：系统 tkinter + pip 包 pyserial、matplotlib
+python3 -m pip install -r host/desktop/requirements.txt
+sudo apt install python3-tk          # Debian/Ubuntu 若缺 tkinter
+
+python3 host/desktop/main.py         # 启动 GUI，自动列出串口
+python3 host/desktop/main.py --port /dev/rfcomm0 --baud 115200
+python3 host/desktop/main.py --list-ports
+python3 host/desktop/main.py --self-test   # 只做协议编解码回归
 ```
 
-- 依赖 `pyserial`、`matplotlib`（TkAgg）。
-- `ui.py`/`pid.py` 仅在目标速度非 0 时每 200ms 重发 `SetMode(3)+SetWheel`；速度为 0 自动退出保活。
-- `simulator.py` 连接时发一次 `SetMode(3)`，之后每 50ms 发 `SetDrive` 持续续期。
+- 文件分工：`protocol.py` 唯一协议实现（v1 编解码、CRC-8、流式解析、遥测）；`client.py` 负责 pyserial 连接、读线程、事件队列、发送/序号与 TX/RX 统计；`app.py` 为 Tkinter 界面；`main.py` 为入口与命令行参数。
+- 界面覆盖：连接（端口刷新、115200、状态、TX/RX/ERR）；驾驶（油门/转向、左右轮、level、模式按钮、Ready、急停、WASD/空格）；调参（循迹 `SetPID`、速度环 `SetSpeedPID`、`SetClosedLoop`、`SetMaxPulses`、遥测周期、Ping/Status/Reset/ResetYaw）；舵机/传感器（转向角度/脉宽/回中、超声波云台角度、读距离/循迹/偏航）；监视日志（TX/RX 帧、结果码、保存日志、CSV 遥测）；曲线（速度 L/R、距离、偏航滚动 60s）。
+- 安全：UART 驾驶必须显式“启用 UART 驾驶”（`SetMode(3)` + `SetReady(1)`），之后每 150ms 仅用 `SetDrive`/`SetWheel` 续期；收到 `ResultNotReady`、遥测离开 Link、断线或急停时停止续期并发 `Chassis.Stop`，不覆盖 PS2 接管。
+- 设置持久化：界面参数保存在 `~/.tinygo_car_ui.json`（仅本机界面状态；固件参数仍只影响当前开机周期）。
+- 依赖注意：PyPI 的 `serial` 0.0.97 是无关库；若 `serial.tools` 缺失，安装 `pyserial`。
 
-### 9.6 遗留工具
+### 9.6 旧版 GUI 与遗留工具
 
-`host/pi4b`、`host/gamepad` 已随其他历史工程归档到 `archive/host/`，仍使用旧 `pkg/ioctrl`（22 字节 `0x55 0xAA` XOR 帧/8 字节帧），**不能控制当前固件**；请使用 `host/ioctrl` 或 `host/gui`。归档目录不参与构建，详见 `archive/README.md`。
+`host/gui` 的 `ui.py`（连接/遥测/波形/急停）、`pid.py`（PID 调参与速度波形）、`simulator.py`（虚拟 PS2 手柄）为旧版 GUI（legacy），仅作参考；三者已改为复用 `host/desktop/protocol.py`，新功能只在 `host/desktop` 维护。旧版的保活行为为：`ui.py`/`pid.py` 仅在目标速度非 0 时每 200ms 重发 `SetMode(3)+SetWheel`，`simulator.py` 连接时发一次 `SetMode(3)` 后每 50ms 发 `SetDrive`。
+
+`host/pi4b`、`host/gamepad` 已随其他历史工程归档到 `archive/host/`，仍使用旧 `pkg/ioctrl`（22 字节 `0x55 0xAA` XOR 帧/8 字节帧），**不能控制当前固件**；请使用 `host/ioctrl` 或 `host/desktop`。归档目录不参与构建，详见 `archive/README.md`。
 
 ---
 
@@ -711,7 +724,7 @@ python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
 | `MaxTurnMin/Max` | 30/100 | 最低/最高转向限幅 |
 | `TurnPerLevel` | 2 | 限幅 = clamp(level×2, 30, 100) |
 
-在线调整：`./ioctrl pid <kp> <ki> <kd>`（写入后自动 Reset），或在 `host/gui` 中拖动滑块。
+在线调整：`./ioctrl pid <kp> <ki> <kd>`（写入后自动 Reset），或在 `host/desktop` 的“调参”页设置。
 
 ### 10.3 避障
 
@@ -766,7 +779,7 @@ python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
 |---|---|
 | 上电车辆不动 | 默认 `ready=false`；按 START 或 `ready 1` |
 | `SetDrive` 返回 5（NotReady） | 不在 Link 模式；先 `mode 3` |
-| Link 0.5s 后自动停 | 主机未按 ≤500ms 保活；用 GUI 或循环发送 |
+| Link 0.5s 后自动停 | 主机未按 ≤500ms 保活；用 `host/desktop` 或循环发送 |
 | Stop 后遥测 mode 仍为 3 | 设计行为（Link + ready=false）；重新 `SetMode(3)` |
 | 循迹车原地来回摆 | PID 过大或 `MaxTurnMax` 过大；降低 Kp/Kd，先确认循迹方向 |
 | 循迹丢线后直行 | 设计行为（err=0）；无“丢线停车” |

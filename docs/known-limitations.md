@@ -19,6 +19,7 @@
 | 两车编译 | 已实现/已测试 | `tinygo build -target=bluepill -size short` |
 | akeman 资源 | 已实现/已测试 | Flash 39,420 / RAM 7,032（上限 63,000 / 12,288） |
 | arcade 资源 | 已实现/已测试 | Flash 34,092 / RAM 7,024（上限 62,000 / 12,288） |
+| 上位机 `host/desktop` | 已实现/已测试（GUI 未启动） | `python3 -m py_compile host/desktop/*.py` 通过（legacy `host/gui/*.py` 一并检查）；`--self-test` PASS；`--list-ports` 可用；PTY 假设备 TX/RX/遥测解析通过；界面流程待手动验证 |
 | 实车功能 | **待实车** | 见第 2 节 |
 | 闭环参数标定 | **待实车** | 见第 3 节 |
 
@@ -45,7 +46,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 | HW-08 | 弧线 vs 坦克 | 切换 `TurnMode`，同一障碍对比 | 记录通过性、打滑、耗时，确定默认值 | 待实车 |
 | HW-09 | MPU 偏航 | 右转 90°，记录 yaw 符号/误差；静止漂移 | 符号正确，90° 误差可接受；漂移有记录 | 待实车 |
 | HW-10 | 失联与安全 | 手动/循迹/自动中拔 PS2；再发 `ready 1`；Link 超时 | 非 Link 立即停车；`ready 1` 不复驶；Link 500ms 停 | 待实车 |
-| HW-11 | Link/GUI 接管 | GUI 驱动中按 PS2 L1/L2；GUI 发送 NotReady 后移动滑块 | PS2 立即接管；GUI 显式重新进入 Link 后才恢复 | 待实车 |
+| HW-11 | Link/GUI 接管 | `host/desktop` UART 驾驶中按 PS2 L1/L2；收到 `ResultNotReady` 后再次操作 | PS2 立即接管；GUI 停止续期，用户显式重新“启用 UART 驾驶”后才恢复 | 待实车 |
 | HW-12 | OLED/I2C 长跑 | 连续 10 分钟，观察 OLED/MPU/舵机 | 无 I2C 死锁、无复位、遥测与 OLED 一致 | 待实车 |
 | HW-13 | 闭环方向 | 架起车轮，开环 `closedloop 0`，点动前进 | 两轮同向；若反，调整 `EncoderSign` 或交换 A/B | 待实车 |
 | HW-14 | 闭环标定 | 开环 100% 跑 50ms 周期，读 `SpeedL/SpeedR` | 记录左右满速脉冲数，写入 `maxpulses` | 待实车 |
@@ -93,12 +94,16 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 5. **无电池电压/电流检测**：不能报告电量或过流；堵转保护只依据编码器无脉冲。
 6. **无编码器物理量换算**：闭环使用“每 50ms 脉冲数”，不换算成 mm/s；轮径/减速比变化需重新标定 `maxpulses`。
 7. **低速脉冲少**：低速时每周期脉冲数少，PID 分辨率有限；可能出现轻微顿挫，属预期。
-8. **GUI 已知小问题**：无效距离 `0xFFFF` 显示为 65535mm；速度曲线 y 轴从 0 开始，倒车速度为负时可能被裁剪；`pid.py` 的 Space 同时绑定 Stop/Reset（历史行为）。
-9. **遗留上位机**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl` 协议，不兼容新固件；新控制请用 `host/ioctrl`。
+8. **旧 GUI（`host/gui`，legacy）已知小问题**：无效距离 `0xFFFF` 显示为 65535mm；速度曲线 y 轴从 0 开始，倒车速度为负时可能被裁剪；`pid.py` 的 Space 同时绑定 Stop/Reset（历史行为）。这些问题仅存在于 legacy 脚本，新功能只在 `host/desktop` 维护。
+9. **遗留上位机**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl` 协议，不兼容新固件；新控制请用 `host/ioctrl` 或 `host/desktop`（`host/gui` 为 legacy 参考）。
 10. **归档代码不保证可编译**：`archive/` 仅作历史参考，已用独立 `archive/go.mod` 隔离。原混合包中的旧文件已全部移走（`sensor/motor/{motor,spec}.go`、`pkg/display/lcd.go`、`pkg/remote/{ir,keyboard}.go`、`pkg/encoder/{encoder,optical,software}.go`），活跃包只保留入口实际使用的文件。
 11. **闭环默认开启**：首次烧录若未架起车轮，可能因 PID/方向未标定而突然转动；请先 `closedloop 0` 或架起车轮。
 12. **参数不持久化**：`speedpid`/`maxpulses`/`closedloop` 通过协议设置，掉电恢复 `config.go` 默认值；需要固化的参数请改配置并重新编译。
 13. **无实车验证**：HW-01..HW-17 均未执行；任何“已调好”的结论都必须以 `docs/verification.md` 的实车记录为准。
+14. **上位机依赖**：`host/desktop` 需要 Python 系统包 `tkinter` 以及 pip 包 `pyserial>=3.5`、`matplotlib>=3.5`。PyPI 上的 `serial` 0.0.97 是无关库；若 `import serial` 成功但 `serial.tools` 缺失，请卸载它并安装 `pyserial`。安装命令见 `host/desktop/README.md`。
+15. **GUI 手动验证待执行**：当前验证环境无显示器，`host/desktop` 只完成 `py_compile`、`--self-test`、`--list-ports` 与 PTY 假设备的 TX/RX/遥测解析；连接、驾驶、Link 保活、PS2 接管、急停、调参、舵机、日志/CSV、曲线等界面流程尚未启动验证，检查表见 `docs/verification.md` 3.3。
+16. **旧 GUI legacy**：`host/gui` 的 `ui.py`/`pid.py`/`simulator.py` 仅作历史参考，已统一复用 `host/desktop/protocol.py`；不保证继续维护，新功能只加在 `host/desktop`。
+17. **GUI 不烧录固件**：上位机只通过串口控制、调参和记录；烧录仍使用 `tinygo flash -target=bluepill`。
 
 ---
 

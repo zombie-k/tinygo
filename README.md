@@ -29,6 +29,24 @@ tinygo flash -target=bluepill ./app/stm32/arcade
 go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link   # 56 项
 ```
 
+## 上位机
+
+新上位机为 `host/desktop`（Tkinter，依赖 Python 系统 `tkinter`、`pyserial`、`matplotlib`）：
+
+```bash
+python3 -m pip install -r host/desktop/requirements.txt   # pyserial、matplotlib
+sudo apt install python3-tk                               # Debian/Ubuntu 若缺 tkinter
+
+python3 host/desktop/main.py                              # 启动 GUI，自动列出串口
+python3 host/desktop/main.py --port /dev/rfcomm0 --baud 115200
+python3 host/desktop/main.py --list-ports                 # 列出串口
+python3 host/desktop/main.py --self-test                  # 协议自检（无需显示器/硬件）
+```
+
+界面覆盖连接（端口刷新、TX/RX/ERR）、驾驶（油门/转向、左右轮、模式、Ready、急停、WASD/空格）、调参（循迹/速度 PID、闭环、最大脉冲、遥测周期、Ping/Status/Reset）、舵机/传感器、监视日志与 CSV、速度和偏航曲线。UART 驾驶必须显式启用 Link + Ready，之后每 150ms 续期；`ResultNotReady`、遥测离开 Link、断线或急停会停止续期并发送 `Chassis.Stop`。设置保存在 `~/.tinygo_car_ui.json`。详见 `host/desktop/README.md`。
+
+`host/gui` 下的 `ui.py`/`pid.py`/`simulator.py` 为旧版 GUI（legacy），仅作参考，并统一复用 `host/desktop/protocol.py`；新功能请使用 `host/desktop`。
+
 ## 资源与状态
 
 - 最终尺寸（`-size short`）：akeman Flash 39,420 / RAM 7,032；arcade Flash 34,092 / RAM 7,024。

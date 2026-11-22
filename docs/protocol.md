@@ -2,7 +2,7 @@
 
 - 日期：2026-11-22
 - 适用固件：`app/stm32/akeman`、`app/stm32/arcade`（重构后最终实现）
-- 适用上位机：`host/ioctrl`（Go CLI）、`host/gui`（Python）
+- 适用上位机：`host/ioctrl`（Go CLI）、`host/desktop`（Tkinter，规范）、`host/gui`（旧版 Python，legacy）
 - 传输层：UART1，115200 8N1，无流控；可选 HC-05 蓝牙透传（同样 115200）
 - 字节序：所有多字节字段为**大端序**（高字节在前）
 - 协议版本：`VER = 0x01`
@@ -576,9 +576,10 @@ Link 模式下 PS2 模式键仍然有效且**优先**：按 `L1`→Manual、`L2`
 
 | 工具 | 行为 |
 |---|---|
-| `./ioctrl drive` / `./ioctrl wheel` | 单次发送；一条命令只续期 500ms，远程驾驶需循环调用或使用 GUI |
-| `host/gui/ui.py`、`pid.py` | 仅在 `target_speed != 0` 时每 200ms 重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link（急停先发 `Chassis.Stop`，之后保持 Link/ready=false） |
-| `host/gui/simulator.py` | 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive`（含中位 0），持续续期 |
+| `./ioctrl drive` / `./ioctrl wheel` | 单次发送；一条命令只续期 500ms，远程驾驶需循环调用或使用 `host/desktop` |
+| `host/desktop`（规范） | 用户显式“启用 UART 驾驶”时发一次 `SetMode(3)` + `SetReady(1)`；保持期间每 150ms 仅发 `SetDrive`（普通驾驶）或 `SetWheel`（轮速模式）；收到 `ResultNotReady`、遥测离开 Link、断线或急停时停止续期并发 `Chassis.Stop` |
+| `host/gui/ui.py`、`pid.py`（legacy） | 仅在 `target_speed != 0` 时每 200ms 重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link（急停先发 `Chassis.Stop`，之后保持 Link/ready=false） |
+| `host/gui/simulator.py`（legacy） | 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive`（含中位 0），持续续期 |
 
 ---
 
@@ -619,7 +620,9 @@ go build -o ./ioctrl ./host/ioctrl   # 或每次使用 go run ./host/ioctrl
 
 CLI 的 SEQ 取 `time.Now().UnixNano()` 低 8 位，发送后等待同 SEQ 的 RSP（期间忽略遥测 EVT）。
 
-### 8.2 Python：`host/gui/protocol.py`
+### 8.2 Python：`host/desktop`
+
+协议库为 `host/desktop/protocol.py`，是 Python 侧唯一实现；旧 `host/gui` 的 `ui.py`/`pid.py`/`simulator.py` 通过 `sys.path` 复用同一文件（legacy）。
 
 | API | 作用 |
 |---|---|
@@ -630,6 +633,23 @@ CLI 的 SEQ 取 `time.Now().UnixNano()` 低 8 位，发送后等待同 SEQ 的 R
 | `encode_telemetry_payload(...)` | 按 `>BBbbHHHhhh` 组 16 字节（测试/模拟用） |
 
 常量与 Go 侧一一对应（`DEV_*`、`CMD_*`、`EVT_*`、`FLAG_*`、`RESULT_*`、`MAX_PAYLOAD`、`MAX_FRAME`）。Python 解析器在一次 `feed` 中会返回所有完整帧（修复了只取首帧的问题）。
+
+桌面应用（Tkinter）直接使用同一协议库：
+
+```bash
+python3 -m pip install -r host/desktop/requirements.txt   # pyserial、matplotlib；tkinter 为系统包
+python3 host/desktop/main.py                              # GUI，自动列出串口
+python3 host/desktop/main.py --port /dev/rfcomm0 --baud 115200
+python3 host/desktop/main.py --list-ports                 # 列出串口
+python3 host/desktop/main.py --self-test                  # CRC、金帧、分片、坏帧重同步、遥测往返
+```
+
+- `client.py` 的读线程把完整帧放入事件队列，维护发送 SEQ 与 TX/RX/ERR 统计；`app.py` 只消费事件，不直接读串口。
+- UART 驾驶需显式“启用 UART 驾驶”（`SetMode(3)` + `SetReady(1)`）；保持期间每 150ms 仅发送 `SetDrive`/`SetWheel`，不重复 `SetMode(3)`。收到 `ResultNotReady`、遥测离开 Link、断线或急停时停止续期并发 `Chassis.Stop`，避免覆盖 PS2 接管。
+- 调参/舵机命令只影响当前开机周期；`~/.tinygo_car_ui.json` 仅保存界面参数（端口、PID 输入值等）。
+- `--self-test` 不打开 Tk 窗口，可在无显示器/无硬件环境做协议回归。
+
+> `host/gui` 为 legacy 参考，不再新增功能；其协议常量与解析器已统一到 `host/desktop/protocol.py`。`host/desktop` 的 GUI 手动流程尚未在无显示器环境启动验证，见 `docs/verification.md`。
 
 ---
 
@@ -662,9 +682,9 @@ CLI 的 SEQ 取 `time.Now().UnixNano()` 低 8 位，发送后等待同 SEQ 的 R
 
 ## 10. 版本与兼容性
 
-- 当前版本 `VER=0x01`。`SetSpeedPID(0x05)`/`SetClosedLoop(0x06)`/`SetMaxPulses(0x07)` 是向后兼容的新增命令，不改变帧格式与既有命令语义，仍为 `VER=0x01`。修改以下任一内容必须提升 `VER` 并同步 `host/link`、`host/ioctrl`、`host/gui/protocol.py`：
+- 当前版本 `VER=0x01`。`SetSpeedPID(0x05)`/`SetClosedLoop(0x06)`/`SetMaxPulses(0x07)` 是向后兼容的新增命令，不改变帧格式与既有命令语义，仍为 `VER=0x01`。修改以下任一内容必须提升 `VER` 并同步 `host/link`、`host/ioctrl`、`host/desktop/protocol.py`（旧 `host/gui` 复用同一实现）：
   - 帧头/帧尾/字段顺序/CRC 参数；
   - 既有设备号或命令号的含义；
   - 任一载荷或遥测布局。
 - `host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节 `0x55 0xAA` XOR 帧）和 8 字节简化帧，**与 v1 固件不兼容**，已归档到 `archive/host/`。
-- 旧 GUI 模拟器使用 `AA 55 ... CC` 帧尾，已被 `host/gui` 下的 v1 实现取代。
+- 旧 GUI 模拟器使用 `AA 55 ... CC` 帧尾，已被 v1 实现取代；当前唯一 Python 协议实现为 `host/desktop/protocol.py`，`host/gui` 为 legacy 参考。
