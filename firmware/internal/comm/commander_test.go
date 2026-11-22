@@ -7,16 +7,16 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// cfg is the shared test configuration: a 90% level ceiling and Link enabled.
+// cfg 是共享测试配置：速度档上限 90%，允许进入 Link。
 func cfg() control.Config { return control.Config{MaxLevel: 90, AllowLink: true} }
 
-// req builds a request frame with an optional payload.
+// req 构造一个带可选载荷的请求帧（TypeReq）。
 func req(dev, cmd, seq uint8, payload ...byte) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, dev, cmd, seq, payload)
 }
 
-// wantResult asserts that reply i exists and carries the wanted result code,
-// then returns the whole response frame for further checks.
+// wantResult 断言第 i 个响应存在、已标记 Valid 且 PAYLOAD[0] 等于期望结果码，
+// 然后返回整个响应帧供进一步检查。
 func wantResult(t *testing.T, b Batch, i int, want uint8) protocol.Frame {
 	t.Helper()
 	if i >= b.ReplyN {
@@ -32,6 +32,7 @@ func wantResult(t *testing.T, b Batch, i int, want uint8) protocol.Frame {
 	return r.Frame
 }
 
+// 验证 Stop 在任何状态下都被接受，并且会解除武装。
 func TestStopAlwaysAccepted(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -45,6 +46,7 @@ func TestStopAlwaysAccepted(t *testing.T) {
 	}
 }
 
+// 验证非 Link 模式下即使已武装，Drive 也被拒绝。
 func TestDriveOnlyInLink(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -56,6 +58,7 @@ func TestDriveOnlyInLink(t *testing.T) {
 	}
 }
 
+// 验证同一批内 SetMode(Link) → SetReady(true) → Drive 的完整链路生效。
 func TestLinkArmAndDrive(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -70,8 +73,8 @@ func TestLinkArmAndDrive(t *testing.T) {
 	}
 }
 
-// TestDriveInLinkRequiresArmed covers the Link half of the drive permission:
-// entering Link alone leaves the car disarmed and drive must be refused.
+// TestDriveInLinkRequiresArmed 覆盖驾驶权限的 Link 条件：仅进入 Link 仍保持
+// 未武装，Drive 必须被拒绝（ResultNotArmed），且不得设置 Host.DriveSet。
 func TestDriveInLinkRequiresArmed(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -89,10 +92,10 @@ func TestDriveInLinkRequiresArmed(t *testing.T) {
 	}
 }
 
-// TestWheelPermissionsAndValues walks the three drive-permission cases for
-// SetWheel and checks that wheel values are parsed as signed bytes.
+// TestWheelPermissionsAndValues 遍历 SetWheel 的三种权限情形，并验证轮速
+// 按有符号字节解析（0xE2 = -30）。
 func TestWheelPermissionsAndValues(t *testing.T) {
-	// Outside Link drive is unsupported, even when armed.
+	// Link 之外驾驶不受支持，即使已武装。
 	st := control.NewState(cfg())
 	st.Armed = true
 	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DevChassis, protocol.CmdChassisWheel, 1, 30, 40)}, &st, cfg(), 0)
@@ -101,7 +104,7 @@ func TestWheelPermissionsAndValues(t *testing.T) {
 		t.Fatal("rejected wheel must not set Host.WheelSet")
 	}
 
-	// In Link but disarmed: not armed.
+	// 已进入 Link 但未武装：报 NotArmed。
 	st = control.NewState(cfg())
 	h := NewHandler()
 	b = h.HandleBatch([]protocol.Frame{
@@ -113,7 +116,7 @@ func TestWheelPermissionsAndValues(t *testing.T) {
 		t.Fatal("disarmed wheel must not set Host.WheelSet")
 	}
 
-	// Link + armed: accepted; 0xE2 is -30 as an int8.
+	// Link + 已武装：接受；0xE2 作为 int8 是 -30。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DevSystem, protocol.CmdSystemSetReady, 3, 1),
 		req(protocol.DevChassis, protocol.CmdChassisWheel, 4, 30, 0xE2),
@@ -128,8 +131,8 @@ func TestWheelPermissionsAndValues(t *testing.T) {
 	}
 }
 
-// TestChassisStopAlwaysAcceptedAndDisarms treats the chassis-level stop as the
-// same emergency stop as System.Stop: always accepted and latching disarm.
+// TestChassisStopAlwaysAcceptedAndDisarms 验证底盘级 Stop 与 System.Stop 是
+// 同一条急停路径：永远接受并锁存式解除武装。
 func TestChassisStopAlwaysAcceptedAndDisarms(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -140,6 +143,7 @@ func TestChassisStopAlwaysAcceptedAndDisarms(t *testing.T) {
 	}
 }
 
+// 验证 Link 之外 SetReady(true) 被拒绝（NotArmed）且不会武装车辆。
 func TestSetReadyOutsideLinkRejected(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DevSystem, protocol.CmdSystemSetReady, 1, 1)}, &st, cfg(), 0)
@@ -149,14 +153,14 @@ func TestSetReadyOutsideLinkRejected(t *testing.T) {
 	}
 }
 
-// TestSetReadyClearsLinkLost checks that arming in Link clears the latched
-// LinkLost failsafe and refreshes the link-liveness timestamp.
+// TestSetReadyClearsLinkLost 验证 Link 中武装会清除锁存的 LinkLost 故障，
+// 并刷新链路存活时间戳。
 func TestSetReadyClearsLinkLost(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink))}, &st, cfg(), 0)
 
-	// Simulate a latched link timeout: UpdateSafety leaves Link in this shape.
+	// 模拟锁存的链路超时：control.UpdateSafety 超时后留下这种状态。
 	st.Armed = false
 	st.Failsafe = true
 	st.Reason = control.FailsafeLinkLost
@@ -171,6 +175,7 @@ func TestSetReadyClearsLinkLost(t *testing.T) {
 	}
 }
 
+// 验证 SetReady(false) 是有序解除武装，任何状态都接受。
 func TestSetReadyFalseDisarms(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -181,6 +186,7 @@ func TestSetReadyFalseDisarms(t *testing.T) {
 	}
 }
 
+// 验证武装中 SetPID 返回 Busy，PID 不被修改，也不产生动作。
 func TestPIDTuningWhileArmedRejected(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -197,6 +203,8 @@ func TestPIDTuningWhileArmedRejected(t *testing.T) {
 	}
 }
 
+// 验证未武装时 SetPID 生效：0x03E8 按大端解析为 1000（×1000 增益约定），
+// 并下发对应的 ActionSetPID 动作。
 func TestPIDTuningWhileDisarmed(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -211,6 +219,7 @@ func TestPIDTuningWhileDisarmed(t *testing.T) {
 	}
 }
 
+// 验证速度档 200 被夹到 cfg.MaxLevel=90，并产生夹紧后的 ActionSetLevel。
 func TestLevelClampAndAction(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -225,8 +234,8 @@ func TestLevelClampAndAction(t *testing.T) {
 	}
 }
 
-// TestActuatorTuningWhileArmedRejected covers every PermTune command that is
-// not already covered above: steering, sonar servo, and IMU yaw reset.
+// TestActuatorTuningWhileArmedRejected 覆盖前面未涉及的 PermTune 命令：
+// 转向、声呐舵机、IMU yaw 复位；武装中一律 Busy 且零动作。
 func TestActuatorTuningWhileArmedRejected(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -244,7 +253,7 @@ func TestActuatorTuningWhileArmedRejected(t *testing.T) {
 		t.Fatalf("rejected tuning emitted %d actions", b.ActionN)
 	}
 
-	// A shorter second batch exercises IMU.ResetYaw separately.
+	// 第二个更短的批次单独覆盖 IMU.ResetYaw。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DevIMU, protocol.CmdIMUResetYaw, 5),
 	}, &st, cfg(), 0)
@@ -254,6 +263,7 @@ func TestActuatorTuningWhileArmedRejected(t *testing.T) {
 	}
 }
 
+// 验证未武装时四类执行器命令都生成正确动作，重点是脉宽 1500µs→1_500_000ns。
 func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -268,7 +278,7 @@ func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	}
 	want := []Action{
 		{Kind: ActionSteeringAngle, A: 45},
-		{Kind: ActionSteeringPulse, A: 1_500_000}, // 1500 us on the wire, ns in the action
+		{Kind: ActionSteeringPulse, A: 1_500_000}, // 线上 1500 µs，动作内为 ns
 		{Kind: ActionSteeringCenter},
 		{Kind: ActionSonarAngle, A: 60},
 	}
@@ -290,8 +300,8 @@ func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	}
 }
 
-// TestReadCommandsAlwaysAccepted covers the read/status commands that the
-// permission table always allows.
+// TestReadCommandsAlwaysAccepted 覆盖权限表永远允许的只读/状态命令，
+// 且它们不应产生任何动作。
 func TestReadCommandsAlwaysAccepted(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -309,8 +319,8 @@ func TestReadCommandsAlwaysAccepted(t *testing.T) {
 	}
 }
 
-// TestTuningAllowedInLinkWhileArmed is the Link exception: an armed Link car
-// accepts PID, level, steering, sonar, and IMU tuning from the host.
+// TestTuningAllowedInLinkWhileArmed 是 Link 例外：Link 中即使已武装，
+// 上位机仍可调 PID、速度档、舵机、声呐与 IMU。
 func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -346,8 +356,8 @@ func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 	}
 }
 
-// TestSetModeExitsLinkAndDisarms: in Link a mode switch is accepted even while
-// armed, and always leaves the car disarmed in the new mode.
+// TestSetModeExitsLinkAndDisarms：在 Link 中模式切换即使已武装也接受，
+// 且切换后一律处于未武装状态。
 func TestSetModeExitsLinkAndDisarms(t *testing.T) {
 	for _, mode := range []control.Mode{control.ModeManual, control.ModeTracker, control.ModeAuto} {
 		c := cfg()
@@ -371,8 +381,8 @@ func TestSetModeExitsLinkAndDisarms(t *testing.T) {
 	}
 }
 
-// TestSetModeRequiresDisarmOutsideLink: outside Link an armed car cannot be
-// switched (the switch would bypass the operator's arm intent).
+// TestSetModeRequiresDisarmOutsideLink：Link 之外已武装的车辆不允许切换
+// 模式（否则会绕过操作员的武装意图），返回 Busy 且模式不变。
 func TestSetModeRequiresDisarmOutsideLink(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
@@ -385,6 +395,7 @@ func TestSetModeRequiresDisarmOutsideLink(t *testing.T) {
 	}
 }
 
+// 验证 cfg.AllowLink=false 时 SetMode(Link) 返回 Unsupported 且模式不变。
 func TestSetModeUnsupportedByConfig(t *testing.T) {
 	c := cfg()
 	c.AllowLink = false
@@ -398,6 +409,7 @@ func TestSetModeUnsupportedByConfig(t *testing.T) {
 	}
 }
 
+// 验证 cfg.AllowAuto=false 时 SetMode(Auto) 返回 Unsupported。
 func TestSetModeAutoUnsupported(t *testing.T) {
 	st := control.NewState(cfg()) // AllowAuto is false
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -409,6 +421,8 @@ func TestSetModeAutoUnsupported(t *testing.T) {
 	}
 }
 
+// 验证未知 DEV/CMD 返回 UnknownCmd，未实现的 System.Reset 返回 Unsupported，
+// 且都不产生动作。
 func TestUnknownCommands(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -437,11 +451,13 @@ func TestUnknownCommands(t *testing.T) {
 	}
 }
 
+// 验证载荷过短、参数越界（mode=4、ready=2、角度 181、遥测开关 2）都返回
+// BadParam，且不修改状态。
 func TestBadPayloadLengthsAndValues(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 
-	// Insufficient payload lengths.
+	// 载荷长度不足。
 	b := h.HandleBatch([]protocol.Frame{
 		req(protocol.DevChassis, protocol.CmdChassisDrive, 1, 1),
 		req(protocol.DevChassis, protocol.CmdChassisWheel, 2),
@@ -462,7 +478,7 @@ func TestBadPayloadLengthsAndValues(t *testing.T) {
 		wantResult(t, b, i, protocol.ResultBadParam)
 	}
 
-	// Out-of-range parameter values.
+	// 参数取值越界。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DevSystem, protocol.CmdSystemSetMode, 9, 4),
 		req(protocol.DevSystem, protocol.CmdSystemSetReady, 10, 2),
@@ -479,6 +495,8 @@ func TestBadPayloadLengthsAndValues(t *testing.T) {
 	wantResult(t, b, 0, protocol.ResultBadParam)
 }
 
+// 验证 Status 响应 5 字节布局：[OK, mode, armed, level, flags]；
+// Link+已武装时期望 flags = bit0|bit6。
 func TestStatusReply(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -506,6 +524,7 @@ func TestStatusReply(t *testing.T) {
 	}
 }
 
+// 验证响应回显请求的 Dev/Cmd/Seq，且普通应答载荷只有一个结果码字节。
 func TestReplyEchoesRequest(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -520,6 +539,7 @@ func TestReplyEchoesRequest(t *testing.T) {
 	}
 }
 
+// 验证 SetTelemetry 的 0/1 开关分别关闭/开启 st.TelemetryEnabled。
 func TestSetTelemetry(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -539,12 +559,10 @@ func TestSetTelemetry(t *testing.T) {
 	}
 }
 
-// TestLatchedDriveReplaysAcrossBatches is the core Link contract: after an
-// accepted Drive the handler replays the command into every batch while the
-// car stays armed in Link, so a 20Hz host drives continuously instead of
-// producing 10ms pulses separated by 40ms stops. Batch.Host.LastDriveMs still
-// reflects only the latest accepted drive frame, never a replay tick, and a
-// newer accepted Wheel command replaces the latched Drive.
+// TestLatchedDriveReplaysAcrossBatches 是 Link 核心契约：Drive 被接受后，
+// 只要车辆保持 Link+已武装，处理器就在每个批次重放该命令，使 20Hz 上位机
+// 连续驱动，而不是 10ms 脉冲夹 40ms 停车。LastDriveMs 只反映最近一次被
+// 接受的驾驶帧、不因重放刷新；更新的 Wheel 命令会替换锁存的 Drive。
 func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -559,7 +577,7 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 		t.Fatalf("no drive is latched yet: %+v", b.Host)
 	}
 
-	// 0xEC is -20 as an int8.
+	// 0xEC 作为 int8 是 -20。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 40, 0xEC),
 	}, &st, cfg(), 300)
@@ -567,8 +585,7 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 		t.Fatalf("drive batch host = %+v", b.Host)
 	}
 
-	// An empty batch still replays the latched command; the timestamp is the
-	// last accepted drive, not the replay time.
+	// 空批次仍会重放锁存命令；时间戳是最后一条被接受的驾驶，不是重放时刻。
 	b = h.HandleBatch(nil, &st, cfg(), 700)
 	if !b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 40 || b.Host.Turn != -20 {
 		t.Fatalf("empty batch did not replay drive: %+v", b.Host)
@@ -577,7 +594,7 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 		t.Fatalf("empty batch LastDriveMs = %d, want 300", b.Host.LastDriveMs)
 	}
 
-	// 0xE2 is -30 as an int8. A Wheel command replaces the latched Drive.
+	// 0xE2 作为 int8 是 -30。Wheel 命令替换锁存的 Drive。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DevChassis, protocol.CmdChassisWheel, 4, 30, 0xE2),
 	}, &st, cfg(), 900)
@@ -595,9 +612,8 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 	}
 }
 
-// TestStopClearsLatchedDrive checks both stop commands drop the latch (and the
-// same-batch host drive), so a follow-up empty batch produces no motion while
-// LastDriveMs keeps its original value for the safety grace clock.
+// TestStopClearsLatchedDrive 验证两种 Stop 都清除锁存（及同批主机驾驶），
+// 后续空批次不再产生运动；LastDriveMs 保留原值供安全宽限计时。
 func TestStopClearsLatchedDrive(t *testing.T) {
 	cases := []struct {
 		name string
@@ -638,9 +654,9 @@ func TestStopClearsLatchedDrive(t *testing.T) {
 	}
 }
 
-// TestDisarmAndModeChangeClearLatchedDrive covers the other clearing paths:
-// SetReady(false), SetMode (leaving or re-entering Link), and a disarm/exit
-// performed outside comm (the Link timeout in control.UpdateSafety).
+// TestDisarmAndModeChangeClearLatchedDrive 覆盖其余清除路径：SetReady(false)、
+// SetMode（离开或重新进入 Link），以及 comm 之外发生的解除武装/退出
+// （control.UpdateSafety 的 Link 超时）。
 func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -675,8 +691,8 @@ func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 		})
 	}
 
-	// Link timeout: control.UpdateSafety flips the state to disarmed Manual
-	// between calls; the handler observes it on the next batch.
+	// Link 超时：control.UpdateSafety 在两次调用之间把状态改为未武装 Manual，
+	// 处理器在下一批观察到并清除锁存。
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
@@ -694,11 +710,9 @@ func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 	}
 }
 
-// TestStopClearsEarlierActions is the safety-ordering regression: the
-// application runs ApplyDrive (which centres the servos when disarmed) before
-// ApplyAction, so an action queued before Stop in the same batch must be
-// discarded or it would move the servo after the safety centre (and, on
-// AkeMan, re-latch a persistent override).
+// TestStopClearsEarlierActions 是安全顺序回归：应用层先 ApplyDrive（未武装
+// 时舵机回中）再 ApplyAction，所以同批中排在 Stop 之前的动作必须丢弃，
+// 否则会在安全回中之后再次转动舵机（AkeMan 上还会重新锁存主机覆盖）。
 func TestStopClearsEarlierActions(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -712,8 +726,8 @@ func TestStopClearsEarlierActions(t *testing.T) {
 	}
 }
 
-// TestActionAfterStopSurvives keeps disarmed tuning working: a servo command
-// that arrives after the stop is legal and must be executed.
+// TestActionAfterStopSurvives 保证未武装调试仍可用：Stop 之后到达的舵机
+// 命令合法且必须执行。
 func TestActionAfterStopSurvives(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -727,9 +741,9 @@ func TestActionAfterStopSurvives(t *testing.T) {
 	}
 }
 
-// TestModeAndArmTransitionsClearEarlierActions covers the remaining
-// clearActions call sites: SetReady(false), leaving Link via SetMode, and an
-// orderly SetReady(true) while disarmed in Link.
+// TestModeAndArmTransitionsClearEarlierActions 覆盖其余 clearActions 调用点：
+// SetReady(false)、通过 SetMode 离开 Link，以及 Link 中未武装时有序
+// SetReady(true)。
 func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -770,8 +784,8 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 		})
 	}
 
-	// SetReady(true) is only valid while disarmed in Link; an actuator action
-	// accepted in that state must not execute after the batch arms the car.
+	// SetReady(true) 仅在 Link 中未武装时有效；该状态下已接受的执行器动作
+	// 不得在本批武装车辆后继续执行。
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
@@ -788,9 +802,8 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 	}
 }
 
-// TestStopClearsEarlierDriveInSameBatch is the stale-drive regression: a batch
-// that drives, stops, and re-arms must end with no drive in Batch.Host, and a
-// later batch with no drive command must not move the car.
+// TestStopClearsEarlierDriveInSameBatch 是陈旧驾驶回归：同一批“驾驶→Stop→
+// 重新武装”结束后 Batch.Host 不得残留驾驶，后续无驾驶命令的批次也不得动。
 func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -814,8 +827,7 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 		t.Fatalf("stale drive survived stop: %+v", b.Host)
 	}
 
-	// A follow-up batch without a drive command must yield no drive while the
-	// persisted link timestamp still keeps the connection alive.
+	// 后续批次不含驾驶命令：不得产生驾驶，但持久化的链路时间戳仍保持连接。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DevSystem, protocol.CmdSystemPing, 6),
 	}, &st, cfg(), 200)
@@ -827,8 +839,8 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 	}
 }
 
-// TestChassisStopClearsEarlierWheelInSameBatch covers the Chassis.Stop call
-// site and the wheel half of the stale-drive clearing.
+// TestChassisStopClearsEarlierWheelInSameBatch 覆盖 Chassis.Stop 调用点，
+// 以及 Wheel 路径的陈旧驾驶清除。
 func TestChassisStopClearsEarlierWheelInSameBatch(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -837,7 +849,7 @@ func TestChassisStopClearsEarlierWheelInSameBatch(t *testing.T) {
 		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
 	}, &st, cfg(), 0)
 
-	// 0xD8 is -40 as an int8.
+	// 0xD8 作为 int8 是 -40。
 	b := h.HandleBatch([]protocol.Frame{
 		req(protocol.DevChassis, protocol.CmdChassisWheel, 3, 40, 0xD8),
 		req(protocol.DevChassis, protocol.CmdChassisStop, 4),
@@ -852,10 +864,9 @@ func TestChassisStopClearsEarlierWheelInSameBatch(t *testing.T) {
 	}
 }
 
-// TestModeAndArmTransitionsClearEarlierDriveInSameBatch checks the remaining
-// clearing call sites: leaving Link via SetMode, re-entering Link via SetMode,
-// and an orderly SetReady(false) disarm all discard a drive accepted earlier in
-// the same batch.
+// TestModeAndArmTransitionsClearEarlierDriveInSameBatch 检查其余清除调用点：
+// 通过 SetMode 离开 Link、重新进入 Link、有序 SetReady(false) 都会丢弃同批
+// 更早接受的驾驶命令。
 func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -874,7 +885,7 @@ func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
 				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
 			}, &st, cfg(), 0)
 
-			// 0xF1 is -15 as an int8.
+			// 0xF1 作为 int8 是 -15。
 			b := h.HandleBatch([]protocol.Frame{
 				req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 70, 0xF1),
 				tc.change,
@@ -891,6 +902,7 @@ func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
 	}
 }
 
+// 验证单批最多处理 4 帧：第 5 帧不产生响应，前 4 个响应按输入顺序排列。
 func TestBatchCapsAtFourFrames(t *testing.T) {
 	st := control.NewState(cfg())
 	frames := []protocol.Frame{
@@ -911,6 +923,7 @@ func TestBatchCapsAtFourFrames(t *testing.T) {
 	}
 }
 
+// 验证非请求帧（TypeEvt）被忽略：不产生响应也不产生动作。
 func TestIgnoresNonRequestFrames(t *testing.T) {
 	st := control.NewState(cfg())
 	f := protocol.NewFrame(protocol.TypeEvt, protocol.DevSystem, protocol.CmdEvtTelemetry, 1, make([]byte, 16))
@@ -920,8 +933,8 @@ func TestIgnoresNonRequestFrames(t *testing.T) {
 	}
 }
 
-// TestHandleBatchDoesNotAllocate enforces the no-allocation contract on the
-// hot path.
+// TestHandleBatchDoesNotAllocate 强制热路径零分配契约：一批混合命令调用
+// HandleBatch 不得触发堆分配。
 func TestHandleBatchDoesNotAllocate(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()

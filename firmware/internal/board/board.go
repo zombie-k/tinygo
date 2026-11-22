@@ -1,40 +1,53 @@
-// Package board 描述 STM32F103C8T6 PCB V2 小车引脚布局。
-// 正式固件入口：firmware/akeman、firmware/arcade。
+// Package board 是 STM32F103C8T6 PCB V2 双车引脚布局的唯一真相来源。
+// 数据流：firmware/akeman 与 firmware/arcade 启动时选取 Akeman / Arcade，
+// 把 Pins 交给硬件驱动；驱动层不硬编码引脚号。两车唯一差异是 Tracking5
+// （AkeMan=PC1，Arcade=PC14）。
+// 单位/配置：本包只描述引脚与定时器归属；电机 TIM4 PWM 为 100Hz、I2C1 为
+// 400kHz，由驱动层设置。
+// 并发：Pins 初始化后只读，任意 goroutine 可读；引脚复用只在初始化阶段完成。
+// 安全边界：PA15/PB3/PB4 用作 Tracking1..3 前必须先调用 DisableJTAG；I2C1
+// 是 OLED/PCA9685/MPU6050 的共享总线（见 jtag.go）。
 package board
 
 import "machine"
 
-// Pins PCB V2 板级引脚。两车大部分相同；差异字段见 Akeman / Arcade。
+// Pins 是 PCB V2 板级引脚集合。两车大部分相同，差异见 Akeman / Arcade；
+// 所有引脚在初始化阶段一次性配置，运行期只读。
 type Pins struct {
+	// UART1，115200 8N1（TX=PA9、RX=PA10），用于上位机协议与调试输出
 	UART *machine.UART
-	LED  machine.Pin
+	// 板载 LED，PC13，低电平点亮（Blue Pill）
+	LED machine.Pin
 
-	// L298N / TB6612 类双路电机（TIM4 PWM: PB8/PB9）
+	// L298N/TB6612 类双路电机：PWM 由 TIM4 产生（PB8/PB9），
+	// AIN1/AIN2 控制左轮方向，BIN1/BIN2 控制右轮方向
 	PWMA, PWMB machine.Pin
 	AIN1, AIN2 machine.Pin
 	BIN1, BIN2 machine.Pin
 
-	// 码盘红外光耦
+	// 增量编码器 A/B 相（正交解码）：左轮 TIM3（PA6/PA7），
+	// 右轮 TIM2（PA1/PA0）；驱动层按硬件定时器计数
 	EncLA, EncLB machine.Pin
 	EncRA, EncRB machine.Pin
 
-	// HC-SR04
+	// HC-SR04 超声波：Trig 输出触发脉冲，Echo 输入回波高电平宽度
 	Trig, Echo machine.Pin
 
-	// 红外避障
+	// 红外避障（低有效）：遮挡时输出低电平，故配置为上拉输入
 	IRLeft, IRRight machine.Pin
 
-	// PS2
+	// PS2 手柄四线串行接口（CLK/SEL/CMD/DAT），使用 pkg/remote
 	PS2CLK, PS2SEL, PS2CMD, PS2DAT machine.Pin
 
-	// 5 路循迹；Tracking5 在两车上不同
+	// 5 路循迹（低有效，压线=低电平），配置为上拉输入；Tracking5 两车不同
 	Tracking1, Tracking2, Tracking3, Tracking4, Tracking5 machine.Pin
 
-	// I2C1：OLED / PCA9685 /（AkeMan）MPU6050
+	// I2C1：SCL=PB6、SDA=PB7，400kHz；OLED、PCA9685、AkeMan 的 MPU6050 共享
 	I2CSCL, I2CSDA machine.Pin
 }
 
-// Akeman AkeMan 车引脚（tracking5=PC1，功能完整车）。
+// Akeman 是 AkeMan 车引脚（功能完整：MPU6050 + 转向舵机），tracking5=PC1。
+// 注意 Tracking1..3 使用 JTAG 引脚，启动时必须先 DisableJTAG。
 var Akeman = Pins{
 	UART: machine.UART1,
 	LED:  machine.LED,
@@ -72,7 +85,7 @@ var Akeman = Pins{
 	I2CSDA: machine.PB7,
 }
 
-// Arcade Arcade 车引脚（tracking5=PC14）。
+// Arcade 是 Arcade 车引脚，tracking5=PC14；其余引脚与 Akeman 相同。
 var Arcade = Pins{
 	UART: machine.UART1,
 	LED:  machine.LED,
@@ -110,5 +123,6 @@ var Arcade = Pins{
 	I2CSDA: machine.PB7,
 }
 
-// MotorPWMTimer 双车电机 PWM 使用的定时器。
+// MotorPWMTimer 是双车电机 PWM 定时器：TIM4，通道映射到 PB8/PB9
+// （PWMA/PWMB）；PWM 周期由电机驱动配置为 100Hz。两车一致。
 var MotorPWMTimer = machine.TIM4

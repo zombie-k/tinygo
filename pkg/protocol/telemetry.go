@@ -1,19 +1,27 @@
 package protocol
 
-// Telemetry is the 16-byte payload carried by a System.Telemetry event.
+// 本文件定义 System.Telemetry 事件的 16 字节定长载荷（TypeEvt / DevSystem /
+// CmdEvtTelemetry）。多字节字段一律大端序，与帧头字节序一致；有符号字段
+// 用补码表示。遥测是单向事件：控制 tick 填充快照，UART 发送侧编码，上位机
+// 解码，不产生响应。编解码均为纯函数，不分配内存。
+// 安全边界：距离 0xFFFF 表示本次读数无效；编码器速度在采样侧饱和到 int16。
+
+// Telemetry 是 System.Telemetry 事件携带的 16 字节载荷，字段布局：
 //
-//	offset  type  field
-//	0       u8    mode
-//	1       u8    flags (bit0 armed, bit1 PS2, bit2 avoiding, bit3 obstacle,
-//	                    bit4 IMU, bit5 line active, bit6 Link, bit7 failsafe)
-//	2       i8    throttle
-//	3       i8    turn
-//	4-5     u16   distance mm (0xFFFF invalid)
-//	6-7     u16   IR mask
-//	8-9     u16   line mask (bits 0-4)
-//	10-11   i16   yaw, 0.01 degree units
-//	12-13   i16   left encoder speed, counts/s (saturated)
-//	14-15   i16   right encoder speed, counts/s (saturated)
+//	偏移  类型  字段
+//	0     u8    mode
+//	1     u8    flags（位定义见下）
+//	2     i8    throttle
+//	3     i8    turn
+//	4-5   u16   distance，单位 mm，0xFFFF 表示无效
+//	6-7   u16   IR mask
+//	8-9   u16   line mask（仅低 5 位有效）
+//	10-11 i16   yaw，单位 0.01 度
+//	12-13 i16   左编码器速度，counts/s（已饱和）
+//	14-15 i16   右编码器速度，counts/s（已饱和）
+//
+// flags 位定义：bit0 armed、bit1 PS2 正常、bit2 避障进行中、bit3 有障碍、
+// bit4 IMU 有效、bit5 循迹见线、bit6 Link 模式、bit7 failsafe 锁存。
 type Telemetry struct {
 	Mode, Flags                  uint8
 	Throttle, Turn               int8
@@ -23,8 +31,9 @@ type Telemetry struct {
 
 const telemetryLen = 16
 
-// EncodeTelemetry serializes t into a TypeEvt System.Telemetry frame with the
-// given sequence number. It does not allocate.
+// EncodeTelemetry 将 t 序列化为序号 seq 的 TypeEvt System.Telemetry 帧，
+// 返回固定数组承载的 Frame（不分配内存）。16 位字段按大端序拆分，有符号
+// 字段先转无符号再取字节，保持补码位模式。
 func EncodeTelemetry(t Telemetry, seq uint8) Frame {
 	var p [telemetryLen]byte
 	p[0] = t.Mode
@@ -46,8 +55,8 @@ func EncodeTelemetry(t Telemetry, seq uint8) Frame {
 	return NewFrame(TypeEvt, DevSystem, CmdEvtTelemetry, seq, p[:])
 }
 
-// DecodeTelemetry parses a telemetry frame. It returns false unless the frame
-// carries exactly 16 payload bytes.
+// DecodeTelemetry 解析遥测帧。仅当 f.Len 恰好为 16 时返回 (t, true)，
+// 其他长度一律返回 (Telemetry{}, false)，避免把截断/错位载荷当遥测。
 func DecodeTelemetry(f Frame) (Telemetry, bool) {
 	if f.Len != telemetryLen {
 		return Telemetry{}, false

@@ -1,16 +1,23 @@
-// Package textfmt provides dependency-free integer formatting helpers.
-//
-// It intentionally avoids strconv so it can be shared by firmware and host
-// code and tested on the host.
+// Package textfmt 提供不依赖 strconv 的整数格式化工具，固件与上位机共用。
+// 用途：OLED 显示、串口调试与测试断言；所有函数为纯计算，无全局状态。
+// 内存：Itoa/HexString 各返回一个 string（一次分配）；AppendItoa 写入
+// 调用方缓冲，容量足够时零分配，用于显示热路径。
+// 数值边界：Itoa/AppendItoa 覆盖完整 int 范围（含 math.MinInt）；
+// HexString 固定输出 "0x" + 8 位大写 16 进制。
+// 不引入 strconv 是为了控制 TinyGo 固件体积，并让同一实现可在主机测试。
 package textfmt
 
+// hexDigits 是 16 进制大写数字表，下标 0..15 对应 0..F。
 const hexDigits = "0123456789ABCDEF"
 
-// Itoa converts v to its decimal string representation.
+// Itoa 将 v 转换为十进制字符串。
 //
-// Negative values are handled, including the minimum int, whose magnitude is
-// not representable as an int. The magnitude is computed in uint64 via
-// -(v+1)+1 to avoid overflow.
+// 负值（包括最小 int）也能正确处理：最小 int 的绝对值无法用 int 表示，
+// 因此先算 -(v+1)（对 MinInt 不会溢出），转成 uint64 后再 +1，得到 |v|：
+//
+//	u = uint64(-(v + 1)) + 1
+//
+// 例如 int32 的 MinInt：-(v+1) = 2147483647，+1 后在 uint64 中为 2147483648。
 func Itoa(v int) string {
 	if v == 0 {
 		return "0"
@@ -24,13 +31,13 @@ func Itoa(v int) string {
 		u = uint64(v)
 	}
 
-	// 20 bytes hold the digits of math.MaxUint64 (20 digits) and cover the
-	// negative minimum int (19 digits plus a sign).
+	// 20 字节足以容纳 math.MaxUint64 的 20 位数字；最小 int 是 19 位数字
+	// 加一个负号。从缓冲区尾部向前填，最后取 buf[i:] 切片。
 	var buf [20]byte
 	i := len(buf)
 	for u >= 10 {
 		i--
-		buf[i] = byte(u%10) + '0'
+		buf[i] = byte(u%10) + '0' // 取最低位
 		u /= 10
 	}
 	i--
@@ -39,16 +46,15 @@ func Itoa(v int) string {
 		i--
 		buf[i] = '-'
 	}
-	return string(buf[i:])
+	return string(buf[i:]) // 唯一一次堆分配
 }
 
-// AppendItoa appends the decimal representation of v to dst and returns the
-// extended slice. It reuses dst's capacity and allocates nothing when the
-// capacity is sufficient, so it is safe on the display hot path.
+// AppendItoa 把 v 的十进制表示追加到 dst 并返回扩展后的切片。数字先在栈上
+// 的固定 [20]byte 中生成，再 append 到 dst：复用 dst 容量，容量足够时零分配，
+// 可安全用于 OLED 显示热路径；容量不足时由 append 自身扩容一次。
 //
-// Negative values are handled, including the minimum int, whose magnitude is
-// not representable as an int (the magnitude is computed in uint64 via
-// -(v+1)+1, exactly like Itoa).
+// 负值（含最小 int）处理方式与 Itoa 相同：用 -(v+1)+1 在 uint64 中求 |v|，
+// 避免 int 溢出。
 func AppendItoa(dst []byte, v int) []byte {
 	if v == 0 {
 		return append(dst, '0')
@@ -78,7 +84,8 @@ func AppendItoa(dst []byte, v int) []byte {
 	return append(dst, buf[i:]...)
 }
 
-// HexString formats v as "0x" followed by eight uppercase hexadecimal digits.
+// HexString 将 v 格式化为 "0x" 加 8 位大写 16 进制（固定宽度，便于日志对齐）。
+// 从最高 nibble 开始，移位量为 28-4*i，逐个取 (v>>shift)&0xF 查表。
 func HexString(v uint32) string {
 	var buf [10]byte
 	buf[0] = '0'
@@ -90,7 +97,8 @@ func HexString(v uint32) string {
 	return string(buf[:])
 }
 
-// Clamp16 limits v to the range [-100, 100] and converts it to int16.
+// Clamp16 将 v 夹到 [-100,100] 并转换为 int16；对应执行器百分比范围，
+// 越界值饱和而不是回绕。
 func Clamp16(v int32) int16 {
 	if v > 100 {
 		return 100

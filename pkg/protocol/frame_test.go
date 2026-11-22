@@ -5,16 +5,18 @@ import (
 	"testing"
 )
 
-// goldenPing is the reference frame from the protocol design:
-// AA 55 01 01 00 01 2A 00 0C ED (REQ System.Ping, seq 0x2A, no payload).
+// goldenPing 是协议设计中的参考帧：
+// AA 55 01 01 00 01 2A 00 0C ED（REQ System.Ping，seq 0x2A，无载荷）。
 var goldenPing = []byte{0xAA, 0x55, 0x01, 0x01, 0x00, 0x01, 0x2A, 0x00, 0x0C, 0xED}
 
+// 验证 CRC-8 在标准串 "123456789" 上得到 0xF4（poly 0x07、init 0）。
 func TestCRC8Golden(t *testing.T) {
 	if got := CRC8([]byte("123456789")); got != 0xF4 {
 		t.Fatalf("crc=%02X", got)
 	}
 }
 
+// 验证编码结果与设计给出的 golden 字节序列逐字节一致。
 func TestEncodeGoldenPing(t *testing.T) {
 	f := NewFrame(TypeReq, DevSystem, CmdSystemPing, 0x2A, nil)
 	var buf [MaxFrame]byte
@@ -25,6 +27,7 @@ func TestEncodeGoldenPing(t *testing.T) {
 	}
 }
 
+// 验证逐字节喂入 golden 帧后能解析出正确的头字段。
 func TestDecodeGoldenPing(t *testing.T) {
 	d := NewDecoder()
 	var got Frame
@@ -42,6 +45,7 @@ func TestDecodeGoldenPing(t *testing.T) {
 	}
 }
 
+// 验证 CRC 错误的帧被丢弃，随后紧邻的合法帧能被重新同步解析。
 func TestDecoderBadCRCResync(t *testing.T) {
 	d := NewDecoder()
 	bad := []byte{0xAA, 0x55, 0x01, 0x01, 0x00, 0x01, 0x2A, 0x00, 0xFF, 0xED, 0xAA, 0x55, 0x01, 0x01, 0x00, 0x01, 0x2A, 0x00, 0x0C, 0xED}
@@ -57,6 +61,7 @@ func TestDecoderBadCRCResync(t *testing.T) {
 	}
 }
 
+// 验证坏 VER、坏 TAIL、LEN 超上限三种错误帧都会触发重同步，下一帧仍可解析。
 func TestDecoderResyncAfterInvalidFrame(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -86,8 +91,7 @@ func TestDecoderResyncAfterInvalidFrame(t *testing.T) {
 }
 
 func TestDecoderResyncWhenFailureByteIsSync0(t *testing.T) {
-	// A bad VER byte that happens to be Sync0 must not swallow the
-	// immediately following AA 55 sequence.
+	// 坏 VER 字节恰好是 Sync0 时，不能被丢弃而吞掉紧随其后的 AA 55。
 	d := NewDecoder()
 	stream := []byte{0xAA, 0x55, 0xAA, 0x55, 0x01, 0x01, 0x00, 0x01, 0x2A, 0x00, 0x0C, 0xED}
 	var got Frame
@@ -102,6 +106,7 @@ func TestDecoderResyncWhenFailureByteIsSync0(t *testing.T) {
 	}
 }
 
+// 验证截断帧（缺 TAIL）不会产出 Frame，且后续完整帧仍可解码。
 func TestDecoderTruncatedFrameDoesNotEmit(t *testing.T) {
 	d := NewDecoder()
 	for _, b := range goldenPing[:len(goldenPing)-1] {
@@ -109,8 +114,7 @@ func TestDecoderTruncatedFrameDoesNotEmit(t *testing.T) {
 			t.Fatal("truncated frame produced a Frame")
 		}
 	}
-	// The next valid frame starts with AA, which must re-arm the decoder
-	// even though it arrives while waiting for TAIL.
+	// 下一合法帧以 AA 开头；即使解码器正等 TAIL，也必须被重新武装。
 	var got Frame
 	var ok bool
 	for _, b := range goldenPing {
@@ -123,9 +127,10 @@ func TestDecoderTruncatedFrameDoesNotEmit(t *testing.T) {
 	}
 }
 
+// 验证含残缺同步序列与截断帧头的噪声不产出帧，且之后仍能同步。
 func TestDecoderNoiseDoesNotEmit(t *testing.T) {
 	d := NewDecoder()
-	// Noise containing partial sync sequences and a truncated header.
+	// 噪声包含不完整同步序列和截断的帧头。
 	noise := []byte{0x00, 0xFF, 0xAA, 0x13, 0x55, 0xAA, 0xAA, 0x55, 0x02, 0x99, 0xAA}
 	for _, b := range noise {
 		if _, ok := d.Feed(b); ok {
@@ -144,6 +149,7 @@ func TestDecoderNoiseDoesNotEmit(t *testing.T) {
 	}
 }
 
+// 用 2560 个任意字节做模糊式回归，验证解码器不 panic、不越界。
 func TestDecoderNeverPanicsOnArbitraryBytes(t *testing.T) {
 	d := NewDecoder()
 	for i := 0; i < 2048; i++ {
@@ -157,6 +163,7 @@ func TestDecoderNeverPanicsOnArbitraryBytes(t *testing.T) {
 	}
 }
 
+// 验证 Decoder 零值无需构造即可直接解码。
 func TestDecoderZeroValueUsable(t *testing.T) {
 	var d Decoder
 	var got Frame
@@ -171,9 +178,10 @@ func TestDecoderZeroValueUsable(t *testing.T) {
 	}
 }
 
+// 验证 dst 容量不足（9 字节）或为 nil 时 Encode 返回 0 而不是部分写入。
 func TestEncodeTooSmall(t *testing.T) {
 	f := NewFrame(TypeReq, DevSystem, CmdSystemPing, 0x2A, nil)
-	var small [9]byte // golden frame needs 10 bytes
+	var small [9]byte // golden 帧需要 10 字节
 	if n := Encode(f, small[:]); n != 0 {
 		t.Fatalf("n=%d, want 0 for undersized buffer", n)
 	}
@@ -182,6 +190,7 @@ func TestEncodeTooSmall(t *testing.T) {
 	}
 }
 
+// 验证手工构造的 Len>MaxPayload 帧被 Encode 拒绝（防止越界读 Payload）。
 func TestEncodeRejectsOversizedLen(t *testing.T) {
 	var buf [MaxFrame]byte
 	f := Frame{Len: MaxPayload + 1}
@@ -190,6 +199,7 @@ func TestEncodeRejectsOversizedLen(t *testing.T) {
 	}
 }
 
+// 验证 NewFrame 深拷贝载荷（调用方改写源数组不影响帧），且超长载荷被截断。
 func TestNewFrameCopiesPayload(t *testing.T) {
 	var src [MaxPayload]byte
 	for i := range src {
@@ -218,6 +228,7 @@ func TestNewFrameCopiesPayload(t *testing.T) {
 	}
 }
 
+// 对 LEN=0..32 的每种长度做编码→解码往返，验证长度公式 8+n+2 与载荷内容。
 func TestPayloadLengthRoundTrip(t *testing.T) {
 	var payload [MaxPayload]byte
 	for i := range payload {
@@ -250,6 +261,7 @@ func TestPayloadLengthRoundTrip(t *testing.T) {
 	}
 }
 
+// 验证满载荷帧恰好 42 字节且头尾字段正确（MaxFrame 边界）。
 func TestMaxFrameSize(t *testing.T) {
 	var payload [MaxPayload]byte
 	f := NewFrame(TypeReq, DevChassis, CmdChassisWheel, 1, payload[:])
@@ -262,6 +274,7 @@ func TestMaxFrameSize(t *testing.T) {
 	}
 }
 
+// 用固定输入核对遥测 16 字节布局：端序、补码负数（-20、-9000、-100）与无效值约定。
 func TestTelemetryGoldenLayout(t *testing.T) {
 	in := Telemetry{Mode: 2, Flags: 0x05, Throttle: 40, Turn: -20, DistanceMM: 1234, IRMask: 3, LineMask: 0x1F, YawCenti: -9000, EncL: 100, EncR: -100}
 	f := EncodeTelemetry(in, 7)
@@ -274,6 +287,7 @@ func TestTelemetryGoldenLayout(t *testing.T) {
 	}
 }
 
+// 验证遥测编码后再解码得到完全相同的结构体（含负数字段）。
 func TestTelemetryRoundTrip(t *testing.T) {
 	in := Telemetry{Mode: 2, Flags: 0x05, Throttle: 40, Turn: -20, DistanceMM: 1234, IRMask: 3, LineMask: 0x1F, YawCenti: -9000, EncL: 100, EncR: -100}
 	out, ok := DecodeTelemetry(EncodeTelemetry(in, 7))
@@ -282,6 +296,7 @@ func TestTelemetryRoundTrip(t *testing.T) {
 	}
 }
 
+// 验证 LEN 不是 16 的载荷一律拒绝解析，避免错位读取。
 func TestDecodeTelemetryRejectsWrongLength(t *testing.T) {
 	var p [MaxPayload]byte
 	for _, n := range []uint8{0, 1, 15, 17, 32} {
@@ -291,6 +306,7 @@ func TestDecodeTelemetryRejectsWrongLength(t *testing.T) {
 	}
 }
 
+// 锁定所有 DEV/CMD/结果码编号：编号是线上协议，改动必须显式更新此表。
 func TestCommandConstantValues(t *testing.T) {
 	cases := []struct {
 		name string
@@ -342,6 +358,7 @@ func TestCommandConstantValues(t *testing.T) {
 	}
 }
 
+// 用 testing.AllocsPerRun 强制热路径零分配契约：Encode、Feed、EncodeTelemetry。
 func TestHotPathDoesNotAllocate(t *testing.T) {
 	f := NewFrame(TypeReq, DevChassis, CmdChassisDrive, 1, []byte{50, 10})
 	var buf [MaxFrame]byte
@@ -378,6 +395,7 @@ func TestHotPathDoesNotAllocate(t *testing.T) {
 	}
 }
 
+// 锁定同步头、版本、帧尾、类型与尺寸常量，防止协议常量被误改。
 func TestFrameConstants(t *testing.T) {
 	if Sync0 != 0xAA || Sync1 != 0x55 || Version != 0x01 || Tail != 0xED {
 		t.Fatalf("sync/version/tail constants wrong: %02X %02X %02X %02X", Sync0, Sync1, Version, Tail)

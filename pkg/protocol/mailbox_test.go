@@ -6,6 +6,7 @@ import (
 	"testing"
 )
 
+// 验证 8 槽容量、严格 FIFO 顺序、第 9 次 Push 失败并锁存 overflow，以及取空后 Pop 返回 false。
 func TestMailboxFIFOAndOverflow(t *testing.T) {
 	var m Mailbox
 	for i := 0; i < 8; i++ {
@@ -27,6 +28,7 @@ func TestMailboxFIFOAndOverflow(t *testing.T) {
 	}
 }
 
+// 验证 ClearOverflow 能清除锁存的丢帧标志（锁存语义：读取本身不清除）。
 func TestMailboxClearOverflow(t *testing.T) {
 	var m Mailbox
 	for i := 0; i < 8; i++ {
@@ -43,10 +45,9 @@ func TestMailboxClearOverflow(t *testing.T) {
 	}
 }
 
-// TestMailboxConcurrentSPSC runs one goroutine as producer and one as
-// consumer, transferring 1000 frames through the 8-slot ring. The consumer
-// validates strict FIFO order, so any lost, duplicated, or reordered frame
-// fails the test. Run with -race to check the atomic handshake.
+// TestMailboxConcurrentSPSC 起一个生产者 goroutine 和一个消费者 goroutine，
+// 通过 8 槽环传递 1000 帧；消费者校验严格 FIFO（Seq + 高位 Len），任何丢帧、
+// 重复或乱序都会失败。配合 -race 可验证 atomic 发布/获取握手。
 func TestMailboxConcurrentSPSC(t *testing.T) {
 	const n = 1000
 	var m Mailbox

@@ -1,16 +1,12 @@
-// Package comm turns decoded protocol request frames into replies and deferred
-// actions for the car firmware. HandleBatch is the only entry point: it
-// applies host commands to a control.State exclusively through the control
-// package's API (SetMode, Stop, SetPID, HostAllows) and reports everything the
-// application must execute after applying the drive frame (steering servo,
-// sonar servo, IMU yaw reset) as fixed-size Actions.
-//
-// The package is pure: it does not import machine, time, or unsafe, and
-// HandleBatch makes no heap allocations. Time is injected as nowMs.
-//
-// Permission policy (design §10.4) lives in this file, but the state-changing
-// decisions themselves are delegated to control.HostAllows and the control
-// functions so the table is not duplicated in two places.
+// Package comm 是固件的 UART 命令处理层：把解码后的请求帧翻译为响应与延迟
+// 动作（Action）。唯一入口 Handler.HandleBatch 只通过 control 包 API 修改
+// control.State。
+// 数据流：UART → protocol.Decoder → Mailbox → HandleBatch → 响应回 UART；
+// Batch.Host 每 tick 交给 control.Update，时间由调用方以毫秒 nowMs 注入。
+// 单位：PID ×1000；速度档 0..100；舵机角 0..180 度；转向脉宽线上 µs、Action 内 ns。
+// 并发：Handler 仅限控制循环单 goroutine；Batch 固定 4 槽、零堆分配。
+// 安全：权限表见 HandleBatch；Stop 永远受理并清本批驾驶/动作；Link 锁存并重放
+// 最后驾驶，Stop/模式/武装切换/离开 Link 时清除。
 package comm
 
 import (
@@ -18,62 +14,56 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// ActionKind identifies one hardware request the application must execute.
+// ActionKind 标识应用层需要执行的一种硬件请求。
 type ActionKind uint8
 
 const (
-	ActionNone ActionKind = iota
-	ActionSetLevel
-	ActionSetPID
-	ActionSteeringAngle
-	ActionSteeringPulse
-	ActionSteeringCenter
-	ActionSonarAngle
-	ActionResetYaw
+	ActionNone           ActionKind = iota // 无动作（零值）
+	ActionSetLevel                         // 设置速度档，A=百分比
+	ActionSetPID                           // 下发 PID，A/B/C=Kp/Ki/Kd（×1000）
+	ActionSteeringAngle                    // 转向舵机角度，A=0..180 度
+	ActionSteeringPulse                    // 转向舵机脉宽，A=ns（线上 µs×1000）
+	ActionSteeringCenter                   // 转向舵机回中
+	ActionSonarAngle                       // 声呐扫描舵机角度，A=0..180 度
+	ActionResetYaw                         // 清零 IMU yaw
 )
 
-// Action is one deferred hardware request. The meaning of A, B, and C depends
-// on Kind and is documented here once:
+// Action 是一条延迟硬件请求。A/B/C 的含义由 Kind 决定，统一在此说明：
 //
-//	ActionSetLevel       A = level percent (already clamped)
-//	ActionSetPID         A = Kp, B = Ki, C = Kd (gains scaled by 1000)
-//	ActionSteeringAngle  A = angle in degrees, 0..180
-//	ActionSteeringPulse  A = pulse width in nanoseconds, converted from the
-//	                     wire's microsecond payload (wire us × 1000)
-//	ActionSteeringCenter no arguments
-//	ActionSonarAngle     A = angle in degrees, 0..180
-//	ActionResetYaw       no arguments
+//	ActionSetLevel       A = 速度档百分比（已按 cfg.MaxLevel 夹紧）
+//	ActionSetPID         A = Kp，B = Ki，C = Kd（增益 ×1000）
+//	ActionSteeringAngle  A = 角度（度），0..180
+//	ActionSteeringPulse  A = 脉宽（ns），由线上微秒载荷 ×1000 得到
+//	ActionSteeringCenter 无参数
+//	ActionSonarAngle     A = 角度（度），0..180
+//	ActionResetYaw       无参数
 //
-// The application executes actions after it has applied the drive frame, so a
-// host-commanded servo position wins over the disarmed safety center.
+// 应用层在应用驾驶帧之后执行动作，因此上位机指定的舵机位置会覆盖解除
+// 武装时的安全回中。
 type Action struct {
 	Kind    ActionKind
 	A, B, C int32
 }
 
-// Reply is one response frame. Valid is false for unused slots.
+// Reply 是一个响应帧槽位；Valid=false 表示该槽未使用。
 type Reply struct {
 	Valid bool
 	Frame protocol.Frame
 }
 
-// maxBatch bounds the number of requests processed, replies produced, and
-// actions produced in one call. The application drains at most this many
-// mailbox frames per tick, so fixed arrays can never overflow.
+// maxBatch 限定单次调用处理的请求数、产生的响应数与动作数。应用层每 tick
+// 最多从 Mailbox 取这么多帧，所以固定数组不会溢出，多余帧留到下一 tick。
 const maxBatch = 4
 
-// Batch is the result of one HandleBatch call.
+// Batch 是一次 HandleBatch 调用的结果：至多 4 个响应槽、4 个动作槽，以及
+// 本 tick 的主机输入快照。
 //
-// Host is the input snapshot the application must pass to control.Update on
-// every tick, including ticks that produced no frames. Its LastDriveMs always
-// carries the handler's latest accepted drive timestamp. While the car is
-// armed in Link, DriveSet/WheelSet and the values are filled from the latched
-// drive command on every batch (see Handler), so a 20Hz host produces
-// continuous motion instead of 10ms pulses separated by 40ms stops. A later
-// Stop, SetReady, mode switch or Link exit clears the latch, so a pre-stop
-// drive cannot survive into the re-armed state. Without the persisted
-// timestamp control.UpdateSafety would see a stale link grace and declare
-// LinkLost on idle batches.
+// Host 必须每 tick 传给 control.Update，即使本批没有帧。LastDriveMs 始终是
+// 处理器最近一次被接受的驾驶时间戳；Link 且已武装时，DriveSet/WheelSet 与
+// 数值会在每批由锁存命令填充（见 Handler），使 20Hz 上位机产生连续运动，
+// 而不是 10ms 脉冲夹 40ms 停车。之后的 Stop、SetReady、模式切换或离开 Link
+// 会清锁存，防止停车前的驾驶命令在重新武装后复活。没有持久化的时间戳，
+// control.UpdateSafety 会在空闲批次上看到过期的链路宽限并误判 LinkLost。
 type Batch struct {
 	Replies [maxBatch]Reply
 	ReplyN  int
@@ -82,9 +72,9 @@ type Batch struct {
 	Host    control.HostInput
 }
 
-// latchedDrive is the last accepted drive command, replayed on every batch
-// while the car stays armed in Link. wheel distinguishes a SetWheel pair
-// (left/right) from a SetDrive throttle/turn command.
+// latchedDrive 是最后一条被接受的驾驶命令，在车辆保持 Link+已武装时逐批
+// 重放。wheel 区分 SetWheel（left/right）与 SetDrive（throttle/turn）。
+// set=false 表示没有可重放的命令。
 type latchedDrive struct {
 	set      bool
 	wheel    bool
@@ -94,53 +84,50 @@ type latchedDrive struct {
 	right    int16
 }
 
-// Handler keeps the link-liveness timestamp and the latched Link drive across
-// batches. It is not safe to use from multiple goroutines; the application
-// calls HandleBatch from its single control loop.
+// Handler 在批次之间保存链路存活时间戳与 Link 锁存驾驶命令。它不是并发
+// 安全的：应用层只能在单一控制循环中调用 HandleBatch。
 type Handler struct {
 	lastDriveMs int64
 	drive       latchedDrive
 }
 
-// NewHandler returns a handler with no drive history.
+// NewHandler 返回一个没有驾驶历史的处理器。
 func NewHandler() *Handler {
 	return &Handler{}
 }
 
-// HandleBatch processes up to four request frames and returns their replies,
-// actions, and the host input snapshot for this tick. Non-request frames are
-// ignored.
+// HandleBatch 处理最多 4 个请求帧，返回响应、动作与本 tick 的主机输入
+// 快照；Type != TypeReq 的帧直接忽略。
 //
-// Permission table (design §10.4):
+// 权限表（设计 §10.4）：
 //
-//	System.Stop, Chassis.Stop    always accepted; Stop always disarms
-//	System.Ping/Status/SetTelemetry, Sonar.Read, Tracker.Read, IMU.ReadYaw
-//	                             always accepted
-//	SetReady(true)               only in Link; arms and clears LinkLost/Failsafe
-//	Drive/Wheel                  only in Link and armed
+//	System.Stop、Chassis.Stop   永远接受；Stop 总是 disarm
+//	System.Ping/Status/SetTelemetry、Sonar.Read、Tracker.Read、IMU.ReadYaw
+//	                            永远接受
+//	SetReady(true)              仅 Link；武装并清除 LinkLost/Failsafe 锁存
+//	Drive/Wheel                 仅 Link 且已武装
 //	SetPID/SetLevel/Steering/Sonar.SetServo/IMU.ResetYaw
-//	                             only while disarmed or in Link
-//	SetMode(0/1/2)               only while disarmed outside Link; in Link the
-//	                             switch is accepted and always disarms
-//	SetMode(Link)                requires cfg.AllowLink
-//	SetMode(Auto)                requires cfg.AllowAuto
-//	System.Reset                 not implemented (ResultUnsupported)
+//	                            仅未武装或 Link（control.PermTune）
+//	SetMode(0/1/2)              仅未武装且不在 Link；在 Link 中接受但总是 disarm
+//	SetMode(Link)               需要 cfg.AllowLink
+//	SetMode(Auto)               需要 cfg.AllowAuto
+//	System.Reset                未实现（ResultUnsupported）
 //
-// A well-formed Drive or Wheel frame refreshes the link-liveness timestamp
-// even when permission rejects the command, so an active host keeps Link
-// alive while it waits to arm. SetMode(Link) and SetReady(true) also refresh
-// it, giving the host a full LinkTimeoutMs grace window on entry.
+// 结果码：成功 ResultOK；载荷长度/取值错误 ResultBadParam；未知 DEV/CMD
+// ResultUnknownCmd；状态不允许调参 ResultBusy；Link 中但未武装 ResultNotArmed；
+// 车型/配置不支持 ResultUnsupported。响应回显请求的 Dev/Cmd/Seq，
+// PAYLOAD[0] 为结果码（Status 是 5 字节特例，见 status）。
 //
-// While the car is armed in Link the last accepted Drive or Wheel command is
-// latched and replayed into Batch.Host on every call, including calls with no
-// frames. The latch is cleared by Stop, SetReady, a mode switch, leaving Link
-// (including the Link-timeout exit performed by control.UpdateSafety, which
-// the handler observes as Mode != Link or !Armed on the next call) and by the
-// caller's 500ms LinkTimeoutMs deadline. A rejected drive never updates it.
+// 时间与锁存：格式正确的 Drive/Wheel 即使被权限拒绝也会刷新 lastDriveMs，
+// 使活跃主机在等待武装期间保持 Link 存活；SetMode(Link) 与 SetReady(true)
+// 同样刷新，给主机完整的 LinkTimeoutMs 宽限。Link 且已武装期间，最后一条
+// 被接受的 Drive/Wheel 会锁存并逐批重放到 Batch.Host（包括无帧批次），
+// 避免 20Hz 主机产生 10ms 脉冲夹 40ms 停车。Stop、SetReady、模式切换、
+// 离开 Link（含 control.UpdateSafety 的超时退出，处理器在下一批观察到
+// Mode != Link 或 !Armed）都会清锁存；被拒绝的驾驶命令从不更新锁存。
 func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg control.Config, nowMs int64) Batch {
-	// Outside the armed Link state a latched drive is meaningless: the safety
-	// gate would refuse it, and replaying it after a later re-arm would be a
-	// stale-command hazard.
+	// 非 Link+已武装状态下锁存驾驶没有意义：安全门会拒绝它，若保留到
+	// 重新武装后重放则属于陈旧命令风险。
 	if st.Mode != control.ModeLink || !st.Armed {
 		h.clearLatchedDrive()
 	}
@@ -158,9 +145,9 @@ func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg co
 	return b
 }
 
-// replayLatchedDrive fills the host snapshot with the latched command. It only
-// runs while the car is armed in Link; with no latched command the drive flags
-// stay false.
+// replayLatchedDrive 用锁存命令填充主机快照。仅在 Link 且已武装时执行；
+// 没有锁存命令时 DriveSet/WheelSet 保持 false。两种驾驶模式互斥，避免
+// control 层同时看到 DriveSet 与 WheelSet。
 func (h *Handler) replayLatchedDrive(b *Batch, st *control.State) {
 	if !h.drive.set || st.Mode != control.ModeLink || !st.Armed {
 		return
@@ -178,22 +165,23 @@ func (h *Handler) replayLatchedDrive(b *Batch, st *control.State) {
 	b.Host.Left, b.Host.Right = 0, 0
 }
 
-// latchDrive records one accepted throttle/turn command.
+// latchDrive 记录一条被接受的 throttle/turn 命令（覆盖此前的锁存）。
 func (h *Handler) latchDrive(throttle, turn int16) {
 	h.drive = latchedDrive{set: true, throttle: throttle, turn: turn}
 }
 
-// latchWheel records one accepted left/right command.
+// latchWheel 记录一条被接受的 left/right 命令（覆盖此前的锁存）。
 func (h *Handler) latchWheel(left, right int16) {
 	h.drive = latchedDrive{set: true, wheel: true, left: left, right: right}
 }
 
-// clearLatchedDrive forgets the last accepted drive command.
+// clearLatchedDrive 忘记最后一条被接受的驾驶命令。
 func (h *Handler) clearLatchedDrive() {
 	h.drive = latchedDrive{}
 }
 
-// dispatch routes one request to its device handler.
+// dispatch 按 DEV 字段把请求路由到对应设备处理函数；未知 DEV 回
+// ResultUnknownCmd。
 func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Dev {
 	case protocol.DevSystem:
@@ -217,14 +205,13 @@ func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg co
 	}
 }
 
-// system handles DevSystem commands.
+// system 处理 DevSystem 命令。
 func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Cmd {
 	case protocol.CmdSystemStop:
-		// Emergency stop: always accepted. Inside Link it keeps the link up
-		// and restarts its grace clock so the host can SetReady(true) again.
-		// Any drive or deferred action accepted earlier in this batch is
-		// discarded: the stop must be the car's last word for this tick.
+		// 急停：永远受理。在 Link 中保持链路并重启宽限计时，让主机可以再次
+		// SetReady(true)。本批此前已接受的驾驶与延迟动作全部丢弃：本 tick
+		// 内停车必须是最终语义。
 		control.Stop(st, nowMs)
 		b.clearHostDrive()
 		b.clearActions()
@@ -239,6 +226,7 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 	case protocol.CmdSystemSetReady:
 		h.setReady(b, f, st, nowMs)
 	case protocol.CmdSystemSetTelemetry:
+		// 至少需要 1 字节开关值；0=关、1=开，其他值报参数错误。
 		if f.Len < 1 {
 			b.reply(f, protocol.ResultBadParam)
 			return
@@ -254,18 +242,18 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 		}
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSystemReset:
-		// No soft reset in this firmware version.
+		// 当前固件版本不提供软复位。
 		b.reply(f, protocol.ResultUnsupported)
 	default:
 		b.reply(f, protocol.ResultUnknownCmd)
 	}
 }
 
-// setMode applies System.SetMode with the permission table. Support checks run
-// before the disarm check so an unsupported mode is reported as such rather
-// than as "busy". Entering Link refreshes the link-liveness timestamp; the
-// control layer still leaves the car disarmed until SetReady(true).
+// setMode 按权限表执行 System.SetMode。车型支持性检查先于 disarm 检查，
+// 这样不支持的模式会报 ResultUnsupported 而不是误报 Busy。进入 Link 会
+// 刷新链路时间戳，但 control 层仍保持 disarm，直到 SetReady(true)。
 func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+	// PAYLOAD[0] 是目标模式；越界的模式号按参数错误处理。
 	if f.Len < 1 {
 		b.reply(f, protocol.ResultBadParam)
 		return
@@ -292,8 +280,8 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 		b.reply(f, protocol.ResultOK)
 		return
 	}
-	// Leaving Link is always safe: the switch disarms. Outside Link a mode
-	// switch would silently drop an armed car, so it requires a disarm first.
+	// 离开 Link 总是安全的：切换本身会 disarm。Link 之外若车辆已武装，
+	// 模式切换会静默卸下武装，因此必须先显式 disarm。
 	if st.Mode != control.ModeLink && st.Armed {
 		b.reply(f, protocol.ResultBusy)
 		return
@@ -305,11 +293,11 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 	b.reply(f, protocol.ResultOK)
 }
 
-// setReady applies System.SetReady. Arming is a host privilege granted only
-// inside Link; it clears every latched reason (including LinkLost) and starts
-// the grace window. SetReady(false) is an orderly disarm and is accepted
-// anywhere; Stop is the latching emergency path.
+// setReady 执行 System.SetReady。武装是仅限 Link 内的主机特权：它清除所有
+// 锁存原因（含 LinkLost）并开启宽限窗口。SetReady(false) 是有序解除武装，
+// 任何状态都接受；急停应使用锁存式 Stop。
 func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs int64) {
+	// PAYLOAD[0]：1=武装，0=解除，其他值报参数错误。
 	if f.Len < 1 {
 		b.reply(f, protocol.ResultBadParam)
 		return
@@ -324,7 +312,7 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 		st.Failsafe = false
 		st.Reason = control.FailsafeNone
 		st.HostOK = true
-		h.lastDriveMs = nowMs
+		h.lastDriveMs = nowMs // 从武装时刻起算 Link 宽限
 		b.clearHostDrive()
 		b.clearActions()
 		h.clearLatchedDrive()
@@ -340,18 +328,17 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 	}
 }
 
-// status builds the System.GetStatus reply. Payload layout:
+// status 构造 System.Status 的 5 字节响应载荷：
 //
-//	[0] result (ResultOK)
+//	[0] 结果码（ResultOK）
 //	[1] mode
-//	[2] armed (0/1)
-//	[3] level
+//	[2] armed（0/1）
+//	[3] level 速度档
 //	[4] flags
 //
-// Flags reuse the telemetry bit assignment where State alone can answer it:
-// bit0 armed, bit1 PS2 OK, bit2 avoiding, bit5 line active, bit6 Link,
-// bit7 failsafe. Bits 3 (obstacle) and 4 (IMU) depend on live inputs and are
-// left zero here; telemetry events carry them.
+// flags 复用遥测位定义中仅凭 State 就能回答的部分：bit0 armed、bit1 PS2 正常、
+// bit2 避障进行中、bit5 循迹见线、bit6 Link、bit7 failsafe。bit3（障碍）与
+// bit4（IMU）依赖实时输入，这里保持 0，由遥测事件携带。
 func (b *Batch) status(req protocol.Frame, st *control.State) {
 	var p [5]byte
 	p[0] = protocol.ResultOK
@@ -364,6 +351,7 @@ func (b *Batch) status(req protocol.Frame, st *control.State) {
 	b.addReply(protocol.NewFrame(protocol.TypeRsp, req.Dev, req.Cmd, req.Seq, p[:]))
 }
 
+// statusFlags 把 State 映射为 8 位状态标志（位定义见 status）。
 func statusFlags(st *control.State) uint8 {
 	var flags uint8
 	if st.Armed {
@@ -387,23 +375,24 @@ func statusFlags(st *control.State) uint8 {
 	return flags
 }
 
-// chassis handles DevChassis commands.
+// chassis 处理 DevChassis 命令：停车、驾驶、直控轮速、PID 与速度档。
 func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Cmd {
 	case protocol.CmdChassisStop:
-		// A chassis stop is the same safety stop as System.Stop.
+		// 底盘停车与 System.Stop 是同一条安全急停路径。
 		control.Stop(st, nowMs)
 		b.clearHostDrive()
 		b.clearActions()
 		h.clearLatchedDrive()
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisDrive:
+		// 载荷两字节：throttle、turn，各为有符号 int8，范围 [-100,100]。
 		if f.Len < 2 {
 			b.reply(f, protocol.ResultBadParam)
 			return
 		}
-		// A live host is a live link: refresh the grace timestamp even when
-		// the permission check below rejects the command.
+		// 活跃主机就是活跃链路：即使下面的权限检查拒绝命令，也要刷新
+		// 宽限时间戳，避免等待武装期间被判 LinkLost。
 		h.lastDriveMs = nowMs
 		if !control.HostAllows(st, control.PermDrive) {
 			b.reply(f, protocol.ResultUnsupported)
@@ -418,13 +407,13 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		b.Host.DriveSet = true
 		b.Host.Throttle = throttle
 		b.Host.Turn = turn
-		// The last drive command in a batch wins: a drive clears any wheel
-		// pair accepted earlier in the same batch.
+		// 同批次内最后一条驾驶命令生效：Drive 清除此前已接受的 Wheel 对。
 		b.Host.WheelSet = false
 		b.Host.Left, b.Host.Right = 0, 0
 		h.latchDrive(throttle, turn)
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisWheel:
+		// 载荷两字节：left、right，各为有符号 int8 轮速百分比。
 		if f.Len < 2 {
 			b.reply(f, protocol.ResultBadParam)
 			return
@@ -443,15 +432,18 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		b.Host.WheelSet = true
 		b.Host.Left = left
 		b.Host.Right = right
+		// Wheel 与 Drive 互斥：清除同批次此前设置的油门/转向。
 		b.Host.DriveSet = false
 		b.Host.Throttle, b.Host.Turn = 0, 0
 		h.latchWheel(left, right)
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisSetPID:
+		// 载荷 6 字节：Kp、Ki、Kd 各 int16 大端，增益按 ×1000 约定。
 		if f.Len < 6 {
 			b.reply(f, protocol.ResultBadParam)
 			return
 		}
+		// PID 只在未武装或 Link 中允许（PermTune）；武装中返回 Busy。
 		if !control.HostAllows(st, control.PermTune) {
 			b.reply(f, protocol.ResultBusy)
 			return
@@ -463,6 +455,8 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		b.addAction(Action{Kind: ActionSetPID, A: kp, B: ki, C: kd})
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisSetLevel:
+		// 载荷 1 字节速度档，线上范围 0..100，再按车型上限 cfg.MaxLevel
+		// （两车均为 90）夹紧。
 		if f.Len < 1 {
 			b.reply(f, protocol.ResultBadParam)
 			return
@@ -486,11 +480,13 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 	}
 }
 
-// steering handles DevSteering commands. These move an actuator, so they obey
-// the tuning permission: only while disarmed or in Link.
+// steering 处理 DevSteering 命令。这些命令会驱动执行器，因此遵守调参权限：
+// 仅在未武装或 Link 中允许。
 func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State) {
 	switch f.Cmd {
 	case protocol.CmdSteeringAngle:
+		// 角度单位：度，合法范围 0..180；越界报参数错误而不是夹紧，便于上位机
+		// 发现标定错误。
 		if f.Len < 1 {
 			b.reply(f, protocol.ResultBadParam)
 			return
@@ -507,6 +503,7 @@ func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State) {
 		b.addAction(Action{Kind: ActionSteeringAngle, A: int32(angle)})
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSteeringPulse:
+		// 载荷两字节大端 uint16，线上单位 µs（典型 500..2500）。
 		if f.Len < 2 {
 			b.reply(f, protocol.ResultBadParam)
 			return
@@ -516,11 +513,12 @@ func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State) {
 			return
 		}
 		pulse := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])
-		// The wire carries microseconds; actions carry nanoseconds so the app
-		// can pass A straight to the nanosecond-based servo pulse writer.
+		// 线上是微秒，Action 统一用纳秒：应用层可把 A 直接交给基于 ns 的
+		// 舵机脉宽写入接口（µs × 1000 = ns）。
 		b.addAction(Action{Kind: ActionSteeringPulse, A: int32(pulse) * 1000})
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSteeringCenter:
+		// 回中无载荷；同样属于执行器动作，需要调参权限。
 		if !control.HostAllows(st, control.PermTune) {
 			b.reply(f, protocol.ResultBusy)
 			return
@@ -532,13 +530,14 @@ func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State) {
 	}
 }
 
-// sonar handles DevSonar commands. Read is always allowed; moving the servo
-// obeys the tuning permission.
+// sonar 处理 DevSonar 命令。测距只读、永远允许；移动扫描舵机遵守调参权限。
 func (h *Handler) sonar(b *Batch, f protocol.Frame, st *control.State) {
 	switch f.Cmd {
 	case protocol.CmdSonarRead:
+		// 读数由遥测/应用层另行上报，这里只确认命令已接受。
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSonarSetServo:
+		// 载荷 1 字节角度，单位度，范围 0..180。
 		if f.Len < 1 {
 			b.reply(f, protocol.ResultBadParam)
 			return
@@ -559,13 +558,13 @@ func (h *Handler) sonar(b *Batch, f protocol.Frame, st *control.State) {
 	}
 }
 
-// imu handles DevIMU commands. Read is always allowed; resetting yaw is a
-// tuning action.
+// imu 处理 DevIMU 命令。读 yaw 永远允许；复位 yaw 属于调参动作。
 func (h *Handler) imu(b *Batch, f protocol.Frame, st *control.State) {
 	switch f.Cmd {
 	case protocol.CmdIMUReadYaw:
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdIMUResetYaw:
+		// 复位 yaw 会改变控制基准，与调参同级：仅未武装或 Link 允许。
 		if !control.HostAllows(st, control.PermTune) {
 			b.reply(f, protocol.ResultBusy)
 			return
@@ -577,14 +576,16 @@ func (h *Handler) imu(b *Batch, f protocol.Frame, st *control.State) {
 	}
 }
 
-// reply adds a response frame with the result code as its only payload byte.
-// The request's Dev, Cmd, and Seq are echoed.
+// reply 追加一个响应帧：唯一载荷字节是结果码，并回显请求的 Dev、Cmd、Seq，
+// 上位机据此把响应与请求配对。
 func (b *Batch) reply(req protocol.Frame, result uint8) {
 	var p [1]byte
 	p[0] = result
 	b.addReply(protocol.NewFrame(protocol.TypeRsp, req.Dev, req.Cmd, req.Seq, p[:]))
 }
 
+// addReply 追加响应到固定数组；数组满时静默丢弃（正常不会发生，因为单批
+// 最多处理 maxBatch 帧且每帧至多一个响应）。
 func (b *Batch) addReply(f protocol.Frame) {
 	if b.ReplyN >= len(b.Replies) {
 		return
@@ -593,6 +594,7 @@ func (b *Batch) addReply(f protocol.Frame) {
 	b.ReplyN++
 }
 
+// addAction 追加动作到固定数组；数组满时静默丢弃（同上，受 maxBatch 约束）。
 func (b *Batch) addAction(a Action) {
 	if b.ActionN >= len(b.Actions) {
 		return
@@ -601,10 +603,9 @@ func (b *Batch) addAction(a Action) {
 	b.ActionN++
 }
 
-// clearHostDrive discards the drive command accepted earlier in this batch. A
-// stop or a mode/arm transition invalidates any drive frame that preceded it;
-// a drive frame later in the same batch may set the fields again (the last
-// accepted command wins). LastDriveMs is owned by the handler and untouched.
+// clearHostDrive 丢弃本批此前接受的驾驶命令。Stop 或模式/武装切换会使它
+// 之前的驾驶帧失效；同批更靠后的驾驶帧可以重新设置字段（最后一条被接受
+// 的命令生效）。LastDriveMs 由 Handler 拥有，这里不改。
 func (b *Batch) clearHostDrive() {
 	b.Host.DriveSet = false
 	b.Host.WheelSet = false
@@ -612,17 +613,16 @@ func (b *Batch) clearHostDrive() {
 	b.Host.Left, b.Host.Right = 0, 0
 }
 
-// clearActions discards every queued action accepted earlier in this batch.
-// Stop and mode/arm transitions call it because the application executes
-// actions after ApplyDrive: without this, [SteeringAngle, Stop] would move the
-// servo after the safety centre (or re-latch a persistent host override) even
-// though the batch ended disarmed. Actions received after the transition are
-// appended normally, so [Stop, SteeringAngle] still supports disarmed tuning.
+// clearActions 丢弃本批此前排队的全部动作。Stop 与模式/武装切换会调用它，
+// 因为应用层在 ApplyDrive 之后才执行动作：若不清空，[SteeringAngle, Stop]
+// 会在安全回中之后再次转动舵机（AkeMan 上还会重新锁存主机覆盖），尽管本批
+// 最终已解除武装。切换之后收到的动作照常追加，所以 [Stop, SteeringAngle]
+// 仍支持未武装状态下的舵机调试。
 func (b *Batch) clearActions() {
 	b.ActionN = 0
 }
 
-// be16 decodes a big-endian signed 16-bit value.
+// be16 解码大端序的有符号 16 位整数（先拼无符号再转 int16，保留补码）。
 func be16(p []byte) int16 {
 	return int16(uint16(p[0])<<8 | uint16(p[1]))
 }
