@@ -4,7 +4,7 @@ package oleddma
 
 import (
 	"device/stm32"
-	"github.com/zombie-k/tinygo/pkg/i2cbus"
+	"github.com/zombie-k/tinygo/legacy/pkg/i2cbus"
 )
 
 // AbortDMA —— 控制路径（舵机/MPU）抢占显示时调用。

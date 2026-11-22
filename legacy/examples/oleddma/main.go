@@ -4,8 +4,8 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/i2cbus"
-	"github.com/zombie-k/tinygo/pkg/oleddma"
+	"github.com/zombie-k/tinygo/legacy/pkg/i2cbus"
+	"github.com/zombie-k/tinygo/legacy/pkg/oleddma"
 	"machine"
 	"strconv"
 	"time"

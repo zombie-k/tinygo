@@ -1,8 +1,8 @@
 package motor
 
 import (
-	"github.com/zombie-k/tinygo/pkg/encoder"
-	"github.com/zombie-k/tinygo/pkg/pid"
+	"github.com/zombie-k/tinygo/legacy/pkg/encoder"
+	"github.com/zombie-k/tinygo/legacy/pkg/pid"
 	"machine"
 	"strconv"
 )

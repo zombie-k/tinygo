@@ -37,7 +37,6 @@
 | `firmware/internal/drivers/oled` + `oled/fb` | 页级阻塞 SSD1306 + 纯 128×64 framebuffer/5×7 字体 | 生产路径无 DMA/中断/总线仲裁；显示只能阻塞主循环且每次一页 |
 | `firmware/internal/drivers/servo` | PCA9685 通道校验、脉宽→tick | 电气换算集中；通道越界直接忽略 |
 | `firmware/internal/drivers/dwt` | Cortex-M DWT 周期计数、冷启动修复 | PS2/超声都依赖 µs 级延时；DWT 失败只降级，不阻塞启动 |
-| `firmware/compilecheck` | 临时 blank-import app，TinyGo 编译检查 internal 包 | 不烧录；Task 21 删除 |
 | `pkg/protocol` | 帧编解码、CRC-8、命令常量、16B 遥测、SPSC mailbox | 固件与上位机唯一共享协议；纯包，host 可测 |
 | `pkg/textfmt` | `Itoa`（支持负数/最小 int）、`HexString`、`Clamp16` | 避免 `strconv`/`fmt` 进固件 Flash；host 也复用 |
 | `host/ioctl` | 单条命令 CLI：发一帧 REQ，打印结果码/载荷 | 只用 `pkg/protocol`；默认 `/dev/rfcomm0` |
@@ -45,7 +44,7 @@
 | `host/internal/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用的传输层；不能导入 `firmware/*` |
 | `host/gui` | Python 帧编解码 + PID/UI | `protocol.py` 与 Go 协议逐字节一致 |
 | `host/gamepad` | 蓝牙手柄，20Hz 发 `Chassis.SetDrive` | 只在 Link + armed 时能驱动 |
-| `legacy/` 与根目录旧 `pkg/`、`sensor/` | 历史快照/迁移期旧包 | **生产固件不导入**；不得当作权威实现。Task 21 把旧包整体迁入 `legacy/` |
+| `legacy/` | 历史快照（含旧 `pkg/*`、`sensor/*` 与实验入口） | **生产固件不导入**；不得当作权威实现；不保证可编译 |
 
 **依赖方向（单向）**
 

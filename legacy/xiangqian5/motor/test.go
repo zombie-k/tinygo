@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zombie-k/tinygo/pkg/display"
-	"github.com/zombie-k/tinygo/pkg/dwt"
-	"github.com/zombie-k/tinygo/pkg/remote"
-	"github.com/zombie-k/tinygo/sensor/motor"
+	"github.com/zombie-k/tinygo/legacy/pkg/display"
+	"github.com/zombie-k/tinygo/legacy/pkg/dwt"
+	"github.com/zombie-k/tinygo/legacy/pkg/remote"
+	"github.com/zombie-k/tinygo/legacy/sensor/motor"
 	"tinygo.org/x/drivers/pca9685"
 )
 

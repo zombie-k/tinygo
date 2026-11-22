@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/pid"
-	"github.com/zombie-k/tinygo/sensor/tracking"
+	"github.com/zombie-k/tinygo/legacy/pkg/pid"
+	"github.com/zombie-k/tinygo/legacy/sensor/tracking"
 )
 
 func handleTracker(rt *Runtime, tracker *tracking.Tracker, ctl *pid.Controller) {

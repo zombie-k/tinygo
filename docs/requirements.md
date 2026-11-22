@@ -30,7 +30,7 @@
 - 旧 `pkg/ioctrl` 22 字节协议的向后兼容。
 - 实车参数标定结果本身（参数默认值在本文，实车结果写入 `verification.md`）。
 - `host/gui/simulator.py` 的旧帧迁移（标注为历史参考）。
-- 旧 `legacy/**`、根目录旧 `pkg/`/`sensor/` 的修复（只归档，不续命）。
+- `legacy/**`（含已迁入的旧 `pkg/*`、`sensor/*`）的修复（只归档，不续命）。
 
 ### 1.2 术语
 
@@ -446,9 +446,9 @@
 | NFR-MAINT-01 | 依赖规则：`control`/`comm`/`protocol`/`textfmt` 不导入 `machine`/`time`/驱动；驱动不导入 `firmware/{akeman,arcade}`；`host` 不导入 `firmware` | 代码审查；`go list`/`grep` |
 | NFR-MAINT-02 | 纯逻辑可在 host `go test`；时间以 `nowMs int64` 注入；算法与硬件解耦 | `go test` 纯包 |
 | NFR-MAINT-03 | 两车不复制控制算法；共享放 `internal/control`，车特异放各自 `config/main/hardware/ui`；禁止合并两车 `Update` 算法 | 代码审查 |
-| NFR-MAINT-04 | `gofmt -l firmware pkg host` 无生产代码输出；当前旧 `pkg/oleddma` 例外，Task 21 归档后消除 | CI/手动；P2-18 |
+| NFR-MAINT-04 | `gofmt -l firmware pkg host` 无任何输出（旧 `pkg/oleddma` 已归档，例外消除） | CI/手动；P2-18 |
 | NFR-MAINT-05 | 代码、协议、引脚、默认值变化必须同步 canonical docs；需求 ID 不复用 | 代码评审 |
-| NFR-MAINT-06 | `legacy/` 与根旧 `pkg`/`sensor` 不被生产导入；归档代码不保证可编译 | `grep`；Task 21 |
+| NFR-MAINT-06 | `legacy/` 不被生产导入；`pkg/` 只含 `protocol`/`textfmt`；归档代码不保证可编译 | `grep`；2026-11-22 Task 21 核对 |
 
 ### 7.5 NFR-TEST：测试与验证
 
@@ -667,11 +667,11 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | AC-10 | PS2 快速读 ≤5ms；拔出约 150ms 内停车 disarm；armed 时无 reconfig 长阻塞 | ⏳ 实车待验证 |
 | AC-11 | Link 不依赖 PS2 可进入/驱动；权限表按 §8.5；Stop 始终急停；退出 Link disarm | ✅ host 测试；实车待验证 |
 | AC-12 | `LineOrder` 可配；线放 Tracking1 下时 `LineError<0` 且向左修正；两种顺序有测试 | ✅ host 测试；实车标定待验证 |
-| AC-13 | 最终根目录布局符合计划（Task 21）；`firmware/{akeman,arcade}` 构建路径生效；`pkg/` 只含 `protocol`、`textfmt`；`legacy/` 有 README | ⏳ Task 21 |
+| AC-13 | 最终根目录布局符合计划；`firmware/{akeman,arcade}` 构建路径生效；`pkg/` 只含 `protocol`、`textfmt`；`legacy/` 有 README | ✅ 2026-11-22 Task 21 |
 | AC-14 | 两车遥测默认 100ms 开启；16B 布局/flags 与 host 一致 | ✅ 代码/测试；实车抓包待验证 |
 | AC-15 | 舵机中位/端点、MPU YawSign、PID、阈值实车可调并记录，不以“改符号”修方向 | ⏳ 实车 |
 | AC-16 | 连续运行 10 分钟无复位/I2C 挂死/PS2 不恢复 | ⏳ 实车 |
-| AC-17 | `gofmt -l firmware pkg host` 无生产代码输出（Task 21 后无旧包例外） | ⏳ 当前仅 `pkg/oleddma` 旧包 |
+| AC-17 | `gofmt -l firmware pkg host` 无任何输出 | ✅ 2026-11-22 Task 21（无旧包例外） |
 | AC-18 | `docs/README.md` 索引完整，新文档标为唯一真相；归档 README 有“历史/不再维护”横幅 | ✅ 本次交付 |
 
 ## 11. 追溯矩阵
@@ -703,13 +703,14 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | NFR-TIM-01..07 | `main.go`、`config.go`、`hardware.go` | 代码审查；实车 10 分钟 |
 | NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`；`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc` |
 | NFR-REL-01..07 | `safety.go`、`ServiceDisplay`、`ReadGamepadFast`、`Decoder` | 测试；实车 |
-| NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt`；Task 21 |
+| NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt`；2026-11-22 Task 21 |
 | NFR-TEST-01..06 | 测试命令；`verification.md` | 2026-11-22 结果；实车待验证 |
 
 ## 12. 变更记录
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| 1.2 | 2026-11-22 | Task 21：旧 `pkg/*`、`sensor/*` 归档至 `legacy/`，`firmware/compilecheck` 删除（由两车构建替代）；AC-13/AC-17 闭环，OI-12 关闭；`pkg/` 仅剩 `protocol`、`textfmt` |
 | 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
 | 1.0 | 2026-11-22 | 首次建立当前实现需求基线（Task 18）：HR/IF/FR/NFR/AC/OI 编号、两车画像、状态机、配置默认值、追溯矩阵 |
 | — | 2026-11-22 | 设计批准：分层重写、单 10ms 环、页级 OLED、统一协议、Link 权限表 |
@@ -730,7 +731,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-09 | 实车 PID/trim/YawSign/LineOrder/阈值未标定 | 全部默认值 | 标定者 | 控制效果 |
 | OI-10 | Arcade 是否改用固定 `Sleep` 网格 | 当前 `time.Ticker`，Flash 余量 592B | 开发者 | Flash 余量/一致性 |
 | OI-11 | 避障单角 >1s/整体 >10s 硬超时未实现 | 当前固定 250ms×4 角 | 开发者/用户 | 异常场景有界性 |
-| OI-12 | 旧 `pkg/`、`sensor/` 迁 `legacy/` | Task 21 计划 | 开发者 | 根目录整洁/gofmt |
+| OI-12 | 旧 `pkg/`、`sensor/` 迁 `legacy/` | 已归档（2026-11-22 Task 21） | 开发者 | 已解决：根目录整洁/gofmt |
 | OI-13 | Arcade PS2 本地 presence 一次失败即拆 | AkeMan 为 3 次 | 开发者 | 重连频率/一致性 |
 | OI-14 | `host/gui/simulator.py` 旧帧 | 未迁移，标注历史 | 用户/开发者 | 误用风险 |
 | OI-15 | 是否加 IWDG 看门狗 | 当前无 | 用户/开发者 | 主环卡死恢复 |

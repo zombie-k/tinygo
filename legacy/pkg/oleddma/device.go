@@ -1,7 +1,7 @@
 package oleddma
 
 import (
-	"github.com/zombie-k/tinygo/pkg/i2cbus"
+	"github.com/zombie-k/tinygo/legacy/pkg/i2cbus"
 	"machine"
 	"runtime/volatile"
 )

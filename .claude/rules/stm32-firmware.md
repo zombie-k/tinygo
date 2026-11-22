@@ -15,8 +15,8 @@
   入口；时间以 `nowMs int64` 注入，必须可在 host `go test`。
 - 驱动：`firmware/internal/drivers/*` 只做电气读写，不导入两车入口。
 - `host/*` 只依赖 `pkg/*`，不导入 `firmware/*`。
-- 生产代码禁止导入 `legacy/`、根目录旧 `pkg/`（`protocol`/`textfmt` 除外）、
-  `sensor/`、`firmware/compilecheck`；旧 22 字节协议已废弃。
+- 生产代码禁止导入 `legacy/`；`pkg/` 只允许 `protocol`/`textfmt`；旧 22
+  字节协议已废弃。
 
 ## 单硬件所有者
 

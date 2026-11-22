@@ -4,7 +4,7 @@ import (
 	"machine"
 	"time"
 
-	"github.com/zombie-k/tinygo/sensor/motor"
+	"github.com/zombie-k/tinygo/legacy/sensor/motor"
 )
 
 // 定义引脚

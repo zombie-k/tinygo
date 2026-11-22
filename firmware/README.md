@@ -7,7 +7,6 @@
 - `firmware/internal/comm` — 协议请求 → 应答/动作。
 - `firmware/internal/drivers` — motor / tracking / encoder / dwt / ps2 / ultrasonic / mpu6050 / oled / servo。
 - `pkg/protocol` — UART 帧编解码、遥测、mailbox；`pkg/textfmt` — 无依赖整数格式化。
-- `firmware/compilecheck` — 内部包编译检查（`go`/TinyGo 均可），不烧录。
 
 ## 构建 / 烧录
 

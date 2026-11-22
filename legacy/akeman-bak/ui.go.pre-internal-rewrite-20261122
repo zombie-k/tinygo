@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
-	"github.com/zombie-k/tinygo/pkg/tool"
-	"github.com/zombie-k/tinygo/sensor/tracking"
+	"github.com/zombie-k/tinygo/legacy/pkg/ioctrl"
+	"github.com/zombie-k/tinygo/legacy/pkg/tool"
+	"github.com/zombie-k/tinygo/legacy/sensor/tracking"
 	"strconv"
 )
 

@@ -24,7 +24,7 @@
 | 目标 | `-target=bluepill` |
 | 模块 | `github.com/zombie-k/tinygo` |
 | 生产入口 | `./firmware/akeman`、`./firmware/arcade` |
-| 基线版本 | 2026-11-22 工作树（Task 1–19） |
+| 基线版本 | 2026-11-22 工作树（Task 1–21；旧包已归档 `legacy/`） |
 | 实车 | 未连接/未验证 |
 
 ## 2. 构建与测试命令
@@ -71,15 +71,36 @@ grep -R "zombie-k/tinygo/pkg/\(board\|device\|display\|dwt\|encoder\|i2cbus\|ioc
 grep -R "zombie-k/tinygo/legacy" firmware pkg host
 ```
 
-当前结果：
+Task 21 最终结果（2026-11-22）：
 
-- `gofmt -l` 仅输出 `pkg/oleddma/abort_stm32f103.go`（迁移期旧包；生产
-  固件无输出）。Task 21 把旧 `pkg/` 迁入 `legacy/` 后该输出应消失。
+- `gofmt -l firmware pkg host` **无输出**（`pkg/oleddma` 旧包已归档，例外消除）。
 - 两条 `grep` 均无输出：生产代码不导入旧 `pkg/`、`sensor/`、`legacy/`。
-  （`firmware/internal/drivers/oled/fb/font.go` 只有一句“字模来自旧包”的
-  注释，不是 import。）
+  `firmware/internal/drivers/oled/fb/font.go` 只有一句“字模来自旧包”的
+  注释，不是 import。
 
-### 2.5 烧录（需要实车）
+### 2.5 一键脚本与目录验收
+
+```bash
+scripts/build-cars.sh     # 两车构建 + -size short
+scripts/test.sh           # gofmt + 纯包/驱动测试 + host 构建 + Python 测试
+scripts/flash-akeman.sh   # 烧录 AkeMan（实车）
+scripts/flash-arcade.sh   # 烧录 Arcade（实车）
+```
+
+四个脚本均 `chmod +x`，内部 `cd` 到仓库根目录；`test.sh` 不构建两车（由
+`build-cars.sh` 负责）。最终目录验收：
+
+```bash
+find . -maxdepth 1 -type d -not -name '.git' -not -name '.' | sort
+# .claude .vscode docs firmware host legacy pkg scripts（.idea 本地未跟踪；
+# .superpowers 为本机流程记录，已忽略）
+grep -R "github.com/zombie-k/tinygo/legacy" firmware pkg host   # 无输出
+```
+
+`pkg/` 只剩 `protocol`、`textfmt`；根 `sensor/`、`firmware/compilecheck`
+已不存在。
+
+### 2.6 烧录（需要实车）
 
 ```bash
 tinygo flash -target=bluepill ./firmware/akeman
@@ -102,8 +123,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 - 这是 2026-11-22 在本机实测的 TinyGo 构建产物；不是实车运行内存。
 - Arcade 使用 `time.NewTicker`，ticker 的 `time.Time` 通道会拉入
   zoneinfo/格式化运行时；AkeMan 用固定 `time.Sleep` 网格避免这部分开销。
-  Arcade 的 592B Flash 余量是当前最大资源风险（OI-10）。Task 21 最终迁移后
-  需要重新测量并更新本表。
+  Arcade 的 592B Flash 余量是当前最大资源风险（OI-10）。Task 21 最终迁移
+  后已复测，两车尺寸与迁移前完全一致（无行为变化）。
 - 两车 RAM 均低于预算；但未在实车测量栈深度/中断嵌套的最坏情况。
 
 ## 4. 单元测试覆盖摘要
@@ -128,7 +149,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 - 驱动层 `machine` 外设（GPIO/I2C/TIM/中断）无法在 host 执行；
 - 真实 10ms 调度、I2C 400kHz 波形、PS2 电气时序、超声回波、舵机机械端点；
 - 实车电源/堵转/连续 10 分钟稳定性；
-- 旧 `pkg/`、`sensor/`、`legacy/` 不在生产路径，不要求测试。
+- `legacy/`（含旧 `pkg/*`、`sensor/*`）不在生产路径，不要求测试，也不保证可编译。
 
 ## 5. 电脑侧结论
 
@@ -138,8 +159,10 @@ tinygo flash -target=bluepill ./firmware/arcade
 | Host 单元测试 | ✅ 通过 | 8 包 147 个 Go 测试 |
 | Host CLI 构建 | ✅ 通过 | `ioctl`/`pi4b`/`gamepad` |
 | Python 协议测试 | ✅ 通过 | 18 tests |
-| 生产代码格式 | ✅ 通过 | `gofmt -l firmware` 无输出（`pkg` 旧包除外） |
-| 生产不导入旧包 | ✅ 通过 | 两条 grep 无输出 |
+| 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg host` 无输出（旧包例外已消除） |
+| 生产不导入旧包/legacy | ✅ 通过 | 三条 grep 无输出（旧 `pkg`/`sensor`、`legacy`） |
+| 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
+| 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
 | 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
 | 资源预算 | ✅ 通过 | Flash 32,696/62,408；RAM 4,316/6,060 |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
@@ -200,7 +223,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Arcade Flash 仅余 592B | 后续功能易超预算 | OI-10：评估改 `Sleep` 网格；Task 21 复测 |
+| Arcade Flash 仅余 592B | 后续功能易超预算 | OI-10：评估改 `Sleep` 网格；Task 21 复测仍为 62,408B |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |
 | PS2 失联 disarm 后需重新 START | 操作不便 | `StopOnLinkLoss` 可配；实车确认（OI-03） |
 | 避障扫描约 1.1–1.2s | 快速障碍反应慢 | `ScanSettleMs` 可调；无 1s/10s 硬超时（OI-11） |

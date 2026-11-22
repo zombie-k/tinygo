@@ -2,7 +2,7 @@
 
 package oleddma
 
-import "github.com/zombie-k/tinygo/pkg/i2cbus"
+import "github.com/zombie-k/tinygo/legacy/pkg/i2cbus"
 
 // AbortDMA 非 F103：若有进行中的伪 DMA（阻塞路径极少并发），清 busy 并 Unlock。
 func AbortDMA() {

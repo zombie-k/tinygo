@@ -1,11 +1,11 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/display"
-	"github.com/zombie-k/tinygo/pkg/dwt"
-	"github.com/zombie-k/tinygo/pkg/pid"
-	"github.com/zombie-k/tinygo/pkg/tool"
-	"github.com/zombie-k/tinygo/sensor/tracking"
+	"github.com/zombie-k/tinygo/legacy/pkg/display"
+	"github.com/zombie-k/tinygo/legacy/pkg/dwt"
+	"github.com/zombie-k/tinygo/legacy/pkg/pid"
+	"github.com/zombie-k/tinygo/legacy/pkg/tool"
+	"github.com/zombie-k/tinygo/legacy/sensor/tracking"
 	"machine"
 	"strconv"
 	"time"

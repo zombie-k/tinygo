@@ -1,10 +1,10 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/display"
-	"github.com/zombie-k/tinygo/pkg/dwt"
-	remote "github.com/zombie-k/tinygo/pkg/remote"
-	"github.com/zombie-k/tinygo/sensor/motor"
+	"github.com/zombie-k/tinygo/legacy/pkg/display"
+	"github.com/zombie-k/tinygo/legacy/pkg/dwt"
+	remote "github.com/zombie-k/tinygo/legacy/pkg/remote"
+	"github.com/zombie-k/tinygo/legacy/sensor/motor"
 	"machine"
 	"strconv"
 

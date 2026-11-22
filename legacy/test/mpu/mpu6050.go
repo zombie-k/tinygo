@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/display"
-	"github.com/zombie-k/tinygo/pkg/dwt"
-	"github.com/zombie-k/tinygo/sensor/mpu6050"
+	"github.com/zombie-k/tinygo/legacy/pkg/display"
+	"github.com/zombie-k/tinygo/legacy/pkg/dwt"
+	"github.com/zombie-k/tinygo/legacy/sensor/mpu6050"
 	"machine"
 	"strconv"
 	"time"

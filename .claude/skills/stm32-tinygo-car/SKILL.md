@@ -67,8 +67,7 @@ firmware/{akeman,arcade} -> firmware/internal/*
   `machine`/`time`/驱动，时间以 `nowMs int64` 注入。
 - 两车不合并底盘算法：AkeMan `AckermannMix` + ch0 舵机；Arcade
   `ArcadeMix` 差速。差异放各自 `config.go`。
-- 生产禁止导入 `legacy/`、根目录旧 `pkg/`（`protocol`/`textfmt` 除外）、
-  `sensor/`、`firmware/compilecheck`。
+- 生产禁止导入 `legacy/`；`pkg/` 只允许 `protocol`/`textfmt`。
 
 ## 安全门（硬性）
 

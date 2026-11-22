@@ -27,8 +27,7 @@ Flash / 20KB RAM），TinyGo 0.44.0 / `-target=bluepill`。
 | `firmware/internal/drivers/*` | motor/tracking/ultrasonic/mpu6050/encoder/ps2/oled/servo/dwt | 只做电气读写，不导入两车入口 |
 | `pkg/protocol`、`pkg/textfmt` | 帧/CRC/命令/遥测/mailbox；格式化 | 纯包，固件与 host 共用，可 `go test` |
 | `host/*` | `ioctl`、`pi4b`、`gui`、`gamepad`、`bluetooth` | 只依赖 `pkg/*`，不导入 `firmware/*` |
-| `legacy/`、根目录其余旧 `pkg/` 与 `sensor/` | 历史快照/迁移期旧包 | **生产禁止导入**，不得当权威实现 |
-| `firmware/compilecheck` | 临时 blank-import 编译检查 | 不烧录；生产禁止导入；Task 21 计划清理 |
+| `legacy/` | 历史快照（含旧 `pkg/*`、`sensor/*`） | **生产禁止导入**，不得当权威实现；不保证可编译 |
 
 依赖方向：`host -> pkg/*`；`firmware/{cars} -> firmware/internal/* -> machine`。
 `control`/`comm`/`pkg/protocol`/`pkg/textfmt` 不导入 `machine`/`time`；时间以
@@ -82,8 +81,8 @@ tinygo flash -target=bluepill ./firmware/arcade
    Arcade 差速混控的驾驶策略各自保留，车差异放各自 `config.go`。
 6. **引脚只信 `firmware/internal/board`**：Tracking5 AkeMan=PC1、
    Arcade=PC14；不要未核对就改。
-7. **禁止导入** `legacy/`、根目录旧 `pkg/`（`protocol`/`textfmt` 除外）、
-   `sensor/`、`firmware/compilecheck` 到生产路径；旧 22 字节协议已废弃。
+7. **禁止导入** `legacy/` 到生产路径；`pkg/` 只允许 `protocol`/`textfmt`；
+   旧 22 字节协议已废弃。
 8. **资源**：Flash ≤63,000B、RAM ≤12,288B。Arcade 当前 62,408B，余量仅
    **592B**；不要为抽象/日志/字符串增加 Flash，新功能先评估预算。少引入
    第三方依赖；TinyGo 兼容性优先。

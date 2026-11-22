@@ -2,7 +2,7 @@
 
 package oleddma
 
-import "github.com/zombie-k/tinygo/pkg/i2cbus"
+import "github.com/zombie-k/tinygo/legacy/pkg/i2cbus"
 
 // startDMA 非 F103：退化为整帧阻塞 I2C 发送（便于语法检查 / 其他目标）。
 // 调用方 beginFlush 已持锁；此处传完后 Unlock。

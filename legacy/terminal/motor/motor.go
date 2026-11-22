@@ -2,9 +2,9 @@ package main
 
 import (
 	"encoding/binary"
-	"github.com/zombie-k/tinygo/pkg/display"
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
-	"github.com/zombie-k/tinygo/sensor/motor"
+	"github.com/zombie-k/tinygo/legacy/pkg/display"
+	"github.com/zombie-k/tinygo/legacy/pkg/ioctrl"
+	"github.com/zombie-k/tinygo/legacy/sensor/motor"
 	"machine"
 	"runtime"
 	"strconv"

@@ -34,7 +34,7 @@
 | 路径 | 性质 |
 |------|------|
 | [`archive/stm32-project/`](archive/stm32-project/) | 原 `docs/stm32-project/` 的 01–10 号分析/需求/实现文档，**历史/已归档，不再维护** |
-| `legacy/`（仓库根） | 2026-11 分层重写前的实验目录、旧包与 AkeMan 备份；不参与正式构建，不保证可编译 |
+| `legacy/`（仓库根） | 2026-11 分层重写前的实验目录、旧 `pkg/*`/`sensor/*` 包与 AkeMan 备份；不参与正式构建，不保证可编译 |
 
 历史文档中的迁移前入口路径、22 字节 `pkg/ioctrl` 协议、OLED DMA 方案、5 ticker 调度等均已过时。当前唯一入口是 `firmware/akeman` 与 `firmware/arcade`。
 

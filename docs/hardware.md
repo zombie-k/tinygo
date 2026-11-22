@@ -5,8 +5,7 @@
 - 引脚真相：`firmware/internal/board/board.go`（`Akeman` / `Arcade`）
 - 本文状态：与当前代码核对；**实车接线/电气未逐项验证**
 
-> 根目录 `pkg/board/pcbv2.go` 是迁移期旧副本，内容与
-> `firmware/internal/board` 相同但**不是**生产路径；Task 21 会归档。
+> 旧副本 `legacy/pkg/board/pcbv2.go` 只是历史归档，**不是**生产路径；
 > 修改引脚/接线时只改 `firmware/internal/board`，并同步本文。
 
 ---

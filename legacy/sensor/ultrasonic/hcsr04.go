@@ -1,7 +1,7 @@
 package ultrasonic
 
 import (
-	"github.com/zombie-k/tinygo/pkg/dwt"
+	"github.com/zombie-k/tinygo/legacy/pkg/dwt"
 	"machine"
 	"sync/atomic"
 )

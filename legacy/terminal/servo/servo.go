@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
+	"github.com/zombie-k/tinygo/legacy/pkg/ioctrl"
 )
 
 // 定义脉冲范围 (单位: 纳秒)

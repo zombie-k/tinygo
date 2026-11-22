@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/binary"
-	"github.com/zombie-k/tinygo/pkg/device"
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
+	"github.com/zombie-k/tinygo/legacy/pkg/device"
+	"github.com/zombie-k/tinygo/legacy/pkg/ioctrl"
 	"github.com/zombie-k/tinygo/protocol"
 	"machine"
 	"runtime"

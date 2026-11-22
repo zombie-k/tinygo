@@ -1,7 +1,7 @@
 package tracking
 
 import (
-	"github.com/zombie-k/tinygo/pkg/tool"
+	"github.com/zombie-k/tinygo/legacy/pkg/tool"
 	"machine"
 )
 

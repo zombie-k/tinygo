@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
-	"github.com/zombie-k/tinygo/pkg/remote"
+	"github.com/zombie-k/tinygo/legacy/pkg/ioctrl"
+	"github.com/zombie-k/tinygo/legacy/pkg/remote"
 )
 
 func handleManual(rt *Runtime, ps2 *remote.PlayStation) {
