@@ -267,8 +267,9 @@ goroutine 只解析字节并入 mailbox。
 - 每 10ms 读一次；驱动只返回原始电平，应用层取反。
 - 权重（默认 Tracking1 最左）：`[-200,-100,0,100,200]`；若 Tracking1
   实际最右，改 `LineOrder` 为 `LineTracking1Rightmost`（权重取反）。
-- 标定：线放 Tracking1 下，OLED 行 4（0 起，物理第 5 行）的 `E:` 应为负
-  且车向左修正；否则先改 `LineOrder`，不要改 PID 符号。
+- 标定：线放 Tracking1 下，OLED 行 4（0 起，物理第 5 行）的
+  `E:`（AkeMan）/`PIDerr:`（Arcade）应为负且车向左修正；否则先改
+  `LineOrder`，不要改 PID 符号。
 - **不要混用两车 Tracking5**：AkeMan PC1、Arcade PC14；接错会导致第 5 路
   无效或读到错误电平。
 

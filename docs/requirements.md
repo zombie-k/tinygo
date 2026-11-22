@@ -349,7 +349,7 @@
 | FR-ACT-03 | 转向舵机：`TurnPulseNs` 以 `MidPulseNs+TrimNs` 为中位；`turn=-100/+100` 固定到 `MinPulseNs`/`MaxPulseNs`；`turn=0` 与停车同一中位；AkeMan trim=50,000ns | `TestTurnPulseNs` |
 | FR-ACT-04 | 主机 `Steering.SetAngle` 把 0..180 映射到标定转向范围；`SetPulse` 线单位 µs，固件换 ns 并夹到 `MinPulseNs..MaxPulseNs`；`Center` 回中；均不得越过机械端点 | `TestActuatorActionsWhileDisarmed`；代码审查 |
 | FR-ACT-05 | 声呐舵机：`SetAngle(0..180)`；安全帧强制 90°；主机 `Sonar.SetServoAngle` 仅在允许调参时执行 | `TestApplySafety`、`TestActuatorActionsWhileDisarmed` |
-| FR-ACT-06 | 仅 AkeMan 做舵机写入缓存：与上次相同的脉宽/角度跳过 I2C，减少总线占用。Arcade 当前每个控制拍都重写声呐舵机角（无转向舵机、无缓存）；是否增加缓存见 OI-19 | 代码审查（`akeman/hardware.go` 的 `setSteering`/`setSonarAngle` 对比 `arcade/hardware.go` 的 `ApplyDrive`） |
+| FR-ACT-06 | 仅 AkeMan 做舵机写入缓存：与上次相同的脉宽/角度跳过 I2C，减少总线占用。Arcade 当前在 Manual/Tracker 下每个控制拍都重写声呐舵机角（无转向舵机、无缓存）；Link 下 `updateLink` 返回 `SonarAngle=-1`，`ApplyDrive` 跳过（disarm/failsafe 时安全帧仍写 90°）；是否增加缓存见 OI-19 | 代码审查（`akeman/hardware.go` 的 `setSteering`/`setSonarAngle` 对比 `arcade/hardware.go` 的 `ApplyDrive`） |
 | FR-ACT-07 | Arcade 不写 ch0；`ApplyAction` 只处理 SonarAngle，Steering/ResetYaw 动作被忽略 | 代码审查 |
 | FR-ACT-08 | AkeMan 主机舵机定位在 `!Armed 或 Link` 期间作为持久覆盖，直到 disarm→arm（非 Link）、Stop、切模式时清除；清除后由控制帧重新接管 | 代码审查；实车 |
 
@@ -737,4 +737,4 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-16 | `FailsafeModeChange`/`FailsafeProtocol` 未使用 | 模式切换/未知模式只 disarm，不锁原因 | 开发者 | 诊断信息 |
 | OI-17 | 丢线停车未 `PID.Reset()` | 当前只在切模式/Link 超时 Reset | 开发者 | 恢复瞬间微分冲击 |
 | OI-18 | 显示页刷与 10ms 预算 | 页刷在控制后阻塞，未显式“超预算让位” | 开发者 | 最坏节拍抖动 |
-| OI-19 | Arcade 舵机写入是否缓存 | 当前每个控制拍都重写声呐舵机角；AkeMan 已缓存脉宽/角度 | 开发者 | 总线占用/一致性（当前无转向舵机，影响有限） |
+| OI-19 | Arcade 舵机写入是否缓存 | 当前 Manual/Tracker 每个控制拍都重写声呐舵机角（Link 无驱动命令时 `SonarAngle=-1` 跳过）；AkeMan 已缓存脉宽/角度 | 开发者 | 总线占用/一致性（当前无转向舵机，影响有限） |

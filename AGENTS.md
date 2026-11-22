@@ -1,30 +1,35 @@
-# AGENTS.md — 给 Cursor / Claude Code / 其他 Agent
+# AGENTS.md — Agent 入口
 
-你在仓库 `github.com/zombie-k/tinygo` 中工作。优先阅读根目录 `CLAUDE.md`。
+仓库：`github.com/zombie-k/tinygo`。**先读根目录 `CLAUDE.md`**，它是本仓库的
+系统提示词与硬性规则；本文只做索引。
 
-## 任务切入点
+## 切入点
 
-任何固件任务从这里开始：
+- `firmware/akeman/` — AkeMan 完整车（Manual/Tracker/Auto/Link）
+- `firmware/arcade/` — Arcade 简易车（Manual/Tracker/Link）
 
-- `firmware/akeman/car.go`
-- `firmware/arcade/car.go`
+从入口沿真实 import 链追踪 `firmware/internal/*`、`pkg/protocol`、
+`pkg/textfmt`。`legacy/`、根目录旧 `pkg/`（除 protocol/textfmt）与
+`sensor/` 是历史/迁移期代码，生产禁止导入，也不得当作权威实现。
 
-然后只追踪真实 import 链。实验代码路径（`test/`、`terminal/`、`xiangqian5/`、`stm32/`）仅作参考或单测，默认不重构进主路径。
+## 文档
 
-## 改动策略
+- 总索引与唯一真相：`docs/README.md`
+- 需求/验收：`docs/requirements.md`（HR/IF/FR/NFR/AC/OI）
+- 架构与现状：`docs/analysis.md`
+- 实现/调参/排障：`docs/implementation.md`
+- 协议：`docs/protocol.md`
+- 硬件/引脚：`docs/hardware.md`
+- 验证（当前未实车验证）：`docs/verification.md`
 
-1. 先读入口与相关 `pkg/`/`sensor/`，写清差异再改。  
-2. 可共享：引脚（`pkg/board`）、舵机换算（`pkg/servoctrl`）、协议（`pkg/ioctrl`）。  
-3. 不可贸然共享：避障状态机、`UpdateCarState`、模式默认值。  
-4. 每改一个入口就 `tinygo build -target=bluepill` 一次。
-
-## 输出期望
-
-- 中文说明为主，保留英文标识符。  
-- 说明改了哪个车、是否影响另一车。  
-- 验证命令与 exit code 一并给出。
-
-## Claude Code 附加结构
+## Claude Code 结构
 
 - 规则：`.claude/rules/stm32-firmware.md`
 - 命令：`.claude/commands/build-cars.md`
+- 技能：`.claude/skills/stm32-tinygo-car/SKILL.md`
+
+## 输出期望
+
+- 说明改了哪辆车、是否影响另一车。
+- 给出构建/测试命令与 exit code；尺寸对照 Flash ≤63,000B、RAM ≤12,288B。
+- 没有实车证据不得声称“已调好/已验证”。

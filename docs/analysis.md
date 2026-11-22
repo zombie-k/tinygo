@@ -98,7 +98,7 @@ AkeMan 额外在第 5 步后执行 `calibrateMPU()`：先 `Update()` 探测健�
 1. `ReadInputs(tick, nowMs)`：按周期采样 PS2/超声/循迹/IR/IMU/编码器，并保留上一次有效距离。
 2. 主环从 mailbox `Pop` **最多 4 帧**，`comm.Handler.HandleBatch` 处理：修改 `control.State`、生成应答/动作、返回 `HostInput` 快照；`in.Host = batch.Host`。
 3. `control.Update(&st, in, cfg, nowMs)`：`UpdateSafety` → PS2 按键/模式/level → 当前模式产出 `DriveFrame` → `ApplySafety`。
-4. `hw.ApplyDrive(&st, frame)`：唯一电机/舵机写点；电机仅在 `Armed && !Failsafe` 时输出，否则 `Stop()`。两车随后都执行 batch 动作（AkeMan：Steering/Sonar/ResetYaw；Arcade：仅 SonarAngle），使主机定位覆盖本拍安全中位。AkeMan 缓存上次舵机脉宽/角度，未变化时跳过 I2C；Arcade 当前每个控制拍都重写声呐角（OI-19）。
+4. `hw.ApplyDrive(&st, frame)`：唯一电机/舵机写点；电机仅在 `Armed && !Failsafe` 时输出，否则 `Stop()`。两车随后都执行 batch 动作（AkeMan：Steering/Sonar/ResetYaw；Arcade：仅 SonarAngle），使主机定位覆盖本拍安全中位。AkeMan 缓存上次舵机脉宽/角度，未变化时跳过 I2C；Arcade 当前在 Manual/Tracker 下每个控制拍都重写声呐角（OI-19），但 Link 下 `updateLink` 返回 `SonarAngle=-1`、`ApplyDrive` 跳过（disarm/failsafe 时安全帧仍写 90°）。
 5. 主环写应答帧（唯一 UART 写者）。
 6. AkeMan/Arcade 的慢路径 PS2 恢复：仅 disarmed 且本地无接收器时，最多 1 次/秒 `Reconfigure()`。
 7. 每 100ms 发遥测 EVT（`st.TelemetryEnabled` 为 true 时），序号自增。

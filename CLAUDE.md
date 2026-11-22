@@ -1,64 +1,115 @@
-# CLAUDE.md — TinyGo STM32F103C8T6 双车工程
+# CLAUDE.md — STM32F103C8T6 TinyGo 双车固件
 
-本仓库是 **TinyGo 嵌入式固件 + 少量上位机**，主产品为两辆 PCB V2 小车固件。
+本仓库是 **TinyGo 嵌入式固件 + Go/Python 上位机**：两辆 PCB V2 小车
+（AkeMan / Arcade）+ 共享协议包。目标 MCU STM32F103C8T6（Blue Pill，64KB
+Flash / 20KB RAM），TinyGo 0.44.0 / `-target=bluepill`。
 
-## 板卡与工具链
+**唯一真相**：`docs/` 下的 canonical 文档 + 当前代码。`legacy/`、
+`docs/archive/`、`docs/superpowers/` 只用于追溯，不得作为改代码依据。
 
-- MCU：STM32F103C8T6（Blue Pill）
-- 构建：`tinygo build -target=bluepill ./firmware/<car>`
-- 烧录：`tinygo flash -target=bluepill ./firmware/<car>`
-- 串口：UART1 @ 115200；SWD 调试（`pkg/tool.DisableJTAG` 关闭 JTAG、保留 SWD）
+## 正式入口
 
-## 正式入口（真相来源）
-
-1. `firmware/akeman/car.go` — AkeMan：手动 / 循迹 / 自动避障 + MPU6050 + 编码器  
-2. `firmware/arcade/car.go` — Arcade：手动 / 循迹为主  
-
-分析与改动时 **从上述入口向下追踪** `pkg/`、`sensor/` 依赖。不要把 `test/`、`terminal/`、`xiangqian5/`、根目录 `stm32/` 当作主架构。
-
-## 目录地图
-
-| 路径 | 说明 |
+| 入口 | 定位 |
 |------|------|
-| `firmware/*` | 正式固件入口 |
-| `pkg/board` | PCB V2 引脚（`Akeman` / `Arcade`） |
-| `pkg/servoctrl` | PCA9685 舵机脉宽/角度 |
-| `pkg/ioctrl` | UART 二进制协议 |
-| `pkg/remote` | PS2 手柄（正式用这个，勿用 `pkg/playstation`） |
-| `pkg/display` | OLED 阻塞驱动（正式两车当前用这个） |
-| `pkg/oleddma` | OLED DMA+双缓冲（显示最低优先级，可被控制 Abort） |
-| `pkg/i2cbus` | I2C1 仲裁：`RunControl` 高优先级抢占 OLED | |
-| `pkg/device` | SensorHub |
-| `pkg/encoder` / `pkg/pid` / `pkg/dwt` / `pkg/tool` | 测速 / PID / DWT / JTAG |
-| `sensor/motor` | L298N 风格双电机 |
-| `sensor/ultrasonic` / `tracking` / `mpu6050` | 传感器 |
-| `test/` `terminal/` `xiangqian5/` `stm32/` | 实验或历史代码 |
-| `host/` | 上位机 |
+| `firmware/akeman` | 完整车：Manual/Tracker/Auto/Link；Ackermann 混控 + ch0 转向舵机、MPU6050、前向双 IR、编码器、超声扫描 |
+| `firmware/arcade` | 简易车：Manual/Tracker/Link（默认 Tracker）；Arcade 混控；无转向舵机、无 IMU、无 IR |
 
-## 编码约定
+两个入口都只做“硬件装配 + 单 10ms 主循环”。
 
-- 共享且两车行为一致 → 放 `pkg/` 或 `sensor/`；车特异逻辑留在各自 `car.go`。
-- **禁止**为抽象而合并两车的 `UpdateCarState`（算法不同：AkeMan 差速+舵机，Arcade 多为 `SetArcadeDrive`）。
-- 不删除实验目录；不确定的旧文件先标注/移动到 `_bak`，勿静默删除。
-- 少引入第三方依赖；TinyGo 兼容性优先。
-- 改固件后必须：`tinygo build -target=bluepill` 验证对应入口。
+## 架构与依赖（单向）
 
-## 禁止事项
+| 路径 | 职责 | 边界 |
+|------|------|------|
+| `firmware/{akeman,arcade}/{main,config,hardware,ui}.go` | 启动、节拍、外设构造、执行器、OLED 画面 | 只装配与调度，不实现控制算法 |
+| `firmware/internal/board` | 引脚真相（`Akeman`/`Arcade`）、`DisableJTAG()` | 只导入 `machine` |
+| `firmware/internal/control` | 模式/安全/混控/PID/循迹/避障/Link | **纯包**：不导入 `machine`/`time`/驱动 |
+| `firmware/internal/comm` | 协议命令 → 状态/应答/动作、权限 | **纯包**：只依赖 `control`、`pkg/protocol` |
+| `firmware/internal/drivers/*` | motor/tracking/ultrasonic/mpu6050/encoder/ps2/oled/servo/dwt | 只做电气读写，不导入两车入口 |
+| `pkg/protocol`、`pkg/textfmt` | 帧/CRC/命令/遥测/mailbox；格式化 | 纯包，固件与 host 共用，可 `go test` |
+| `host/*` | `ioctl`、`pi4b`、`gui`、`gamepad`、`bluetooth` | 只依赖 `pkg/*`，不导入 `firmware/*` |
+| `legacy/`、根目录其余旧 `pkg/` 与 `sensor/` | 历史快照/迁移期旧包 | **生产禁止导入**，不得当权威实现 |
+| `firmware/compilecheck` | 临时 blank-import 编译检查 | 不烧录；Task 21 删除 |
 
-- 不要把 `xiangqian5` 或 `test` 里的重复驱动当作“权威实现”去覆盖 `pkg/`/`sensor/`。
-- 不要在未核对引脚表的情况下改 `tracking5`（AkeMan=PC1，Arcade=PC14）。
-- 不要提交大体积二进制到 git（`.elf` / 本机 `cmd`/`uart` 可执行文件若本就存在则勿再扩大）。
+依赖方向：`host -> pkg/*`；`firmware/{cars} -> firmware/internal/* -> machine`。
+`control`/`comm`/`pkg/protocol`/`pkg/textfmt` 不导入 `machine`/`time`；时间以
+`nowMs int64` 注入。
 
-## 与 Superpowers 协作
-
-复杂改动遵循：`brainstorming` → `writing-plans` → 小步实现 → `verification-before-completion`。  
-本机技能缓存：`~/.claude/plugins/cache/claude-plugins-official/superpowers/6.3.0/skills/`。  
-详细文档：仓库 `docs/stm32-project/`；Project 交付副本见 Context Store `docs/stm32-cars/`。
-
-## 常用命令
+## 构建 / 测试 / 烧录
 
 ```bash
-tinygo build -target=bluepill -o /tmp/akeman.elf ./firmware/akeman
-tinygo build -target=bluepill -o /tmp/arcade.elf ./firmware/arcade
+# 两车构建 + 尺寸（Flash ≤63,000B、RAM ≤12,288B）
+tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
+
+# 纯包 host 测试
+go test -count=1 \
+  ./firmware/internal/control \
+  ./firmware/internal/comm \
+  ./pkg/protocol \
+  ./pkg/textfmt \
+  ./firmware/internal/drivers/oled/fb \
+  ./firmware/internal/drivers/servo \
+  ./firmware/internal/drivers/mpu6050 \
+  ./firmware/internal/drivers/ps2/buttons
+
+# 上位机
+go build ./host/ioctl ./host/pi4b ./host/gamepad
+python3 -m unittest discover -s host/gui -p 'test_*.py'
+
+# 烧录（SWD，一次一辆车）
 tinygo flash -target=bluepill ./firmware/akeman
+tinygo flash -target=bluepill ./firmware/arcade
 ```
+
+## 不可违反的规则
+
+1. **单环、单硬件所有者**：只有 10ms 主循环访问电机/舵机/I2C；唯一 UART
+   RX goroutine 只 `Decoder.Feed` + `mailbox.Push`，不写 UART、不碰硬件；
+   唯一 UART 写者是主循环。
+2. **安全门**：任何电机/舵机输出必须经 `control.ApplySafety` 和
+   `hw.ApplyDrive`；只有 `Armed && !Failsafe` 才输出，否则电机 `Stop()`、
+   转向中位、声呐 90°。模式/FSM 不得直接写执行器。
+   PS2 连续 3 次失败（约 150ms）→ `PS2Lost`；Link 500ms 无驱动 → `LinkLost`；
+   SELECT / `Stop` 永远急停并锁存 `Disarmed`。
+3. **显示/I2C**：生产只用页级阻塞 SSD1306（`drivers/oled`），每 20ms 最多
+   一页、每 250ms 重绘，连续 5 次失败关闭显示。**禁止** DMA、`oleddma`、
+   `i2cbus`、中断刷屏；所有 I2C 事务有界且只在主循环。
+4. **纯包边界**：`control`/`comm`/`pkg/protocol`/`pkg/textfmt` 不导入
+   `machine`/`time`/驱动；热路径禁止堆分配；文本用 `pkg/textfmt`，不用
+   `strconv`/`fmt`。
+5. **两车算法不合并**：共享的是纯函数与协议；AkeMan Ackermann+舵机、
+   Arcade 差速混控的驾驶策略各自保留，车差异放各自 `config.go`。
+6. **引脚只信 `firmware/internal/board`**：Tracking5 AkeMan=PC1、
+   Arcade=PC14；不要未核对就改。
+7. **禁止导入** `legacy/`、根目录旧 `pkg/`（`protocol`/`textfmt` 除外）、
+   `sensor/`、`firmware/compilecheck` 到生产路径；旧 22 字节协议已废弃。
+8. **资源**：Flash ≤63,000B、RAM ≤12,288B。Arcade 当前 62,408B，余量仅
+   **592B**；不要为抽象/日志/字符串增加 Flash，新功能先评估预算。
+9. **不声称已调参/已验证**：PID、trim、`YawSign`、`LineOrder`、阈值均为
+   默认值；没有实车证据不得写“已调好/已验证”。实车结果只记录到
+   `docs/verification.md`。
+
+## 改动与验证流程
+
+1. 先读 `docs/README.md`，从 `firmware/<car>` 入口沿真实 import 链追踪。
+2. 改共享代码 → 两车都构建；只改单车 → 至少构建该车；改纯包 → 跑对应
+   `go test`；改 host → `go build` + Python 测试。
+3. `-size short` 必须仍在上限内；检查 Arcade 余量。
+4. 同步更新受影响 canonical 文档（`analysis`/`requirements`/
+   `implementation`/`protocol`/`hardware`/`verification`）。
+5. 不删除 `legacy/`/实验内容；不确定的旧文件移动到 `legacy/` 或标注，不静默删除。
+
+## 文档索引
+
+| 文档 | 用途 |
+|------|------|
+| `docs/README.md` | 文档总索引与唯一真相声明 |
+| `docs/analysis.md` | 当前架构、P0/P1/P2、资源基线 |
+| `docs/requirements.md` | HR/IF/FR/NFR/AC/OI 需求基线 |
+| `docs/implementation.md` | 启动/循环/算法/调参/排障 |
+| `docs/protocol.md` | 帧/CRC/命令/遥测/权限矩阵 |
+| `docs/hardware.md` | 引脚/I2C/UART/电机/传感器/供电 |
+| `docs/verification.md` | 编译/测试/资源/14 项实车清单（未实车验证） |
+
+Claude Code 规则与技能：`.claude/rules/stm32-firmware.md`、
+`.claude/commands/build-cars.md`、`.claude/skills/stm32-tinygo-car/SKILL.md`。

@@ -1,0 +1,89 @@
+# 协议速查（pkg/protocol v1）
+
+唯一实现：`pkg/protocol`；Python 镜像：`host/gui/protocol.py`。完整说明见
+`docs/protocol.md`。
+
+## 帧格式（大端载荷）
+
+| 偏移 | 字段 | 说明 |
+|-----:|------|------|
+| 0–1 | `AA 55` | 同步 |
+| 2 | `VER` | 固定 `0x01` |
+| 3 | `TYPE` | `0x01` REQ、`0x02` RSP、`0x03` EVT |
+| 4 | `DEV` | System 0、Chassis 1、Steering 2、Sonar 3、Tracker 4、IMU 5 |
+| 5 | `CMD` | 命令 |
+| 6 | `SEQ` | 响应回填；遥测自增 |
+| 7 | `LEN` | 载荷 0..32 |
+| 8.. | `PAYLOAD` | LEN 字节 |
+| N+1 | `CRC8` | poly `0x07`、init `0`，覆盖 `VER..PAYLOAD` |
+| N+2 | `TAIL` | 固定 `0xED` |
+
+最大 42B（8 头 + 32 载荷 + CRC + Tail）。坏 `VER`/`LEN>32`/CRC/Tail 直接
+丢弃并重同步到 `AA 55`；坏帧不产生 `BAD_FRAME` 响应。
+
+CRC 金标：`CRC8("123456789") = 0xF4`。
+
+## Golden 帧
+
+```
+System.Ping, seq 0x2A:  AA 55 01 01 00 01 2A 00 0C ED
+Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
+```
+
+`SetPulse` **线上单位是微秒（µs）**，固件 `×1000` 转 ns 后夹到
+`MinPulseNs..MaxPulseNs`（AkeMan 1.166–1.833ms）。
+
+## 命令摘要
+
+| DEV.CMD | 名称 | 要点 |
+|---------|------|------|
+| System 0x00 | Stop | 停车 + disarm；Link 中保持 Link |
+| System 0x01 | Ping | 存活 |
+| System 0x02 | GetStatus | 返回 `[result, mode, armed, level, flags]` |
+| System 0x10 | SetMode | 0 Manual、1 Tracker、2 Auto、3 Link |
+| System 0x11 | SetReady | `1`=arm 仅 Link；`0`=disarm |
+| System 0x12 | SetTelemetry | 0/1，100ms EVT |
+| Chassis 0x01/0x02 | SetDrive / SetWheel | -100..100；仅 Link+armed |
+| Chassis 0x03/0x04 | SetPID / SetLevel | 增益 ×1000；仅可调时 |
+| Steering 0x01/0x02/0x03 | SetAngle / SetPulse / Center | ch0；Arcade 无执行器但仍回 OK |
+| Sonar 0x01/0x02 | Read / SetServoAngle | Read 只回结果码；ch1 |
+| Tracker 0x01 | Read | 只回结果码 |
+| IMU 0x01/0x02 | ReadYaw / ResetYaw | 仅 AkeMan 有效 |
+| System.Reset 0xFF | — | 不支持 |
+
+结果码（RSP 首字节）：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、
+`3 BAD_PARAM`、`4 BUSY`、`5 NOT_ARMED`、`6 UNSUPPORTED`。
+
+## 权限摘要
+
+- 只读与 Stop 永远接受；Stop 始终急停并 disarm。
+- 调参（PID/level/舵机/ResetYaw）仅 `!Armed || Link`；非 Link armed 返回
+  `BUSY`。
+- 驱动仅 `Link && Armed`；非 Link 返回 `UNSUPPORTED`，未 arm 返回
+  `NOT_ARMED`。
+- `SetReady(true)` 仅 Link；`SetMode(0/1/2)` 非 Link armed 返回 `BUSY`。
+- Arcade `AllowAuto=false`：`SetMode(Auto)` 返回 `UNSUPPORTED` 且不退出 Link。
+- 被拒绝的请求不改变 `control.State`；只有 `control.SetMode` 回退 Manual。
+
+## 遥测（16B EVT）
+
+`TYPE=0x03`、`DEV=System(0)`、`CMD=0x20`；默认每 100ms 一帧，seq 自增。
+
+| 偏移 | 字段 |
+|-----:|------|
+| 0 | mode u8 |
+| 1 | flags：bit0 armed、bit1 PS2、bit2 avoiding、bit3 obstacle、bit4 IMU、bit5 line active、bit6 Link、bit7 failsafe |
+| 2–3 | throttle i8、turn i8 |
+| 4–5 | distance mm u16（无效 `0xFFFF`） |
+| 6–7 | IR mask u16（Arcade 恒 0） |
+| 8–9 | line mask u16（bit0–4） |
+| 10–11 | yaw i16，0.01° |
+| 12–15 | encL/encR i16 counts/s（饱和） |
+
+## Link 语义
+
+- 进入 Link 即 disarm；需 `SetReady(true)` 才 arm。
+- 驱动命令不跨拍锁存；无本拍驱动即输出 0，主机需持续发送（≥20Hz）。
+- 500ms 无驱动 → 停车、disarm、`LinkLost`、退回 Manual。
+- START 在 Link 被忽略；L1/L2/Square 退出 Link；SELECT 急停并退回 Manual。
+- 退出 Link 一律 disarm；Link 不持久化到 Flash。

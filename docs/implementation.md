@@ -344,7 +344,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 那一拍清除覆盖一次：
 
 - 模式变化（`st.Mode != lastMode`，含进出 Link）；
-- 非 Link 下从 disarmed 变为 armed（`Armed && !lastArmed`）；
+- 非 Link 下从 disarmed 变为 armed（`st.Mode != ModeLink && Armed && !lastArmed`）；
 - 进入 `Disarmed` failsafe：`st.Failsafe && st.Reason==FailsafeDisarmed`，
   且上一拍不在该状态（`!lastFailsafe || lastReason != FailsafeDisarmed`）；
   由 SELECT/主机 `Stop` 触发。
@@ -447,8 +447,8 @@ throttle = level
   （开放问题 OI-17）。
 - 声呐舵机在 Tracker 下保持 90°。
 
-**标定**：把线放在 Tracking1 下方，OLED 行 4（0 起，物理第 5 行）的 `E:`
-应为负且车向左修正；
+**标定**：把线放在 Tracking1 下方，OLED 行 4（0 起，物理第 5 行）的
+`E:`（AkeMan）/`PIDerr:`（Arcade）应为负且车向左修正；
 若相反，先切换 `LineOrder`，不要改 PID 符号。
 
 ### 6.4 Auto / 避障（仅 AkeMan）
@@ -669,7 +669,7 @@ AkeMan：
 | 7 | 版本 `v2.0`、failsafe 原因 |
 
 Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 5 行）为
-`PIDerr` + line active；行 6（0 起，物理第 7 行）为
+`PIDerr:` + line active；行 6（0 起，物理第 7 行）为
 `PS2:<present> Link:<0/1> FS:<0/1>`。
 
 ---
@@ -703,7 +703,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `akeman/hardware.go:459-497` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
 | `akeman/hardware.go:595-629` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
 | `arcade/hardware.go:143-197` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
-| `arcade/hardware.go:266-278` `ApplyDrive` | 电机安全门 + 声呐 | 无转向舵机；每拍写声呐角（OI-19） |
+| `arcade/hardware.go:266-278` `ApplyDrive` | 电机安全门 + 声呐 | 无转向舵机；Manual/Tracker 每拍写声呐角，Link 无驱动命令时跳过（OI-19） |
 | `drivers/motor/l298n.go:76-99` `set` | 方向/PWM/无哨兵 | `-1` 合法低速倒车；越界 clamp |
 | `drivers/ps2/playstation.go:192-230` `ReadGamepadFast` | 单次 0x42、无重试 | 50ms 快路径不拖垮 10ms 环；慢路径单独 reconfig |
 | `drivers/ultrasonic/hcsr04.go:79-90` `Take` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
@@ -794,8 +794,9 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 ### 11.7 LineOrder 标定
 
 1. 把线放在 `Tracking1` 正下方。
-2. OLED 行 4（0 起，物理第 5 行）的 `E:` 应为负数（线在左），车应向左修正。
-3. 若 `E:` 为正或车向右修正：把 `LineOrder` 改为
+2. OLED 行 4（0 起，物理第 5 行）的 `E:`（AkeMan）/`PIDerr:`（Arcade）应为
+   负数（线在左），车应向左修正。
+3. 若该值为正或车向右修正：把 `LineOrder` 改为
    `LineTracking1Rightmost`，重新测试。
 4. 不要通过改 PID 的 Kp/Kd 符号来“修方向”；那会破坏丢线搜索方向。
 
@@ -813,7 +814,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | 电机不转 | 未 arm、level=0、failsafe、IR 限速 | OLED `ARMED/DISARMED`、`Lv:`、原因；IR 指示 | 按 START；△ 加 level；排除障碍；检查 failsafe 原因 |
 | 一侧轮反转 | 电机线/方向脚接反 | 静态 `SetSpeed` 方向 | 交换该电机两根线或方向脚定义（改板级前先确认） |
 | 转向反向/跑偏 | 舵机安装、trim、LX 符号 | disarm 下 `servo 0 90` 看前轮；OLED 行 2（0 起，物理第 3 行）的 `Trn:` | 调 `TrimNs`；装正舵机臂；不要改 PID 符号 |
-| 循迹向左/右跑飞 | `LineOrder` 与物理顺序不符 | 把线放 Tracking1 下看 `E:` | 切换 `LineOrder`；再调 PID |
+| 循迹向左/右跑飞 | `LineOrder` 与物理顺序不符 | 把线放 Tracking1 下看 `E:`（AkeMan）或 `PIDerr:`（Arcade） | 切换 `LineOrder`；再调 PID |
 | 循迹丢线后反向打满 | 旧版 bug/参数错 | 确认使用 `firmware/internal/control/line.go` | 当前实现已按上次误差符号外推；检查 `LineOrder` |
 | 超声一直 `--` 或 0xFFFF | DWT 未启用、Trig/Echo 接错、无 5V、回波超时 | 启动日志 DWT；示波器看 Trig/Echo；OLED 行 1（0 起，物理第 2 行） | 修 DWT/接线；确认 150ms 有效窗；远距离无回波属正常 |
 | 避障每次转向过大 | `YawSign` 错、目标/超时、轮子打滑 | OLED yaw 方向；转向超时 | 改 `YawSign`；降 `TankTurnSpeedPct`；检查地面摩擦 |
