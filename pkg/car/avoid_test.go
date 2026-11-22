@@ -98,7 +98,7 @@ func TestAvoidScanAndArcTurn(t *testing.T) {
 	}
 
 	now += 20
-	out = a.Update(AvoidInput{NowMs: now, SampleSeq: seq, YawCentiDeg: 4000})
+	out = a.Update(AvoidInput{NowMs: now, SampleSeq: seq, YawCentiDeg: 4000, HasIMU: true})
 	if out.State != AvoidSettleAfterTurn {
 		t.Fatalf("yaw reached: want SettleAfterTurn, got %v", out.State)
 	}
@@ -111,6 +111,22 @@ func TestAvoidScanAndArcTurn(t *testing.T) {
 	out = a.Update(AvoidInput{NowMs: now, SampleSeq: seq, BaseThrottle: 50})
 	if out.State != AvoidIdle || !out.Done || out.Throttle != 50 {
 		t.Fatalf("cooldown done: %+v", out)
+	}
+}
+
+func TestAvoidTurnTimeoutWithoutIMU(t *testing.T) {
+	cfg := testAvoidConfig()
+	a := NewAvoider(cfg)
+	out, now, seq := driveUntilTurn(t, a, true)
+	if out.State != AvoidTurn {
+		t.Fatalf("want Turn, got %v", out.State)
+	}
+
+	// 无 IMU 时即使偏航值变化也不得以偏航结束转向，须由时长兜底。
+	now += cfg.Turn45Ms + 100
+	out = a.Update(AvoidInput{NowMs: now, SampleSeq: seq, YawCentiDeg: 0, HasIMU: false})
+	if out.State != AvoidSettleAfterTurn {
+		t.Fatalf("time fallback: want SettleAfterTurn, got %v", out.State)
 	}
 }
 

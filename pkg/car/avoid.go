@@ -164,10 +164,10 @@ func (a *Avoider) currentScanAngle() int {
 	return a.cfg.ScanAngles[a.angle]
 }
 
-// turnReached 判断偏航是否到达目标。无 IMU 时 YawCentiDeg 不变，
-// 增量恒为 0，不会误判到达，最终由转向时长兜底。
+// turnReached 判断偏航是否到达目标。有 IMU 时按偏航结束转向；
+// 无 IMU（或未启用偏航）时返回 false，由转向时长兜底。
 func (a *Avoider) turnReached(in AvoidInput) bool {
-	if !a.cfg.UseYaw {
+	if !a.cfg.UseYaw || !in.HasIMU {
 		return false
 	}
 	return YawReached(in.YawCentiDeg-a.startYawCenti,
