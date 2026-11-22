@@ -75,6 +75,8 @@ type app struct {
 	trackerPID *pid.Controller
 	mpu        *mpu6050.Dev
 	avoider    *car.Avoider
+	start      time.Time
+	dwtOK      bool
 
 	mode  car.Mode
 	ready bool
@@ -99,7 +101,7 @@ type app struct {
 
 	linkThrottle int16
 	linkTurn     int16
-	lastLinkTick int
+	lastLink     time.Time
 
 	telemetrySeq uint8
 	telemetryDiv int
@@ -113,20 +115,28 @@ func main() {
 	go a.uartReceiver()
 
 	// 使用 DWT 周期计数器做 10ms 节拍，避免 time.NewTicker 引入
-	// tzdata/reflect/sync 依赖（约 28KB Flash）。
+	// tzdata/reflect/sync 依赖（约 28KB Flash）。DWT 不可用时只构造
+	// 最小失效保护循环，绝不构造处于禁用状态的 Ticker（period=0 会热循环）。
+	if !a.dwtOK {
+		a.failSafe("DWT FAIL")
+	}
 	ticker := dwt.NewTicker(10_000)
 	tick := 0
+	misses := 0
 	for {
-		if dwt.IsEnabled() {
-			if !ticker.Tick() {
-				time.Sleep(time.Millisecond)
-				continue
+		if !ticker.Tick() {
+			misses++
+			if misses > 1000 {
+				a.failSafe("DWT STALL")
 			}
-		} else {
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(time.Millisecond)
+			continue
 		}
+		misses = 0
+		// 每个调度周期只取一次真实时间；tick 仅用于任务分频。
+		now := time.Now()
 		tick++
-		a.handleUART(tick)
+		a.handleUART(now)
 		if tick%5 == 0 {
 			a.pollPS2()
 			if d := ultrasonic.GetDistance(); d >= 0 {
@@ -143,7 +153,7 @@ func main() {
 		}
 		if tick%2 == 0 {
 			a.updateIMU()
-			a.control(tick)
+			a.control(now)
 		}
 		if tick%a.telemetryDiv == 0 {
 			a.sendTelemetry()
@@ -161,7 +171,7 @@ func (a *app) setup() {
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
 
-	dwt.Enable()
+	a.dwtOK = dwt.Enable()
 
 	display.RecoverI2C(machine.PB6, machine.PB7)
 	time.Sleep(50 * time.Millisecond)
@@ -209,6 +219,7 @@ func (a *app) setup() {
 	a.mode = car.ModeManual
 	a.uartCmd = make(chan protocol.Packet, 4)
 	a.telemetryDiv = 10
+	a.start = time.Now()
 	a.setServoAngle(a.cfg.UltrasonicChannel, 90)
 	a.setServoPulse(a.cfg.TurnChannel, car.ServoTurnPulse(0, a.cfg.TurnServo))
 }
@@ -254,6 +265,9 @@ func (a *app) pollPS2() {
 	}
 	if a.ps2.ButtonPressed(remote.PSB_START) {
 		a.ready = !a.ready
+		if a.ready && a.mode == car.ModeAuto {
+			a.avoider.Reset()
+		}
 	}
 	if a.ps2.ButtonPressed(remote.PSB_SELECT) {
 		a.ready = false
@@ -290,7 +304,7 @@ func (a *app) updateIMU() {
 	a.yawCenti = a.mpu.GetYawCentiDeg()
 }
 
-func (a *app) control(tick int) {
+func (a *app) control(now time.Time) {
 	if !a.ready {
 		a.throttle = 0
 		a.turn = 0
@@ -314,13 +328,14 @@ func (a *app) control(tick int) {
 		a.applyAckermann(a.throttle, a.turn)
 		a.setSonarAngle(90)
 	case car.ModeAuto:
-		a.controlAuto(tick)
+		a.controlAuto(now)
 	case car.ModeLink:
-		if tick-a.lastLinkTick > int(a.cfg.LinkTimeout/(10*time.Millisecond)) {
+		if now.Sub(a.lastLink) > a.cfg.LinkTimeout {
 			a.mode = car.ModeManual
 			a.ready = false
 			a.throttle = 0
 			a.turn = 0
+			a.clearLink()
 			a.stop()
 			return
 		}
@@ -336,10 +351,10 @@ func (a *app) control(tick int) {
 	}
 }
 
-func (a *app) controlAuto(tick int) {
+func (a *app) controlAuto(now time.Time) {
 	irL, irR := a.irState()
 	out := a.avoider.Update(car.AvoidInput{
-		NowMs:        int64(tick) * 10,
+		NowMs:        int64(now.Sub(a.start) / time.Millisecond),
 		DistanceMM:   a.dist,
 		SampleSeq:    a.distSeq,
 		IRLeft:       irL,
@@ -352,8 +367,12 @@ func (a *app) controlAuto(tick int) {
 
 	if out.State == car.AvoidTurn && a.cfg.Avoid.TurnMode == car.TurnTank {
 		a.doTankTurn(out.TurnLeft)
+		// 遥测与 OLED 反映实际原地转向方向，避免显示为完全停止。
 		a.throttle = 0
-		a.turn = 0
+		a.turn = 100
+		if out.TurnLeft {
+			a.turn = -100
+		}
 		return
 	}
 
@@ -376,7 +395,7 @@ func (a *app) stop() {
 func (a *app) clearLink() {
 	a.linkThrottle = 0
 	a.linkTurn = 0
-	a.lastLinkTick = 0
+	a.lastLink = time.Time{}
 }
 
 func (a *app) doTankTurn(left bool) {
@@ -501,18 +520,102 @@ func (a *app) uartReceiver() {
 	}
 }
 
-func (a *app) handleUART(tick int) {
+func (a *app) handleUART(now time.Time) {
 	for {
 		select {
 		case p := <-a.uartCmd:
-			a.execute(p, tick)
+			a.execute(p, now)
 		default:
 			return
 		}
 	}
 }
 
-func (a *app) execute(p protocol.Packet, tick int) {
+// failSafe 进入最小失效保护循环：DWT 不可用或停摆后不再读取 PS2、
+// 不再触发声呐、不再执行控制，只保持 UART 可达并周期上报无效距离。
+// 该函数不返回；恢复正常运行只能通过复位。
+func (a *app) failSafe(msg string) {
+	a.ready = false
+	a.conn = false
+	a.throttle = 0
+	a.turn = 0
+	a.clearLink()
+	a.stop()
+	a.dist = -1
+
+	uart.Write([]byte("[STM32] " + msg + "\r\n"))
+	if a.oled != nil {
+		a.oled.Clear()
+		a.oled.ShowLine(0, "AkeMan")
+		a.oled.ShowLine(1, msg)
+		a.oled.Display()
+	}
+
+	tick := 0
+	for {
+		tick++
+		a.handleUARTFailSafe()
+		if tick%a.telemetryDiv == 0 {
+			a.sendTelemetry()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// handleUARTFailSafe 只处理 Ping/Status/Stop/SetTelemetry；其余命令回 NotReady。
+func (a *app) handleUARTFailSafe() {
+	for {
+		select {
+		case p := <-a.uartCmd:
+			a.executeFailSafe(p)
+		default:
+			return
+		}
+	}
+}
+
+func (a *app) executeFailSafe(p protocol.Packet) {
+	switch p.Dev {
+	case protocol.DevSystem:
+		switch p.Cmd {
+		case protocol.CmdSystemPing:
+			a.sendResponse(p, protocol.ResultOK, nil)
+		case protocol.CmdSystemStatus:
+			t := a.currentTelemetry()
+			pl := t.Payload()
+			a.sendResponse(p, protocol.ResultOK, pl[:])
+		case protocol.CmdSystemStop:
+			a.ready = false
+			a.throttle = 0
+			a.turn = 0
+			a.clearLink()
+			a.sendResponse(p, protocol.ResultOK, nil)
+		case protocol.CmdSystemSetTelemetry:
+			if p.Len < 2 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			a.setTelemetryDiv(int(binary.BigEndian.Uint16(p.Payload[0:2])))
+			a.sendResponse(p, protocol.ResultOK, nil)
+		default:
+			a.sendResponse(p, protocol.ResultNotReady, nil)
+		}
+	case protocol.DevChassis:
+		if p.Cmd == protocol.CmdChassisStop {
+			a.ready = false
+			a.throttle = 0
+			a.turn = 0
+			a.clearLink()
+			a.sendResponse(p, protocol.ResultOK, nil)
+			return
+		}
+		a.sendResponse(p, protocol.ResultNotReady, nil)
+	default:
+		a.sendResponse(p, protocol.ResultNotReady, nil)
+	}
+}
+
+func (a *app) execute(p protocol.Packet, now time.Time) {
 	switch p.Dev {
 	case protocol.DevSystem:
 		switch p.Cmd {
@@ -532,6 +635,7 @@ func (a *app) execute(p protocol.Packet, tick int) {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
 				return
 			}
+			prev := a.mode
 			switch car.Mode(p.Payload[0]) {
 			case car.ModeManual:
 				a.mode = car.ModeManual
@@ -546,26 +650,24 @@ func (a *app) execute(p protocol.Packet, tick int) {
 			case car.ModeLink:
 				a.mode = car.ModeLink
 				a.ready = true
-				a.lastLinkTick = tick
+				a.lastLink = now
 				a.linkThrottle = 0
 				a.linkTurn = 0
 			default:
 				a.sendResponse(p, protocol.ResultBadArg, nil)
 				return
 			}
+			a.throttle = 0
+			a.turn = 0
+			if prev == car.ModeLink && a.mode != car.ModeLink {
+				a.clearLink()
+			}
 		case protocol.CmdSystemSetTelemetry:
 			if p.Len < 2 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
 				return
 			}
-			div := int(binary.BigEndian.Uint16(p.Payload[0:2])) / 10
-			if div < 1 {
-				div = 1
-			}
-			if div > 100 {
-				div = 100
-			}
-			a.telemetryDiv = div
+			a.setTelemetryDiv(int(binary.BigEndian.Uint16(p.Payload[0:2])))
 		case protocol.CmdSystemSetReady:
 			if p.Len < 1 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -602,7 +704,7 @@ func (a *app) execute(p protocol.Packet, tick int) {
 			}
 			a.linkThrottle = int16(int8(p.Payload[0]))
 			a.linkTurn = int16(int8(p.Payload[1]))
-			a.lastLinkTick = tick
+			a.lastLink = now
 		case protocol.CmdChassisSetWheel:
 			if p.Len < 2 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -615,7 +717,7 @@ func (a *app) execute(p protocol.Packet, tick int) {
 			left := int16(int8(p.Payload[0]))
 			right := int16(int8(p.Payload[1]))
 			a.linkThrottle, a.linkTurn = car.WheelToArcade(left, right)
-			a.lastLinkTick = tick
+			a.lastLink = now
 		case protocol.CmdChassisSetPID:
 			if p.Len < 6 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -657,6 +759,7 @@ func (a *app) execute(p protocol.Packet, tick int) {
 				return
 			}
 			a.setServoAngle(ch, int(p.Payload[1]))
+			a.invalidateSonar(ch)
 		case protocol.CmdSteeringSetPulse:
 			if p.Len < 3 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -669,6 +772,7 @@ func (a *app) execute(p protocol.Packet, tick int) {
 			}
 			pulseUs := int(binary.BigEndian.Uint16(p.Payload[1:3]))
 			a.setServoPulse(ch, pulseUs*1000)
+			a.invalidateSonar(ch)
 		case protocol.CmdSteeringCenter:
 			if p.Len < 1 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -680,6 +784,7 @@ func (a *app) execute(p protocol.Packet, tick int) {
 				return
 			}
 			a.setServoAngle(ch, 90)
+			a.invalidateSonar(ch)
 		default:
 			a.sendResponse(p, protocol.ResultBadCmd, nil)
 			return
@@ -702,6 +807,7 @@ func (a *app) execute(p protocol.Packet, tick int) {
 				return
 			}
 			a.setServoAngle(a.cfg.UltrasonicChannel, int(p.Payload[0]))
+			a.invalidateSonar(a.cfg.UltrasonicChannel)
 		default:
 			a.sendResponse(p, protocol.ResultBadCmd, nil)
 			return
@@ -760,7 +866,11 @@ func (a *app) sendResponse(req protocol.Packet, result uint8, payload []byte) {
 }
 
 func (a *app) setServoPulse(ch uint8, pulseNs int) {
-	a.servos.SetPhased(ch, 0, car.PulseToTick(pulseNs, a.cfg.Servo))
+	cfg := a.cfg.Servo
+	if ch == a.cfg.TurnChannel {
+		cfg = a.cfg.TurnServo
+	}
+	a.servos.SetPhased(ch, 0, car.PulseToTick(pulseNs, cfg))
 }
 
 func (a *app) setServoAngle(ch uint8, angle int) {
@@ -769,4 +879,23 @@ func (a *app) setServoAngle(ch uint8, angle int) {
 		cfg = a.cfg.TurnServo
 	}
 	a.setServoPulse(ch, car.ServoAnglePulse(angle, cfg))
+}
+
+// invalidateSonar 在 UART 直接写超声波舵机后使 setSonarPulse 的缓存失效，
+// 避免后续自动控制误以为舵机仍停留在缓存角度。只在直接写路径调用。
+func (a *app) invalidateSonar(ch uint8) {
+	if ch == a.cfg.UltrasonicChannel {
+		a.lastSonarPulse = -1
+	}
+}
+
+func (a *app) setTelemetryDiv(ms int) {
+	div := ms / 10
+	if div < 1 {
+		div = 1
+	}
+	if div > 100 {
+		div = 100
+	}
+	a.telemetryDiv = div
 }
