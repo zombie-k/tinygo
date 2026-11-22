@@ -6,8 +6,8 @@
 
 任何固件任务从这里开始：
 
-- `app/stm32/akeman/car.go`
-- `app/stm32/arcade/car.go`
+- `firmware/akeman/car.go`
+- `firmware/arcade/car.go`
 
 然后只追踪真实 import 链。实验代码路径（`test/`、`terminal/`、`xiangqian5/`、`stm32/`）仅作参考或单测，默认不重构进主路径。
 

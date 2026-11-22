@@ -5,14 +5,14 @@
 ## 板卡与工具链
 
 - MCU：STM32F103C8T6（Blue Pill）
-- 构建：`tinygo build -target=bluepill ./app/stm32/<car>`
-- 烧录：`tinygo flash -target=bluepill ./app/stm32/<car>`
+- 构建：`tinygo build -target=bluepill ./firmware/<car>`
+- 烧录：`tinygo flash -target=bluepill ./firmware/<car>`
 - 串口：UART1 @ 115200；SWD 调试（`pkg/tool.DisableJTAG` 关闭 JTAG、保留 SWD）
 
 ## 正式入口（真相来源）
 
-1. `app/stm32/akeman/car.go` — AkeMan：手动 / 循迹 / 自动避障 + MPU6050 + 编码器  
-2. `app/stm32/arcade/car.go` — Arcade：手动 / 循迹为主  
+1. `firmware/akeman/car.go` — AkeMan：手动 / 循迹 / 自动避障 + MPU6050 + 编码器  
+2. `firmware/arcade/car.go` — Arcade：手动 / 循迹为主  
 
 分析与改动时 **从上述入口向下追踪** `pkg/`、`sensor/` 依赖。不要把 `test/`、`terminal/`、`xiangqian5/`、根目录 `stm32/` 当作主架构。
 
@@ -20,7 +20,7 @@
 
 | 路径 | 说明 |
 |------|------|
-| `app/stm32/*` | 正式固件入口 |
+| `firmware/*` | 正式固件入口 |
 | `pkg/board` | PCB V2 引脚（`Akeman` / `Arcade`） |
 | `pkg/servoctrl` | PCA9685 舵机脉宽/角度 |
 | `pkg/ioctrl` | UART 二进制协议 |
@@ -58,7 +58,7 @@
 ## 常用命令
 
 ```bash
-tinygo build -target=bluepill -o /tmp/akeman.elf ./app/stm32/akeman
-tinygo build -target=bluepill -o /tmp/arcade.elf ./app/stm32/arcade
-tinygo flash -target=bluepill ./app/stm32/akeman
+tinygo build -target=bluepill -o /tmp/akeman.elf ./firmware/akeman
+tinygo build -target=bluepill -o /tmp/arcade.elf ./firmware/arcade
+tinygo flash -target=bluepill ./firmware/akeman
 ```
