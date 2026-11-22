@@ -204,7 +204,7 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 | HW-05 | 自动避障触发与扫描（AC-006） | 按 Square 进入 Auto；正前方放 30cm 纸板；观察云台顺序 | 进入避障；扫描顺序左 90/左 45/右 45/右 90；单方向约 450ms 内完成 | 待验证 | |
 | HW-06 | 避障选向与结束（AC-006） | 分别遮挡左/右/正前/三面；观察转向 | 单侧遮挡不向该侧转；45° 优先；三面围堵 180° 调头；到角或超时后停车 300ms、直行 300ms 回 Idle | 待验证 | |
 | HW-07 | Link 模式与超时（AC-007） | `./ioctrl -p <port> mode 3`；循环发 `drive/wheel`；停止发送；按 L1 | 远程可控；停止 0.5s 后停车、mode 回 0、ready=0；L1 立即回 Manual | 待验证 | |
-| HW-08 | 协议端到端与鲁棒性（AC-008） | `./ioctrl -p <port> ping/status/sonar/tracker/yaw`；用 Python 注入坏 CRC/坏尾字节/超长 LEN 帧（见 3.1）后再发正常命令 | 请求/响应/遥测互通；坏帧被丢弃；后续好帧仍可解析；越界参数返回错误码 | 待验证 | |
+| HW-08 | 协议端到端与鲁棒性（AC-008） | 分别执行 `./ioctrl -p <port> ping`、`./ioctrl -p <port> status`、`./ioctrl -p <port> sonar`、`./ioctrl -p <port> tracker`、`./ioctrl -p <port> yaw`；用 Python 注入坏 CRC/坏尾字节/超长 LEN 帧（见 3.1）后再发正常命令 | 请求/响应/遥测互通；坏帧被丢弃；后续好帧仍可解析；越界参数返回错误码 | 待验证 | |
 | HW-09 | 遥测与 OLED 一致性（AC-009） | `monitor` 同时观察 OLED 4 分钟 | 默认 100ms 周期；字段一致；无回波时距离 0xFFFF；标志位与状态一致 | 待验证 | |
 | HW-10 | PS2 失联与 DWT 保护（AC-010） | Manual/Tracker/Auto 中拔掉接收器；akeman 人为制造 DWT 停摆后复位 | 非 Link 模式立即停车；Link 由 500ms 超时停；akeman 进入失效保护后仅 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry 可用；复位恢复 | 待验证 | |
 | HW-11 | OLED 显示（AC-011） | 两车各运行 4 分钟观察 | 250ms 刷新；akeman 8 行、arcade 7 行；负值正常显示；无明显闪烁 | 待验证 | |

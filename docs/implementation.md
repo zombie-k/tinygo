@@ -356,10 +356,10 @@ app 侧：
 
 - 进入：仅 `SetMode(3)`；`ready=true`。
 - 刷新：`SetDrive`、`SetWheel`（`SetMode(3)` 也刷新）。
-- `ready=false` 时 `SetDrive/SetWheel` 仍被接受并刷新 `lastLink`、保存下发值，但不产生运动；重新使能后按最近值运动。
+- `ready=false` 时 `SetDrive/SetWheel` 仍被接受并刷新 `lastLink`、保存下发值，但不产生运动；重新使能后，仅当最后一次命令距使能不超过 500ms（在使能后的首个控制周期判定）时才会继续执行，否则 Link 超时回 Manual 且不运动。
 - 输出：`LinkOutput` 限幅后混控。
 - 超时：`ready=true` 且 `now-lastLink>500ms` → Manual、`ready=false`、停车。
-- Stop/SELECT 后 `ready=false`，超时分支不评估，模式保持 Link；重新使能后下一次控制会超时回 Manual。
+- Stop/SELECT 后 `ready=false`，超时分支不评估，模式保持 Link；重新使能后是否超时取决于 `lastLink`：若已被清零或最后一次命令距使能超过 500ms，下一次控制超时回 Manual；只有 `ready=false` 期间收到的新 `SetDrive/SetWheel` 距使能不超过 500ms 时才会继续执行。
 - 详细时序见 `docs/protocol.md` 第 7 节。
 
 ---

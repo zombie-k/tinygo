@@ -187,8 +187,8 @@
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
 | LINK-001 | P0 | UART `System.SetMode(3)` 进入 Link，自动 `ready=true` | 发送命令后遥测 `FlagLink=1`、`FlagReady=1` |
-| LINK-002 | P0 | Link 下 `Chassis.SetDrive` / `SetWheel` 生效；`ready=false` 时命令仍被接受并刷新 `lastLink`、保存下发值，但不产生运动，直到 `ready=true`；PS2 模式键优先（L1/L2/Square 可切出） | `drive/wheel` 子命令能控制；`ready=false` 时返回 OK 但车轮不动；按 L1 立即回 Manual |
-| LINK-003 | P0 | 仅在 `ready=true` 时评估：500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual；`ready=false`（如 Stop/SELECT 后）时该分支不执行，模式保持 Link；期间的 SetDrive/SetWheel 仍刷新 `lastLink` | `ready=true` 时停止发送 0.5s 后车辆停、遥测 mode=0、ready=0；Stop/SELECT 后则保持 mode=3、ready=0；重新使能前若有新 SetDrive/SetWheel，车辆按该值运动 |
+| LINK-002 | P0 | Link 下 `Chassis.SetDrive` / `SetWheel` 生效；`ready=false` 时命令仍被接受并刷新 `lastLink`、保存下发值，但不产生运动；重新使能后仅当最后一次命令距使能不超过 500ms 时才继续执行，否则 Link 超时回 Manual 且不运动；PS2 模式键优先（L1/L2/Square 可切出） | `drive/wheel` 子命令能控制；`ready=false` 时返回 OK 但车轮不动；重新使能后仅当最后一次命令距使能不超过 500ms 时才继续受控，否则回 Manual 不运动；按 L1 立即回 Manual |
+| LINK-003 | P0 | 仅在 `ready=true` 时评估：500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual；`ready=false`（如 Stop/SELECT 后）时该分支不执行，模式保持 Link；期间的 SetDrive/SetWheel 仍刷新 `lastLink` | `ready=true` 时停止发送 0.5s 后车辆停、遥测 mode=0、ready=0；Stop/SELECT 后则保持 mode=3、ready=0；重新使能后仅当最后一次命令距使能不超过 500ms 时车辆按该值运动，否则回 Manual 不运动 |
 | LINK-004 | P0 | `SetMode(0/1/2)` 退出 Link，恢复 PS2；arcade 仅支持 0/1/3 | 主动切模式后 PS2 可再次控制 |
 
 > 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。超时分支仅在 `ready=true` 时评估。`host/gui/ui.py`、`pid.py` 仅在目标速度非 0 时以 200ms 周期重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link。`host/gui/simulator.py` 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
@@ -290,7 +290,7 @@
 | Link | `SetMode(0/1/2)` | 对应模式 | akeman 离开 Link 时 `clearLink()`；arcade 仅切换模式（`lastLink` 保留）；恢复 PS2 控制 |
 | Link | 500ms 无 SetDrive/SetWheel（仅 `ready=true` 时评估） | Manual | `ready=false`、停车；akeman `clearLink()`，arcade 保留 `lastLink` |
 | Link | PS2 L1/L2/Square | 对应模式 | PS2 模式键优先，退出 Link；两车直接改 `mode`，不调用 `clearLink()`（残留下发值在下次 `SetMode(3)` 时清零） |
-| Link | PS2 SELECT / `System.Stop` / `Chassis.Stop` | Link（ready=false） | 清下发值与 `lastLink`；`control()` 因 `!ready` 提前返回，超时分支不执行：保持 Link（遥测 mode=3、FlagLink=1、FlagReady=0）。之后 START/SetReady 重新使能时：若无新 SetDrive/SetWheel，下一控制周期超时回 Manual；若 ready=false 期间收到过 SetDrive/SetWheel，它们刷新 lastLink 并保存下发值，重新使能后车辆按该值运动；`SetMode(3)` 重新进入 Link |
+| Link | PS2 SELECT / `System.Stop` / `Chassis.Stop` | Link（ready=false） | 清下发值与 `lastLink`；`control()` 因 `!ready` 提前返回，超时分支不执行：保持 Link（遥测 mode=3、FlagLink=1、FlagReady=0）。之后 START/SetReady 重新使能时：若无新 SetDrive/SetWheel，下一控制周期超时回 Manual；`ready=false` 期间的 SetDrive/SetWheel 会被接受并刷新 lastLink、保存下发值，但不产生运动；重新使能后，仅当最后一次命令距使能不超过 500ms 时才继续执行，否则 Link 超时回 Manual 且不运动；`SetMode(3)` 重新进入 Link |
 | 任意 | `System.Reset` | Manual | `ready=false`、清下发值；akeman `clearLink()` 并复位避障；arcade 不清 `lastLink` |
 | 任意 | 内部模式值非法 | Manual | `ready=false`，停车 |
 | Auto | PS2 START 使能 | Auto | `avoider.Reset()`，从 Idle 重新开始 |

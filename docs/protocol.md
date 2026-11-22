@@ -283,7 +283,7 @@ u8 ready：0=false，非 0=true
 
 - 直接设置 `ready`，不改变模式。
 - `ready=false` 时下一控制周期停车；akeman 前轮回中。
-- 在 Link 模式下重新置 `true` 时：若 `lastLink` 已被 Stop/SELECT 清零且之后没有新的 `SetDrive/SetWheel`，下一控制周期会立即超时回 Manual；若 `ready=false` 期间收到过 `SetDrive/SetWheel`（命令会被接受并刷新 `lastLink`，但不产生运动），重新使能后会按最近一次下发值运动，直到 500ms 无新命令。
+- 在 Link 模式下重新置 `true` 时：若 `lastLink` 已被 Stop/SELECT 清零且之后没有新的 `SetDrive/SetWheel`，下一控制周期会立即超时回 Manual。`ready=false` 期间的 `SetDrive/SetWheel` 会被接受并刷新 `lastLink`，但不产生运动；重新使能后，仅当最后一次命令距使能不超过 500ms 时才会继续执行（在使能后的首个控制周期判定），否则 Link 超时回 Manual 且不运动。
 
 ### 5.7 System.Reset（0x00/0xFF）
 
@@ -296,7 +296,7 @@ i8 throttle：-100（后退）..100（前进）
 i8 turn：    -100（左）..100（右）
 ```
 
-- **仅在 Link 模式生效**；`ready=false` 时命令被接受并刷新 `lastLink`，但不产生运动，直到 `ready=true`。非 Link 模式返回 `ResultNotReady`。
+- **仅在 Link 模式生效**；`ready=false` 时命令被接受并刷新 `lastLink`，但不产生运动。重新使能后，仅当最后一次命令距使能不超过 500ms 时才会继续执行，否则 Link 超时回 Manual 且不运动。非 Link 模式返回 `ResultNotReady`。
 - 被接受时保存为 `linkThrottle/linkTurn` 并刷新 `lastLink`；输出前再经 `LinkOutput` 限幅到 -100..100。
 - 控制周期 20ms：油门/转向 → 混控（akeman `AckermannMix`，arcade `ArcadeMix`）。
 
@@ -307,7 +307,7 @@ i8 left： 左轮速度 -100..100
 i8 right：右轮速度 -100..100
 ```
 
-- 仅在 Link 模式生效；`ready=false` 时命令被接受并刷新 `lastLink`（同时保存反解后的油门/转向），但不产生运动，直到 `ready=true`。非 Link 模式返回 `ResultNotReady`。
+- 仅在 Link 模式生效；`ready=false` 时命令被接受并刷新 `lastLink`（同时保存反解后的油门/转向），但不产生运动。重新使能后，仅当最后一次命令距使能不超过 500ms 时才会继续执行，否则 Link 超时回 Manual 且不运动。非 Link 模式返回 `ResultNotReady`。
 - 固件用 `WheelToArcade` 反解：`throttle=(left+right)/2`，`turn=(left-right)/2`，再做本车混控。注意经过反解再混控后，最终轮速不一定逐位等于输入（限幅顺序导致，见 `docs/implementation.md`）。
 
 ### 5.10 Chassis.SetPID（0x01/0x03）
@@ -493,7 +493,7 @@ if mode == Link && ready && now - lastLink > 500ms:
 
 - 三者都会置 `ready=false`、清下发值和 `lastLink`，但**不改变模式**。
 - 由于 `control()` 在 `!ready` 时提前返回，500ms 超时分支不会被评估，因此模式**保持 Link**：遥测 `mode=3`、`FlagLink=1`、`FlagReady=0`。
-- 之后 `SetReady(1)` / PS2 START 重新使能时：若期间没有新的 `SetDrive/SetWheel`，`lastLink` 仍为 0，下一个控制周期会超时回 Manual；若 `ready=false` 期间收到过 `SetDrive/SetWheel`，它们会被接受、刷新 `lastLink` 并保存下发值，重新使能后车辆按该值运动（`ready=false` 时不产生运动）。要重新进入 Link 需再发 `SetMode(3)`。
+- 之后 `SetReady(1)` / PS2 START 重新使能时：若期间没有新的 `SetDrive/SetWheel`，`lastLink` 仍为 0，下一个控制周期会超时回 Manual。`ready=false` 期间的 `SetDrive/SetWheel` 会被接受并刷新 `lastLink`、保存下发值，但不产生运动；重新使能后，仅当最后一次命令距使能不超过 500ms 时才会继续执行（在使能后的首个控制周期判定），否则 Link 超时回 Manual 且不运动。要重新进入 Link 需再发 `SetMode(3)`。
 - 主动 `SetMode(0/1/2)` 退出 Link：akeman 在离开 Link 时 `clearLink()`；arcade 直接切换模式、不清 `lastLink`。
 
 ### 7.4 PS2 优先级
