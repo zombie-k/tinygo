@@ -17,6 +17,11 @@ import serial.tools.list_ports
 import threading
 import time
 
+# 旧版 GUI 与新上位机共用同一份协议实现（host/desktop/protocol.py）。
+import os
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "desktop"))
+
 from protocol import encode_request, DEV_SYSTEM, DEV_CHASSIS, CMD_SYSTEM_SET_MODE, CMD_CHASSIS_SET_DRIVE
 
 class PS2Simulator:
