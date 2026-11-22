@@ -268,7 +268,7 @@ func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	}
 	want := []Action{
 		{Kind: ActionSteeringAngle, A: 45},
-		{Kind: ActionSteeringPulse, A: 1500},
+		{Kind: ActionSteeringPulse, A: 1_500_000}, // 1500 us on the wire, ns in the action
 		{Kind: ActionSteeringCenter},
 		{Kind: ActionSonarAngle, A: 60},
 	}
@@ -570,6 +570,109 @@ func TestLastDriveMsPersistsAcrossBatches(t *testing.T) {
 	}
 	if b.Host.LastDriveMs != 300 {
 		t.Fatalf("idle batch LastDriveMs = %d, want 300", b.Host.LastDriveMs)
+	}
+}
+
+// TestStopClearsEarlierDriveInSameBatch is the stale-drive regression: a batch
+// that drives, stops, and re-arms must end with no drive in Batch.Host, and a
+// later batch with no drive command must not move the car.
+func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
+	st := control.NewState(cfg())
+	h := NewHandler()
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+	}, &st, cfg(), 0)
+
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 60, 20),
+		req(protocol.DevSystem, protocol.CmdSystemStop, 4),
+		req(protocol.DevSystem, protocol.CmdSystemSetReady, 5, 1),
+	}, &st, cfg(), 100)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.ResultOK)
+	}
+	if !st.Armed || st.Mode != control.ModeLink {
+		t.Fatalf("re-arm failed: mode=%v armed=%v", st.Mode, st.Armed)
+	}
+	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 || b.Host.Left != 0 || b.Host.Right != 0 {
+		t.Fatalf("stale drive survived stop: %+v", b.Host)
+	}
+
+	// A follow-up batch without a drive command must yield no drive while the
+	// persisted link timestamp still keeps the connection alive.
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemPing, 6),
+	}, &st, cfg(), 200)
+	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 {
+		t.Fatalf("idle batch yielded drive: %+v", b.Host)
+	}
+	if b.Host.LastDriveMs != 100 {
+		t.Fatalf("LastDriveMs = %d, want 100", b.Host.LastDriveMs)
+	}
+}
+
+// TestChassisStopClearsEarlierWheelInSameBatch covers the Chassis.Stop call
+// site and the wheel half of the stale-drive clearing.
+func TestChassisStopClearsEarlierWheelInSameBatch(t *testing.T) {
+	st := control.NewState(cfg())
+	h := NewHandler()
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+	}, &st, cfg(), 0)
+
+	// 0xD8 is -40 as an int8.
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisWheel, 3, 40, 0xD8),
+		req(protocol.DevChassis, protocol.CmdChassisStop, 4),
+	}, &st, cfg(), 100)
+	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 1, protocol.ResultOK)
+	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 || b.Host.Left != 0 || b.Host.Right != 0 {
+		t.Fatalf("stale wheel survived stop: %+v", b.Host)
+	}
+	if st.Armed {
+		t.Fatal("chassis stop should disarm")
+	}
+}
+
+// TestModeAndArmTransitionsClearEarlierDriveInSameBatch checks the remaining
+// clearing call sites: leaving Link via SetMode, re-entering Link via SetMode,
+// and an orderly SetReady(false) disarm all discard a drive accepted earlier in
+// the same batch.
+func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
+	cases := []struct {
+		name   string
+		change protocol.Frame
+	}{
+		{"SetModeManual", req(protocol.DevSystem, protocol.CmdSystemSetMode, 4, byte(control.ModeManual))},
+		{"SetModeLink", req(protocol.DevSystem, protocol.CmdSystemSetMode, 4, byte(control.ModeLink))},
+		{"SetReadyFalse", req(protocol.DevSystem, protocol.CmdSystemSetReady, 4, 0)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := control.NewState(cfg())
+			h := NewHandler()
+			h.HandleBatch([]protocol.Frame{
+				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+			}, &st, cfg(), 0)
+
+			// 0xF1 is -15 as an int8.
+			b := h.HandleBatch([]protocol.Frame{
+				req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 70, 0xF1),
+				tc.change,
+			}, &st, cfg(), 100)
+			wantResult(t, b, 0, protocol.ResultOK)
+			wantResult(t, b, 1, protocol.ResultOK)
+			if st.Armed {
+				t.Fatal("transition should disarm")
+			}
+			if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 || b.Host.Left != 0 || b.Host.Right != 0 {
+				t.Fatalf("stale drive survived transition: %+v", b.Host)
+			}
+		})
 	}
 }
 

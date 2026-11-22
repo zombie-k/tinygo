@@ -38,7 +38,8 @@ const (
 //	ActionSetLevel       A = level percent (already clamped)
 //	ActionSetPID         A = Kp, B = Ki, C = Kd (gains scaled by 1000)
 //	ActionSteeringAngle  A = angle in degrees, 0..180
-//	ActionSteeringPulse  A = pulse width in nanoseconds
+//	ActionSteeringPulse  A = pulse width in nanoseconds, converted from the
+//	                     wire's microsecond payload (wire us × 1000)
 //	ActionSteeringCenter no arguments
 //	ActionSonarAngle     A = angle in degrees, 0..180
 //	ActionResetYaw       no arguments
@@ -66,7 +67,9 @@ const maxBatch = 4
 // Host is the input snapshot the application must pass to control.Update on
 // every tick, including ticks that produced no frames. Its LastDriveMs always
 // carries the handler's latest accepted drive timestamp, while DriveSet and
-// WheelSet are true only for commands in this batch; without the persisted
+// WheelSet are true only when the batch's last drive-affecting command was an
+// accepted drive: a later Stop or mode/arm transition clears them so a
+// pre-stop drive cannot survive into the re-armed state. Without the persisted
 // timestamp control.UpdateSafety would see a stale link grace and declare
 // LinkLost on idle batches.
 type Batch struct {
@@ -156,6 +159,7 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 		// Emergency stop: always accepted. Inside Link it keeps the link up
 		// and restarts its grace clock so the host can SetReady(true) again.
 		control.Stop(st, nowMs)
+		b.clearHostDrive()
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSystemPing:
 		b.reply(f, protocol.ResultOK)
@@ -213,6 +217,7 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 		}
 		control.SetMode(st, cfg, mode, nowMs)
 		h.lastDriveMs = nowMs
+		b.clearHostDrive()
 		b.reply(f, protocol.ResultOK)
 		return
 	}
@@ -223,6 +228,7 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 		return
 	}
 	control.SetMode(st, cfg, mode, nowMs)
+	b.clearHostDrive()
 	b.reply(f, protocol.ResultOK)
 }
 
@@ -246,9 +252,11 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 		st.Reason = control.FailsafeNone
 		st.HostOK = true
 		h.lastDriveMs = nowMs
+		b.clearHostDrive()
 		b.reply(f, protocol.ResultOK)
 	case 0:
 		st.Armed = false
+		b.clearHostDrive()
 		b.reply(f, protocol.ResultOK)
 	default:
 		b.reply(f, protocol.ResultBadParam)
@@ -308,6 +316,7 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 	case protocol.CmdChassisStop:
 		// A chassis stop is the same safety stop as System.Stop.
 		control.Stop(st, nowMs)
+		b.clearHostDrive()
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisDrive:
 		if f.Len < 2 {
@@ -422,7 +431,9 @@ func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State) {
 			return
 		}
 		pulse := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])
-		b.addAction(Action{Kind: ActionSteeringPulse, A: int32(pulse)})
+		// The wire carries microseconds; actions carry nanoseconds so the app
+		// can pass A straight to the nanosecond-based servo pulse writer.
+		b.addAction(Action{Kind: ActionSteeringPulse, A: int32(pulse) * 1000})
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSteeringCenter:
 		if !control.HostAllows(st, control.PermTune) {
@@ -503,6 +514,17 @@ func (b *Batch) addAction(a Action) {
 	}
 	b.Actions[b.ActionN] = a
 	b.ActionN++
+}
+
+// clearHostDrive discards the drive command accepted earlier in this batch. A
+// stop or a mode/arm transition invalidates any drive frame that preceded it;
+// a drive frame later in the same batch may set the fields again (the last
+// accepted command wins). LastDriveMs is owned by the handler and untouched.
+func (b *Batch) clearHostDrive() {
+	b.Host.DriveSet = false
+	b.Host.WheelSet = false
+	b.Host.Throttle, b.Host.Turn = 0, 0
+	b.Host.Left, b.Host.Right = 0, 0
 }
 
 // be16 decodes a big-endian signed 16-bit value.
