@@ -1,17 +1,10 @@
 package tool
 
-// Itoa 整数转字符串辅助函数
+import "github.com/zombie-k/tinygo/pkg/textfmt"
+
+// Itoa 整数转字符串辅助函数（支持负数）
 func Itoa(val int) string {
-	if val == 0 {
-		return "0"
-	}
-	s := ""
-	for val > 0 {
-		digit := val % 10
-		s = string('0'+byte(digit)) + s
-		val = val / 10
-	}
-	return s
+	return textfmt.Itoa(val)
 }
 
 var digits = "0123456789ABCDEF"
