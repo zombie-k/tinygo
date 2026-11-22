@@ -109,7 +109,7 @@ arcade  code 52820  data 6196  bss 2568 | flash 59016  ram 8764
 
 #### Task 16：交付前最终复测（2026-11-22）
 
-删除死文件 `pkg/dwt/dwt.go`（全文为注释，实现保留在 `dwt_fix_coldstart.go`），并补 `.gitignore`（`ioctrl`、`__pycache__/`、`*.pyc`）。用最终命令重新构建：
+删除死文件 `pkg/dwt/dwt.go`（除包声明外全部为注释，实现保留在 `dwt_fix_coldstart.go`），并补 `.gitignore`（`ioctrl`、`__pycache__/`、`*.pyc`）。用最终命令重新构建：
 
 ```bash
 tinygo build -target=bluepill -size short -o /tmp/akeman_final.elf ./app/stm32/akeman

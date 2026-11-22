@@ -172,7 +172,6 @@ DWT 失效保护（仅 akeman）：
 | `pkg/protocol/protocol.go` | v1 帧编解码、CRC-8、遥测布局 | 是（两车） |
 | `pkg/protocol/protocol_test.go` | 协议测试 | 否 |
 | `pkg/dwt/dwt_fix_coldstart.go` | DWT 冷启动修复、延时、ticker、周期换算 | 是（两车） |
-| `pkg/dwt/dwt.go` | 整文件被注释的旧实现 | 否（死文件） |
 | `pkg/pid/pid.go` | 整数 PID，含积分限幅与 Reset | 是（两车） |
 | `pkg/tool/tool.go` | 支持负数的 `Itoa`、`BoolStr` | 是（两车） |
 | `pkg/tool/utils.go` | `DisableJTAG`，带 `//go:build tinygo` | 是（两车） |
@@ -300,8 +299,8 @@ DWT 失效保护（仅 akeman）：
 | P1-01 | 避障不可达状态与 `isTriggered` 耦合 | 旧状态常量 `avoidScanTrigger`、`avoidScanWaitMeas` 从未被赋值进入；主循环用全局 `isTriggered` 在 50ms 环与 100ms 环之间传递“已预触发” | 状态机不可达分支成为死代码；预触发与测量时序耦合，难以测试和调整 | 已修复：`pkg/car/avoid.go` 用 `SampleSeq` 等待新样本，扫描/超时显式建模，无不可达状态（Task 6/10） |
 | P1-02 | L298N `uint16(speed)==0xFFFF` 哨兵忽略 -1 | 旧 `sensor/motor/l298n.go:SetSingleMotor` 开头 `if 0xFFFF == uint16(speed) { return }` | 目标速度 -1 被静默忽略，极低速/反向微调异常 | 已修复：`car.NormalizeMotorSpeed` 拆分方向与幅值，-1 输出反向 1%（Task 7） |
 | P1-03 | `tool.Itoa` 不支持负数 | 旧实现只处理 `val > 0`，负数返回空串 | OLED 上偏航、误差、距离等负值显示为空，调试信息缺失 | 已修复：支持负数并新增 `BoolStr`（Task 3） |
-| P1-04 | `pkg/dwt/dwt.go` 整文件被注释；`stm32/stm32_ioctrlv2.go` 大段注释 | `pkg/dwt/dwt.go` 3–203 行整体注释；`stm32/stm32_ioctrlv2.go` 含大段注释代码 | 阅读者误以为 DWT 实现缺失或存在两套；维护成本高 | 部分处理：DWT 实际实现为 `dwt_fix_coldstart.go`，旧文件计划在 Task 16 删除；`stm32/` 属实验目录，本次不处理 |
-| P1-05 | 多套重复实现 | `sensor/display`（836 行）与 `pkg/display`、`pkg/oled-display`（1,739 行）；`pkg/playstation`（722 行）与 `pkg/remote/playstation.go`（385 行）；`sensor/motor/motor.go`+`spec.go`（384 行）与 `l298n.go`；`sensor/ir` 与 `sensor/ir_remote` | 修改点分散，易改错分支；仓库体积与认知负担增加 | 部分处理：两个入口只依赖保留实现；实验目录按非目标不清理；`pkg/dwt/dwt.go` 计划删除（Task 16） |
+| P1-04 | `pkg/dwt/dwt.go` 除包声明外全部为注释；`stm32/stm32_ioctrlv2.go` 大段注释 | `pkg/dwt/dwt.go` 3–203 行整体注释；`stm32/stm32_ioctrlv2.go` 含大段注释代码 | 阅读者误以为 DWT 实现缺失或存在两套；维护成本高 | 部分处理：DWT 实际实现为 `dwt_fix_coldstart.go`，旧文件已于 Task 16 删除；`stm32/` 属实验目录，本次不处理 |
+| P1-05 | 多套重复实现 | `sensor/display`（836 行）与 `pkg/display`、`pkg/oled-display`（1,739 行）；`pkg/playstation`（722 行）与 `pkg/remote/playstation.go`（385 行）；`sensor/motor/motor.go`+`spec.go`（384 行）与 `l298n.go`；`sensor/ir` 与 `sensor/ir_remote` | 修改点分散，易改错分支；仓库体积与认知负担增加 | 部分处理：两个入口只依赖保留实现；实验目录按非目标不清理；`pkg/dwt/dwt.go` 已删除（Task 16） |
 | P1-06 | `pkg/uart/serial.go` 引用不存在的包 | `import "github.com/zombie-k/tinygo/protocol"`，该目录不存在 | `host/uart` 无法编译，且与新的 `pkg/protocol` API 不兼容 | 未处理：标记为遗留；新上位机使用 `host/link` + `pkg/protocol` |
 | P1-07 | 根目录可执行文件、备份文件、缺少仓库卫生文件 | `cmd`（2.93MB）、`uart`（2.90MB）为已提交 ELF；`app/stm32/akeman/car.go.bak`、`car.go.bak2`；无 `.gitignore`/README | 仓库膨胀、构建产物混入版本库、新人无入口说明 | 部分处理：Task 1 新增 README/.gitignore；Task 10 删除 bak 文件；根目录二进制仍未清理（遗留） |
 | P1-08 | 超声波无效距离被当作障碍 | 旧 akeman `handleModeAuto` 用 `dist < 350` 判断，`dist=-1` 也成立；同时预触发/读取时序不确定 | 上电或回波丢失时可能误触发避障 | 已修复：只有 `0 <= dist < threshold` 才触发；超过 150ms 无新样本置 -1（Task 9/10） |
@@ -314,7 +313,7 @@ DWT 失效保护（仅 akeman）：
 |---|---|---|---|---|
 | P2-01 | 注释写 TB6612FNG，实际使用 L298N | 旧两车启动日志 `TB6612FNG Loaded.`，对象类型为 `motor.L298N` | 误导接线与选型 | 已修复：新入口不再输出该日志，注释与实现一致（Task 9/10） |
 | P2-02 | `ModeConfig`、`bluetooth` 等定义后未使用 | 旧两车 `ModeConfig=3` 无对应实现；arcade `bluetooth=false` 未使用 | 死常量/变量，误导模式表 | 已修复：新入口删除未使用常量/变量（Task 9/10） |
-| P2-03 | 格式与 import 分组混乱、中英文混排 | 旧 `car.go` import 分组不规范；部分文件未 gofmt | 阅读与 diff 噪声 | 部分处理：新文件已 gofmt；遗留目录未清理（Task 16 全量检查） |
+| P2-03 | 格式与 import 分组混乱、中英文混排 | 旧 `car.go` import 分组不规范；部分文件未 gofmt | 阅读与 diff 噪声 | 部分处理：新文件已 gofmt；遗留目录未清理（Task 16 全量检查确认不在范围） |
 
 ---
 
@@ -323,7 +322,7 @@ DWT 失效保护（仅 akeman）：
 | 文件 / 目录 | 行数/大小 | 内容 | 是否可删 | 本次是否处理 |
 |---|---:|---|---|---|
 | `app/stm32/akeman/car.go.bak`、`car.go.bak2` | 1,098 行 | 重构前备份 | 可删 | 已删除（Task 10） |
-| `pkg/dwt/dwt.go` | 203 行 | 整文件注释的旧 DWT 实现 | 可删 | 计划 Task 16 删除 |
+| `pkg/dwt/dwt.go` | 203 行 | 除包声明外全部为注释的旧 DWT 实现 | 可删 | 已删除（Task 16） |
 | `pkg/playstation/playstation.go` | 363 行 | 整体注释的 PS2 实现 | 可删 | 未处理（遗留） |
 | `pkg/playstation/playstation2.go` | 359 行 | 与 `pkg/remote/playstation.go` 重复的活跃实现（package remote） | 可删或合并 | 未处理（遗留） |
 | `sensor/display/` | 836 行 | SSD1306/字体/图形重复实现，且 `font.go` 引用缺失的 `font5x7.bin` | 可删 | 未处理（非目标） |
@@ -337,7 +336,7 @@ DWT 失效保护（仅 akeman）：
 | `stm32/stm32_ioctrlv2.go` | 280 行 | 大段注释的历史协议实现 | 可删 | 未处理（非目标） |
 | `test/`、`terminal/`、`xiangqian5/`、`examples/` | — | 实验与历史工程 | 可整理 | 未处理（非目标） |
 
-> 结论：本次重构只保证两个入口及其直接依赖清晰、可测；重复实验目录不在范围内。`pkg/dwt/dwt.go` 与根目录二进制是仍可见的“低风险清理项”。
+> 结论：本次重构只保证两个入口及其直接依赖清晰、可测；重复实验目录不在范围内。根目录二进制是仍可见的“低风险清理项”（`pkg/dwt/dwt.go` 已于 Task 16 删除）。
 
 ---
 
@@ -403,7 +402,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade_final.elf ./app/stm32/a
 | P1-01 | Task 6、Task 10 | 非阻塞避障状态机、无不可达状态、超时兜底（AUTO-003、SAFE-007） | 已实现并单测 |
 | P1-02 | Task 7 | -1 速度不再被哨兵忽略（SAFE-003） | 已实现并单测 |
 | P1-03 | Task 3 | Itoa 支持负数（UI-002、UI-003） | 已实现并单测 |
-| P1-04 | Task 16 | 删除 `pkg/dwt/dwt.go`；`stm32/` 不处理（NFR-008） | DWT 删除待 Task 16 |
+| P1-04 | Task 16 | 删除 `pkg/dwt/dwt.go`；`stm32/` 不处理（NFR-008） | 已完成（Task 16） |
 | P1-05 | Task 9、Task 10（部分） | 入口只依赖保留实现；实验重复目录不在范围（NFR-008） | 部分处理 |
 | P1-06 | 无任务 | 文档标记 `pkg/uart`/`host/uart` 遗留（NFR-008） | 遗留 |
 | P1-07 | Task 1、Task 10；根二进制待清理 | README/.gitignore、删除 bak（NFR-008） | 部分处理 |
@@ -412,7 +411,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade_final.elf ./app/stm32/a
 | P1-10 | Task 9 修复、Task 10 | 舵机通道 ≤15、Link Stop 清理、SetPID Reset（IF-003、SAFE-003、LINK-003） | 已实现 |
 | P2-01 | Task 9、Task 10 | 注释/日志与 L298N 一致（NFR-008） | 已实现 |
 | P2-02 | Task 9、Task 10 | 删除未使用常量/变量（NFR-008） | 已实现 |
-| P2-03 | Task 16 | gofmt 与整洁度（NFR-008） | 待最终检查 |
+| P2-03 | Task 16 | gofmt 与整洁度（NFR-008） | 已检查（Task 16） |
 
 ---
 
