@@ -1,27 +1,31 @@
+// Command akeman is the full PCB V2 firmware: Ackermann steering with a
+// PCA9685 servo, five-way line tracking, front IR, scanning HC-SR04 sonar, an
+// MPU6050 yaw gyro and a PS2 remote. Everything runs from one 10ms loop; the
+// only other goroutine decodes UART bytes into the protocol mailbox.
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/dwt"
-	"github.com/zombie-k/tinygo/pkg/i2cbus"
-	"github.com/zombie-k/tinygo/pkg/pid"
-	"github.com/zombie-k/tinygo/pkg/remote"
-	"github.com/zombie-k/tinygo/pkg/tool"
-	"github.com/zombie-k/tinygo/sensor/tracking"
-	"github.com/zombie-k/tinygo/sensor/ultrasonic"
 	"machine"
-	"strconv"
 	"time"
+
+	"github.com/zombie-k/tinygo/firmware/internal/board"
+	"github.com/zombie-k/tinygo/firmware/internal/comm"
+	"github.com/zombie-k/tinygo/firmware/internal/control"
+	"github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
+	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-const (
-	UIInterval      = 100 * time.Millisecond
-	PS2Interval     = 50 * time.Millisecond
-	TrackerInterval = 10 * time.Millisecond
-	MPUInterval     = 100 * time.Millisecond
+var (
+	// hw is also read by ui.Draw, which must stay free of direct I2C.
+	hw *hardware
+
+	uart = pins.UART
+	led  = pins.LED
 )
 
 func init() {
-	tool.DisableJTAG()
+	board.DisableJTAG()
+
 	uart.Configure(machine.UARTConfig{BaudRate: 115200})
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
@@ -33,94 +37,114 @@ func main() {
 		led.Set(!led.Get())
 		time.Sleep(100 * time.Millisecond)
 	}
-	uart.Write([]byte("\r\n[STM32] AkeMan rewrite booting...\r\n"))
+	uart.Write([]byte("\r\n[STM32] AkeMan firmware booting\r\n"))
 
 	if dwt.Enable() {
-		uart.Write([]byte("[STM32] [Module] DWT Enabled.\r\n"))
+		uart.Write([]byte("[STM32] DWT enabled\r\n"))
 	}
 
-	go uartReceiverTask()
-	uart.Write([]byte("[STM32] [Module] UART Job Loaded.\r\n"))
+	hw = newHardware()
+	hw.configurePS2()
+	hw.calibrateMPU()
 
-	bootPeripherals()
+	st := control.NewState(cfg)
 
-	ultrasonic.Register(pins.Trig, pins.Echo)
-	ultrasonic.Trigger()
-	uart.Write([]byte("[STM32] [Module] Ultrasonic Loaded.\r\n"))
+	var mailbox protocol.Mailbox
+	handler := comm.NewHandler()
+	go uartReceiverTask(&mailbox)
 
-	tracker := tracking.NewTracker(pins.Tracking1, pins.Tracking2, pins.Tracking3, pins.Tracking4, pins.Tracking5)
-	trackerPID := pid.New(300, 0, 800)
-	trackerPID.SetMaxIntegral(100000)
+	// Fixed-rate 10ms loop on top of time.Sleep: a time.Ticker channel of
+	// time.Time pulls in the whole zoneinfo/formatting runtime on this target,
+	// which does not fit the flash budget. Missing more than one period skips
+	// the missed ticks and resumes on a fresh grid, matching a ticker whose
+	// channel holds one pending tick; the loop never catches up in bursts.
+	start := time.Now()
+	period := 10 * time.Millisecond
+	next := start
 
-	ps2 := remote.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-	uart.Write([]byte("PS2: CLK->PA5 SEL->PA4 CMD->PA3 DAT->PA2\r\n"))
-	initJoyStack(ps2)
-
-	rt := newRuntime()
-	stopDrive(rt)
-	setUltrasonicStick(rt, 0)
-
-	uiTick := time.NewTicker(UIInterval)
-	defer uiTick.Stop()
-	avoidTick := time.NewTicker(AvoidLoopInterval)
-	defer avoidTick.Stop()
-	ps2Tick := time.NewTicker(PS2Interval)
-	defer ps2Tick.Stop()
-	trkTick := time.NewTicker(TrackerInterval)
-	defer trkTick.Stop()
-	mpuTick := time.NewTicker(MPUInterval)
-	defer mpuTick.Stop()
-
-	const preTrig = (35 + 12) * time.Millisecond
-	lastTrigger := time.Now()
-	mpuCnt := 0
+	var tick uint32
+	lastTelemetryMs := int64(-telemetryIntervalMs)
 
 	for {
-		nextTrig := lastTrigger.Add(AvoidLoopInterval)
-		if !rt.USTriggered && time.Until(nextTrig) <= preTrig {
-			ultrasonic.Trigger()
-			rt.USTriggered = true
+		next = next.Add(period)
+		if d := next.Sub(time.Now()); d > 0 {
+			time.Sleep(d)
+		} else if d <= -period {
+			next = time.Now().Add(period)
+		}
+		nowMs := time.Now().Sub(start).Milliseconds()
+
+		// 1) Inputs.
+		in := hw.ReadInputs(tick, nowMs)
+
+		// 2) Commands: drain at most four frames, apply them through the
+		//    pure handler and persist the host snapshot for the safety gate.
+		var frames [4]protocol.Frame
+		n := 0
+		for n < len(frames) {
+			f, ok := mailbox.Pop()
+			if !ok {
+				break
+			}
+			frames[n] = f
+			n++
+		}
+		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
+		in.Host = batch.Host
+
+		// 3) Control.
+		frame := control.Update(&st, in, cfg, nowMs)
+
+		// 4) Actuators, then deferred host actions so servo commands win.
+		hw.ApplyDrive(&st, frame)
+		for i := 0; i < batch.ActionN; i++ {
+			hw.ApplyAction(batch.Actions[i])
 		}
 
-		select {
-		case <-uiTick.C:
-			refreshUI(rt, tracker)
-			drainUARTCommands()
-
-		case tAvoid := <-avoidTick.C:
-			lastTrigger = tAvoid
-			rt.USTriggered = false
-			rt.Dist = ultrasonic.GetDistance()
-			rt.Mask = hub.SensorMask()
-			handleAuto(rt, tAvoid)
-			drainUARTCommands()
-
-		case <-ps2Tick.C:
-			handlePS2(rt, ps2)
-			rt.Mask = hub.SensorMask()
-			handleManual(rt, ps2)
-			drainUARTCommands()
-
-		case <-trkTick.C:
-			handleTracker(rt, tracker, trackerPID)
-
-		case <-mpuTick.C:
-			if mpu != nil {
-				i2cbus.RunControl(func() {
-					yaw, ax, ay, az, gx, gy, gz := mpu.Update()
-					rt.YawDeg = yaw
-					if mpuCnt%20 == 0 {
-						println("Yaw:" + strconv.Itoa(int(yaw)) +
-							" Acc[mg] X:" + strconv.Itoa(int(ax)) +
-							" Y:" + strconv.Itoa(int(ay)) +
-							" Z:" + strconv.Itoa(int(az)) +
-							" G:" + strconv.Itoa(int(gx)) +
-							"," + strconv.Itoa(int(gy)) +
-							"," + strconv.Itoa(int(gz)))
-					}
-					mpuCnt++
-				})
+		// 5) Replies (main loop is the only UART writer).
+		for i := 0; i < batch.ReplyN; i++ {
+			if batch.Replies[i].Valid {
+				hw.writeFrame(batch.Replies[i].Frame)
 			}
+		}
+
+		// 6) Slow-path PS2 recovery: only while disarmed, at most once a
+		//    second.
+		hw.servicePS2Recovery(nowMs, st.Armed)
+
+		// 7) Telemetry at 100ms.
+		if nowMs-lastTelemetryMs >= telemetryIntervalMs {
+			lastTelemetryMs = nowMs
+			if st.TelemetryEnabled {
+				hw.SendTelemetry(&st, hw.telemetrySeq)
+				hw.telemetrySeq++
+			}
+		}
+
+		// 8) Display (after control and communication).
+		hw.ServiceDisplay(nowMs, &st)
+
+		tick++
+	}
+}
+
+// uartReceiverTask is the single UART reader. It only feeds the protocol
+// decoder and publishes complete frames to the mailbox: no hardware access,
+// no UART writes, no control state.
+func uartReceiverTask(mailbox *protocol.Mailbox) {
+	decoder := protocol.NewDecoder()
+	for {
+		if uart.Buffered() == 0 {
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		b, err := uart.ReadByte()
+		if err != nil {
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		if f, ok := decoder.Feed(b); ok {
+			mailbox.Push(f)
 		}
 	}
 }

@@ -1,26 +1,79 @@
-# AkeMan 固件（重写版）
+# AkeMan 固件
 
-PCB V2 + STM32F103C8T6。设计见仓库 `docs/stm32-project/10-akeman-rewrite-design.md`。
+PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向舵机、
+五路循迹、HC-SR04 超声（扫描舵机）、前向双 IR、MPU6050 偏航、PS2 手柄。
+上电默认 Manual，支持 Tracker / Auto 避障 / 上位机 Link。
 
 ## 源文件
 
 | 文件 | 职责 |
 |------|------|
-| `main.go` | 启动与调度环 |
-| `runtime.go` | 运行时状态 |
-| `hw.go` | 外设初始化（RecoverI2C / oleddma / MPU…） |
-| `chassis.go` | 差速底盘 + 舵机（`i2cbus.RunControl`） |
-| `input.go` | PS2：模式 / ready / level / SELECT |
-| `mode_manual.go` | 手动 |
-| `mode_tracker.go` | 循迹 |
-| `mode_auto.go` | 自动避障 FSM |
-| `ui.go` | OLED 调试（FlushAsync） |
-| `uart_cmd.go` | UART 舵机命令入队 |
-| `_bak/` | 旧实现备份（不参与编译） |
+| `main.go` | 启动、单 10ms 循环、UART RX goroutine、协议应答/遥测 |
+| `config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 |
+| `hardware.go` | 外设构造、MPU 校准、`ReadInputs`/`ApplyDrive`/`SendTelemetry`/`ServiceDisplay` |
+| `ui.go` | 8 行 OLED 调试画面（只写 framebuffer，不直接 I2C） |
 
-## 构建
+## 循环
+
+单个 10ms 循环，顺序固定：
+
+1. `ReadInputs`：循迹每拍；PS2/IR/超声 50ms；MPU 20ms；编码器 100ms。
+2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与应答/动作。
+3. `control.Update` 纯逻辑（含安全门 `ApplySafety`）。
+4. `ApplyDrive`（唯一电机/舵机写点，电机仅在 armed 且无 failsafe 时输出）→
+   执行 batch 动作：`SteeringAngle/Pulse/Center` → ch0，`SonarAngle` → ch1，
+   `ResetYaw` → MPU，`SetPID/SetLevel` 已由 comm 应用（无硬件动作）。
+5. 主环写应答帧。
+6. 慢路径 PS2 恢复：仅 disarm、无接收器时，≤1 次/秒 `Reconfigure()`。
+7. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
+8. 250ms 全屏重绘，20ms 最多刷 1 页 OLED。
+
+UART RX goroutine 只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART、
+不碰外设。所有 I2C（OLED/PCA9685/MPU6050）都在主循环。转向/声呐舵机写入会
+缓存上一次值，相同则跳过 I2C。
+
+主循环用 `time.Sleep` 对齐到固定 10ms 节拍（不用 `time.Ticker`：其
+`chan time.Time` 会把 zoneinfo/格式化运行时链进来，超出 Flash 预算）。
+落后超过一拍时跳过已错过的节拍并在新网格上继续，不补跑。
+
+## 构建 / 烧录
 
 ```bash
-tinygo build -target=bluepill -o /tmp/akeman.elf ./app/stm32/akeman
-tinygo flash -target=bluepill ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
+tinygo flash -target=bluepill ./firmware/akeman
 ```
+
+## 手柄
+
+| 按键 | 作用 |
+|------|------|
+| START | 非 Link 下 arm/disarm（arm 清除已锁存的 failsafe） |
+| SELECT | 急停：disarm；在 Link 中同时退回 Manual |
+| L1 / L2 | 切 Manual / Tracker |
+| Square | Auto 避障 |
+| Triangle / Cross | level +10 / -10（0..90） |
+| R1 / R2 | level 归零 |
+
+右摇杆 Y 为油门（已取反，前推为正）、右摇杆 X 预留、左摇杆 X 为转向
+（`SteeringGainPct=100`，不随 level 缩放）、左摇杆 Y 控制声呐舵机。
+未接手柄不算 failsafe；UI 显示 `DISARMED`，主环在 disarm 时最多每秒重试
+一次 `ps2.Reconfigure()`。
+
+## MPU6050
+
+`mpu6050.New` 失败（未接/总线错误）时车辆照常运行：`IMUOK=false`，避障
+转弯仅按时间兜底。`New` 成功后先 `Update()` 一次探测健康；只有健康时才
+提示并等待 2 秒静止后 `Calibrate()`。校准后每 20ms `Update()` 一次，yaw
+以 0.01° 供避障与遥测使用。
+
+## 硬件映射
+
+- 引脚以 `firmware/internal/board.Akeman` 为准，**Tracking5 = PC1**。
+- 电机 PWM：TIM4（PB8/PB9），方向脚 PB15/PB14/PB13/PB12。
+- 编码器：左 TIM3（PA6/PA7），右 TIM2（PA1/PA0）；首个 100ms 增量丢弃。
+- 前向 IR：左 PC15 / 右 PB1，低有效，50ms 轮询。
+- 超声：Trig PB10 / Echo PB11；声呐舵机 PCA9685 ch1。
+- 转向舵机 PCA9685 ch0：`Min/Mid/Max = 1.166/1.5/1.833ms`，中位 trim +50µs。
+- OLED SSD1306 0x3C、PCA9685 0x40、MPU6050 0x68，I2C1 PB6/PB7 @ 400kHz。
+- 串口 UART1 @ 115200，帧格式见 `pkg/protocol`；遥测 flags 见
+  `pkg/protocol/telemetry.go`。
