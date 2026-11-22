@@ -40,7 +40,7 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 - `pkg/car`、`pkg/protocol` 不得导入 `machine`；控制与协议路径不得堆分配。
 - 两车独立编译、独立烧录；不得引入 `Board` 抽象或构建标签。
 - 不修改 `test/`、`terminal/`、`stm32/`、`xiangqian5/`、`examples/`、`sensor/display` 等遗留目录。
-- 所有 Go 文件必须 `gofmt`；注释/文档用中文，标识符用英文。
+- 所有新增/修改的 Go 文件必须 `gofmt`；注释/文档用中文，标识符用英文。
 - 控制参数未经实车验证，不得声称“已调好”。
 
 ## 改动工作流
@@ -48,7 +48,10 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 1. 先读 `docs/requirements.md` 与 `docs/implementation.md` 的相关章节。
 2. 纯逻辑改动先在 `pkg/car` / `pkg/protocol` 写失败测试，再实现、再跑 `go test`。
 3. 硬件相关改动同步更新 `docs/hardware.md` 与 `docs/verification.md` 清单。
-4. 改完执行：`gofmt -l`、`go test`、两车 `tinygo build -size short`。
+4. 改完执行：
+   - `gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui`
+   - `go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link`
+   - 两车 `tinygo build -size short`。
 5. 记录 Flash/RAM；超限按设计规格第 11 节（`docs/superpowers/specs/2026-11-22-stm32f103-tinygo-car-refactor-design.md`）的降级顺序处理。
 6. 涉及协议时同步 `pkg/protocol`、`host/link`、`host/ioctrl`、`host/gui/protocol.py` 与 `docs/protocol.md`。
 
@@ -57,10 +60,10 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 - akeman 旧代码油门 `level` 二次缩放；新模式层只缩放一次。
 - L298N 旧代码把 `-1` 当哨兵忽略；已修复（`-1` 输出反向 1%），勿恢复。
 - PS2 读取约 3ms，勿在中断或 I2C 事务中调用。
-- OLED 全屏刷新在 400kHz 下约 23ms；不要放在 20ms 控制路径里。
+- OLED 全屏刷新在 400kHz 下约 23ms（旧 100kHz 配置约 90ms）；不要放在 20ms 控制路径里。
 - 超声 `GetDistance()` 返回 `-1` 表示无新数据，不是 0mm；超过 150ms 无新样本距离无效。
 - 舵机脉宽：超声波 0.5–2.5ms，前轮 1.166–1.833ms，不可混用。
-- Link 模式 500ms 无 `SetDrive`/`SetWheel` 即超时回 Manual；GUI 仅在速度非 0 时每 200ms 保活。
+- Link 模式下 `ready=true` 时，500ms 无 `SetDrive`/`SetWheel` 续期超时回 Manual；Stop/SELECT 后 `ready=false` 会保持 Link，重新使能后的下一控制周期再判定；GUI 仅在速度非 0 时每 200ms 保活。
 - 改协议时先更新金帧测试 `AA 55 01 01 00 01 01 00 35 ED`，并升级 `VER`。
 - akeman 依赖 DWT 节拍与失效保护；`DWT FAIL`/`DWT STALL` 时只有复位能恢复。
 

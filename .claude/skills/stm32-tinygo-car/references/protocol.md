@@ -66,7 +66,7 @@ SetPulse(ch1,1500us) SEQ=9 : AA 55 01 01 02 02 09 03 01 05 DC F0 ED
 | 0x05 | 0x02 | IMU.ResetYaw | — | 结果码 |
 
 - 模式：0 Manual、1 Tracker、2 Auto（仅 akeman）、3 Link。
-- `SetPulse` 的 `pulse_us` 为**微秒**，推荐 500–2500；固件乘 1000 后按通道范围夹紧：前轮通道 0 → 1166–1833µs，其余通道 → 500–2500µs。
+- `SetPulse` 的 `pulse_us` 为**微秒**，推荐 500–2500；固件乘 1000 后按通道范围夹紧：akeman 前轮通道 0 → 1166–1833µs，其余通道 → 500–2500µs。
 - `Sonar.Read` 无有效样本时返回 `0xFFFF`；`Tracker.Read` 的 `mask` bit0–bit4 对应 5 路，低电平置 1。
 - IMU 命令在 arcade 上返回 `BadCmd`。
 

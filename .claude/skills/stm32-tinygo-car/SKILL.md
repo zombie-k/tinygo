@@ -35,7 +35,12 @@ description: Use when working on this repository's STM32F103C8T6 TinyGo car firm
    ```
 
 4. 记录 Flash/RAM；akeman ≤63KB、arcade ≤62KB（arcade 余量仅约 3KB）。
-5. 涉及上位机时：`go build -o ./ioctrl ./host/ioctrl`，并运行 Python `py_compile`。
+5. 涉及上位机时：
+   ```bash
+   go build -o ./ioctrl ./host/ioctrl
+   python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
+   ```
+   也可用 `PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile ...` 避免在工作区生成 `__pycache__`。
 6. 需要实车时，按 `docs/verification.md` 清单逐项验证；没有结果不要声称通过。
 
 ## 烧录

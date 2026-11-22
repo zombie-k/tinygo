@@ -21,7 +21,7 @@
 
 | 现象 | 可能原因 | 排查 |
 |---|---|---|
-| 上电车辆不动 | 默认 `ready=false` | 按 START 或 `./ioctrl ready 1`；Auto 下重新使能会复位避障 |
+| 上电车辆不动 | 默认 `ready=false` | 按 PS2 START 或 `./ioctrl ready 1`；Auto 下 PS2 START 切换为使能会复位避障，`ready 1` 只设置 `ready`、不复位避障 |
 | `SetDrive` 返回 5（NotReady） | 不在 Link 模式 | 先 `./ioctrl mode 3` |
 | Link 约 0.5s 后自动停 | 主机未在 500ms 内续期 | 用 GUI 保活（速度非 0 时每 200ms）或自行循环 `SetDrive/SetWheel`；Ping/Status 不续期 |
 | Stop 后遥测仍 `mode=3` | 设计行为（Link + `ready=false`） | 重新 `SetMode(3)` 或切其他模式 |
@@ -30,7 +30,7 @@
 | 循迹原地来回摆 | PID 过大、`MaxTurnMax` 过大、方向错 | 先确认压线转向方向，再降 Kp/Kd 与转向限幅 |
 | 手柄按键偶尔无反应 | 50ms 轮询 + 边沿检测，极短点按漏检 | 多按一次或改用 UART 命令 |
 | 串口无遥测 / 乱码 | 波特率、TX/RX 未交叉、旧固件 22 字节帧 | 确认 115200 并交叉 TX/RX；用 `./ioctrl monitor`；旧 `host/pi4b`/`host/gamepad` 与 v1 不兼容 |
-| akeman 串口显示 `DWT FAIL` / `DWT STALL` | DWT 不可用或计数停摆 | 进入失效保护（只响应 Ping/Status/Stop/SetTelemetry）；复位重试，仍失败检查时钟配置 |
+| akeman 串口显示 `DWT FAIL` / `DWT STALL` | DWT 不可用或计数停摆 | 进入失效保护：只响应 `System.Ping/Status/Stop/SetTelemetry` 与 `Chassis.Stop`，其余命令返回 NotReady；复位重试，仍失败检查时钟配置 |
 | Flash 超限 | 字符串格式化、重复代码、OLED/遥测过频 | 用 `tool.Itoa`、减少 OLED 行数、降低遥测频率；arcade 余量仅约 3KB，先测 `-size short` |
 
 ## 约定
