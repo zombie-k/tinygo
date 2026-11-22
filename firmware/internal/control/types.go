@@ -135,7 +135,10 @@ type PS2Input struct {
 	Pressed   uint16
 }
 
-// HostInput is the latest drive command received over the UART link.
+// HostInput is the latest drive command received over the UART link. In Link
+// mode the comm handler latches the last accepted Drive/Wheel command and
+// replays it every tick, so DriveSet/WheelSet may describe a latched command
+// rather than a frame received on this tick.
 type HostInput struct {
 	DriveSet    bool
 	Throttle    int16

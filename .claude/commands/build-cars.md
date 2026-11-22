@@ -9,8 +9,8 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。2026-11-22 基线：AkeMan 32,696/4,316；
-Arcade 62,408/6,060（Flash 余量仅 592B）。
+预算：Flash ≤63,000B、RAM ≤12,288B。2026-11-22 复审：AkeMan 34,168/4,316；
+Arcade 62,936/6,060（Flash 余量仅 64B）。
 
 ## Host 单元测试
 

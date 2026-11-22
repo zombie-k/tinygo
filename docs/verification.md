@@ -115,16 +115,18 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|---------:|------|
-| AkeMan | 30,900 | 1,796 | 2,520 | **32,696** | **4,316** | 30,304 | 7,972 | ✅ 通过 |
-| Arcade | 58,908 | 3,500 | 2,560 | **62,408** | **6,060** | **592** | 6,228 | ✅ 通过（余量极小） |
+| AkeMan | 32,372 | 1,796 | 2,520 | **34,168** | **4,316** | 28,832 | 7,972 | ✅ 通过 |
+| Arcade | 59,436 | 3,500 | 2,560 | **62,936** | **6,060** | **64** | 6,228 | ✅ 通过（余量极小） |
 
 说明：
 
 - 这是 2026-11-22 在本机实测的 TinyGo 构建产物；不是实车运行内存。
+  复审修正 OLED 事务/UI 热路径/Link 锁存后复测：AkeMan +1,472B、
+  Arcade +528B。
 - Arcade 使用 `time.NewTicker`，ticker 的 `time.Time` 通道会拉入
   zoneinfo/格式化运行时；AkeMan 用固定 `time.Sleep` 网格避免这部分开销。
-  Arcade 的 592B Flash 余量是当前最大资源风险（OI-10）。Task 21 最终迁移
-  后已复测，两车尺寸与迁移前完全一致（无行为变化）。
+  Arcade 的 **64B** Flash 余量是当前最大资源风险（OI-10）；下一次增加任何
+  字符串/日志前必须先评估，必要时改用与 AkeMan 相同的 `Sleep` 网格。
 - 两车 RAM 均低于预算；但未在实车测量栈深度/中断嵌套的最坏情况。
 
 ## 4. 单元测试覆盖摘要
@@ -134,14 +136,15 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 包 | `Test*` 函数数 | 结果 | 主要覆盖 |
 |----|---------------:|------|----------|
 | `firmware/internal/control` | 70 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹误差/顺序/丢线；安全门/PS2 失联/Stop/SetMode；Manual/Tracker/Auto 避障/Link；权限表 |
-| `firmware/internal/comm` | 32 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、舵机动作、坏长度/未知命令、同批清除驱动、`LastDriveMs` 持久化、无分配 |
+| `firmware/internal/comm` | 37 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、舵机动作、坏长度/未知命令、同批清除驱动/动作、Link 驱动锁存、`LastDriveMs` 持久化、无分配 |
 | `pkg/protocol` | 24 | ok | golden 帧、CRC8、编解码往返、坏 CRC/Tail/VER/LEN 重同步、噪声/截断、遥测布局、mailbox FIFO/溢出/并发 |
-| `pkg/textfmt` | 3 | ok | Itoa 正/负/0/最小 int；HexString；Clamp16 |
-| `firmware/internal/drivers/oled/fb` | 10 | ok | 页布局、像素裁剪、ShowLine 字模/边界、dirty、Page 切片、无分配 |
+| `pkg/textfmt` | 5 | ok | Itoa/AppendItoa 正/负/0/最小 int、无分配；HexString；Clamp16 |
+| `firmware/internal/drivers/oled` | 6 | ok | 伪 I2C：两次事务顺序/字节、数据/命令失败保留 dirty、Init 序列、越界页、无面板 I/O |
+| `firmware/internal/drivers/oled/fb` | 12 | ok | 页布局、像素裁剪、ShowLine/ShowLineBytes 字模/边界、dirty、Page 切片、无分配 |
 | `firmware/internal/drivers/servo` | 1 | ok | 脉宽→tick 钳位 |
 | `firmware/internal/drivers/mpu6050` | 3 | ok | 健康标志、首次更新不积分、失败清健康 |
 | `firmware/internal/drivers/ps2/buttons` | 4 | ok | 按键边沿、首次包基线、无幻影按键、低有效 |
-| **合计** | **147** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
+| **合计** | **162** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
 | `host/gui/test_protocol.py` | 18（Python） | ok | Python 端 golden/CRC/帧/遥测往返 |
 
 未覆盖/仅代码审查：
@@ -156,7 +159,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 检查 | 结果 | 证据/备注 |
 |------|------|-----------|
 | 两车 `tinygo build` | ✅ 通过 | 2026-11-22，尺寸见 §3 |
-| Host 单元测试 | ✅ 通过 | 8 包 147 个 Go 测试 |
+| Host 单元测试 | ✅ 通过 | 9 包 162 个 Go 测试 |
 | Host CLI 构建 | ✅ 通过 | `ioctl`/`pi4b`/`gamepad` |
 | Python 协议测试 | ✅ 通过 | 18 tests |
 | 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg host` 无输出（旧包例外已消除） |
@@ -164,7 +167,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
 | 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
 | 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
-| 资源预算 | ✅ 通过 | Flash 32,696/62,408；RAM 4,316/6,060 |
+| 资源预算 | ✅ 通过 | Flash 34,168/62,936；RAM 4,316/6,060 |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
 ## 6. 实车清单（设计 §13.3，14 项）
@@ -182,7 +185,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 5 | 超声波距离与实际对比；4m/无效回波 | 卷尺对比 0.2/0.5/1/2/4m；遮挡/无回波看 `--`/`0xFFFF` | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 6 | 避障：左/右/双侧 IR、正前 35cm、四向扫描、45/90/180 转向、Tank vs Arc 对比、冷却 | 逐项放置障碍；计时扫描（约 1.1–1.2s）；记录转向角度/超时；对比 Tank/Arc | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（先标定 `YawSign`） | 待填 |
 | 7 | MPU 偏航标定：右转符号、90° 误差、无 IMU 时间兜底 | 手动右转看 yaw 增减；转 90° 对比实际；拔 MPU 只靠超时 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（记录 `YawSign`） | 待填 |
-| 8 | Link：上位机驱动、500ms 超时、PS2 退出 | `ioctl mode link` + `arm 1` + 持续 `drive`；停止发送计时 500ms；按 L1/L2/Square/SELECT | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（驱动需持续发送） | 待填 |
+| 8 | Link：上位机驱动、锁存、500ms 超时、PS2 退出 | `ioctl mode link` + `arm 1` + 一次 `drive` 后停止发送：车应保持最后速度到 500ms 超时；再验证 `stop` 立即停车；按 L1/L2/Square/SELECT | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（最后驱动锁存到 500ms/Stop/模式切换） | 待填 |
 | 9 | 遥测与 OLED 一致；协议错误帧不影响控制 | 对比遥测 mode/flags/距离/line/enc 与 OLED；注入坏 CRC/噪声帧 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 10 | 连续运行 10 分钟：无复位、无 I2C 挂死、无 PS2 掉线不恢复 | 10 分钟循环行驶/避障；观察串口/OLED/LED；记录复位/卡死 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 11 | 两车分别烧录，互不影响 | 先烧 AkeMan 测，再烧 Arcade 测；确认串口/行为不串 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
@@ -223,7 +226,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Arcade Flash 仅余 592B | 后续功能易超预算 | OI-10：评估改 `Sleep` 网格；Task 21 复测仍为 62,408B |
+| Arcade Flash 仅余 64B | 后续任何改动都可能超预算 | OI-10：下一次功能变更前改用 `Sleep` 网格（预计释放 ticker 运行时） |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |
 | PS2 失联 disarm 后需重新 START | 操作不便 | `StopOnLinkLoss` 可配；实车确认（OI-03） |
 | 避障扫描约 1.1–1.2s | 快速障碍反应慢 | `ScanSettleMs` 可调；无 1s/10s 硬超时（OI-11） |

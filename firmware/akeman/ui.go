@@ -9,6 +9,10 @@ import (
 // Draw renders the eight-row debug screen into the framebuffer. It never
 // touches I2C: hardware.ServiceDisplay owns the page flush schedule. Live
 // sensor data comes from the main-loop hardware snapshot.
+//
+// Every row is assembled in a reused 64-byte stack buffer and handed to
+// ShowLineBytes, so the 250ms redraw performs no heap allocation (NFR-RES-03):
+// no fmt/strconv, no string concatenation and no textfmt.Itoa.
 func Draw(b *fb.Buffer, st *control.State) {
 	b.Clear()
 
@@ -23,16 +27,96 @@ func Draw(b *fb.Buffer, st *control.State) {
 		encL, encR = hw.encL, hw.encR
 	}
 
-	b.ShowLine(0, "AkeMan "+modeName(st.Mode)+" "+armedName(st.Armed))
-	b.ShowLine(1, "D:"+distString(in)+" IR:"+bitString(in.IRLeft)+bitString(in.IRRight)+" Y:"+textfmt.Itoa(int(in.YawCentiDeg/100)))
-	b.ShowLine(2, "Thr:"+textfmt.Itoa(int(frame.Throttle))+" Trn:"+textfmt.Itoa(int(frame.Turn)))
-	b.ShowLine(3, "Lv:"+textfmt.Itoa(int(st.Level))+" T:"+lineString(in.Line))
+	var buf [64]byte
+
+	line := buf[:0]
+	line = append(line, "AkeMan "...)
+	line = append(line, modeName(st.Mode)...)
+	line = append(line, ' ')
+	line = append(line, armedName(st.Armed)...)
+	b.ShowLineBytes(0, line)
+
+	line = buf[:0]
+	line = append(line, "D:"...)
+	line = appendDistance(line, in)
+	line = append(line, " IR:"...)
+	line = appendBit(line, in.IRLeft)
+	line = appendBit(line, in.IRRight)
+	line = append(line, " Y:"...)
+	line = textfmt.AppendItoa(line, int(in.YawCentiDeg/100))
+	b.ShowLineBytes(1, line)
+
+	line = buf[:0]
+	line = append(line, "Thr:"...)
+	line = textfmt.AppendItoa(line, int(frame.Throttle))
+	line = append(line, " Trn:"...)
+	line = textfmt.AppendItoa(line, int(frame.Turn))
+	b.ShowLineBytes(2, line)
+
+	line = buf[:0]
+	line = append(line, "Lv:"...)
+	line = textfmt.AppendItoa(line, int(st.Level))
+	line = append(line, " T:"...)
+	line = appendLine(line, in.Line)
+	b.ShowLineBytes(3, line)
+
 	// E is the tracker's last line error; Raw is the PID-corrected turn.
-	b.ShowLine(4, "E:"+textfmt.Itoa(int(st.Line.LastError))+" Raw:"+textfmt.Itoa(int(frame.Turn)))
-	b.ShowLine(5, "Enc L:"+textfmt.Itoa(int(encL))+" R:"+textfmt.Itoa(int(encR)))
+	line = buf[:0]
+	line = append(line, "E:"...)
+	line = textfmt.AppendItoa(line, int(st.Line.LastError))
+	line = append(line, " Raw:"...)
+	line = textfmt.AppendItoa(line, int(frame.Turn))
+	b.ShowLineBytes(4, line)
+
+	line = buf[:0]
+	line = append(line, "Enc L:"...)
+	line = textfmt.AppendItoa(line, int(encL))
+	line = append(line, " R:"...)
+	line = textfmt.AppendItoa(line, int(encR))
+	b.ShowLineBytes(5, line)
+
 	// I is the latched IMU trust flag (present, healthy and calibrated).
-	b.ShowLine(6, "Av:"+avoidName(st.Avoid.Phase)+" P:"+bitString(ps2OK)+" I:"+bitString(in.IMUOK)+" Lk:"+bitString(st.Mode == control.ModeLink))
-	b.ShowLine(7, firmwareVersion+" "+reasonName(st.Reason))
+	line = buf[:0]
+	line = append(line, "Av:"...)
+	line = append(line, avoidName(st.Avoid.Phase)...)
+	line = append(line, " P:"...)
+	line = appendBit(line, ps2OK)
+	line = append(line, " I:"...)
+	line = appendBit(line, in.IMUOK)
+	line = append(line, " Lk:"...)
+	line = appendBit(line, st.Mode == control.ModeLink)
+	b.ShowLineBytes(6, line)
+
+	line = buf[:0]
+	line = append(line, firmwareVersion...)
+	line = append(line, ' ')
+	line = append(line, reasonName(st.Reason)...)
+	b.ShowLineBytes(7, line)
+}
+
+// appendBit appends "1" or "0" without allocating.
+func appendBit(dst []byte, v bool) []byte {
+	if v {
+		return append(dst, '1')
+	}
+	return append(dst, '0')
+}
+
+// appendDistance appends the sonar distance in millimetres, or "--" while the
+// last echo is older than the validity window.
+func appendDistance(dst []byte, in control.Inputs) []byte {
+	if !in.SonarValid || in.SonarMM < 0 {
+		return append(dst, '-', '-')
+	}
+	return textfmt.AppendItoa(dst, int(in.SonarMM))
+}
+
+// appendLine appends the five logical line-sensor states left to right.
+func appendLine(dst []byte, pins [5]bool) []byte {
+	for _, on := range pins {
+		dst = appendBit(dst, on)
+	}
+	return dst
 }
 
 func modeName(m control.Mode) string {
@@ -55,35 +139,6 @@ func armedName(armed bool) string {
 		return "ARMED"
 	}
 	return "DISARMED"
-}
-
-func bitString(v bool) string {
-	if v {
-		return "1"
-	}
-	return "0"
-}
-
-// distString shows the sonar distance in millimetres, or "--" while the last
-// echo is older than the validity window.
-func distString(in control.Inputs) string {
-	if !in.SonarValid || in.SonarMM < 0 {
-		return "--"
-	}
-	return textfmt.Itoa(int(in.SonarMM))
-}
-
-// lineString renders the five logical line-sensor states left to right.
-func lineString(pins [5]bool) string {
-	var buf [5]byte
-	for i := range pins {
-		if pins[i] {
-			buf[i] = '1'
-		} else {
-			buf[i] = '0'
-		}
-	}
-	return string(buf[:])
 }
 
 // avoidName abbreviates the avoidance FSM phase so it fits beside the link

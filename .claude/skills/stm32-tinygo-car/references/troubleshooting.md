@@ -17,7 +17,8 @@
 - 原因：SDA/SCL 被拉低、器件未供电、缺上拉、线太长/干扰、未共地。
 - 处理：断电重启；查 3.3V/共地/4.7k 上拉；缩短线；必要时把 I2C 降到
   100kHz（改 `hardware.go` 的 `Frequency` 并重新构建）。生产路径无 DMA/
-  中断刷屏，事务有界（OLED 133B、PCA 4B、MPU 14B）。
+  中断刷屏，事务有界（OLED 每页命令 4B + 数据 129B 两次事务，合计 133B；
+  PCA 4B、MPU 14B）。
 
 ## OLED 不亮 / 花屏
 
@@ -43,10 +44,11 @@
 
 ## Arcade Flash 余量不足
 
-- 现状：Arcade 62,408B / 63,000B，余量仅 **592B**（AkeMan 32,696B）。
+- 现状：Arcade 62,936B / 63,000B，余量仅 **64B**（AkeMan 34,168B）。
 - 每次构建用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
 - OI-10：把 Arcade 的 `time.NewTicker` 改为 AkeMan 的固定 `time.Sleep`
-  网格可释放 ticker/zoneinfo 运行时（约 33KB），需实车/构建复测。
+  网格可释放 ticker/zoneinfo 运行时（约 33KB），需实车/构建复测。下一次
+  功能变更前必须先做这一步。
 
 ## 其他快速定位
 
@@ -58,6 +60,6 @@
 | 循迹方向反 | `LineOrder`（AkeMan 看 `E:`、Arcade 看 `PIDerr:`） |
 | Tracking1/2/3 恒 0 | 未关闭 JTAG；确认 `board.DisableJTAG()` |
 | 编码器恒 0 | PA6/PA7、PA1/PA0；AkeMan 首 100ms 增量被丢弃属正常 |
-| Link 一冲一停 | 主机需 ≥20Hz 持续发驱动；500ms 只是超时 |
+| Link 一冲一停（旧版） | 最后驱动已锁存到 500ms/Stop/模式切换；查主机是否发 `stop` |
 | 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配；见 `references/protocol.md` |
 | 随机复位/花屏 | 电机/舵机堵转、电池内阻、未共地；分开供电/加电容 |

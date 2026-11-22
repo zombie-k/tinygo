@@ -1,16 +1,17 @@
-// Package oled drives a 128x64 SSD1306 OLED over machine.I2C one page at a
+// Package oled drives a 128x64 SSD1306 OLED over an I2C bus one page at a
 // time.
 //
 // There is no DMA, no interrupt handler and no bus arbitration: every write
 // happens on the caller's goroutine (the firmware main loop), so display
-// traffic can never preempt or starve the control path. FlushPage sends 133
-// bytes in a single blocking transaction (about 3.3 ms at 400 kHz). The
-// caller decides when to draw (fb.Buffer) and which page to flush next.
+// traffic can never preempt or starve the control path. A page flush is two
+// blocking transactions (a 4-byte command window followed by the 129-byte data
+// window, 133 bytes total, about 3.3 ms at 400 kHz), because a single control
+// byte covers the whole transaction and command bytes cannot be mixed with
+// pixel data. The caller decides when to draw (fb.Buffer) and which page to
+// flush next.
 package oled
 
 import (
-	"machine"
-
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled/fb"
 )
 
@@ -18,11 +19,19 @@ const (
 	controlCommand = 0x00 // Co=0, D/C#=0: the following bytes are commands
 	controlData    = 0x40 // Co=0, D/C#=1: the following bytes are GDDRAM data
 
-	// flushOverhead is the command/control prefix of a page flush:
-	// 0x00 (commands), 0xB0|page (set page), 0x00/0x10 (column 0),
-	// 0x40 (data follows).
-	flushOverhead = 5
+	// pageCommandLen is the command window of a page flush: 0x00 (commands),
+	// 0xB0|page (set page), 0x00/0x10 (column 0).
+	pageCommandLen = 4
+	// pageDataLen is the data window: 0x40 (data follows) plus one page.
+	pageDataLen = 1 + fb.Width
 )
+
+// I2C is the subset of machine.I2C that the panel needs. Keeping the interface
+// narrow lets the driver run against a fake bus on the host; machine.I2C
+// (including *machine.I2C) satisfies it directly.
+type I2C interface {
+	Tx(addr uint16, w, r []byte) error
+}
 
 // initCommands is the 128x64 SSD1306 power-on sequence: display off, clock,
 // multiplex 64, no offset, start line 0, internal charge pump, page
@@ -51,19 +60,19 @@ var initCommands = [...]byte{
 // Device is one SSD1306 panel on an I2C bus. The I2C bus must already be
 // configured by the caller (PB6/PB7 at 400 kHz on the cars).
 type Device struct {
-	i2c  *machine.I2C
+	i2c  I2C
 	addr uint8
 	buf  fb.Buffer
 }
 
 // New wraps an I2C bus and the 7-bit panel address (normally 0x3C). It does
 // no I/O; call Init to power the panel up.
-func New(i2c *machine.I2C, addr uint8) *Device {
+func New(i2c I2C, addr uint8) *Device {
 	return &Device{i2c: i2c, addr: addr}
 }
 
 // Buffer exposes the framebuffer that callers draw into with fb.ShowLine,
-// fb.SetPixel and friends. Drawing never touches the bus.
+// fb.ShowLineBytes, fb.SetPixel and friends. Drawing never touches the bus.
 func (d *Device) Buffer() *fb.Buffer {
 	return &d.buf
 }
@@ -90,13 +99,19 @@ func (d *Device) Init() error {
 	return nil
 }
 
-// FlushPage sends one framebuffer page to the panel:
+// FlushPage sends one framebuffer page to the panel as two transactions:
 //
-//	0x00, 0xB0|page, 0x00, 0x10, 0x40, 128 data bytes
+//	command window: 0x00, 0xB0|page, 0x00, 0x10
+//	data window:    0x40, 128 data bytes
 //
-// All 133 bytes travel in one I2C transaction from a stack array. It reports
-// false for an out-of-range page or an I2C error; the dirty flag is cleared
-// only on success, so a failed page is retried on the next call.
+// The split is required by the protocol: the first byte of a transaction is a
+// control byte that selects command (0x00, Co=0) or data (0x40, Co=0) mode for
+// every following byte until STOP. Mixing both in one write would execute the
+// pixel bytes as commands.
+//
+// Both buffers are stack arrays. It reports false for an out-of-range page or
+// an I2C error; the dirty flag is cleared only after both transactions
+// succeed, so a failed page is retried on the next call.
 func (d *Device) FlushPage(page int) bool {
 	if page < 0 || page >= fb.Pages {
 		return false
@@ -108,14 +123,20 @@ func (d *Device) FlushPage(page int) bool {
 	return true
 }
 
-// flushPage performs the bus transaction without touching the dirty flag.
+// flushPage performs the two bus transactions without touching the dirty flag.
 func (d *Device) flushPage(page int) error {
-	var tx [flushOverhead + fb.Width]byte
-	tx[0] = controlCommand
-	tx[1] = 0xB0 | byte(page) // set GDDRAM page start
-	tx[2] = 0x00              // column address low nibble = 0
-	tx[3] = 0x10              // column address high nibble = 0
-	tx[4] = controlData
-	copy(tx[flushOverhead:], d.buf.Page(page))
-	return d.i2c.Tx(uint16(d.addr), tx[:], nil)
+	cmd := [pageCommandLen]byte{
+		controlCommand,
+		0xB0 | byte(page), // set GDDRAM page start
+		0x00,              // column address low nibble = 0
+		0x10,              // column address high nibble = 0
+	}
+	if err := d.i2c.Tx(uint16(d.addr), cmd[:], nil); err != nil {
+		return err
+	}
+
+	var data [pageDataLen]byte
+	data[0] = controlData
+	copy(data[1:], d.buf.Page(page))
+	return d.i2c.Tx(uint16(d.addr), data[:], nil)
 }

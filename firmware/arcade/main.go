@@ -80,13 +80,21 @@ func main() {
 		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
 		in.Host = batch.Host
 
-		// 3) Control.
+		// 3) Control. Remember the safety state the batch was accepted in:
+		// a PS2 SELECT or mode key can disarm/switch mode inside Update.
+		prevArmed, prevMode := st.Armed, st.Mode
 		frame := control.Update(&st, in, cfg, nowMs)
 
 		// 4) Actuators, then deferred host actions so servo commands win.
+		// If this tick disarmed the car or changed mode (PS2 SELECT, mode
+		// keys, Link timeout), skip the whole action batch: the actions were
+		// accepted before the transition and would move a servo after the
+		// safety centre.
 		hw.ApplyDrive(&st, frame)
-		for i := 0; i < batch.ActionN; i++ {
-			hw.ApplyAction(batch.Actions[i])
+		if !(prevArmed && !st.Armed) && st.Mode == prevMode {
+			for i := 0; i < batch.ActionN; i++ {
+				hw.ApplyAction(batch.Actions[i])
+			}
 		}
 
 		// 5) Replies (main loop is the only UART writer).

@@ -290,7 +290,7 @@ class Telemetry:
         return bool(self.flags & 1 << 6)
 
     @property
-    def error(self) -> bool:
+    def failsafe(self) -> bool:
         return bool(self.flags & 1 << 7)
 
     @property

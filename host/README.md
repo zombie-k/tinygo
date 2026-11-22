@@ -83,7 +83,7 @@ CRC8 金标向量和遥测往返。`ui.py`/`pid.py` 已删除旧的 22 字节自
 `System.Stop`、`Steering.SetAngle`、`Sonar.SetServoAngle`。
 `simulator.py` 仍是旧 9 字节 PS2 演示帧，只作历史参考，不兼容新固件。
 GUI 没有 Link/arm 按钮：驱动命令只在 Link 且 armed 时被接受，PID/舵机等
-调参命令只在 disarm 时被接受（结果码见固件权限表）。
+调参命令在 disarm **或 Link** 时被接受（结果码见固件权限表）。
 
 ## host/gamepad
 
@@ -120,8 +120,9 @@ sudo ./host/bluetooth/rfcomm0.sh   # rfcomm release/bind 0 <MAC> 1
 | `SetReady(true)` (arm) | 拒绝 `NOT_ARMED`（PS2 用 START arm） | 接受 |
 | `SetMode(manual/tracker/auto)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Link + disarm |
 | `SetMode(link)` | 需固件允许 Link（默认允许） | — |
-| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED`（只能走 Link） | 接受；500ms 无驱动帧则超时停车 |
+| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED`（只能走 Link） | 接受并锁存最后驱动；500ms 无新帧则超时停车 |
 | `System.Reset` | `UNSUPPORTED`（本版不实现） | 同左 |
 
-即：**非 Link 只读 + 急停；调参只在 disarm 时允许；驱动只允许在 Link 且
-armed。** 急停结果码永远是 `OK`，即使其他命令被拒绝。
+即：**非 Link 只读 + 急停；调参在 disarm 或 Link 时允许；驱动只允许在
+Link 且 armed（固件锁存最后一条驱动到 500ms 超时/Stop/模式切换）。**
+急停结果码永远是 `OK`，即使其他命令被拒绝。

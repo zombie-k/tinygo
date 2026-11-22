@@ -110,7 +110,7 @@ AkeMan 主循环用 `time.Sleep` 对齐固定 10ms 网格（不用 `time.Ticker`
 - **唯一 TX**：主循环；应答、遥测都由 `hardware.writeFrame` 写。
 - **唯一 I2C 所有者**：主循环。OLED、PCA9685、MPU6050 的读写在 `ReadInputs`/`ApplyDrive`/`ApplyAction`/`ServiceDisplay` 中执行；无 DMA、无中断刷屏、无 `i2cbus` 仲裁。
 - **Mailbox**：8 槽 SPSC 环，`head/tail` 原子计数；满时 `Push` 丢新帧并置 `overflow`，不阻塞 RX；`Pop` 空返回 false。
-- **显示**：`fb.Buffer` 为纯显存 + 每页 dirty；`FlushPage` 一次 I2C 事务 133 字节（约 3.3ms @400kHz），失败保留 dirty 重试；连续失败 5 次关闭显示。
+- **显示**：`fb.Buffer` 为纯显存 + 每页 dirty；`FlushPage` 分两次 I2C 事务（命令窗口 4B + 数据窗口 129B，合计 133 字节，约 3.3ms @400kHz），失败保留 dirty 重试；连续失败 5 次关闭显示。
 
 ### 3.4 控制数据流
 
@@ -166,7 +166,7 @@ UART RX goroutine ──> Mailbox ──> comm.HandleBatch ──> HostInput / R
 | P0-01 | PS2 失联后 Tracker/Auto 继续行驶；`handlePS2` 只停一次，`Ready` 仍 true | 迁移前 `akeman/mode_tracker.go:8-32`、`akeman/mode_auto.go:59-62`、`arcade/car.go:279-284`；现存备份 `legacy/akeman-bak/mode_tracker.go.pre-internal-rewrite-20261122:8-32`、`mode_auto.go.pre-internal-rewrite-20261122:59-62`；迁移前 Arcade 可由 `git show 0adf9c3^:firmware/arcade/car.go` 查看 | **已修复**：`control.UpdateSafety` 在连续 3 次 PS2 失败（约 150ms）后置 `FailsafePS2Lost` 并按 `StopOnLinkLoss` disarm（`firmware/internal/control/safety.go:25-75`）；`Update` 每拍先跑安全状态机（`mode.go:28-31`）；执行器层再检查 `Armed && !Failsafe`（`akeman/hardware.go:385-392`、`arcade/hardware.go:266-272`）。测试：`TestPS2LossDisarms`、`TestUpdateSafetyPS2LossStopsTracker`、`TestUpdateAutoDisarmOnPS2Loss` |
 | P0-02 | 避障坦克转向绕过安全门；`doTankTurn` 不检查 `Ready`，SELECT 后仍转到超时 | 迁移前 `akeman/mode_auto.go:182-195`、`legacy/akeman-bak/mode_auto.go.pre-internal-rewrite-20261122:182-195` | **已修复**：`UpdateAvoid` 在 `!Armed` 时立即 `ResetAvoid` 并输出 0（`firmware/internal/control/avoid.go:67-75`）；坦克/弧线转向只填 `DriveFrame`（`avoid.go:298-317`），仍经过 `ApplySafety`（`safety.go:147-158`）与 `hw.ApplyDrive`。测试：`TestAvoidDisarmStopsTurn`、`TestUpdateSELECTStops` |
 | P0-03 | Arcade UART RX goroutine 直接写 PCA9685；无仲裁；RX 在 `servoCtl` 初始化前启动可 nil panic | 迁移前 `arcade/car.go:122`（先启动 goroutine）、`:321-342`（RX goroutine 直接 `servoCtl.SetAngle`）；`git show 0adf9c3^:firmware/arcade/car.go` 同位置 | **已修复**：RX goroutine 只 `Decoder.Feed` + `mailbox.Push`（`firmware/arcade/main.go:122-138`）；命令在主环由 `comm.HandleBatch` 应用（`main.go:66-81`）；I2C 只在 `hardware.go` 主循环路径；硬件在 RX goroutine 启动前已构造（`main.go:46-53`） |
-| P0-04 | OLED DMA 被 10ms 控制写频繁 Abort，整帧传不完；`displayPreempt`/`dmaActive` 无原子保护 | 迁移前 `pkg/i2cbus/bus.go`、`pkg/oleddma/*`（现归档于 `legacy/pkg/`，生产不导入）；设计 §1.2(4)、§9.1 | **主路径消除**：生产改用页级阻塞驱动 `firmware/internal/drivers/oled/device.go:100-121`，无 DMA/中断/仲裁；两车硬件只导入 `drivers/oled`。旧包已归档。 |
+| P0-04 | OLED DMA 被 10ms 控制写频繁 Abort，整帧传不完；`displayPreempt`/`dmaActive` 无原子保护 | 迁移前 `pkg/i2cbus/bus.go`、`pkg/oleddma/*`（现归档于 `legacy/pkg/`，生产不导入）；设计 §1.2(4)、§9.1 | **主路径消除**：生产改用页级阻塞驱动 `firmware/internal/drivers/oled/device.go:115-145`，无 DMA/中断/仲裁；两车硬件只导入 `drivers/oled`。旧包已归档。 |
 
 ### 4.2 P1（正确性/可靠性）
 
@@ -185,10 +185,10 @@ UART RX goroutine ──> Mailbox ──> comm.HandleBatch ──> HostInput / R
 |----|------|------|-----------|
 | P2-11 | 两车重复实现模式切换、舵机换算、UART 解析；Arcade 曾是 370 行单文件 | 设计 §1.2(11)；历史 `git show 0adf9c3^:firmware/arcade/car.go` | **已收敛**：算法/安全/权限在 `firmware/internal/control`；协议在 `pkg/protocol`；两车只保留 `main/config/hardware/ui`。**有意不合并**两车底盘算法。 |
 | P2-12 | 两套显示、两套 PS2、motor 内 Controller 未接入 | 旧 `pkg/display`、`pkg/remote`、`sensor/motor` 已归档至 `legacy/`（与既有 `legacy/pkg/playstation` 同处）；生产只导入 internal | **主路径消除**：两车只导入 `drivers/oled`、`drivers/ps2`、`drivers/motor`。当前 `drivers/motor` 只有开环 L298N，未保留速度 Controller/Spec；编码器闭环 PID 是明确非目标。旧包已归档。 |
-| P2-13 | `ioctrl.Serialize()` 每次分配 22 字节；AkeMan UI 每 100ms 构造遥测又丢弃；`strconv`/`println` 占 Flash | 设计 §1.2(13)；旧 `legacy/pkg/ioctrl/proto.go:36-56` | **已修复**：`protocol.Encode` 写调用方固定数组、不分配（`pkg/protocol/frame.go:70-91`）；mailbox 固定 8 槽；遥测直接编码写 UART；生产固件不导入 `fmt`/`strconv`（host 工具允许），格式化用 `textfmt`。 |
+| P2-13 | `ioctrl.Serialize()` 每次分配 22 字节；AkeMan UI 每 100ms 构造遥测又丢弃；`strconv`/`println` 占 Flash | 设计 §1.2(13)；旧 `legacy/pkg/ioctrl/proto.go:36-56` | **已修复**：`protocol.Encode` 写调用方固定数组、不分配（`pkg/protocol/frame.go:70-91`）；mailbox 固定 8 槽；遥测直接编码写 UART；生产固件不导入 `fmt`/`strconv`（host 工具允许），格式化用 `textfmt`。复审补充：`ui.Draw` 每行在 64B 栈缓冲中用 `append` + `textfmt.AppendItoa` 组装，经 `fb.ShowLineBytes` 写入（无 `Itoa` 字符串分配）；`TestAppendItoaDoesNotAllocate`、`TestShowLineBytesNoAlloc` 守护。 |
 | P2-14 | `TurnPulseFromStick` 的 `+50_000ns` 偏置与 `MidPulseNs` 中心不一致：`turn=0` 输出 1.55ms，`stopDrive` 输出 1.5ms | 旧 `legacy/pkg/servoctrl/servo.go:75-84`；设计 §1.2(14) | **已修复**：`TurnPulseNs` 以 `MidPulseNs+TrimNs` 为锚点，两端固定到 `MinPulseNs`/`MaxPulseNs`（`firmware/internal/control/math.go:73-94`）；`turn=0` 与停车使用同一中位 1.55ms（AkeMan trim=50µs）。测试：`TestTurnPulseNs`。 |
 | P2-15 | 编码器 `Get()` 返回增量却被 UI 标成 Speed；`GetTotal()` 永远 0 | 旧 `legacy/pkg/encoder/hardware.go:100-109` | **已修复**：`Get()` 注释为 delta，`GetTotal()` 累加（`firmware/internal/drivers/encoder/hardware.go:84-97`）；两车每 100ms 将增量换算为 counts/s 并饱和到 int16（`akeman/hardware.go:346-375`、`arcade/hardware.go:241-261`）。 |
-| P2-16 | **新发现**：Arcade 用 `time.NewTicker` + `range ticker.C`，把 zoneinfo/格式化运行时拉入 Flash；实测 Flash 62,408，距 63,000 上限仅 592 字节 | `firmware/arcade/main.go:55-62`；AkeMan 刻意用 `Sleep` 的注释 `akeman/main.go:56-60`；2026-11-22 构建尺寸见 §7 | **保留**：当前仍可编译且在预算内，但余量极小。开放问题 OI-10：是否把 Arcade 改成与 AkeMan 相同的固定 `Sleep` 网格以释放 Flash。 |
+| P2-16 | **新发现**：Arcade 用 `time.NewTicker` + `range ticker.C`，把 zoneinfo/格式化运行时拉入 Flash；复审实测 Flash 62,936，距 63,000 上限仅 64 字节 | `firmware/arcade/main.go:55-62`；AkeMan 刻意用 `Sleep` 的注释 `akeman/main.go:56-60`；2026-11-22 构建尺寸见 §7 | **保留**：当前仍可编译且在预算内，但余量极小。开放问题 OI-10：是否把 Arcade 改成与 AkeMan 相同的固定 `Sleep` 网格以释放 Flash。 |
 | P2-17 | **新发现**：Arcade 的 PS2 本地 presence 在一次坏包后即置 false（`arcade/hardware.go:201-205`），AkeMan 连续 3 次才拆本地 presence（`akeman/hardware.go:295-304`）；安全层仍按 3 次失败锁存，行为一致，但 Arcade 在 disarm 后更早触发慢速 `Reconfigure()` | 上述两处；`servicePS2Recovery`（`arcade/hardware.go:126-137`） | **保留**：不构成安全缺陷，但两车策略不一致；列入开放问题 OI-13，实车确认是否需要统一。 |
 | P2-18 | **迁移期状态（已解决）**：旧 `pkg/`、`sensor/` 曾在根目录，`gofmt -l` 报 `pkg/oleddma/abort_stm32f103.go` | `find pkg sensor`；`gofmt -l` 输出 | **已修复（Task 21）**：旧包整体迁入 `legacy/pkg`、`legacy/sensor` 并改 import；`gofmt -l firmware pkg host` 现无输出。 |
 | P2-19 | **设计偏差**：设计 §8.6 的“单角扫描 >1s 强制下一角、整体 >10s 放弃回 Idle”未实现；当前靠固定 `ScanSettleMs=250ms` × 4 角 + turn 超时保证有界 | `firmware/internal/control/avoid.go:104-135`（每角只有 settle 窗口）、`:273-293`（turn 超时） | **保留并记录**：当前 FSM 不会无限扫描（每角固定 250ms），但缺少设计中的硬超时兜底。开放问题 OI-11。 |
@@ -238,21 +238,21 @@ tinygo build -target=bluepill -size short -o /tmp/arcade-doc.elf ./firmware/arca
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | 设计基线（重写前） |
 |------|-----:|-----:|----:|-------------------:|----------------:|-------------------:|
-| AkeMan | 30,900 | 1,796 | 2,520 | **32,696** | **4,316** | 57,752 / 6,208 |
-| Arcade | 58,908 | 3,500 | 2,560 | **62,408** | **6,060** | 58,200 / 8,920 |
+| AkeMan | 32,372 | 1,796 | 2,520 | **34,168** | **4,316** | 57,752 / 6,208 |
+| Arcade | 59,436 | 3,500 | 2,560 | **62,936** | **6,060** | 58,200 / 8,920 |
 
 预算：Flash ≤ 63,000、RAM ≤ 12KB（12,288 字节）。当前余量：
 
 | 固件 | Flash 余量 | RAM 余量 |
 |------|-----------:|---------:|
-| AkeMan | 30,304 | 7,972 |
-| Arcade | **592** | 6,228 |
+| AkeMan | 28,832 | 7,972 |
+| Arcade | **64** | 6,228 |
 
 说明：
 
 - AkeMan 比重写前小很多：生产路径移除了 `pkg/oleddma` 的 DMA/字体、`i2cbus`、`strconv`/`println`，并改用自定义 5×7 字体与固定缓冲。
-- Arcade 仍用 `time.Ticker`（P2-16）；AkeMan 的注释明确记录 ticker 会拉入 zoneinfo/格式化运行时。Arcade 的 592 字节余量是当前最大资源风险。
-- 资源数字只代表编译产物，未包含实车 I2C/电源抖动；Task 21 最终迁移后已复测（尺寸不变），结果写入 `verification.md`。
+- Arcade 仍用 `time.Ticker`（P2-16）；AkeMan 的注释明确记录 ticker 会拉入 zoneinfo/格式化运行时。Arcade 的 64 字节余量是当前最大资源风险。
+- 资源数字只代表编译产物，未包含实车 I2C/电源抖动；最终复审修正 OLED 事务、UI 热路径与 Link 锁存后已复测（AkeMan +1,472B、Arcade +528B），结果同步写入 `verification.md`。
 
 ## 8. 风险与验证边界
 
@@ -262,11 +262,12 @@ tinygo build -target=bluepill -size short -o /tmp/arcade-doc.elf ./firmware/arca
 
 ```bash
 go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt \
-        ./firmware/internal/drivers/oled/fb ./firmware/internal/drivers/servo \
-        ./firmware/internal/drivers/mpu6050 ./firmware/internal/drivers/ps2/buttons
+        ./firmware/internal/drivers/oled ./firmware/internal/drivers/oled/fb \
+        ./firmware/internal/drivers/servo ./firmware/internal/drivers/mpu6050 \
+        ./firmware/internal/drivers/ps2/buttons
 # 全部 ok
 
-go build ./host/ioctl ./host/pi4b
+go build ./host/ioctl ./host/pi4b ./host/gamepad
 # exit 0
 
 python3 -m unittest discover -s host/gui -p 'test_*.py'
@@ -296,7 +297,7 @@ gofmt -l firmware pkg host
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 实车参数未调 | 控制效果差、转向/循迹方向可能相反 | 参数集中在 `config.go`；`LineOrder`/`YawSign`/`SteeringTrimNs` 可配；实车清单逐项记录，不声称已调好 |
-| Arcade Flash 仅余 592B | 后续加功能即超 63KB | OI-10：改用固定 `Sleep` 网格（与 AkeMan 一致）可释放 ticker 运行时；Task 21 复测尺寸不变 |
+| Arcade Flash 仅余 64B | 后续任何改动都可能超 63KB | OI-10：下一次功能变更前改用固定 `Sleep` 网格（与 AkeMan 一致），释放 ticker 运行时 |
 | I2C 400kHz 线长/上拉不稳 | OLED/PCA/MPU 异常、显示卡顿 | 页级事务有界；显示失败 5 次自动关闭；MPU/OLED 初始化失败不阻塞主环；必要时降到 100kHz（需实车） |
 | PS2 150ms 判失联并 disarm | 操作不便；重新 START 才可行驶 | `StopOnLinkLoss` 可配；实车确认是否只停车保持 armed（OI-03） |
 | 避障扫描约 1.1–1.2s（100ms 停车 + 4×260ms 扫描） | 快速障碍反应慢 | `ScanSettleMs` 可调；当前无 1s/10s 硬超时（OI-11）；后续可改连续扫描 |

@@ -539,10 +539,13 @@ func TestSetTelemetry(t *testing.T) {
 	}
 }
 
-// TestLastDriveMsPersistsAcrossBatches is the core Link-liveness contract:
-// Batch.Host.LastDriveMs always reflects the handler's latest accepted drive
-// timestamp, while DriveSet/WheelSet are true only for commands in this batch.
-func TestLastDriveMsPersistsAcrossBatches(t *testing.T) {
+// TestLatchedDriveReplaysAcrossBatches is the core Link contract: after an
+// accepted Drive the handler replays the command into every batch while the
+// car stays armed in Link, so a 20Hz host drives continuously instead of
+// producing 10ms pulses separated by 40ms stops. Batch.Host.LastDriveMs still
+// reflects only the latest accepted drive frame, never a replay tick, and a
+// newer accepted Wheel command replaces the latched Drive.
+func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
@@ -551,6 +554,9 @@ func TestLastDriveMsPersistsAcrossBatches(t *testing.T) {
 	}, &st, cfg(), 100)
 	if b.Host.LastDriveMs != 100 {
 		t.Fatalf("after SetReady LastDriveMs = %d, want 100", b.Host.LastDriveMs)
+	}
+	if b.Host.DriveSet || b.Host.WheelSet {
+		t.Fatalf("no drive is latched yet: %+v", b.Host)
 	}
 
 	// 0xEC is -20 as an int8.
@@ -561,15 +567,224 @@ func TestLastDriveMsPersistsAcrossBatches(t *testing.T) {
 		t.Fatalf("drive batch host = %+v", b.Host)
 	}
 
-	// An idle batch still carries the timestamp; no drive flags are set.
-	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemPing, 4),
-	}, &st, cfg(), 700)
-	if b.Host.DriveSet || b.Host.WheelSet {
-		t.Fatalf("idle batch set drive flags: %+v", b.Host)
+	// An empty batch still replays the latched command; the timestamp is the
+	// last accepted drive, not the replay time.
+	b = h.HandleBatch(nil, &st, cfg(), 700)
+	if !b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 40 || b.Host.Turn != -20 {
+		t.Fatalf("empty batch did not replay drive: %+v", b.Host)
 	}
 	if b.Host.LastDriveMs != 300 {
-		t.Fatalf("idle batch LastDriveMs = %d, want 300", b.Host.LastDriveMs)
+		t.Fatalf("empty batch LastDriveMs = %d, want 300", b.Host.LastDriveMs)
+	}
+
+	// 0xE2 is -30 as an int8. A Wheel command replaces the latched Drive.
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisWheel, 4, 30, 0xE2),
+	}, &st, cfg(), 900)
+	if !b.Host.WheelSet || b.Host.DriveSet || b.Host.Left != 30 || b.Host.Right != -30 {
+		t.Fatalf("wheel batch host = %+v", b.Host)
+	}
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemPing, 5),
+	}, &st, cfg(), 1000)
+	if !b.Host.WheelSet || b.Host.DriveSet || b.Host.Left != 30 || b.Host.Right != -30 {
+		t.Fatalf("empty batch did not replay wheel: %+v", b.Host)
+	}
+	if b.Host.LastDriveMs != 900 {
+		t.Fatalf("replay LastDriveMs = %d, want 900", b.Host.LastDriveMs)
+	}
+}
+
+// TestStopClearsLatchedDrive checks both stop commands drop the latch (and the
+// same-batch host drive), so a follow-up empty batch produces no motion while
+// LastDriveMs keeps its original value for the safety grace clock.
+func TestStopClearsLatchedDrive(t *testing.T) {
+	cases := []struct {
+		name string
+		stop protocol.Frame
+	}{
+		{"SystemStop", req(protocol.DevSystem, protocol.CmdSystemStop, 3)},
+		{"ChassisStop", req(protocol.DevChassis, protocol.CmdChassisStop, 3)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := control.NewState(cfg())
+			h := NewHandler()
+			h.HandleBatch([]protocol.Frame{
+				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+			}, &st, cfg(), 0)
+			h.HandleBatch([]protocol.Frame{
+				req(protocol.DevChassis, protocol.CmdChassisDrive, 1, 50, 10),
+			}, &st, cfg(), 100)
+
+			b := h.HandleBatch([]protocol.Frame{tc.stop}, &st, cfg(), 200)
+			wantResult(t, b, 0, protocol.ResultOK)
+			if b.Host.DriveSet || b.Host.WheelSet {
+				t.Fatalf("stop leaked a drive: %+v", b.Host)
+			}
+			if st.Armed {
+				t.Fatal("stop should disarm")
+			}
+
+			b = h.HandleBatch(nil, &st, cfg(), 300)
+			if b.Host.DriveSet || b.Host.WheelSet {
+				t.Fatalf("latched drive survived stop: %+v", b.Host)
+			}
+			if b.Host.LastDriveMs != 100 {
+				t.Fatalf("LastDriveMs = %d, want 100", b.Host.LastDriveMs)
+			}
+		})
+	}
+}
+
+// TestDisarmAndModeChangeClearLatchedDrive covers the other clearing paths:
+// SetReady(false), SetMode (leaving or re-entering Link), and a disarm/exit
+// performed outside comm (the Link timeout in control.UpdateSafety).
+func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
+	cases := []struct {
+		name   string
+		change protocol.Frame
+	}{
+		{"SetReadyFalse", req(protocol.DevSystem, protocol.CmdSystemSetReady, 4, 0)},
+		{"SetModeManual", req(protocol.DevSystem, protocol.CmdSystemSetMode, 5, byte(control.ModeManual))},
+		{"SetModeLink", req(protocol.DevSystem, protocol.CmdSystemSetMode, 6, byte(control.ModeLink))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := control.NewState(cfg())
+			h := NewHandler()
+			h.HandleBatch([]protocol.Frame{
+				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+			}, &st, cfg(), 0)
+			h.HandleBatch([]protocol.Frame{
+				req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 60, 20),
+			}, &st, cfg(), 100)
+
+			b := h.HandleBatch([]protocol.Frame{tc.change}, &st, cfg(), 200)
+			wantResult(t, b, 0, protocol.ResultOK)
+			if b.Host.DriveSet || b.Host.WheelSet {
+				t.Fatalf("transition leaked a drive: %+v", b.Host)
+			}
+
+			b = h.HandleBatch(nil, &st, cfg(), 300)
+			if b.Host.DriveSet || b.Host.WheelSet {
+				t.Fatalf("latched drive survived transition: %+v", b.Host)
+			}
+		})
+	}
+
+	// Link timeout: control.UpdateSafety flips the state to disarmed Manual
+	// between calls; the handler observes it on the next batch.
+	st := control.NewState(cfg())
+	h := NewHandler()
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+	}, &st, cfg(), 0)
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 60, 20),
+	}, &st, cfg(), 100)
+	st.Armed = false
+	st.Mode = control.ModeManual
+	b := h.HandleBatch(nil, &st, cfg(), 700)
+	if b.Host.DriveSet || b.Host.WheelSet {
+		t.Fatalf("latched drive survived Link timeout: %+v", b.Host)
+	}
+}
+
+// TestStopClearsEarlierActions is the safety-ordering regression: the
+// application runs ApplyDrive (which centres the servos when disarmed) before
+// ApplyAction, so an action queued before Stop in the same batch must be
+// discarded or it would move the servo after the safety centre (and, on
+// AkeMan, re-latch a persistent override).
+func TestStopClearsEarlierActions(t *testing.T) {
+	st := control.NewState(cfg())
+	b := NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DevSteering, protocol.CmdSteeringAngle, 1, 45),
+		req(protocol.DevSystem, protocol.CmdSystemStop, 2),
+	}, &st, cfg(), 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 1, protocol.ResultOK)
+	if b.ActionN != 0 {
+		t.Fatalf("action survived stop in the same batch: %+v", b.Actions[:b.ActionN])
+	}
+}
+
+// TestActionAfterStopSurvives keeps disarmed tuning working: a servo command
+// that arrives after the stop is legal and must be executed.
+func TestActionAfterStopSurvives(t *testing.T) {
+	st := control.NewState(cfg())
+	b := NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemStop, 1),
+		req(protocol.DevSteering, protocol.CmdSteeringAngle, 2, 45),
+	}, &st, cfg(), 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 1, protocol.ResultOK)
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionSteeringAngle, A: 45}) {
+		t.Fatalf("post-stop action missing: %+v", b.Actions[:b.ActionN])
+	}
+}
+
+// TestModeAndArmTransitionsClearEarlierActions covers the remaining
+// clearActions call sites: SetReady(false), leaving Link via SetMode, and an
+// orderly SetReady(true) while disarmed in Link.
+func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
+	cases := []struct {
+		name   string
+		frames []protocol.Frame
+	}{
+		{
+			"SetReadyFalse",
+			[]protocol.Frame{
+				req(protocol.DevSteering, protocol.CmdSteeringAngle, 3, 45),
+				req(protocol.DevSystem, protocol.CmdSystemSetReady, 4, 0),
+			},
+		},
+		{
+			"SetModeManual",
+			[]protocol.Frame{
+				req(protocol.DevSteering, protocol.CmdSteeringAngle, 3, 45),
+				req(protocol.DevSystem, protocol.CmdSystemSetMode, 4, byte(control.ModeManual)),
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := control.NewState(cfg())
+			h := NewHandler()
+			b := h.HandleBatch([]protocol.Frame{
+				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+			}, &st, cfg(), 0)
+			for i := 0; i < b.ReplyN; i++ {
+				wantResult(t, b, i, protocol.ResultOK)
+			}
+			b = h.HandleBatch(tc.frames, &st, cfg(), 100)
+			wantResult(t, b, 0, protocol.ResultOK)
+			wantResult(t, b, 1, protocol.ResultOK)
+			if b.ActionN != 0 {
+				t.Fatalf("action survived transition: %+v", b.Actions[:b.ActionN])
+			}
+		})
+	}
+
+	// SetReady(true) is only valid while disarmed in Link; an actuator action
+	// accepted in that state must not execute after the batch arms the car.
+	st := control.NewState(cfg())
+	h := NewHandler()
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+	}, &st, cfg(), 0)
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSteering, protocol.CmdSteeringAngle, 2, 45),
+		req(protocol.DevSystem, protocol.CmdSystemSetReady, 3, 1),
+	}, &st, cfg(), 100)
+	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 1, protocol.ResultOK)
+	if b.ActionN != 0 {
+		t.Fatalf("action survived arm: %+v", b.Actions[:b.ActionN])
 	}
 }
 

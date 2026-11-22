@@ -312,7 +312,7 @@ for now := range ticker.C {
 - `time.Ticker` 通道容量 1；若某拍超过 10ms，后续 tick 合并，控制按“尽快执行”处理，不补跑。
 - OLED 页刷新、PS2 读取、MPU 读取合计单拍最坏约 3.3 + 3 + 1.5 = 7.8ms，仍在 10ms 内；若超出，显示页刷新让位（下一拍再刷），控制不延迟。
 - 显示页刷新放在控制/执行之后；不放在 I2C 事务中间。
-- 所有 I2C 事务有固定上限（页 133 字节、PCA 4 字节、MPU 每次 6 字节读）；无 DMA、无中断刷屏。
+- 所有 I2C 事务有固定上限（页 133 字节，分命令窗口 4B + 数据窗口 129B 两次事务；PCA 4 字节；MPU 每次 6 字节读）；无 DMA、无中断刷屏。
 - 若 I2C 连续失败（如 OLED 未接），记录 `ioErrors` 并跳过该外设，不阻塞主循环；下一次再试。
 
 ### 6.4 UART 并发模型
@@ -530,9 +530,10 @@ Choose --IR融合/选向--> Turn --yaw达标 或 超时--> Cooldown --300ms--> I
 ### 9.2 页级阻塞驱动 `firmware/internal/drivers/oled`
 
 - 1024 字节显存 + 8 位 dirty 标记；5x7 自定义字体（复用 `oleddma/font.go` 的字模，减少 Flash）。
-- `FlushPage(page)`：一次 I2C 事务发送
-  `0x00, 0xB0|page, 0x00, 0x10, 0x40, buf[page*128:page*128+128]`
-  共 133 字节，400kHz 约 3.3ms。
+- `FlushPage(page)`：**两次** I2C 事务：命令窗口
+  `0x00, 0xB0|page, 0x00, 0x10`（4B），数据窗口
+  `0x40, buf[page*128:page*128+128]`（129B）；合计 133 字节，400kHz 约
+  3.3ms。单事务会把像素当命令执行，禁止。
 - 主环每 20ms 刷 1 页；8 页约 160ms；UI 每 250ms 全量重绘并标记 8 页。
 - I2C 失败：保留 dirty，下一周期重试；连续失败 5 次标记 `displayOK=false`，UI 不再刷，但主循环继续。
 - 无 `i2cbus`、无 DMA、无中断；I2C 只在主环使用。
@@ -588,7 +589,7 @@ N+2  TAIL     1    0xED
 | 偏移 | 类型 | 字段 |
 |---|---|---|
 | 0 | u8 | mode |
-| 1 | u8 | flags：bit0 armed、bit1 PS2、bit2 avoiding、bit3 obstacle、bit4 IMU、bit5 line active、bit6 Link、bit7 error |
+| 1 | u8 | flags：bit0 armed、bit1 PS2、bit2 avoiding、bit3 obstacle、bit4 IMU、bit5 line active、bit6 Link、bit7 failsafe |
 | 2 | i8 | throttle |
 | 3 | i8 | turn |
 | 4-5 | u16 | distance mm，0xFFFF 无效 |
@@ -600,7 +601,7 @@ N+2  TAIL     1    0xED
 
 ### 10.4 控制权与命令权限
 
-**默认口径（用户已确认）：PS2 连接时上位机“只读 + 急停”；调参只在 disarm 时允许；驱动只允许在 Link 模式。**
+**默认口径（用户已确认）：PS2 连接时上位机“只读 + 急停”；调参在 disarm 或 Link 时允许；驱动只允许在 Link 模式且 armed。**
 
 | 命令 | 非 Link、PS2 已连接 | 非 Link、PS2 未连接 | Link |
 |---|---|---|---|
@@ -713,7 +714,7 @@ go build ./host/ioctl ./host/pi4b
 - `firmware/internal/control`：Clamp、Arcade/Ackermann 混控（含倒车/饱和）、舵机脉宽边界/trim、`LineError` 两种 `LineSensorOrder` + 左/右/中/丢线、丢线符号、PID 符号、maxTurn、避障 FSM（触发/扫描/IR 融合/选向/45° 优先/全阻塞/超时/失联/冷却）、安全门（armed/失联/未知模式/模式切换/Link 进入退出）、Link 超时/权限。
 - `pkg/protocol`：请求/响应/EVT 往返、CRC 错、截断、噪声重同步、LEN 边界、golden 帧、遥测布局、mailbox 满/空/并发单生产者单消费者。
 - `pkg/textfmt`：Itoa 正/负/0/最小 int；`firmware/internal/control`：PID ComputeError/Reset/积分限幅。
-- 主机侧：`host/ioctl` 的命令权限（非 Link 只读/急停；调参仅 disarm；Link 驱动）与结果码。
+- 主机侧：`host/ioctl` 的命令权限（非 Link 只读/急停；调参在 disarm 或 Link；Link 驱动需 armed）与结果码。
 
 ### 13.2 编译与资源
 
@@ -798,7 +799,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 
 **已确认（2026-11-22 用户）**
 
-- 非 Link 模式下，上位机只读 + 急停；PID/level/舵机只在 disarm 时可改；驱动只能在 Link 模式。
+- 非 Link 模式下，上位机只读 + 急停；PID/level/舵机在 disarm（或 Link）时可改；驱动只能在 Link 模式且 armed。
 - Link 模式不要求 PS2 在线；Link 期间忽略 PS2 失联；退出 Link 一律 disarm。
 
 以下有默认值，不阻塞实施，但需在实车清单中确认：

@@ -49,7 +49,7 @@ tinygo flash -target=bluepill ./firmware/akeman
 tinygo flash -target=bluepill ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。Arcade 余量仅 592B。
+预算：Flash ≤63,000B、RAM ≤12,288B。Arcade 余量仅 64B（2026-11-22 复审）。
 
 ## 架构地图
 
@@ -92,8 +92,8 @@ firmware/{akeman,arcade} -> firmware/internal/*
 | OLED 全黑 | 0x3C、PB6/PB7、上拉；连续 5 次失败会关闭显示 |
 | 超声一直 `--`/`0xFFFF` | DWT 日志、Trig PB10/Echo PB11、5V、4m 外无回波 |
 | 舵机堵转/发热 | 机械端点/trim/连杆；断电；调 `TrimNs`，不要改 Min/Max 硬顶 |
-| Arcade 构建超 Flash | 余量 592B；`-size short`；精简字符串；评估 `Sleep` 网格（OI-10） |
-| Link 一冲一停 | 驱动不跨拍锁存；主机需 ≥20Hz 持续发送 |
+| Arcade 构建超 Flash | 余量 64B；`-size short`；精简字符串；下一次变更前改 `Sleep` 网格（OI-10） |
+| Link 一冲一停（旧版） | 固件已锁存最后驱动；主机只需发帧刷新保活（500ms 超时） |
 | Tracking1/2/3 恒 0 | 未调用 `board.DisableJTAG()`（PA15/PB3/PB4） |
 | 循迹方向反 | 先改 `LineOrder`，不要改 PID 符号 |
 

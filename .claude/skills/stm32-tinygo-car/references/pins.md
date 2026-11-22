@@ -42,7 +42,7 @@ Tracking1/2/3；不关 JTAG 时这三路恒无效。
 | 项目 | 值 |
 |------|----|
 | I2C1 | 400kHz；SSD1306 `0x3C`、PCA9685 `0x40`、MPU6050 `0x68`（仅 AkeMan） |
-| I2C 事务 | OLED 页 133B、PCA 4B、MPU 14B；无 DMA/中断刷屏；只在主循环 |
+| I2C 事务 | OLED 页共 133B（命令 4B + 数据 129B 两次事务）、PCA 4B、MPU 14B；无 DMA/中断刷屏；只在主循环 |
 | UART1 | 115200 8N1；默认 host 端口 `/dev/rfcomm0`（蓝牙）或 `/dev/serial0`（树莓派） |
 | TIM4 | 电机 PWM，100Hz |
 | TIM3 / TIM2 | 左 / 右编码器 4 倍频，16 位 ARR=0xFFFF |

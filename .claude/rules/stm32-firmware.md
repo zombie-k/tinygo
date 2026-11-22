@@ -29,8 +29,12 @@
 ## 安全门
 
 - 所有执行器输出必须经 `control.ApplySafety` → `hw.ApplyDrive`；只有
-  `Armed && !Failsafe` 才允许电机/舵机运动，否则电机 `Stop()`、转向中位、
+  `Armed && !Failsafe` 才允许**运动**，否则电机 `Stop()`、转向中位、
   声呐 90°。模式、FSM、坦克转向不得直接写执行器。
+- **显式例外**：主机在 `!Armed 或 Link` 下的舵机定位（`Steering.*`/
+  `Sonar.SetServoAngle`，FR-ACT-04/08）是允许的调参动作，不产生运动；
+  运动仍严格 armed-only。`[SteeringAction, Stop]` 同批时动作必须被丢弃；
+  本拍 disarm/切模式时整批动作跳过。
 - PS2 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 500ms 无驱动锁存
   `LinkLost` 并退回 Manual；SELECT / `Stop` 永远急停并锁存 `Disarmed`。
 - 上电默认 disarmed、非 failsafe；无手柄不算 failsafe；恢复后不得自动 arm。
@@ -40,9 +44,10 @@
 
 - 生产只用页级阻塞 SSD1306：每 250ms 重绘、每 20ms 最多刷 1 页、连续 5 次
   失败关闭显示。
-- 禁止 DMA、`oleddma`、`i2cbus`、中断刷屏；所有事务有界（OLED 133B、
-  PCA 4B、MPU 14B），运行时只在主循环。
-- `ui.Draw` 只写 framebuffer；文本用 `pkg/textfmt`，不用 `strconv`/`fmt`。
+- 禁止 DMA、`oleddma`、`i2cbus`、中断刷屏；所有事务有界（OLED 页共 133B：
+  命令窗口 4B + 数据窗口 129B 两次事务、PCA 4B、MPU 14B），运行时只在主循环。
+- `ui.Draw` 只写 framebuffer；每行用 64B 栈缓冲 + `textfmt.AppendItoa`，
+  经 `fb.ShowLineBytes` 写入；不用 `strconv`/`fmt`/字符串拼接，热路径零堆分配。
 
 ## 协议
 
@@ -56,8 +61,9 @@
 ## 资源上限
 
 - Flash ≤63,000B、RAM ≤12,288B；热路径禁止堆分配（固定数组）。
-- Arcade 当前 62,408B，Flash 余量仅 592B；新增字符串/抽象/日志前先评估，
-  必要时改固定 `Sleep` 网格（OI-10）。
+- 2026-11-22 复审实测：AkeMan 34,168B / 4,316B，Arcade 62,936B / 6,060B；
+  Arcade Flash 余量仅 **64B**。新增字符串/抽象/日志前先评估，下一次功能
+  变更前先改固定 `Sleep` 网格（OI-10）。
 - 两车构建必须用 `-size short` 对比预算。
 
 ## 验证（每次改动）

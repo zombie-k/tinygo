@@ -66,10 +66,12 @@ const maxBatch = 4
 //
 // Host is the input snapshot the application must pass to control.Update on
 // every tick, including ticks that produced no frames. Its LastDriveMs always
-// carries the handler's latest accepted drive timestamp, while DriveSet and
-// WheelSet are true only when the batch's last drive-affecting command was an
-// accepted drive: a later Stop or mode/arm transition clears them so a
-// pre-stop drive cannot survive into the re-armed state. Without the persisted
+// carries the handler's latest accepted drive timestamp. While the car is
+// armed in Link, DriveSet/WheelSet and the values are filled from the latched
+// drive command on every batch (see Handler), so a 20Hz host produces
+// continuous motion instead of 10ms pulses separated by 40ms stops. A later
+// Stop, SetReady, mode switch or Link exit clears the latch, so a pre-stop
+// drive cannot survive into the re-armed state. Without the persisted
 // timestamp control.UpdateSafety would see a stale link grace and declare
 // LinkLost on idle batches.
 type Batch struct {
@@ -80,11 +82,24 @@ type Batch struct {
 	Host    control.HostInput
 }
 
-// Handler keeps the link-liveness timestamp across batches. It is not safe to
-// use from multiple goroutines; the application calls HandleBatch from its
-// single control loop.
+// latchedDrive is the last accepted drive command, replayed on every batch
+// while the car stays armed in Link. wheel distinguishes a SetWheel pair
+// (left/right) from a SetDrive throttle/turn command.
+type latchedDrive struct {
+	set      bool
+	wheel    bool
+	throttle int16
+	turn     int16
+	left     int16
+	right    int16
+}
+
+// Handler keeps the link-liveness timestamp and the latched Link drive across
+// batches. It is not safe to use from multiple goroutines; the application
+// calls HandleBatch from its single control loop.
 type Handler struct {
 	lastDriveMs int64
+	drive       latchedDrive
 }
 
 // NewHandler returns a handler with no drive history.
@@ -115,7 +130,21 @@ func NewHandler() *Handler {
 // even when permission rejects the command, so an active host keeps Link
 // alive while it waits to arm. SetMode(Link) and SetReady(true) also refresh
 // it, giving the host a full LinkTimeoutMs grace window on entry.
+//
+// While the car is armed in Link the last accepted Drive or Wheel command is
+// latched and replayed into Batch.Host on every call, including calls with no
+// frames. The latch is cleared by Stop, SetReady, a mode switch, leaving Link
+// (including the Link-timeout exit performed by control.UpdateSafety, which
+// the handler observes as Mode != Link or !Armed on the next call) and by the
+// caller's 500ms LinkTimeoutMs deadline. A rejected drive never updates it.
 func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg control.Config, nowMs int64) Batch {
+	// Outside the armed Link state a latched drive is meaningless: the safety
+	// gate would refuse it, and replaying it after a later re-arm would be a
+	// stale-command hazard.
+	if st.Mode != control.ModeLink || !st.Armed {
+		h.clearLatchedDrive()
+	}
+
 	var b Batch
 	for i := 0; i < len(frames) && i < maxBatch; i++ {
 		f := frames[i]
@@ -125,7 +154,43 @@ func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg co
 		h.dispatch(&b, f, st, cfg, nowMs)
 	}
 	b.Host.LastDriveMs = h.lastDriveMs
+	h.replayLatchedDrive(&b, st)
 	return b
+}
+
+// replayLatchedDrive fills the host snapshot with the latched command. It only
+// runs while the car is armed in Link; with no latched command the drive flags
+// stay false.
+func (h *Handler) replayLatchedDrive(b *Batch, st *control.State) {
+	if !h.drive.set || st.Mode != control.ModeLink || !st.Armed {
+		return
+	}
+	if h.drive.wheel {
+		b.Host.WheelSet = true
+		b.Host.Left, b.Host.Right = h.drive.left, h.drive.right
+		b.Host.DriveSet = false
+		b.Host.Throttle, b.Host.Turn = 0, 0
+		return
+	}
+	b.Host.DriveSet = true
+	b.Host.Throttle, b.Host.Turn = h.drive.throttle, h.drive.turn
+	b.Host.WheelSet = false
+	b.Host.Left, b.Host.Right = 0, 0
+}
+
+// latchDrive records one accepted throttle/turn command.
+func (h *Handler) latchDrive(throttle, turn int16) {
+	h.drive = latchedDrive{set: true, throttle: throttle, turn: turn}
+}
+
+// latchWheel records one accepted left/right command.
+func (h *Handler) latchWheel(left, right int16) {
+	h.drive = latchedDrive{set: true, wheel: true, left: left, right: right}
+}
+
+// clearLatchedDrive forgets the last accepted drive command.
+func (h *Handler) clearLatchedDrive() {
+	h.drive = latchedDrive{}
 }
 
 // dispatch routes one request to its device handler.
@@ -158,8 +223,12 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 	case protocol.CmdSystemStop:
 		// Emergency stop: always accepted. Inside Link it keeps the link up
 		// and restarts its grace clock so the host can SetReady(true) again.
+		// Any drive or deferred action accepted earlier in this batch is
+		// discarded: the stop must be the car's last word for this tick.
 		control.Stop(st, nowMs)
 		b.clearHostDrive()
+		b.clearActions()
+		h.clearLatchedDrive()
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSystemPing:
 		b.reply(f, protocol.ResultOK)
@@ -218,6 +287,8 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 		control.SetMode(st, cfg, mode, nowMs)
 		h.lastDriveMs = nowMs
 		b.clearHostDrive()
+		b.clearActions()
+		h.clearLatchedDrive()
 		b.reply(f, protocol.ResultOK)
 		return
 	}
@@ -229,6 +300,8 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 	}
 	control.SetMode(st, cfg, mode, nowMs)
 	b.clearHostDrive()
+	b.clearActions()
+	h.clearLatchedDrive()
 	b.reply(f, protocol.ResultOK)
 }
 
@@ -253,10 +326,14 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 		st.HostOK = true
 		h.lastDriveMs = nowMs
 		b.clearHostDrive()
+		b.clearActions()
+		h.clearLatchedDrive()
 		b.reply(f, protocol.ResultOK)
 	case 0:
 		st.Armed = false
 		b.clearHostDrive()
+		b.clearActions()
+		h.clearLatchedDrive()
 		b.reply(f, protocol.ResultOK)
 	default:
 		b.reply(f, protocol.ResultBadParam)
@@ -317,6 +394,8 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		// A chassis stop is the same safety stop as System.Stop.
 		control.Stop(st, nowMs)
 		b.clearHostDrive()
+		b.clearActions()
+		h.clearLatchedDrive()
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisDrive:
 		if f.Len < 2 {
@@ -334,13 +413,16 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 			b.reply(f, protocol.ResultNotArmed)
 			return
 		}
+		throttle := int16(int8(f.Payload[0]))
+		turn := int16(int8(f.Payload[1]))
 		b.Host.DriveSet = true
-		b.Host.Throttle = int16(int8(f.Payload[0]))
-		b.Host.Turn = int16(int8(f.Payload[1]))
+		b.Host.Throttle = throttle
+		b.Host.Turn = turn
 		// The last drive command in a batch wins: a drive clears any wheel
 		// pair accepted earlier in the same batch.
 		b.Host.WheelSet = false
 		b.Host.Left, b.Host.Right = 0, 0
+		h.latchDrive(throttle, turn)
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisWheel:
 		if f.Len < 2 {
@@ -356,11 +438,14 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 			b.reply(f, protocol.ResultNotArmed)
 			return
 		}
+		left := int16(int8(f.Payload[0]))
+		right := int16(int8(f.Payload[1]))
 		b.Host.WheelSet = true
-		b.Host.Left = int16(int8(f.Payload[0]))
-		b.Host.Right = int16(int8(f.Payload[1]))
+		b.Host.Left = left
+		b.Host.Right = right
 		b.Host.DriveSet = false
 		b.Host.Throttle, b.Host.Turn = 0, 0
+		h.latchWheel(left, right)
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdChassisSetPID:
 		if f.Len < 6 {
@@ -525,6 +610,16 @@ func (b *Batch) clearHostDrive() {
 	b.Host.WheelSet = false
 	b.Host.Throttle, b.Host.Turn = 0, 0
 	b.Host.Left, b.Host.Right = 0, 0
+}
+
+// clearActions discards every queued action accepted earlier in this batch.
+// Stop and mode/arm transitions call it because the application executes
+// actions after ApplyDrive: without this, [SteeringAngle, Stop] would move the
+// servo after the safety centre (or re-latch a persistent host override) even
+// though the batch ended disarmed. Actions received after the transition are
+// appended normally, so [Stop, SteeringAngle] still supports disarmed tuning.
+func (b *Batch) clearActions() {
+	b.ActionN = 0
 }
 
 // be16 decodes a big-endian signed 16-bit value.

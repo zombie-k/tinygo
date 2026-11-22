@@ -18,9 +18,13 @@ PCB V2 + STM32F103C8T6（bluepill）。简易车：Arcade 混控、五路循迹�
 单个 10ms 循环，顺序固定：
 
 1. `ReadInputs`：循迹每拍；PS2/超声 50ms；编码器 100ms。
-2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与应答/动作。
+2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与
+   应答/动作。armed Link 期间 `Host` 含**锁存的最后一条驱动**（每拍回放，
+   直到 500ms 超时/Stop/模式切换），不再要求主机逐拍发送。
 3. `control.Update` 纯逻辑。
-4. `ApplyDrive`（唯一电机/舵机写点）→ 执行 batch 动作（`SonarAngle` → PCA9685 ch1；无转向舵机/IMU 的动作忽略）。
+4. `ApplyDrive`（唯一电机/舵机写点）→ 执行 batch 动作（`SonarAngle` →
+   PCA9685 ch1；无转向舵机/IMU 的动作忽略）。若本拍 disarm/切模式则跳过
+   整批动作；comm 在 Stop/SetReady/模式转换时丢弃同批更早的动作。
 5. 主环写应答帧。
 6. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
 7. 250ms 全屏重绘，20ms 最多刷 1 页 OLED。

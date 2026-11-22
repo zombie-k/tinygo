@@ -42,6 +42,42 @@ func Itoa(v int) string {
 	return string(buf[i:])
 }
 
+// AppendItoa appends the decimal representation of v to dst and returns the
+// extended slice. It reuses dst's capacity and allocates nothing when the
+// capacity is sufficient, so it is safe on the display hot path.
+//
+// Negative values are handled, including the minimum int, whose magnitude is
+// not representable as an int (the magnitude is computed in uint64 via
+// -(v+1)+1, exactly like Itoa).
+func AppendItoa(dst []byte, v int) []byte {
+	if v == 0 {
+		return append(dst, '0')
+	}
+
+	neg := v < 0
+	var u uint64
+	if neg {
+		u = uint64(-(v + 1)) + 1
+	} else {
+		u = uint64(v)
+	}
+
+	var buf [20]byte
+	i := len(buf)
+	for u >= 10 {
+		i--
+		buf[i] = byte(u%10) + '0'
+		u /= 10
+	}
+	i--
+	buf[i] = byte(u) + '0'
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return append(dst, buf[i:]...)
+}
+
 // HexString formats v as "0x" followed by eight uppercase hexadecimal digits.
 func HexString(v uint32) string {
 	var buf [10]byte

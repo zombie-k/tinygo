@@ -265,18 +265,20 @@ Host                         Car
 ```
 ioctl mode link          -> OK；进入 Link，disarmed；清 PS2Lost/Failsafe
 ioctl arm 1              -> OK；armed（仅 Link）
-ioctl drive 40 10        -> OK；本拍驱动
-ioctl drive 40 10        -> ... 必须持续发送（见下）
-ioctl stop               -> OK；disarm，Reason=Disarmed；仍在 Link
+ioctl drive 40 10        -> OK；固件锁存该驱动并每拍回放
+（可选再发 drive 更新锁存；不发也保持最后速度）
+ioctl stop               -> OK；立即停车/disarm，清锁存；仍在 Link
 ioctl arm 1              -> OK；重新 arm
 ioctl mode manual        -> OK；退出 Link + disarm
 ```
 
 - `Chassis.SetDrive/SetWheel` 只在 Link + armed 时接受；非 Link 返回
   `UNSUPPORTED`，Link 未 arm 返回 `NOT_ARMED`。
-- **驱动命令不跨拍锁存**：`control.updateLink` 在没有本拍驱动命令时输出 0。
-  因此主机要持续发送（gamepad 每 50ms 一帧）；500ms 只是 Link 超时，
-  不是“保持最后速度”。
+- **最后一条被接受的驱动命令锁存**：armed Link 期间固件每拍把最后
+  `SetDrive`/`SetWheel` 回放给 `control.updateLink`，直到更新的驱动命令、
+  `Stop`、`SetReady`、模式切换/退出 Link 或 500ms `LinkTimeoutMs` 超时。
+  因此 20Hz 主机（如 gamepad 每 50ms 一帧）产生连续运动，不会一冲一停；
+  主机静默超过 500ms 仍会 LinkLost 停车。
 - `System.SetReady(true)` 在非 Link 返回 `NOT_ARMED`；非 Link 请用手柄
   START arm。
 - `System.Stop`/`Chassis.Stop` 永远 `OK`；Link 中保持 Link 并重启 grace，

@@ -79,4 +79,5 @@
 | `StopOnLinkLoss` | true | PS2 失联是否 disarm |
 | `LinkTimeoutMs` | 500 | Link 无驱动超时 |
 
-调参后重新构建该车并检查 `-size short`；Arcade Flash 余量仅 592B。
+调参后重新构建该车并检查 `-size short`；Arcade Flash 余量仅 64B（2026-11-22
+复审），新增参数/字符串前先评估。

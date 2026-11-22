@@ -148,9 +148,9 @@ for now := range ticker.C {
 ```
 
 `time.Ticker` 通道容量为 1；某一拍超时后，后续 tick 会合并，控制按“尽快
-执行”处理，不补跑。代价是 Arcade 当前 Flash 62,408B，距 63,000B 上限仅
-592B（开放问题 OI-10：可改成与 AkeMan 相同的 `Sleep` 网格以释放 ticker
-运行时）。
+执行”处理，不补跑。代价是 Arcade 当前 Flash 62,936B，距 63,000B 上限仅
+64B（开放问题 OI-10：下一次功能变更前应改成与 AkeMan 相同的 `Sleep`
+网格以释放 ticker 运行时）。
 
 两车共享同一套**节拍约定**：`tick` 从 0 开始，每拍末尾自增；固定分频采样
 任务用 `tick % N == 0` 触发，遥测/显示/PS2 恢复用 `nowMs` 时间比较。因此
@@ -170,7 +170,7 @@ for now := range ticker.C {
 | PS2 慢速重连 | ≤1 次/秒 | 时间比较 | `ps2ReconfigIntervalMs` | **仅 `Armed=false`**；armed 时绝不 reconfig |
 | 遥测 | 100ms | 时间比较 | `telemetryIntervalMs` | 主环写 26B EVT（10 字节帧头+CRC/Tail+16B 载荷） |
 | OLED 重绘 | 250ms | 时间比较 | `drawIntervalMs` | 只写 framebuffer，标记 8 页 dirty |
-| OLED 页刷新 | 20ms，最多 1 页 | 时间比较 | `flushIntervalMs` | 133B I2C ≈3.3ms@400k；8 页约 160ms |
+| OLED 页刷新 | 20ms，最多 1 页 | 时间比较 | `flushIntervalMs` | 命令 4B + 数据 129B 两次 I2C 事务 ≈3.3ms@400k；8 页约 160ms |
 | MPU 启动校准 | 一次性 2s | 启动 | `mpuCalibrateDelayMs` | 只在校准成功时锁存 IMU 可信 |
 
 ### 3.3 超时与超拍行为
@@ -186,7 +186,8 @@ for now := range ticker.C {
   `flushIntervalMs` 或降低重绘频率）。
 - UART 写是阻塞的：4 条应答 + 1 条遥测在 115200 下也可能占数毫秒。主环
   用 `maxBatch=4` 限制每拍工作量；不要增大。
-- 所有 I2C 事务有界：OLED 页 133B、PCA 4B、MPU 14B；无 DMA、无中断刷屏。
+- 所有 I2C 事务有界：OLED 页共 133B（命令窗口 4B + 数据窗口 129B 两次事务）、
+  PCA 4B、MPU 14B；无 DMA、无中断刷屏。
 
 ---
 
@@ -231,7 +232,8 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
                        │
                        ▼
         for Actions: hw.ApplyAction(action)
-          （主机舵机/声呐/ResetYaw 在本拍驱动帧之后生效）
+          （仅当本拍未 disarm/未切模式；主机舵机/声呐/ResetYaw
+            在本拍驱动帧之后生效）
                        │
                        ▼
         for Replies: hw.writeFrame(reply)   （唯一 UART 写者）
@@ -498,11 +500,14 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
 - `Chassis.SetDrive(throttle,turn)` 或 `SetWheel(left,right)` 仅在
   Link + armed 时接受；同一批只保留最后一条被接受的驱动命令（Drive 清除
   先前的 Wheel，Wheel 清除先前的 Drive）。
-- `updateLink` 在没有**本拍**驱动命令时输出 0：驱动命令不做跨拍锁存。
-  因此主机必须持续发送（gamepad 每 50ms 一帧），否则车会在命令之间停住；
-  500ms 只用于判定 Link 超时并退出，而不是“保持最后速度”。
-- 500ms 无有效驱动（从 `max(最后驱动, 进入 Link)` 起）→ 停车、disarm、
-  `LinkLost`、退回 Manual、复位 PID/Line/Avoid。
+- **最后一条被接受的驱动命令在 `comm.Handler` 中锁存**，armed Link 期间
+  每拍回放到 `Batch.Host`（`DriveSet`/`WheelSet` 带原值）。因此 20Hz 主机
+  不再产生“10ms 驱动 + 40ms 停车”的脉冲；主机停止发送后车保持最后速度，
+  直到 500ms 超时。锁存在更新的驱动命令、`Stop`、`SetReady`、模式切换/
+  退出 Link（含超时退出）时清除；被拒绝的驱动不更新锁存。`updateLink`
+  本身仍只消费 `Host.DriveSet/WheelSet`，未改。
+- 500ms 无有效驱动（从 `max(最后驱动, 进入 Link)` 起；回放不刷新时间戳）
+  → 停车、disarm、`LinkLost`、退回 Manual、复位 PID/Line/Avoid。
 - PS2 模式键（L1/L2/Square）退出 Link 并 disarm；SELECT 急停并退出到
   Manual；START 在 Link 中被忽略。
 - 主机 `Stop` 停车/disarm/`Reason=Disarmed`，但**留在 Link** 并重启
@@ -553,10 +558,16 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 
 - `maxBatch=4`：每拍最多处理 4 帧、4 条应答、4 个动作。超过的帧留在
   mailbox 里等下一拍；mailbox 满时丢新帧。
-- `Batch.Host.LastDriveMs` 由 `comm.Handler` 跨拍保存；`DriveSet`/`WheelSet`
-  只表示“本批最后一条被接受的驱动命令”：Drive 清除先前的 Wheel，Wheel
-  清除先前的 Drive。Stop/模式/arm 转换会清掉本批更早的驱动，防止 pre-stop
-  命令在重新 arm 后残留。
+- `Batch.Host.LastDriveMs` 由 `comm.Handler` 跨拍保存。armed Link 期间，
+  Handler 锁存最后一条被接受的 Drive/Wheel 并每拍回放；更新的驱动覆盖旧
+  值，`Stop`/`SetReady`/模式切换/退出 Link 清空锁存。`DriveSet`/`WheelSet`
+  表示本拍回放或本批接受的驱动：Drive 清除先前的 Wheel，Wheel 清除先前
+  的 Drive。Stop/模式/arm 转换还会清掉本批更早的驱动**和动作**（`clearActions`），
+  防止 pre-stop 命令在重新 arm 后残留。
+- 主环在 `control.Update` 前保存 `prevArmed/prevMode`；若本拍变为 disarmed
+  或模式变化（PS2 SELECT、模式键、Link 超时），整批 `Actions` 跳过。否则
+  `ApplyDrive` 已输出安全中位后，先前接受的舵机动作仍会再动一次并可能
+  重新锁存主机覆盖。
 - 只读命令（`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw`）当前只回
   `OK`，不携带测量数据；实时数据走 100ms 遥测 EVT 或 OLED。
 - `System.GetStatus` 是例外，返回 5 字节载荷：
@@ -577,7 +588,9 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 | `ActionResetYaw` | 仅当 MPU 存在、已校准且 Healthy 时 `ResetYaw` | 忽略 |
 
 动作在 `ApplyDrive` 之后执行，因此主机定位覆盖本拍安全中位；AkeMan 的
-持久覆盖在后续拍继续生效（见 §5.6）。
+持久覆盖在后续拍继续生效（见 §5.6）。comm 在 `Stop`/`SetReady`/模式转换
+时清空本批早先的 Action；主环在本拍 disarm/切模式时跳过整批 Action。两条
+路径共同保证 `[SteeringAngle, Stop]` 不会在安全中位之后移动舵机。
 
 ---
 
@@ -642,11 +655,16 @@ turn=0: pulse = center
 `firmware/internal/drivers/oled`、`oled/fb`
 
 - 显存 1024B：8 页 ×128B，字节索引 `page*128+x`，bit `y&7`。
-- `fb.Buffer` 有每页 dirty 标记；`Draw` 只写 framebuffer，不碰 I2C。
-- `FlushPage(page)` 一次 I2C 事务发送：
-  `0x00, 0xB0|page, 0x00, 0x10, 0x40, 128B`，共 133B，约 3.3ms@400k。
-- 成功才清 dirty；失败保留，下周期重试。连续 5 次失败 → `displayOK=false`，
-  不再刷屏但主环继续。
+- `fb.Buffer` 有每页 dirty 标记；`Draw` 只写 framebuffer，不碰 I2C。每行在
+  复用的 64B 栈缓冲中用 `append` + `textfmt.AppendItoa` 组装，再经
+  `ShowLineBytes` 写入；250ms 重绘零堆分配（无 `fmt`/`strconv`/`Itoa`
+  字符串拼接）。
+- `FlushPage(page)` 分**两次** I2C 事务发送，每页合计 133B（约 3.3ms@400k）：
+  1. 命令窗口 `0x00, 0xB0|page, 0x00, 0x10`（4B）；
+  2. 数据窗口 `0x40, 128B`（129B）。
+  单事务混合命令与像素会让 SSD1306 把像素当命令执行，禁止。
+- 两次事务都成功才清 dirty；任一失败保留，下周期重试。连续 5 次失败 →
+  `displayOK=false`，不再刷屏但主环继续。
 - 每 250ms 全屏重绘并 `MarkAllDirty()`；每 20ms 最多刷 1 页；8 页约 160ms。
 - 无 DMA、无中断、无 `i2cbus`；I2C 只在主循环。
 
@@ -678,7 +696,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | 路径/函数 | 作用 | 为什么在这里/这样写 |
 |-----------|------|---------------------|
 | `firmware/akeman/main.go:56-75` | `time.Sleep` 固定 10ms 网格 | 避免 `time.Ticker` 的 zoneinfo/格式化运行时（约 33KB Flash）；落后超一拍跳网格，不补跑 |
-| `firmware/arcade/main.go:55-62` | `time.NewTicker` + `range` | 简化实现；代价是 Flash 余量仅 592B，属于已知风险 |
+| `firmware/arcade/main.go:55-62` | `time.NewTicker` + `range` | 简化实现；代价是 Flash 余量仅 64B，属于已知风险 |
 | `firmware/*/main.go` 主循环 | 输入→命令→控制→执行→应答→遥测→显示 | 固定顺序；控制先于显示；命令先于控制以保证同拍生效 |
 | `control/mode.go:28-57` `Update` | 安全→按键→模式→`ApplySafety` | 唯一控制入口；任何模式都不能绕过最终门 |
 | `control/safety.go:25-75` `UpdateSafety` | PS2 失联/Link 超时/arm 锁存 | 安全状态集中；不在各模式里散落 `if Ready` |
@@ -695,8 +713,8 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `pkg/protocol/frame.go:70-91` `Encode` | 固定缓冲编码 | 不分配；写调用方数组 |
 | `pkg/protocol/frame.go:148-234` `Feed` | 逐字节解码/重同步 | 噪声/截断不 panic；失败回找 `AA 55` |
 | `pkg/protocol/mailbox.go:34-56` | SPSC 8 槽 | RX 不阻塞控制；主环不阻塞 RX |
-| `comm/commander.go:118-129` `HandleBatch` | 请求→状态/应答/动作 | 权限与命令语义集中；两车共用 |
-| `comm/commander.go:314-402` `chassis` | Drive/Wheel/PID/Level 权限与载荷 | 驱动只在 Link+armed；参数只在可调时 |
+| `comm/commander.go:140-190` `HandleBatch` | 请求→状态/应答/动作 + 锁存驱动回放 | 权限与命令语义集中；两车共用 |
+| `comm/commander.go:391-481` `chassis` | Drive/Wheel/PID/Level 权限与载荷 | 驱动只在 Link+armed；参数只在可调时 |
 | `akeman/hardware.go:220-286` `ReadInputs` | 周期采样/有效窗/PA 取反 | 所有硬件读在主循环；PS2/超声/IR/MPU 分频 |
 | `akeman/hardware.go:385-423` `ApplyDrive` | 唯一电机/舵机写点 | 安全门 + 主机覆盖 + 写入缓存 |
 | `akeman/hardware.go:459-497` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
@@ -706,7 +724,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `drivers/motor/l298n.go:76-99` `set` | 方向/PWM/无哨兵 | `-1` 合法低速倒车；越界 clamp |
 | `drivers/ps2/playstation.go:192-230` `ReadGamepadFast` | 单次 0x42、无重试 | 50ms 快路径不拖垮 10ms 环；慢路径单独 reconfig |
 | `drivers/ultrasonic/hcsr04.go:79-90` `Take` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
-| `drivers/oled/device.go:100-121` `FlushPage` | 133B 页写 | 一次有界 I2C 事务，无 DMA/中断 |
+| `drivers/oled/device.go:115-145` `FlushPage` | 133B 页写 | 命令窗口 + 数据窗口两次有界 I2C 事务，无 DMA/中断 |
 | `drivers/servo/servo.go:38-50` `pulseToTick` | 脉宽→PCA tick | 夹到 0.5–2.5ms；12 位 off tick |
 
 ---
@@ -819,10 +837,10 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | 避障每次转向过大 | `YawSign` 错、目标/超时、轮子打滑 | OLED yaw 方向；转向超时 | 改 `YawSign`；降 `TankTurnSpeedPct`；检查地面摩擦 |
 | 避障不触发 | IR 无/超声无效/阈值 | `Obstacle` flag、距离、IR | 检查传感器；确认 Auto 模式且 `AllowAuto` |
 | 编码器始终 0 | 定时器/引脚/JTAG 冲突 | PA6/PA7、PA1/PA0；TIM3/TIM2 | 检查接线；首 100ms 增量在 AkeMan 被丢弃属正常 |
-| Link 驱动一冲一停 | 驱动命令不跨拍锁存 | 主机发送频率 | 以 ≥20Hz 持续发送 `SetDrive`/`SetWheel`；500ms 只判超时 |
+| Link 驱动一冲一停（旧版） | 旧实现驱动不跨拍锁存 | 主机发送频率 | 现已锁存最后驱动到 500ms 超时/Stop/模式切换；若仍一冲一停，查主机是否在发 `stop` 或反复切模式 |
 | 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配 | [`protocol.md`](protocol.md) 权限矩阵 | 先 disarm 或进入 Link；驱动必须 Link + armed |
 | 随机复位/重启 | 电机/舵机堵转导致电源跌落 | 电池电压、5V/3.3V 纹波、共地 | 分开供电、加去耦/大电容；避免堵转 |
-| Arcade 编译超 Flash | 仅余 592B | `-size short` | 精简代码/字符串；评估改 `Sleep` 网格（OI-10） |
+| Arcade 编译超 Flash | 仅余 64B | `-size short` | 先精简代码/字符串；下一次功能变更前改 `Sleep` 网格（OI-10） |
 | 显示局部花屏 | 页级刷新跨帧 | 正常调试现象 | 降低重绘频率或只刷脏页；不影响控制 |
 
 ---
@@ -875,7 +893,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
   值 + 有效窗”的模式，避免单次无效覆盖。
 - 安全相关传感器（IR/超声）必须进入 `obstacleDetected`/避障触发；执行器
   仍只经 `ApplyDrive`。
-- UI/遥测增加字段时注意 Flash（Arcade 余量仅 592B）和 16B 遥测布局
+- UI/遥测增加字段时注意 Flash（Arcade 余量仅 64B）和 16B 遥测布局
   （若扩展需改协议版本/长度，不能偷偷加字节）。
 
 ---

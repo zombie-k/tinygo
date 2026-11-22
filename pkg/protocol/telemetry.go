@@ -5,7 +5,7 @@ package protocol
 //	offset  type  field
 //	0       u8    mode
 //	1       u8    flags (bit0 armed, bit1 PS2, bit2 avoiding, bit3 obstacle,
-//	                    bit4 IMU, bit5 line active, bit6 Link, bit7 error)
+//	                    bit4 IMU, bit5 line active, bit6 Link, bit7 failsafe)
 //	2       i8    throttle
 //	3       i8    turn
 //	4-5     u16   distance mm (0xFFFF invalid)

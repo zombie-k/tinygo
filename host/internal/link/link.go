@@ -432,7 +432,7 @@ func DecodeStatus(f protocol.Frame) (Status, bool) {
 // FlagNames renders the status/telemetry flag bits.
 func FlagNames(flags uint8) string {
 	var names []string
-	for bit, name := range []string{"armed", "ps2", "avoid", "obstacle", "imu", "line", "link", "error"} {
+	for bit, name := range []string{"armed", "ps2", "avoid", "obstacle", "imu", "line", "link", "failsafe"} {
 		if flags&(1<<uint(bit)) != 0 {
 			names = append(names, name)
 		}

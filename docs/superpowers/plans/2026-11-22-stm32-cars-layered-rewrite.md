@@ -22,7 +22,7 @@
 - 上位机权限：非 Link 只读 + 急停；PID/level/舵机仅 `disarmed` 可改；驱动仅 Link。
 - PS2 主路径 `ReadGamepadFast` 单次 ≤5ms、不 reconfig；reconfig 只在 `Armed=false` 时、≤1 次/秒。
 - 协议：`AA 55` 同步、VER 1、CRC-8 poly 0x07 init 0、TAIL 0xED、最大 42 字节；LEN>32 拒绝。
-- 显示：生产路径无 DMA、无 `i2cbus`；页级阻塞 133 字节/页。
+- 显示：生产路径无 DMA、无 `i2cbus`；页级阻塞，每页两次事务共 133 字节。
 - 纯包测试：`go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt`。
 - 格式检查：`gofmt -l firmware pkg host` 无输出。
 - 每个 commit 结尾加：`Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`。
@@ -634,7 +634,7 @@ func TestSafetyGate(t *testing.T) {
 
 - [ ] **Step 2: 实现 mode.go/manual.go/link.go**
 
-`Update` 顺序：`UpdateSafety` → 处理 PS2 按钮/模式/level → 按模式产出 frame → `ApplySafety`。每个模式必须显式设置 `SonarAngle`：不改变用 `-1`，Manual 用 LY 映射，Tracker/Auto 用 90/扫描角。按钮：非 Link 时 L1/L2/Square 切 Manual/Tracker/Auto（Auto 需 `AllowAuto`；切模式一律 disarm），START 切换 armed（**置 armed=true 时清 Failsafe/Reason，包括 LinkLost/PS2Lost**），SELECT 停车，Triangle/Cross ±10 level，R1/R2 清零；Link 时 L1/L2/Square 退出 Link，**SELECT 急停并退出 Link/disarm**，START 忽略。Manual：`throttle=RY*level/100`、`turn=LX*SteeringGainPct/100`（不再乘 level），IR 正向限 30，LY→声呐 0..180。Tracker：`UpdateLine`，丢线超 `TrackerLostLineMs` 按策略停车/继续；`TrackerTurn`；throttle=level。Auto：`UpdateAvoid`。Link：`Host.WheelSet` 用左右轮，否则 `Host.Throttle/Turn` 按车种混控；无命令停车。
+`Update` 顺序：`UpdateSafety` → 处理 PS2 按钮/模式/level → 按模式产出 frame → `ApplySafety`。每个模式必须显式设置 `SonarAngle`：不改变用 `-1`，Manual 用 LY 映射，Tracker/Auto 用 90/扫描角。按钮：非 Link 时 L1/L2/Square 切 Manual/Tracker/Auto（Auto 需 `AllowAuto`；切模式一律 disarm），START 切换 armed（**置 armed=true 时清 Failsafe/Reason，包括 LinkLost/PS2Lost**），SELECT 停车，Triangle/Cross ±10 level，R1/R2 清零；Link 时 L1/L2/Square 退出 Link，**SELECT 急停并退出 Link/disarm**，START 忽略。Manual：`throttle=RY*level/100`、`turn=LX*SteeringGainPct/100`（不再乘 level），IR 正向限 30，LY→声呐 0..180。Tracker：`UpdateLine`，丢线超 `TrackerLostLineMs` 按策略停车/继续；`TrackerTurn`；throttle=level。Auto：`UpdateAvoid`。Link：`Host.WheelSet` 用左右轮，否则 `Host.Throttle/Turn` 按车种混控；comm 锁存最后一条被接受的驱动并每拍回放，直到 500ms 超时/Stop/模式切换。
 
 - [ ] **Step 3: 写失败测试（PS2 失联 + SELECT + Link）**
 
@@ -845,7 +845,7 @@ func TestLinkArmAndDrive(t *testing.T) {
 
 - [ ] **Step 2: 实现 commander.go**
 
-按设计 §10.4 权限表：`Stop` 永远、`SetReady(true)` 仅 Link（置 armed、清 LinkLost/Failsafe、`h.LastDriveMs=nowMs` 给 grace）、`Drive/Wheel` 仅 Link 且 armed、`PID/Level/舵机/Sonar/IMU` 仅 `!armed || Link`、`SetMode(0/1/2)` 仅 disarmed、`SetMode(Link)` 允许但需 `cfg.AllowLink` 并置 `h.LastDriveMs=nowMs`；`Auto` 需 `cfg.AllowAuto`，否则回 `ResultUnsupported`。构造响应：`Payload[0]=Result*`，回填 `Seq`；`GetStatus` 返回 `{mode, armed, level, flags}`；解析整数用 `int16` 大端；长度不足回 `ResultBadParam`。`Action` 供 app 执行舵机/声呐/ResetYaw。每次 Drive/Wheel 设 `h.LastDriveMs=nowMs`；`Batch.Host.LastDriveMs` **始终**回填 `h.LastDriveMs`（即使本批无 drive），`DriveSet/WheelSet` 只对本批命令置 true；app 每拍把 `Batch.Host` 放入 `control.Inputs.Host`，Link 超时才不会误判。
+按设计 §10.4 权限表：`Stop` 永远、`SetReady(true)` 仅 Link（置 armed、清 LinkLost/Failsafe、`h.LastDriveMs=nowMs` 给 grace）、`Drive/Wheel` 仅 Link 且 armed、`PID/Level/舵机/Sonar/IMU` 仅 `!armed || Link`、`SetMode(0/1/2)` 仅 disarmed、`SetMode(Link)` 允许但需 `cfg.AllowLink` 并置 `h.LastDriveMs=nowMs`；`Auto` 需 `cfg.AllowAuto`，否则回 `ResultUnsupported`。构造响应：`Payload[0]=Result*`，回填 `Seq`；`GetStatus` 返回 `{mode, armed, level, flags}`；解析整数用 `int16` 大端；长度不足回 `ResultBadParam`。`Action` 供 app 执行舵机/声呐/ResetYaw。每次 Drive/Wheel 设 `h.LastDriveMs=nowMs`；`Batch.Host.LastDriveMs` **始终**回填 `h.LastDriveMs`（即使本批无 drive）。armed Link 期间 Handler 锁存最后一条被接受的驱动并每拍回填 `DriveSet/WheelSet` 与原值，Stop/SetReady/模式切换/退出 Link 清锁存；app 每拍把 `Batch.Host` 放入 `control.Inputs.Host`，Link 超时才不会误判。
 
 - [ ] **Step 3: 运行测试**
 
@@ -1030,12 +1030,14 @@ type Buffer struct { /* pix [1024]byte; dirty [8]bool */ }
 func (b *Buffer) Clear()
 func (b *Buffer) SetPixel(x, y int16, on bool)
 func (b *Buffer) ShowLine(row int, text string)
+func (b *Buffer) ShowLineBytes(row int, text []byte)
 func (b *Buffer) MarkAllDirty()
 func (b *Buffer) Page(page int) []byte
 func (b *Buffer) Dirty(page int) bool
 func (b *Buffer) ClearDirty(page int)
 // oled
-func New(i2c *machine.I2C, addr uint8) *Device
+type I2C interface { Tx(addr uint16, w, r []byte) error }
+func New(i2c I2C, addr uint8) *Device
 func (d *Device) Init() error
 func (d *Device) Buffer() *fb.Buffer
 func (d *Device) FlushPage(page int) bool
@@ -1068,7 +1070,7 @@ func TestShowLineClips(t *testing.T) {
 
 - [ ] **Step 3: 实现 device/servo**
 
-`FlushPage` 一次 I2C 事务发 `[0x00,0xB0|page,0x00,0x10,0x40,128B]`（133 字节，栈数组）；成功清 dirty，失败保留；`Init` 发 SSD1306 初始化命令并清屏，错误返回。Servo 用 `pulseToTick` clamp 到 Min/Max，加通道校验（>15 返回）。
+`FlushPage` 分两次 I2C 事务：命令窗口 `[0x00,0xB0|page,0x00,0x10]`（4B）和数据窗口 `[0x40,128B]`（129B），合计 133 字节，均为栈数组；两次都成功才清 dirty，任一失败保留；`Init` 发 SSD1306 初始化命令并清屏，错误返回。Servo 用 `pulseToTick` clamp 到 Min/Max，加通道校验（>15 返回）。
 
 - [ ] **Step 4: 运行纯测试 + 编译检查**
 

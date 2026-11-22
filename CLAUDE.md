@@ -83,8 +83,8 @@ tinygo flash -target=bluepill ./firmware/arcade
    Arcade=PC14；不要未核对就改。
 7. **禁止导入** `legacy/` 到生产路径；`pkg/` 只允许 `protocol`/`textfmt`；
    旧 22 字节协议已废弃。
-8. **资源**：Flash ≤63,000B、RAM ≤12,288B。Arcade 当前 62,408B，余量仅
-   **592B**；不要为抽象/日志/字符串增加 Flash，新功能先评估预算。少引入
+8. **资源**：Flash ≤63,000B、RAM ≤12,288B。Arcade 当前 62,936B，余量仅
+   **64B**；不要为抽象/日志/字符串增加 Flash，新功能先评估预算。少引入
    第三方依赖；TinyGo 兼容性优先。
 9. **不声称已调参/已验证**：PID、trim、`YawSign`、`LineOrder`、阈值均为
    默认值；没有实车证据不得写“已调好/已验证”。实车结果只记录到

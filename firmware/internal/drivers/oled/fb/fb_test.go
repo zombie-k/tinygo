@@ -121,6 +121,35 @@ func TestShowLineClips(t *testing.T) {
 	}
 }
 
+// TestShowLineBytesMatchesShowLine checks that the byte-slice entry point
+// paints exactly what the string entry point does.
+func TestShowLineBytesMatchesShowLine(t *testing.T) {
+	var want, got fb.Buffer
+	text := "Lv:90 T:10101 ~ok"
+	want.ShowLine(4, text)
+	got.ShowLineBytes(4, []byte(text))
+	for page := 0; page < fb.Pages; page++ {
+		for i := range want.Page(page) {
+			if want.Page(page)[i] != got.Page(page)[i] {
+				t.Fatalf("page %d byte %d differs: %02X vs %02X",
+					page, i, want.Page(page)[i], got.Page(page)[i])
+			}
+		}
+	}
+}
+
+// TestShowLineBytesNoAlloc guards the UI hot path: drawing a prepared line
+// must not allocate.
+func TestShowLineBytesNoAlloc(t *testing.T) {
+	var b fb.Buffer
+	text := []byte("Enc L:1234 R:-5678")
+	if n := testing.AllocsPerRun(100, func() {
+		b.ShowLineBytes(5, text)
+	}); n != 0 {
+		t.Fatalf("ShowLineBytes allocated %v times per run", n)
+	}
+}
+
 func TestShowLineRowBounds(t *testing.T) {
 	var b fb.Buffer
 	b.ShowLine(-1, "A")

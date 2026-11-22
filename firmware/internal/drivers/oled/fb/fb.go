@@ -57,7 +57,17 @@ func (b *Buffer) SetPixel(x, y int16, on bool) {
 // truncated; out-of-range rows and characters are ignored or drawn as '?'.
 // The row is not cleared first: callers redraw the whole screen on their own
 // schedule.
+//
+// It delegates to ShowLineBytes; the string-to-slice conversion may allocate,
+// so firmware hot paths build into a []byte and call ShowLineBytes directly.
 func (b *Buffer) ShowLine(row int, text string) {
+	b.ShowLineBytes(row, []byte(text))
+}
+
+// ShowLineBytes is ShowLine over a caller-owned byte slice. It performs no
+// allocation when the caller's slice already exists, which makes it safe for
+// the periodic UI redraw.
+func (b *Buffer) ShowLineBytes(row int, text []byte) {
 	if row < 0 || row >= Pages {
 		return
 	}

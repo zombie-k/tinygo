@@ -84,7 +84,9 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 ## Link 语义
 
 - 进入 Link 即 disarm；需 `SetReady(true)` 才 arm。
-- 驱动命令不跨拍锁存；无本拍驱动即输出 0，主机需持续发送（≥20Hz）。
+- armed Link 期间固件锁存最后一条被接受的驱动并每拍回放；直到更新的驱动、
+  `Stop`、`SetReady`、模式切换/退出 Link 或 500ms 超时。主机仍需发帧刷新
+  Link 保活。
 - 500ms 无驱动 → 停车、disarm、`LinkLost`、退回 Manual。
 - START 在 Link 被忽略；L1/L2/Square 退出 Link；SELECT 急停并退回 Manual。
 - 退出 Link 一律 disarm；Link 不持久化到 Flash。

@@ -1,6 +1,6 @@
 # 双车固件需求基线（AkeMan / Arcade）
 
-- 版本：1.0（2026-11-22）
+- 版本：1.2（2026-11-22）
 - 状态：当前实现基线；可作为重新设计的需求输入
 - 适用仓库：本仓库（根目录）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2
@@ -106,7 +106,7 @@
 | 角色 | 职责 |
 |------|------|
 | 操作者（PS2） | 上电、arm/disarm、切模式、手动驾驶、急停、调 level |
-| 上位机操作员 | 通过 UART CLI/树莓派/GUI 读状态、急停、disarm 时调参、Link 模式驾驶 |
+| 上位机操作员 | 通过 UART CLI/树莓派/GUI 读状态、急停、disarm 或 Link 时调参、Link 模式驾驶 |
 | 标定/维护者 | 烧录、校准舵机中位/MPU/循迹顺序、调 PID、记录实车结果 |
 | 开发者 | 修改控制/驱动/协议，运行 host 测试与两车构建，维护文档 |
 
@@ -188,7 +188,7 @@
 | ID | 需求 | 验证 |
 |----|------|------|
 | HR-I2C-01 | I2C1 400kHz；OLED SSD1306 0x3C、PCA9685 0x40、MPU6050 0x68 共用；必须有上拉与共地 | `i2cdetect` 类扫描/实车；三器件可同时工作 |
-| HR-I2C-02 | 单次 I2C 事务必须有界：OLED 页 133B、PCA 4B、MPU 14B 读；不得使用 DMA/中断刷屏 | 代码审查；实车不卡控制 |
+| HR-I2C-02 | 单次 I2C 事务必须有界：OLED 命令窗口 4B / 数据窗口 129B（每页两次事务，合计 133B）、PCA 4B、MPU 14B 读；不得使用 DMA/中断刷屏 | 代码审查；实车不卡控制 |
 | HR-UART-01 | UART1 115200 8N1；TTL 电平（蓝牙模块/树莓派需电平兼容） | 上位机 `ping` 有响应；长时间无丢帧 |
 | HR-PS2-01 | PS2 接收器四线软件 SPI；依赖 DWT 微秒延时；3.3V 兼容 | 手柄配置成功；`ReadGamepadFast` 单次 ≤5ms |
 | HR-PS2-02 | PS2 摇杆原始 0..255 映射为约 ±90（不是 ±100）；死区 118..138 归零 | `GetStick` 输出范围；OI-06 |
@@ -219,7 +219,7 @@
 | ID | 需求 |
 |----|------|
 | IF-I2C-01 | 总线：I2C1，400kHz，7 位地址；所有事务在主循环执行，禁止跨 goroutine 并发访问 |
-| IF-I2C-02 | SSD1306：0x3C；初始化命令序列后，页刷新一次写 `0x00, 0xB0\|page, 0x00, 0x10, 0x40, 128B`，共 133B |
+| IF-I2C-02 | SSD1306：0x3C；初始化命令序列后，页刷新分两次事务：命令窗口 `0x00, 0xB0\|page, 0x00, 0x10`，数据窗口 `0x40, 128B`；合计 133B（单事务会把像素当命令执行，禁止） |
 | IF-I2C-03 | PCA9685：0x40；50Hz 周期；`SetPulse` 写 12 位 off tick；通道 0..15，越界忽略 |
 | IF-I2C-04 | MPU6050：0x68；一次读 14B（加速度 6 + 温度 2 + 陀螺 6）；`Healthy` 由最近一次读成功决定 |
 | IF-I2C-05 | I2C 失败不得阻塞主循环；OLED 连续 5 次失败后停用显示；MPU 失败 `IMUOK=false`，避障退化时间兜底 |
@@ -263,7 +263,7 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| FR-SAFE-01 | **唯一最终安全门**：任何电机/舵机输出只有 `Armed && !Failsafe` 才允许；不满足时左右轮 0、转向中位、声呐 90°。所有模式/FSM 不得绕过 | `ApplySafety` + `hw.ApplyDrive`；`TestSafetyGate`、`TestApplySafety` |
+| FR-SAFE-01 | **唯一最终安全门**：任何**运动**输出（左右轮/转向/声呐扫描）只有 `Armed && !Failsafe` 才允许；不满足时左右轮 0、转向中位、声呐 90°。所有模式/FSM 不得绕过。**显式例外**：主机在 `!Armed 或 Link` 下的舵机定位（FR-ACT-04/08）是允许的调参动作，不产生运动；运动仍严格 armed-only | `ApplySafety` + `hw.ApplyDrive`；`TestSafetyGate`、`TestApplySafety`、`TestActuatorActionsWhileDisarmed` |
 | FR-SAFE-02 | 上电不自动 arm；未接 PS2 不算 failsafe，只显示 `DISARMED`；电机 PWM=0、方向脚低 | `TestBootNoPS2IsNotFailsafe`；实车 |
 | FR-SAFE-03 | 非 Link 下 PS2 连续 3 次快速读失败（约 150ms，50ms 周期）→ `PS2OK=false`、`Failsafe=true`、`Reason=PS2Lost`；`StopOnLinkLoss=true` 时同时 `Armed=false`；立即停车、转向/声呐回中 | `TestPS2LossDisarms`、`TestUpdateSafetyPS2LossStopsTracker` |
 | FR-SAFE-04 | PS2 恢复不自动 arm，且只清除 `PS2Lost` 锁存：一次成功读取仅在 `Reason==PS2Lost` 时清 `Failsafe`/`Reason`；`Disarmed`/`LinkLost` 等其它原因保持。默认 `StopOnLinkLoss=true` 时车辆已 disarmed，操作者必须重新按 START（非 Link）。START 清除所有锁存原因。`StopOnLinkLoss=false` 时 `PS2Lost` 期间保持 Armed，恢复后回到 READY | `TestPS2SuccessClearsLostButKeepsDisarmed`、`TestPS2SuccessKeepsOtherFailsafe`、`TestStartClearsFailsafeAndArms` |
@@ -337,7 +337,7 @@
 | FR-LINK-05 | Link 中 PS2：START 忽略；L1/L2/Square 退出 Link 并 disarm；SELECT 急停并退出到 Manual | `TestLinkStartIgnored`、`TestLinkModeKeyExits`、`TestLinkSelectExitsAndStops` |
 | FR-LINK-06 | Link 中 `System.Stop`/`Chassis.Stop`：停车、disarm、`Reason=Disarmed`，但仍留在 Link；重启 grace，主机可再 `SetReady(true)` | `TestStopAlwaysAccepted`、`TestSetReadyClearsLinkLost` |
 | FR-LINK-07 | Link 期间忽略 PS2 健康状态（可无手柄）；但 PS2 SELECT 仍有效 | `TestLinkIgnoresPS2`、`TestLinkSelectExitsAndStops` |
-| FR-LINK-08 | 驱动命令按车种混控：Drive 用 `mixWheels`；Wheel 直接给左右轮；无驱动命令时输出 0 | `TestLinkDriveAndWheel` |
+| FR-LINK-08 | 驱动命令按车种混控：Drive 用 `mixWheels`；Wheel 直接给左右轮。最后一条被接受的 Drive/Wheel 在 Handler 中锁存，armed Link 期间每拍回放（20Hz 主机不再产生 10ms 脉冲 + 40ms 停车）；直到更新的驱动命令、`Stop`、`SetReady`、模式切换/退出 Link 或 500ms `LinkTimeoutMs` 超时才清除。被拒绝的驱动不更新锁存 | `TestLinkDriveAndWheel`、`TestLatchedDriveReplaysAcrossBatches`、`TestStopClearsLatchedDrive`、`TestDisarmAndModeChangeClearLatchedDrive` |
 | FR-LINK-09 | Link 不持久化到 Flash；`AllowLink` 可在配置中关闭；关闭时 `SetMode(Link)` 返回 UNSUPPORTED 且状态不变 | `TestSetModeUnsupportedByConfig` |
 
 ### 6.7 FR-ACT：执行器
@@ -415,7 +415,7 @@
 | NFR-TIM-03 | 控制先于显示；显示页刷在控制/执行/通信之后；若某拍超时，后续 tick 合并/跳过，不补跑 | 代码审查；AkeMan `Sleep` 网格 |
 | NFR-TIM-04 | PS2 主路径单次快速读 ≤5ms，不 reconfig；reconfig 只在 `Armed=false` 时、≤1 次/秒 | `ReadGamepadFast`；实车计时 |
 | NFR-TIM-05 | 每拍最多 drain 4 条 UART 命令，避免命令风暴饿死控制 | `main.go`；`TestBatchCapsAtFourFrames` |
-| NFR-TIM-06 | I2C 事务有界：OLED 页 133B（约 3.3ms@400k）、PCA 4B、MPU 14B 读（约 0.4ms@400k）；无 DMA/中断刷屏 | 代码审查；实车 |
+| NFR-TIM-06 | I2C 事务有界：OLED 页共 133B（命令窗口 4B + 数据窗口 129B 两次事务，合计约 3.3ms@400k）、PCA 4B、MPU 14B 读（约 0.4ms@400k）；无 DMA/中断刷屏 | 代码审查；实车 |
 | NFR-TIM-07 | 最坏单拍预算目标 ≤10ms：PS2 ≤5ms + MPU ≤1.5ms + 页刷 ≤3.3ms 不应叠加在控制前；显示可让位 | 实车/示波器；OI-18 |
 
 ### 7.2 NFR-RES：资源
@@ -423,8 +423,8 @@
 | ID | 需求 | 验证 |
 |----|------|------|
 | NFR-RES-01 | 两车 Flash ≤63,000B、RAM ≤12KB（12,288B） | `tinygo build -size short` |
-| NFR-RES-02 | 2026-11-22 实测：AkeMan 32,696/4,316；Arcade 62,408/6,060；Arcade Flash 余量 592B | `analysis.md` §7；构建日志 |
-| NFR-RES-03 | 控制/协议/显示热路径禁止堆分配（`make/new/append` 扩容/字符串拼接）；固定数组 | `TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc` |
+| NFR-RES-02 | 2026-11-22 复审实测：AkeMan 34,168/4,316；Arcade 62,936/6,060；Arcade Flash 余量 64B（OI-10） | `analysis.md` §7；构建日志 |
+| NFR-RES-03 | 控制/协议/显示热路径禁止堆分配（`make/new/append` 扩容/字符串拼接）；固定数组 | `TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc`、`TestAppendItoaDoesNotAllocate`、`TestShowLineBytesNoAlloc` |
 | NFR-RES-04 | 遥测/协议/显示缓冲为固定大小；mailbox 8 帧；无动态内存 | 代码审查 |
 
 ### 7.3 NFR-REL：可靠性与故障隔离
@@ -655,7 +655,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | ID | 验收标准 | 状态 |
 |----|----------|------|
-| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-22：32,696/4,316、62,408/6,060 |
+| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-22 复审：34,168/4,316、62,936/6,060 |
 | AC-02 | `go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt` 全通过；驱动纯测试通过 | ✅ 2026-11-22 |
 | AC-03 | `host/ioctl`、`host/pi4b` 构建通过；Python protocol 测试通过 | ✅ 2026-11-22（18 tests） |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
@@ -710,7 +710,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
-| 1.2 | 2026-11-22 | Task 21：旧 `pkg/*`、`sensor/*` 归档至 `legacy/`，`firmware/compilecheck` 删除（由两车构建替代）；AC-13/AC-17 闭环，OI-12 关闭；`pkg/` 仅剩 `protocol`、`textfmt` |
+| 1.2 | 2026-11-22 | Task 21：旧 `pkg/*`、`sensor/*` 归档至 `legacy/`，`firmware/compilecheck` 删除（由两车构建替代）；AC-13/AC-17 闭环，OI-12 关闭；`pkg/` 仅剩 `protocol`、`textfmt`。终审修正：OLED 页分命令/数据两次事务（IF-I2C-02）、armed Link 最后驱动锁存（FR-LINK-08）、Stop/转换清动作、UI 热路径零分配、FR-SAFE-01 明确舵机定位例外、遥测 bit7 统一 failsafe；资源复测 34,168/62,936 |
 | 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
 | 1.0 | 2026-11-22 | 首次建立当前实现需求基线（Task 18）：HR/IF/FR/NFR/AC/OI 编号、两车画像、状态机、配置默认值、追溯矩阵 |
 | — | 2026-11-22 | 设计批准：分层重写、单 10ms 环、页级 OLED、统一协议、Link 权限表 |
@@ -729,7 +729,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-07 | Python GUI 是否必须同步 | CLI/pi4b 已同步；GUI 为可选 | 用户 | 交付范围 |
 | OI-08 | 电池/稳压/驱动丝印规格未记录 | 仓库无标称电压/容量 | 用户硬件资料 | 电源验证无法闭环 |
 | OI-09 | 实车 PID/trim/YawSign/LineOrder/阈值未标定 | 全部默认值 | 标定者 | 控制效果 |
-| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | 当前 `time.Ticker`，Flash 余量 592B | 开发者 | Flash 余量/一致性 |
+| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | 当前 `time.Ticker`，2026-11-22 复审后 Flash 余量仅 64B | 开发者 | Flash 余量/一致性 |
 | OI-11 | 避障单角 >1s/整体 >10s 硬超时未实现 | 当前固定 250ms×4 角 | 开发者/用户 | 异常场景有界性 |
 | OI-12 | 旧 `pkg/`、`sensor/` 迁 `legacy/` | 已归档（2026-11-22 Task 21） | 开发者 | 已解决：根目录整洁/gofmt |
 | OI-13 | Arcade PS2 本地 presence 一次失败即拆 | AkeMan 为 3 次 | 开发者 | 重连频率/一致性 |

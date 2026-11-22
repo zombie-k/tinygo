@@ -2,7 +2,7 @@
 
 > **历史 / 已归档，不再维护。**
 > 本目录是 2026-11-22 分层重写前 `docs/stm32-project/` 的冻结快照，入口路径（如 `app/stm32/*`）、22 字节 `pkg/ioctrl` 协议、OLED DMA 方案、5 ticker 调度等均已过时。
-> **当前唯一真相**：根目录 [`docs/README.md`](../../README.md) 索引的 `docs/analysis.md`、`docs/requirements.md`；`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md` 计划于 Task 19 创建。
+> **当前唯一真相**：根目录 [`docs/README.md`](../../README.md) 索引的 canonical 文档：`docs/analysis.md`、`docs/requirements.md`、`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md`（均已创建）。
 > 设计与计划过程见 [`docs/superpowers/`](../../superpowers/)。保留本目录仅供追溯，**不得按本文档修改当前代码**。
 
 完整交付优先在 Project Context Store `docs/stm32-cars/`。本目录为仓库镜像：

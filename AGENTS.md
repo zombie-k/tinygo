@@ -9,8 +9,9 @@
 - `firmware/arcade/` — Arcade 简易车（Manual/Tracker/Link）
 
 从入口沿真实 import 链追踪 `firmware/internal/*`、`pkg/protocol`、
-`pkg/textfmt`。`legacy/`、根目录旧 `pkg/`（除 protocol/textfmt）与
-`sensor/` 是历史/迁移期代码，生产禁止导入，也不得当作权威实现。
+`pkg/textfmt`。旧 `pkg/*`（除 protocol/textfmt）与 `sensor/*` 已整体归档到
+`legacy/pkg`、`legacy/sensor`；`legacy/` 是历史/迁移期代码，生产禁止导入，
+也不得当作权威实现。
 
 ## 文档
 

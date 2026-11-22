@@ -18,15 +18,20 @@ PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向�
 单个 10ms 循环，顺序固定：
 
 1. `ReadInputs`：循迹每拍；PS2/IR/超声 50ms；MPU 20ms；编码器 100ms。
-2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与应答/动作。
+2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与
+   应答/动作。armed Link 期间 `Host` 含**锁存的最后一条驱动**（每拍回放，
+   直到 500ms 超时/Stop/模式切换），不再要求主机逐拍发送。
 3. `control.Update` 纯逻辑（含安全门 `ApplySafety`）。
 4. `ApplyDrive`（唯一电机/舵机写点，电机仅在 armed 且无 failsafe 时输出）→
    执行 batch 动作：`SteeringAngle/Pulse/Center` → ch0，`SonarAngle` → ch1，
    `ResetYaw` → MPU，`SetPID/SetLevel` 已由 comm 应用（无硬件动作）。
-   Host 可调（disarmed 或 Link）时，动作写入的舵机位置会作为**持久覆盖**
-   在后续拍继续生效；armed 到非 Link、Stop 或切模式时清除覆盖，由控制帧
-   （含安全中位）重新接管。`SteeringAngle` 按 0..180 映射到标定转向范围，
-   `SteeringPulse` 夹在 `MinPulseNs..MaxPulseNs`，两者都不会越过机械端点。
+   若本拍 `control.Update` 使车辆 disarm 或切模式（PS2 SELECT/模式键、
+   Link 超时），整批动作跳过；comm 也会在 Stop/SetReady/模式转换时丢弃
+   同批更早的动作。Host 可调（disarmed 或 Link）时，动作写入的舵机位置会
+   作为**持久覆盖**在后续拍继续生效；armed 到非 Link、Stop 或切模式时清除
+   覆盖，由控制帧（含安全中位）重新接管。`SteeringAngle` 按 0..180 映射到
+   标定转向范围，`SteeringPulse` 夹在 `MinPulseNs..MaxPulseNs`，两者都不会
+   越过机械端点。
 5. 主环写应答帧。
 6. 慢路径 PS2 恢复：仅 disarm、无接收器时，≤1 次/秒 `Reconfigure()`。
 7. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
