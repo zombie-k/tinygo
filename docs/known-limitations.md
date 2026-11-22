@@ -95,7 +95,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 7. **低速脉冲少**：低速时每周期脉冲数少，PID 分辨率有限；可能出现轻微顿挫，属预期。
 8. **GUI 已知小问题**：无效距离 `0xFFFF` 显示为 65535mm；速度曲线 y 轴从 0 开始，倒车速度为负时可能被裁剪；`pid.py` 的 Space 同时绑定 Stop/Reset（历史行为）。
 9. **遗留上位机**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl` 协议，不兼容新固件；新控制请用 `host/ioctrl`。
-10. **归档代码不保证可编译**：`archive/` 仅作历史参考，已用独立 `archive/go.mod` 隔离；混合包中的旧文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`/`software.go`）仍随活跃包编译，但两个入口不使用。
+10. **归档代码不保证可编译**：`archive/` 仅作历史参考，已用独立 `archive/go.mod` 隔离。原混合包中的旧文件已全部移走（`sensor/motor/{motor,spec}.go`、`pkg/display/lcd.go`、`pkg/remote/{ir,keyboard}.go`、`pkg/encoder/{encoder,optical,software}.go`），活跃包只保留入口实际使用的文件。
 11. **闭环默认开启**：首次烧录若未架起车轮，可能因 PID/方向未标定而突然转动；请先 `closedloop 0` 或架起车轮。
 12. **参数不持久化**：`speedpid`/`maxpulses`/`closedloop` 通过协议设置，掉电恢复 `config.go` 默认值；需要固化的参数请改配置并重新编译。
 13. **无实车验证**：HW-01..HW-17 均未执行；任何“已调好”的结论都必须以 `docs/verification.md` 的实车记录为准。

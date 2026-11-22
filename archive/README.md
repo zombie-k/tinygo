@@ -30,6 +30,12 @@ host/ioctrl
 host/gui
 ```
 
-混合包中仍有少量未被两个入口使用的旧文件（例如 `sensor/motor/motor.go`、
-`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`），
-它们保留在原包内以免拆包破坏构建，文档中标记为遗留。
+原混合包中的未使用文件已全部移入本目录：
+
+- `archive/sensor/motor/{motor,spec}.go`
+- `archive/pkg/display/lcd.go`
+- `archive/pkg/remote/{ir,keyboard}.go`
+- `archive/pkg/encoder/{encoder,optical,software}.go`
+
+活跃包现在只包含入口实际使用的文件。注意：`archive/sensor/motor` 的旧控制器
+依赖活跃的 `sensor/motor.L298N`，单独构建会失败，仅作历史参考。
