@@ -205,7 +205,8 @@ goroutine 只解析字节并入 mailbox。
 
 标定步骤：
 
-1. 上电 disarmed，OLED 第 3 行 `Trn:0` 或主机 `servo 0 90`。
+1. 上电 disarmed，OLED 行 2（0 起，物理第 3 行）的 `Trn:0` 或主机
+   `servo 0 90`。
 2. 观察前轮是否正前；偏左/偏右以 10–20µs 步长改 `TrimNs`。
 3. 左右满舵测试机械端点，确认不顶死、不堵转；必要时调整舵机臂/连杆，
    不要靠改 Min/Max 硬顶。
@@ -266,8 +267,8 @@ goroutine 只解析字节并入 mailbox。
 - 每 10ms 读一次；驱动只返回原始电平，应用层取反。
 - 权重（默认 Tracking1 最左）：`[-200,-100,0,100,200]`；若 Tracking1
   实际最右，改 `LineOrder` 为 `LineTracking1Rightmost`（权重取反）。
-- 标定：线放 Tracking1 下，OLED `E:` 应为负且车向左修正；否则先改
-  `LineOrder`，不要改 PID 符号。
+- 标定：线放 Tracking1 下，OLED 行 4（0 起，物理第 5 行）的 `E:` 应为负
+  且车向左修正；否则先改 `LineOrder`，不要改 PID 符号。
 - **不要混用两车 Tracking5**：AkeMan PC1、Arcade PC14；接错会导致第 5 路
   无效或读到错误电平。
 

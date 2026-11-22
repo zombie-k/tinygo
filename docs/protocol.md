@@ -106,9 +106,9 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x02` | SetWheel | i8 left, i8 right | -100..100；Link + armed 才接受 |
 | Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 增益 ×1000；仅可调时接受 |
 | Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)`；仅可调时接受 |
-| Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位 |
-| Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件换算 ns 并夹到 `MinPulseNs..MaxPulseNs` |
-| Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs` |
+| Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位；Arcade 无转向舵机：接受并回 OK，但无执行器动作 |
+| Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件换算 ns 并夹到 `MinPulseNs..MaxPulseNs`；Arcade 无转向舵机：接受并回 OK，但无执行器动作 |
+| Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`；Arcade 无转向舵机：接受并回 OK，但无执行器动作 |
 | Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
 | Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | 声呐舵机 ch1 |
 | Tracker | `0x01` | Read | 无 | 只回结果码 |
@@ -324,6 +324,8 @@ ioctl mode manual        -> OK；退出 Link + disarm
   `UNSUPPORTED`，且**不退出 Link**；PS2 Square 在非 Link 被忽略，在 Link
   由 `control.SetMode` 回退 Manual。
 - `SetMode(Link)` 的 `AllowLink` 默认两车都为 true。
+- Arcade 无转向舵机：`Steering.SetAngle`/`Steering.SetPulse`/`Steering.Center`
+  接受并回 `OK`，但无执行器动作（与 `IMU.ResetYaw` 的按车能力说明一致）。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode`（PS2 按键/
   控制层兜底）会回退 Manual。
 - 非 Link armed 时 `SetPID/SetLevel/舵机` 返回 `BUSY`（不是“PS2 优先”，

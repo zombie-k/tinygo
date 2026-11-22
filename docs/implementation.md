@@ -71,7 +71,7 @@ firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
 | 前向 IR | 有，50ms 轮询 | 无（引脚定义存在但不配置） |
 | MPU6050 | 有，20ms 更新，启动校准 | 无，`IMUOK=false` |
 | 转向舵机 | PCA9685 ch0，带 trim 与写入缓存 | 不使用 ch0 |
-| 声呐舵机 | PCA9685 ch1，带写入缓存 | PCA9685 ch1，每个控制拍都写 |
+| 声呐舵机 | PCA9685 ch1，带写入缓存 | PCA9685 ch1；Manual/Tracker 每拍写（无缓存）；Link 下 `updateLink` 返回 `SonarAngle=-1`，`ApplyDrive` 跳过（disarm/failsafe 时安全帧仍写 90°） |
 | 循环实现 | `time.Sleep` 固定网格 | `time.NewTicker(10ms)` |
 | Tracking5 | PC1 | PC14 |
 
@@ -101,8 +101,8 @@ firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
 
 - 无 PS2：不算 failsafe，只显示 `DISARMED`；`servicePS2Recovery` 在
   `Armed=false` 时最多每秒 `Reconfigure()` 一次。
-- 无 MPU（AkeMan）：`IMUOK=false`，Auto 转弯只用时间兜底；OLED 第 6 行
-  `I:0`、遥测 bit4 为 0。
+- 无 MPU（AkeMan）：`IMUOK=false`，Auto 转弯只用时间兜底；OLED 行 6
+  （0 起，物理第 7 行）的 `I:0`、遥测 bit4 为 0。
 - 无 OLED：`displayOK=false`，主环继续；已有显示页连续失败 5 次也关闭。
 - DWT 失败：PS2/超声时序不可靠，但主环仍运行（超声 `Trigger()` 在
   `!dwt.IsEnabled()` 时直接返回，`Take()` 不会产生新数据）。
@@ -153,8 +153,9 @@ for now := range ticker.C {
 592B（开放问题 OI-10：可改成与 AkeMan 相同的 `Sleep` 网格以释放 ticker
 运行时）。
 
-两车共享同一套**节拍约定**：`tick` 从 0 开始，每拍末尾自增；所有慢任务用
-`tick % N == 0` 触发。因此两车的采样相位和周期表一致，只有调度实现不同。
+两车共享同一套**节拍约定**：`tick` 从 0 开始，每拍末尾自增；固定分频采样
+任务用 `tick % N == 0` 触发，遥测/显示/PS2 恢复用 `nowMs` 时间比较。因此
+两车的采样相位和周期表一致，只有调度实现不同。
 
 ### 3.2 周期表（与代码常量一致）
 
@@ -246,7 +247,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
         ServiceDisplay（250ms 重绘；20ms 最多一页）
 ```
 
-**为什么命令在控制之前**：主机 `SetMode`/`SetReady`/`SetDrive` 必须在同一拍
+**为什么命令在控制之前**：主机 `SetMode`/`SetReady`/`SetDrive` 必须在同一控制拍
 进入 `State`/`in.Host`，否则安全层会用上一拍的 arm 状态或链路时间戳做判断，
 导致模式切换慢一拍、Link 保活抖动。真正的“安全先于控制”发生在
 `control.Update` 内部：`UpdateSafety` 永远先跑，然后才是按键与模式算法；
@@ -339,11 +340,14 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 
 `ApplyAction` 写入的转向/声呐位置会保存为 `hostSteerActive` /
 `hostSonarActive` 覆盖。`control.HostAllows(st, PermTune)` 为真的拍
-（`!Armed` 或 Link）覆盖优先于驱动帧；以下转换会清除覆盖一次：
+（`!Armed` 或 Link）覆盖优先于驱动帧；`ApplyDrive` 在以下状态转换的
+那一拍清除覆盖一次：
 
-- 模式变化；
-- 从 disarmed 变为 armed 且不在 Link；
-- 从非 `Disarmed` failsafe 变为 `Disarmed`。
+- 模式变化（`st.Mode != lastMode`，含进出 Link）；
+- 非 Link 下从 disarmed 变为 armed（`Armed && !lastArmed`）；
+- 进入 `Disarmed` failsafe：`st.Failsafe && st.Reason==FailsafeDisarmed`，
+  且上一拍不在该状态（`!lastFailsafe || lastReason != FailsafeDisarmed`）；
+  由 SELECT/主机 `Stop` 触发。
 
 清除后控制帧（含安全中位）重新接管。Arcade 没有转向舵机，`ApplyAction`
 只处理 `SonarAngle`；由于声呐驱动帧在 Manual/Tracker 下每拍都会写角度
@@ -443,7 +447,8 @@ throttle = level
   （开放问题 OI-17）。
 - 声呐舵机在 Tracker 下保持 90°。
 
-**标定**：把线放在 Tracking1 下方，OLED 第 4 行 `E:` 应为负且车向左修正；
+**标定**：把线放在 Tracking1 下方，OLED 行 4（0 起，物理第 5 行）的 `E:`
+应为负且车向左修正；
 若相反，先切换 `LineOrder`，不要改 PID 符号。
 
 ### 6.4 Auto / 避障（仅 AkeMan）
@@ -492,7 +497,8 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
 - 只有主机 `System.SetMode(Link)` + `System.SetReady(true)` 才能进入并 arm；
   不要求 PS2 在线。
 - `Chassis.SetDrive(throttle,turn)` 或 `SetWheel(left,right)` 仅在
-  Link + armed 时接受；同一拍 `WheelSet` 优先于 `DriveSet`。
+  Link + armed 时接受；同一批只保留最后一条被接受的驱动命令（Drive 清除
+  先前的 Wheel，Wheel 清除先前的 Drive）。
 - `updateLink` 在没有**本拍**驱动命令时输出 0：驱动命令不做跨拍锁存。
   因此主机必须持续发送（gamepad 每 50ms 一帧），否则车会在命令之间停住；
   500ms 只用于判定 Link 超时并退出，而不是“保持最后速度”。
@@ -549,8 +555,9 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 - `maxBatch=4`：每拍最多处理 4 帧、4 条应答、4 个动作。超过的帧留在
   mailbox 里等下一拍；mailbox 满时丢新帧。
 - `Batch.Host.LastDriveMs` 由 `comm.Handler` 跨拍保存；`DriveSet`/`WheelSet`
-  只表示“本拍最后一条被接受的驱动命令”。Stop/模式/arm 转换会清掉本批
-  更早的驱动，防止 pre-stop 命令在重新 arm 后残留。
+  只表示“本批最后一条被接受的驱动命令”：Drive 清除先前的 Wheel，Wheel
+  清除先前的 Drive。Stop/模式/arm 转换会清掉本批更早的驱动，防止 pre-stop
+  命令在重新 arm 后残留。
 - 只读命令（`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw`）当前只回
   `OK`，不携带测量数据；实时数据走 100ms 遥测 EVT 或 OLED。
 - `System.GetStatus` 是例外，返回 5 字节载荷：
@@ -614,7 +621,9 @@ turn=0: pulse = center
 - `servo.SetAngle(ch1, 0..180)`：线性映射到驱动器的 0.5–2.5ms，90°=1.5ms。
 - `ApplySafety` 在未 arm/failsafe 时强制 90°。
 - Automatic 扫描角 `[180,135,45,0]`；Manual 由 LY 控制；Tracker 保持 90°。
-- AkeMan 缓存角度；Arcade 每拍重写（无缓存）。
+- AkeMan 缓存角度；Arcade 无缓存，Manual/Tracker 每拍重写；Link 下
+  `updateLink` 返回 `SonarAngle=-1`，`ApplyDrive` 跳过（disarm/failsafe 时
+  安全帧仍写 90°）。
 
 ### 8.4 编码器
 
@@ -644,9 +653,11 @@ turn=0: pulse = center
 
 ### 9.2 8 行布局
 
+行号从 0 开始（物理第 N+1 行，屏幕最顶行是行 0）。
+
 AkeMan：
 
-| 行 | 内容 |
+| 行（0 起） | 内容 |
 |---:|------|
 | 0 | `AkeMan <MODE> ARMED/DISARMED` |
 | 1 | 距离、左/右 IR、yaw（整度） |
@@ -657,8 +668,9 @@ AkeMan：
 | 6 | 避障相位、PS2、IMU 可信、Link |
 | 7 | 版本 `v2.0`、failsafe 原因 |
 
-Arcade 行 0/1/2/3/5/6 对应简化内容；行 4 为 `PIDerr` + line active；
-行 6 为 `PS2:<present> Link:<0/1> FS:<0/1>`。
+Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 5 行）为
+`PIDerr` + line active；行 6（0 起，物理第 7 行）为
+`PS2:<present> Link:<0/1> FS:<0/1>`。
 
 ---
 
@@ -744,7 +756,8 @@ Arcade 行 0/1/2/3/5/6 对应简化内容；行 4 为 `PIDerr` + line active；
 
 - 默认 `YawSign=1`。它只在 `avoidTurnDone` 里应用一次；MPU 驱动本身固定
   `SetYawAxis(YawAxisY, 1)`，不会二次取反。
-- 标定：手动让车右转，观察 OLED 第 1 行 yaw（整度）或遥测 yaw：
+- 标定：手动让车右转，观察 OLED 行 1（0 起，物理第 2 行）的 yaw（整度）
+  或遥测 yaw：
   - 右转 yaw 增大 → `YawSign=1`；
   - 右转 yaw 减小 → `YawSign=-1`；
   - 不想用 yaw 结束 → `YawSign=0`，只用 2.5/3/4s 超时。
@@ -781,7 +794,7 @@ Arcade 行 0/1/2/3/5/6 对应简化内容；行 4 为 `PIDerr` + line active；
 ### 11.7 LineOrder 标定
 
 1. 把线放在 `Tracking1` 正下方。
-2. OLED 第 4 行 `E:` 应为负数（线在左），车应向左修正。
+2. OLED 行 4（0 起，物理第 5 行）的 `E:` 应为负数（线在左），车应向左修正。
 3. 若 `E:` 为正或车向右修正：把 `LineOrder` 改为
    `LineTracking1Rightmost`，重新测试。
 4. 不要通过改 PID 的 Kp/Kd 符号来“修方向”；那会破坏丢线搜索方向。
@@ -799,10 +812,10 @@ Arcade 行 0/1/2/3/5/6 对应简化内容；行 4 为 `PIDerr` + line active；
 | 行驶中手柄掉线 | 3 次失败约 150ms 锁存 PS2Lost 并 disarm | OLED `P:`/`PS2:`、原因行；供电/振动 | 重新按 START；检查电池/插头；必要时设 `StopOnLinkLoss=false`（不推荐） |
 | 电机不转 | 未 arm、level=0、failsafe、IR 限速 | OLED `ARMED/DISARMED`、`Lv:`、原因；IR 指示 | 按 START；△ 加 level；排除障碍；检查 failsafe 原因 |
 | 一侧轮反转 | 电机线/方向脚接反 | 静态 `SetSpeed` 方向 | 交换该电机两根线或方向脚定义（改板级前先确认） |
-| 转向反向/跑偏 | 舵机安装、trim、LX 符号 | disarm 下 `servo 0 90` 看前轮；OLED `Trn:` | 调 `TrimNs`；装正舵机臂；不要改 PID 符号 |
+| 转向反向/跑偏 | 舵机安装、trim、LX 符号 | disarm 下 `servo 0 90` 看前轮；OLED 行 2（0 起，物理第 3 行）的 `Trn:` | 调 `TrimNs`；装正舵机臂；不要改 PID 符号 |
 | 循迹向左/右跑飞 | `LineOrder` 与物理顺序不符 | 把线放 Tracking1 下看 `E:` | 切换 `LineOrder`；再调 PID |
 | 循迹丢线后反向打满 | 旧版 bug/参数错 | 确认使用 `firmware/internal/control/line.go` | 当前实现已按上次误差符号外推；检查 `LineOrder` |
-| 超声一直 `--` 或 0xFFFF | DWT 未启用、Trig/Echo 接错、无 5V、回波超时 | 启动日志 DWT；示波器看 Trig/Echo；OLED 第 1 行 | 修 DWT/接线；确认 150ms 有效窗；远距离无回波属正常 |
+| 超声一直 `--` 或 0xFFFF | DWT 未启用、Trig/Echo 接错、无 5V、回波超时 | 启动日志 DWT；示波器看 Trig/Echo；OLED 行 1（0 起，物理第 2 行） | 修 DWT/接线；确认 150ms 有效窗；远距离无回波属正常 |
 | 避障每次转向过大 | `YawSign` 错、目标/超时、轮子打滑 | OLED yaw 方向；转向超时 | 改 `YawSign`；降 `TankTurnSpeedPct`；检查地面摩擦 |
 | 避障不触发 | IR 无/超声无效/阈值 | `Obstacle` flag、距离、IR | 检查传感器；确认 Auto 模式且 `AllowAuto` |
 | 编码器始终 0 | 定时器/引脚/JTAG 冲突 | PA6/PA7、PA1/PA0；TIM3/TIM2 | 检查接线；首 100ms 增量在 AkeMan 被丢弃属正常 |
