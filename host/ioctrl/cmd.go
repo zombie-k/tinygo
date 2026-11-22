@@ -80,6 +80,9 @@ func usage() {
   tracker
   yaw
   reset-yaw
+  speedpid <kp> <ki> <kd>
+  closedloop <0|1>
+  maxpulses <left> <right>
   monitor`)
 }
 
@@ -152,6 +155,43 @@ func build(args []string) (protocol.Packet, error) {
 		binary.BigEndian.PutUint16(pl[2:4], uint16(int16(ki)))
 		binary.BigEndian.PutUint16(pl[4:6], uint16(int16(kd)))
 		return protocol.NewPacket(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetPID, seq, pl[:]), nil
+	case "speedpid":
+		kp, err := argInt(args, 1, 0, 32767)
+		if err != nil {
+			return protocol.Packet{}, err
+		}
+		ki, err := argInt(args, 2, 0, 32767)
+		if err != nil {
+			return protocol.Packet{}, err
+		}
+		kd, err := argInt(args, 3, 0, 32767)
+		if err != nil {
+			return protocol.Packet{}, err
+		}
+		var pl [6]byte
+		binary.BigEndian.PutUint16(pl[0:2], uint16(kp))
+		binary.BigEndian.PutUint16(pl[2:4], uint16(ki))
+		binary.BigEndian.PutUint16(pl[4:6], uint16(kd))
+		return protocol.NewPacket(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetSpeedPID, seq, pl[:]), nil
+	case "closedloop":
+		v, err := argInt(args, 1, 0, 1)
+		if err != nil {
+			return protocol.Packet{}, err
+		}
+		return protocol.NewPacket(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetClosedLoop, seq, []byte{byte(v)}), nil
+	case "maxpulses":
+		left, err := argInt(args, 1, 1, 65535)
+		if err != nil {
+			return protocol.Packet{}, err
+		}
+		right, err := argInt(args, 2, 1, 65535)
+		if err != nil {
+			return protocol.Packet{}, err
+		}
+		var pl [4]byte
+		binary.BigEndian.PutUint16(pl[0:2], uint16(left))
+		binary.BigEndian.PutUint16(pl[2:4], uint16(right))
+		return protocol.NewPacket(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetMaxPulses, seq, pl[:]), nil
 	case "servo":
 		ch, err := argInt(args, 1, 0, 15)
 		if err != nil {

@@ -24,6 +24,7 @@ type Config struct {
 	MPUYawAxis                uint8
 	MPUYawSign                int32
 	Avoid                     car.AvoidConfig
+	Speed                     car.SpeedConfig
 }
 
 var defaultConfig = Config{
@@ -77,5 +78,20 @@ var defaultConfig = Config{
 		SettleAfterTurnMs:    300,
 		UseYaw:               true,
 		TurnMode:             car.TurnArc,
+	},
+	Speed: car.SpeedConfig{
+		Enabled:         true,
+		MaxPulsesL:      370,
+		MaxPulsesR:      370,
+		EncoderSignL:    1,
+		EncoderSignR:    1,
+		MinPWM:          5,
+		Kp:              500,
+		Ki:              800,
+		Kd:              0,
+		SlewLimit:       30,
+		StallPWM:        60,
+		StallCycles:     20,
+		ControlPeriodMs: 50,
 	},
 }

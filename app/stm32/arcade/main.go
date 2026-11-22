@@ -59,9 +59,11 @@ type app struct {
 	servos     pca9685.Dev
 	encL       *encoder.HardwareEncoder
 	encR       *encoder.HardwareEncoder
+	speed      *car.SpeedController
 	tracker    *tracking.Tracker
 	ps2        *remote.PlayStation
 	trackerPID *pid.Controller
+	dwtOK      bool
 
 	mode   car.Mode
 	ready  bool
@@ -93,10 +95,23 @@ func main() {
 	a.setup()
 	go a.uartReceiver()
 
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	if !a.dwtOK {
+		a.failSafe("DWT FAIL")
+	}
+	ticker := dwt.NewTicker(10_000)
 	tick := 0
-	for now := range ticker.C {
+	misses := 0
+	for {
+		if !ticker.Tick() {
+			misses++
+			if misses > 1000 {
+				a.failSafe("DWT STALL")
+			}
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		misses = 0
+		now := time.Now()
 		tick++
 		a.handleUART(now)
 		if tick%5 == 0 {
@@ -112,6 +127,10 @@ func main() {
 		}
 		if tick%2 == 0 {
 			a.control(now)
+		}
+		// 50ms 速度环：读编码器、跑增量 PID、写 L298N。
+		if tick%5 == 0 {
+			a.speedTick()
 		}
 		if tick%a.telemetryDiv == 0 {
 			a.sendTelemetry()
@@ -129,7 +148,7 @@ func (a *app) setup() {
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
 
-	dwt.Enable()
+	a.dwtOK = dwt.Enable()
 
 	display.RecoverI2C(machine.PB6, machine.PB7)
 	time.Sleep(50 * time.Millisecond)
@@ -151,6 +170,7 @@ func (a *app) setup() {
 
 	a.encL = encoder.NewHardwareEncoder(3, EncLA, EncLB)
 	a.encR = encoder.NewHardwareEncoder(2, EncRA, EncRB)
+	a.speed = car.NewSpeedController(a.cfg.Speed)
 
 	ultrasonic.Register(trig, echo)
 	ultrasonic.Trigger()
@@ -233,11 +253,33 @@ func (a *app) pollPS2() {
 	a.stickX = a.ps2.GetStick(remote.PSS_LX)
 }
 
+// speedTick 每 50ms 执行一次闭环速度更新。
+func (a *app) speedTick() {
+	if !a.ready {
+		a.speed.SetTarget(0, 0)
+		a.speed.Update(0, 0)
+		a.driver.SetSpeed(0, 0)
+		return
+	}
+	pwmL, pwmR := a.speed.Update(a.encL.Get(), a.encR.Get())
+	a.driver.SetSpeed(pwmL, pwmR)
+	if a.speed.Locked() {
+		a.ready = false
+		a.throttle = 0
+		a.turn = 0
+	}
+}
+
+func (a *app) stop() {
+	a.speed.SetTarget(0, 0)
+	a.driver.SetSpeed(0, 0)
+}
+
 func (a *app) control(now time.Time) {
 	if !car.DriveAllowed(a.ready, a.conn, a.mode, a.cfg.StopOnLinkLoss) {
 		a.throttle = 0
 		a.turn = 0
-		a.driver.SetSpeed(0, 0)
+		a.stop()
 		return
 	}
 
@@ -268,11 +310,11 @@ func (a *app) control(now time.Time) {
 	}
 
 	if !a.ready {
-		a.driver.SetSpeed(0, 0)
+		a.stop()
 		return
 	}
 	left, right := car.ArcadeMix(a.throttle, a.turn)
-	a.driver.SetSpeed(left, right)
+	a.speed.SetTarget(left, right)
 }
 
 func (a *app) clearLink() {
@@ -283,8 +325,9 @@ func (a *app) clearLink() {
 
 func (a *app) sendTelemetry() {
 	a.telemetrySeq++
-	a.speedL = int16(a.encL.Get())
-	a.speedR = int16(a.encR.Get())
+	l, r := a.speed.Speeds()
+	a.speedL = int16(l)
+	a.speedR = int16(r)
 
 	t := a.currentTelemetry()
 	p := protocol.NewTelemetryPacket(a.telemetrySeq, t)
@@ -339,6 +382,97 @@ func (a *app) draw() {
 	a.oled.ShowLine(5, "Err:"+tool.Itoa(int(a.trkErr)))
 	a.oled.ShowLine(6, "T:"+a.tracker.GetPinState())
 	a.oled.Display()
+}
+
+func (a *app) failSafe(msg string) {
+	a.ready = false
+	a.conn = false
+	a.throttle = 0
+	a.turn = 0
+	a.dist = -1
+	a.clearLink()
+	a.stop()
+
+	uart.Write([]byte("[STM32] " + msg + "\r\n"))
+	if a.oled != nil {
+		a.oled.Clear()
+		a.oled.ShowLine(0, "Arcade")
+		a.oled.ShowLine(1, msg)
+		a.oled.Display()
+	}
+
+	tick := 0
+	for {
+		tick++
+		a.handleUARTFailSafe()
+		if tick%a.telemetryDiv == 0 {
+			a.sendTelemetry()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// handleUARTFailSafe 只处理 Ping/Status/Stop/SetTelemetry；其余命令回 NotReady。
+func (a *app) handleUARTFailSafe() {
+	for {
+		select {
+		case p := <-a.uartCmd:
+			a.executeFailSafe(p)
+		default:
+			return
+		}
+	}
+}
+
+func (a *app) executeFailSafe(p protocol.Packet) {
+	switch p.Dev {
+	case protocol.DevSystem:
+		switch p.Cmd {
+		case protocol.CmdSystemPing:
+			a.sendResponse(p, protocol.ResultOK, nil)
+		case protocol.CmdSystemStatus:
+			t := a.currentTelemetry()
+			pl := t.Payload()
+			a.sendResponse(p, protocol.ResultOK, pl[:])
+		case protocol.CmdSystemStop:
+			a.ready = false
+			a.throttle = 0
+			a.turn = 0
+			a.clearLink()
+			a.stop()
+			a.sendResponse(p, protocol.ResultOK, nil)
+		case protocol.CmdSystemSetTelemetry:
+			if p.Len < 2 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			ms := int(binary.BigEndian.Uint16(p.Payload[0:2]))
+			div := ms / 10
+			if div < 1 {
+				div = 1
+			}
+			if div > 100 {
+				div = 100
+			}
+			a.telemetryDiv = div
+			a.sendResponse(p, protocol.ResultOK, nil)
+		default:
+			a.sendResponse(p, protocol.ResultNotReady, nil)
+		}
+	case protocol.DevChassis:
+		if p.Cmd == protocol.CmdChassisStop {
+			a.ready = false
+			a.throttle = 0
+			a.turn = 0
+			a.clearLink()
+			a.stop()
+			a.sendResponse(p, protocol.ResultOK, nil)
+			return
+		}
+		a.sendResponse(p, protocol.ResultNotReady, nil)
+	default:
+		a.sendResponse(p, protocol.ResultNotReady, nil)
+	}
 }
 
 func (a *app) uartReceiver() {
@@ -494,6 +628,41 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 				lvl = a.cfg.MaxLevel
 			}
 			a.level = lvl
+		case protocol.CmdChassisSetSpeedPID:
+			if p.Len < 6 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			kp := int32(int16(binary.BigEndian.Uint16(p.Payload[0:2])))
+			ki := int32(int16(binary.BigEndian.Uint16(p.Payload[2:4])))
+			kd := int32(int16(binary.BigEndian.Uint16(p.Payload[4:6])))
+			if kp < 0 || ki < 0 || kd < 0 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			a.speed.SetPID(kp, ki, kd)
+			a.cfg.Speed.Kp, a.cfg.Speed.Ki, a.cfg.Speed.Kd = kp, ki, kd
+		case protocol.CmdChassisSetClosedLoop:
+			if p.Len < 1 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			enabled := p.Payload[0] != 0
+			a.speed.SetEnabled(enabled)
+			a.cfg.Speed.Enabled = enabled
+		case protocol.CmdChassisSetMaxPulses:
+			if p.Len < 4 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			left := int32(binary.BigEndian.Uint16(p.Payload[0:2]))
+			right := int32(binary.BigEndian.Uint16(p.Payload[2:4]))
+			if left == 0 || right == 0 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			a.speed.SetMaxPulses(left, right)
+			a.cfg.Speed.MaxPulsesL, a.cfg.Speed.MaxPulsesR = left, right
 		default:
 			a.sendResponse(p, protocol.ResultBadCmd, nil)
 			return

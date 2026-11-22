@@ -46,6 +46,10 @@ const (
 	CmdChassisSetWheel uint8 = 0x02
 	CmdChassisSetPID   uint8 = 0x03
 	CmdChassisSetLevel uint8 = 0x04
+	// 编码器闭环速度环参数。
+	CmdChassisSetSpeedPID   uint8 = 0x05
+	CmdChassisSetClosedLoop uint8 = 0x06
+	CmdChassisSetMaxPulses  uint8 = 0x07
 )
 
 const (

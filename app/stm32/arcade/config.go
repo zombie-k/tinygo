@@ -18,6 +18,7 @@ type Config struct {
 	Tracker                   car.TrackerConfig
 	LinkTimeout               time.Duration
 	StopOnLinkLoss            bool
+	Speed                     car.SpeedConfig
 }
 
 var defaultConfig = Config{
@@ -46,4 +47,19 @@ var defaultConfig = Config{
 	},
 	LinkTimeout:    500 * time.Millisecond,
 	StopOnLinkLoss: true,
+	Speed: car.SpeedConfig{
+		Enabled:         true,
+		MaxPulsesL:      370,
+		MaxPulsesR:      370,
+		EncoderSignL:    1,
+		EncoderSignR:    1,
+		MinPWM:          5,
+		Kp:              500,
+		Ki:              800,
+		Kd:              0,
+		SlewLimit:       30,
+		StallPWM:        60,
+		StallCycles:     20,
+		ControlPeriodMs: 50,
+	},
 }

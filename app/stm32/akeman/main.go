@@ -70,6 +70,7 @@ type app struct {
 	hub        *device.SensorHub
 	encL       *encoder.HardwareEncoder
 	encR       *encoder.HardwareEncoder
+	speed      *car.SpeedController
 	tracker    *tracking.Tracker
 	ps2        *remote.PlayStation
 	trackerPID *pid.Controller
@@ -155,6 +156,10 @@ func main() {
 			a.updateIMU()
 			a.control(now)
 		}
+		// 50ms 速度环：读编码器、跑增量 PID、写 L298N。
+		if tick%5 == 0 {
+			a.speedTick()
+		}
 		if tick%a.telemetryDiv == 0 {
 			a.sendTelemetry()
 		}
@@ -192,6 +197,7 @@ func (a *app) setup() {
 	a.driver.Stop()
 	a.encL = encoder.NewHardwareEncoder(3, EncLA, EncLB)
 	a.encR = encoder.NewHardwareEncoder(2, EncRA, EncRB)
+	a.speed = car.NewSpeedController(a.cfg.Speed)
 
 	a.servos = pca9685.New(i2c, 0x40)
 	a.servos.Configure(pca9685.PWMConfig{Period: a.cfg.PeriodNs})
@@ -387,10 +393,28 @@ func (a *app) controlAuto(now time.Time) {
 func (a *app) applyAckermann(throttle, turn int16) {
 	a.setServoPulse(a.cfg.TurnChannel, car.ServoTurnPulse(turn, a.cfg.TurnServo))
 	left, right := car.AckermannMix(throttle, turn)
-	a.driver.SetSpeed(left, right)
+	a.speed.SetTarget(left, right)
+}
+
+// speedTick 每 50ms 执行一次闭环速度更新。
+func (a *app) speedTick() {
+	if !a.ready {
+		a.speed.SetTarget(0, 0)
+		a.speed.Update(0, 0)
+		a.driver.SetSpeed(0, 0)
+		return
+	}
+	pwmL, pwmR := a.speed.Update(a.encL.Get(), a.encR.Get())
+	a.driver.SetSpeed(pwmL, pwmR)
+	if a.speed.Locked() {
+		a.ready = false
+		a.throttle = 0
+		a.turn = 0
+	}
 }
 
 func (a *app) stop() {
+	a.speed.SetTarget(0, 0)
 	a.driver.SetSpeed(0, 0)
 	a.setServoPulse(a.cfg.TurnChannel, car.ServoTurnPulse(0, a.cfg.TurnServo))
 }
@@ -405,11 +429,11 @@ func (a *app) doTankTurn(left bool) {
 	speed := a.cfg.Avoid.TankSpeed
 	if left {
 		a.setServoPulse(a.cfg.TurnChannel, car.ServoTurnPulse(-100, a.cfg.TurnServo))
-		a.driver.SetSpeed(-speed, speed)
+		a.speed.SetTarget(-speed, speed)
 		return
 	}
 	a.setServoPulse(a.cfg.TurnChannel, car.ServoTurnPulse(100, a.cfg.TurnServo))
-	a.driver.SetSpeed(speed, -speed)
+	a.speed.SetTarget(speed, -speed)
 }
 
 func (a *app) irState() (left, right bool) {
@@ -432,8 +456,9 @@ func (a *app) setSonarAngle(angle int) {
 
 func (a *app) sendTelemetry() {
 	a.telemetrySeq++
-	a.speedL = int16(a.encL.Get())
-	a.speedR = int16(a.encR.Get())
+	l, r := a.speed.Speeds()
+	a.speedL = int16(l)
+	a.speedR = int16(r)
 
 	t := a.currentTelemetry()
 	p := protocol.NewTelemetryPacket(a.telemetrySeq, t)
@@ -744,6 +769,41 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 				lvl = a.cfg.MaxLevel
 			}
 			a.level = lvl
+		case protocol.CmdChassisSetSpeedPID:
+			if p.Len < 6 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			kp := int32(int16(binary.BigEndian.Uint16(p.Payload[0:2])))
+			ki := int32(int16(binary.BigEndian.Uint16(p.Payload[2:4])))
+			kd := int32(int16(binary.BigEndian.Uint16(p.Payload[4:6])))
+			if kp < 0 || ki < 0 || kd < 0 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			a.speed.SetPID(kp, ki, kd)
+			a.cfg.Speed.Kp, a.cfg.Speed.Ki, a.cfg.Speed.Kd = kp, ki, kd
+		case protocol.CmdChassisSetClosedLoop:
+			if p.Len < 1 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			enabled := p.Payload[0] != 0
+			a.speed.SetEnabled(enabled)
+			a.cfg.Speed.Enabled = enabled
+		case protocol.CmdChassisSetMaxPulses:
+			if p.Len < 4 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			left := int32(binary.BigEndian.Uint16(p.Payload[0:2]))
+			right := int32(binary.BigEndian.Uint16(p.Payload[2:4]))
+			if left == 0 || right == 0 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			a.speed.SetMaxPulses(left, right)
+			a.cfg.Speed.MaxPulsesL, a.cfg.Speed.MaxPulsesR = left, right
 		default:
 			a.sendResponse(p, protocol.ResultBadCmd, nil)
 			return
