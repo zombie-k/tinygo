@@ -1,0 +1,59 @@
+# Arcade 固件
+
+PCB V2 + STM32F103C8T6（bluepill）。简易车：Arcade 混控、五路循迹、HC-SR04
+超声、PS2 手柄；**无 MPU6050、无前向 IR、无转向舵机**，因此 Auto 避障模式
+关闭（`AllowAuto=false`），默认上电进入循迹模式。
+
+## 源文件
+
+| 文件 | 职责 |
+|------|------|
+| `main.go` | 启动、单 10ms 循环、UART RX goroutine、协议应答/遥测 |
+| `config.go` | `control.Config` 参数、`board.Arcade` 引脚、周期常量 |
+| `hardware.go` | 外设构造、`ReadInputs`/`ApplyDrive`/`SendTelemetry`/`ServiceDisplay` |
+| `ui.go` | 8 行 OLED 调试画面（只写 framebuffer，不直接 I2C） |
+
+## 循环
+
+单个 10ms 循环，顺序固定：
+
+1. `ReadInputs`：循迹每拍；PS2/超声 50ms；编码器 100ms。
+2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与应答/动作。
+3. `control.Update` 纯逻辑。
+4. `ApplyDrive`（唯一电机/舵机写点）→ 执行 batch 动作（`SonarAngle` → PCA9685 ch1；无转向舵机/IMU 的动作忽略）。
+5. 主环写应答帧。
+6. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
+7. 250ms 全屏重绘，20ms 最多刷 1 页 OLED。
+
+UART RX goroutine 只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART、
+不碰外设。所有 I2C（OLED/PCA9685）都在主循环。
+
+## 构建 / 烧录
+
+```bash
+tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
+tinygo flash -target=bluepill ./firmware/arcade
+```
+
+## 手柄
+
+| 按键 | 作用 |
+|------|------|
+| START | 非 Link 下 arm/disarm（arm 清除已锁存的 failsafe） |
+| SELECT | 急停：disarm；在 Link 中同时退回 Manual |
+| L1 / L2 | 切 Manual / Tracker |
+| Square | Auto（Arcade 不支持：非 Link 下忽略，Link 中按拒绝回退 Manual） |
+| Triangle / Cross | level +10 / -10（0..90） |
+| R1 / R2 | level 归零 |
+
+默认 `ModeTracker`；未接手柄不算 failsafe，UI 显示 `DISARMED`，主环在
+disarm 时最多每秒重试一次 `ps2.Reconfigure()`。
+
+## 硬件映射
+
+- 引脚以 `firmware/internal/board.Arcade` 为准，**Tracking5 = PC14**。
+- 电机 PWM：TIM4（PB8/PB9），方向脚 PB15/PB14/PB13/PB12。
+- 编码器：左 TIM3（PA6/PA7），右 TIM2（PA1/PA0）。
+- 超声：Trig PB10 / Echo PB11；声呐舵机 PCA9685 ch1。
+- OLED SSD1306 0x3C、PCA9685 0x40，I2C1 PB6/PB7 @ 400kHz。
+- 串口 UART1 @ 115200，帧格式见 `pkg/protocol`。
