@@ -345,7 +345,7 @@ type Safety struct {
 2. PS2 连续 3 次快速读取失败（约 150ms）→ `PS2OK=false`，`Armed=false`，`Failsafe=true`（`Reason=PS2Lost`），立即停车、转向回中、声呐舵机回中。**该判定只在 Link 模式之外生效**；Link 期间 PS2 失联被忽略（见 §7.4）。
 3. PS2 恢复后仍保持 `Armed=false`，必须重新按 `START`。`Failsafe` 在“PS2 连续成功 + 操作者重新 arm”后清除（见 §7.5）。
 4. Link 模式 500ms 无有效 `SetDrive/SetWheel` → 停车、`Armed=false`、退出 Link。
-5. 模式切换 → 停车、PID `Reset()`、避障 FSM 回 Idle、声呐舵机回中；`Armed` 保持（操作者主动切换）。**进入/退出 Link 例外**：进入 Link 时由主机显式 `SetReady(true)`；退出 Link 一律 `Armed=false`。
+5. 模式切换 → 停车、PID `Reset()`、避障 FSM 回 Idle、声呐舵机回中；**一律 `Armed=false`**（安全优先，操作者需重新 `START`）。**进入/退出 Link 例外**：进入 Link 时由主机显式 `SetReady(true)`；退出 Link 一律 `Armed=false`。
 6. 未知模式 → 回 Manual + 停车 + `Armed=false`。
 7. 执行器层（`hw.ApplyDrive`）再次检查 `Armed && !Failsafe`：不满足则左右轮 0、转向舵机中位、声呐舵机中位；任何模式/FSM 都不能绕过。
 8. 所有输出先 `Clamp(-100,100)`；电机驱动不再使用 `-1` 哨兵。
@@ -431,7 +431,7 @@ func AckermannMix(throttle, turn int16) (left, right int16)
 **符号契约（先定死，避免“测试通过但车反向”）**
 
 - 坐标：`turn > 0` = 右转。
-- `LineError`：**正数表示线在右侧**，负数表示线在左侧；低有效；多路取平均。
+- `LineError`：**正数表示线在右侧**，负数表示线在左侧；输入是**逻辑有效**（`true` = 检测到线），硬件层负责把低有效 GPIO 取反；多路取平均。
 - 物理顺序配置 `LineSensorOrder`：
   - 默认 `Tracking1Leftmost`：`Tracking1` 在车头最左，权重左→右 `-200,-100,0,+100,+200`；
   - 若 `Tracking1` 实际在最右，配置 `Reversed`，权重左→右 `+200,+100,0,-100,-200`；

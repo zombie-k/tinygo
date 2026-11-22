@@ -381,7 +381,7 @@ Expected: FAIL，`undefined: ArcadeMix`。
 
 - [ ] **Step 3: 实现 math.go**
 
-`ArcadeMix`：`left=throttle+turn`、`right=throttle-turn`，若 `max(abs)>100` 按 `v*100/max` 同步缩放；`AckermannMix` 按设计内侧减速；`TankMix` 返回反向轮速；`TurnPulseNs` 线性映射后加 `TrimNs` 并 clamp 到 `MinPulseNs..MaxPulseNs`；`Clamp100` 夹到 [-100,100]。
+`ArcadeMix`：`left=throttle+turn`、`right=throttle-turn`，若 `max(abs)>100` 按 `v*100/max` 同步缩放；`AckermannMix` 按设计内侧减速；`TankMix` 返回反向轮速；`TurnPulseNs` 用**分段线性**：中位锚定 `MidPulseNs+TrimNs`，两端分别锚定 `MinPulseNs`/`MaxPulseNs`（spec §8.3；不要用“全局线性后加 trim”，否则端点会偏 50µs），最后 clamp 到 `MinPulseNs..MaxPulseNs`；`Clamp100` 夹到 [-100,100]。
 
 - [ ] **Step 4: 写失败测试（PID）**
 
@@ -467,7 +467,7 @@ func TestTrackerTurnSign(t *testing.T) {
 
 - [ ] **Step 2: 实现 line.go/tracker.go**
 
-权重：默认 `Tracking1Leftmost` 为 `[-200,-100,0,100,200]`，`Reversed` 取反；低有效 `!pins[i]`；多路取平均。`UpdateLine` 无线时置 `Lost=true`、记录 `LostSinceMs`，返回 `LastError` 符号外推 `±300`；有线时更新 `LastError`、清 lost。`TrackerTurn`：`raw=pid.ComputeError(err)/1000`，`maxTurn=clamp(level*2,30,100)`，再 clamp 到 `±maxTurn`。
+权重：默认 `Tracking1Leftmost` 为 `[-200,-100,0,100,200]`，`Reversed` 取反；输入是**逻辑有效**（`true` = 检测到线；硬件层取反低有效 GPIO）；多路取平均。`UpdateLine` 无线时置 `Lost=true`、记录 `LostSinceMs`，返回 `LastError` 符号外推 `±300`；有线时更新 `LastError`、清 lost。`TrackerTurn`：`raw=pid.ComputeError(err)/1000`，`maxTurn=clamp(level*2,30,100)`，再 clamp 到 `±maxTurn`。
 
 - [ ] **Step 3: 写失败测试（safety/permissions）**
 
@@ -634,7 +634,7 @@ func TestSafetyGate(t *testing.T) {
 
 - [ ] **Step 2: 实现 mode.go/manual.go/link.go**
 
-`Update` 顺序：`UpdateSafety` → 处理 PS2 按钮/模式/level → 按模式产出 frame → `ApplySafety`。每个模式必须显式设置 `SonarAngle`：不改变用 `-1`，Manual 用 LY 映射，Tracker/Auto 用 90/扫描角。按钮：非 Link 时 L1/L2/Square 切 Manual/Tracker/Auto（Auto 需 `AllowAuto`），START 切换 armed，SELECT 停车，Triangle/Cross ±10 level，R1/R2 清零；Link 时 L1/L2/Square 退出 Link，**SELECT 急停并退出 Link/ disarm**，START 忽略。Manual：`throttle=RY*level/100`、`turn=LX*SteeringGainPct/100`（不再乘 level），IR 正向限 30，LY→声呐 0..180。Tracker：`UpdateLine`，丢线超 `TrackerLostLineMs` 按策略停车/继续；`TrackerTurn`；throttle=level。Auto：`UpdateAvoid`。Link：`Host.WheelSet` 用左右轮，否则 `Host.Throttle/Turn` 按车种混控；无命令停车。
+`Update` 顺序：`UpdateSafety` → 处理 PS2 按钮/模式/level → 按模式产出 frame → `ApplySafety`。每个模式必须显式设置 `SonarAngle`：不改变用 `-1`，Manual 用 LY 映射，Tracker/Auto 用 90/扫描角。按钮：非 Link 时 L1/L2/Square 切 Manual/Tracker/Auto（Auto 需 `AllowAuto`；切模式一律 disarm），START 切换 armed（**置 armed=true 时清 Failsafe/Reason，包括 LinkLost/PS2Lost**），SELECT 停车，Triangle/Cross ±10 level，R1/R2 清零；Link 时 L1/L2/Square 退出 Link，**SELECT 急停并退出 Link/disarm**，START 忽略。Manual：`throttle=RY*level/100`、`turn=LX*SteeringGainPct/100`（不再乘 level），IR 正向限 30，LY→声呐 0..180。Tracker：`UpdateLine`，丢线超 `TrackerLostLineMs` 按策略停车/继续；`TrackerTurn`；throttle=level。Auto：`UpdateAvoid`。Link：`Host.WheelSet` 用左右轮，否则 `Host.Throttle/Turn` 按车种混控；无命令停车。
 
 - [ ] **Step 3: 写失败测试（PS2 失联 + SELECT + Link）**
 
@@ -935,7 +935,7 @@ func Enable() bool; func IsEnabled() bool; func Get() uint32; func CyclesToNanos
 
 - [ ] **Step 2: 实现 tracking/encoder/dwt**
 
-`Tracker.Read()` 返回 5 路原始电平（低有效由 control 解释）；`GetPinState` 用 `pkg/textfmt`。编码器 `Get()` 返回 delta、`GetTotal()` 累加。DWT 从旧包迁入，保留冷启动修复。
+`Tracker.Read()` 返回 5 路**原始电平**；`hardware.ReadInputs` 把它取反为逻辑有效（`Line[i] = !raw[i]`，true=检测到线）再交给 control。`GetPinState` 用 `pkg/textfmt`。编码器 `Get()` 返回 delta、`GetTotal()` 累加。DWT 从旧包迁入，保留冷启动修复。
 
 - [ ] **Step 3: 编译检查**
 
@@ -1114,7 +1114,7 @@ func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame)
 func (h *hardware) SendTelemetry(st *control.State, seq uint8)
 func (h *hardware) ServiceDisplay(nowMs int64, st *control.State)
 ```
-`ReadInputs`：50ms PS2 `ReadGamepadFast`（`Attempted=true`）、50ms 超声 `Take`+`Trigger`、10ms 循迹、100ms 编码器（可 0）、无 IR/IMU。硬件层保存 `sonarLastMM/sonarLastMs`：`Take` ok 时更新；每拍 `SonarValid = lastMs>0 && now-lastMs<=150`，无效时 `SonarMM=-1`。`ApplyDrive`：`st.Armed && !st.Safety.Failsafe` 才 `motor.SetSpeed(f.Left,f.Right)`，否则 `Stop`；`f.SonarAngle>=0` 时 `servo.SetAngle`；无转向舵机。`SendTelemetry` 用 `protocol.EncodeTelemetry` + `uart.Write`。`ServiceDisplay` 250ms 调 `ui.Draw(b *fb.Buffer, st *control.State)` + `MarkAllDirty`，20ms `FlushPage` 下一页。
+`ReadInputs`：50ms PS2 `ReadGamepadFast`（`Attempted=true`）、50ms 超声 `Take`+`Trigger`、10ms 循迹（`raw := tracker.Read(); Line[i] = !raw[i]`）、100ms 编码器（可 0）、无 IR/IMU。硬件层保存 `sonarLastMM/sonarLastMs`：`Take` ok 时更新；每拍 `SonarValid = lastMs>0 && now-lastMs<=150`，无效时 `SonarMM=-1`。`ApplyDrive`：`st.Armed && !st.Safety.Failsafe` 才 `motor.SetSpeed(f.Left,f.Right)`，否则 `Stop`；`f.SonarAngle>=0` 时 `servo.SetAngle`；无转向舵机。`SendTelemetry` 用 `protocol.EncodeTelemetry` + `uart.Write`。`ServiceDisplay` 250ms 调 `ui.Draw(b *fb.Buffer, st *control.State)` + `MarkAllDirty`，20ms `FlushPage` 下一页。
 
 - [ ] **Step 3: 写 main.go**
 
@@ -1159,7 +1159,7 @@ git commit -m "feat(arcade): rewrite on internal control loop and protocol"
 
 - [ ] **Step 2: 写 hardware.go**
 
-构造 UART/LED/PS2/L298N/PCA9685/MPU/OLED/循迹/超声/IR/编码器；`ReadInputs` 增加 20ms MPU `Update`（失败 `IMUOK=false`）、50ms IR `!pin.Get()`、100ms 编码器；超声同样维护 `sonarLastMM/sonarLastMs`，`SonarValid` 用 150ms 窗口。`ApplyDrive` 增加 `f.Steering`→`servo.SetPulse(control.TurnPulseNs(...))`，`f.SonarAngle`→ch1，`st.Armed && !Failsafe` 才写；`SendTelemetry`/`ServiceDisplay` 同 Task 15。
+构造 UART/LED/PS2/L298N/PCA9685/MPU/OLED/循迹/超声/IR/编码器；`ReadInputs` 增加 20ms MPU `Update`（失败 `IMUOK=false`）、50ms IR `!pin.Get()`、100ms 编码器；循迹 `raw := tracker.Read(); Line[i] = !raw[i]`（逻辑有效）；超声同样维护 `sonarLastMM/sonarLastMs`，`SonarValid` 用 150ms 窗口。`ApplyDrive` 增加 `f.Steering`→`servo.SetPulse(control.TurnPulseNs(...))`，`f.SonarAngle`→ch1，`st.Armed && !Failsafe` 才写；`SendTelemetry`/`ServiceDisplay` 同 Task 15。
 
 - [ ] **Step 3: 写 main.go**
 
