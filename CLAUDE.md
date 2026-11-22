@@ -10,7 +10,7 @@
   - `app/stm32/arcade`：左右轮差速
 - 共享纯逻辑：`pkg/car`（运动学/模式/避障）与 `pkg/protocol`（v1 协议）；两者不得导入 `machine`，可在电脑上直接测试。
 - 调度：akeman 用 `pkg/dwt.NewTicker(10_000)`（参数单位微秒，即 10ms）驱动主循环，并带 DWT 失效保护；arcade 仍用 `time.NewTicker(10 * time.Millisecond)`。两车任务划分相同（10/20/50/100/250ms）。
-- 最终尺寸（`-size short`）：akeman Flash 36,924 / RAM 7,032；arcade Flash 59,016 / RAM 8,764。
+- 最终尺寸（`-size short`）：akeman Flash 37,356 / RAM 7,032；arcade Flash 59,112 / RAM 8,764。
 - 协议：UART1 115200 8N1，协议 v1；`Steering.SetPulse` 载荷单位为微秒；Link 超时 500ms。
 - 遗留工具：`host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧），与当前固件不兼容；新控制请用 `host/ioctrl` 或 `host/gui`。
 - 文档：`docs/requirements.md`、`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md`。
@@ -19,7 +19,7 @@
 
 ```bash
 # 纯逻辑测试（必须全部 PASS）
-go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
+go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
 
 # 两车尺寸构建
 tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
@@ -36,9 +36,9 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 
 ## 硬约束
 
-- akeman Flash 不得超过 63,000 字节（重构前 62,804/65,536，当前 36,924）；arcade 不得超过 62,000 字节（当前 59,016，余量约 3KB）；两车 RAM ≤12,288。每次改动报告 `-size short`。
+- akeman Flash 不得超过 63,000 字节（重构前 62,804/65,536，当前 37,356）；arcade 不得超过 62,000 字节（当前 59,112，余量约 2.9KB）；两车 RAM ≤12,288。每次改动报告 `-size short`。
 - `pkg/car`、`pkg/protocol` 不得导入 `machine`；控制与协议路径不得堆分配。
-- 两车独立编译、独立烧录；不得引入 `Board` 抽象或构建标签。
+- 两车独立编译、独立烧录；不得引入 `Board` 抽象或按车构建标签；`pkg/tool/utils.go` 使用 `//go:build tinygo` 以便主机侧 `go test` 编译。
 - 不修改 `test/`、`terminal/`、`stm32/`、`xiangqian5/`、`examples/`、`sensor/display` 等遗留目录。
 - 所有新增/修改的 Go 文件必须 `gofmt`；注释/文档用中文，标识符用英文。
 - 控制参数未经实车验证，不得声称“已调好”。
@@ -49,8 +49,8 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 2. 纯逻辑改动先在 `pkg/car` / `pkg/protocol` 写失败测试，再实现、再跑 `go test`。
 3. 硬件相关改动同步更新 `docs/hardware.md` 与 `docs/verification.md` 清单。
 4. 改完执行：
-   - `gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui`
-   - `go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link`
+   - `gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui`
+   - `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`
    - 两车 `tinygo build -size short`。
 5. 记录 Flash/RAM；超限按设计规格第 11 节（`docs/superpowers/specs/2026-11-22-stm32f103-tinygo-car-refactor-design.md`）的降级顺序处理。
 6. 涉及协议时同步 `pkg/protocol`、`host/link`、`host/ioctrl`、`host/gui/protocol.py` 与 `docs/protocol.md`。
@@ -63,7 +63,7 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 - OLED 全屏刷新在 400kHz 下约 23ms（旧 100kHz 配置约 90ms）；不要放在 20ms 控制路径里。
 - 超声 `GetDistance()` 返回 `-1` 表示无新数据，不是 0mm；超过 150ms 无新样本距离无效。
 - 舵机脉宽：超声波 0.5–2.5ms，前轮 1.166–1.833ms，不可混用。
-- Link 模式下 `ready=true` 时，500ms 无 `SetDrive`/`SetWheel` 续期超时回 Manual；Stop/SELECT 后 `ready=false` 会保持 Link，重新使能后的下一控制周期再判定；GUI 仅在速度非 0 时每 200ms 保活。
+- Link 模式下 `ready=true` 时，500ms 无 `SetDrive`/`SetWheel` 续期超时回 Manual；Stop/SELECT 后 `ready=false` 会保持 Link，重新使能后的下一控制周期再判定；GUI 仅在速度 0→非 0 或 PS2 接管后再次调速时发送一次 `SetMode(3)`，之后每 200ms 只发 `SetWheel` 保活；收到 `ResultNotReady` 后停止保活，避免覆盖 PS2 优先权。
 - 改协议时先更新金帧测试 `AA 55 01 01 00 01 01 00 35 ED`，并升级 `VER`。
 - akeman 依赖 DWT 节拍与失效保护；`DWT FAIL`/`DWT STALL` 时只有复位能恢复。
 

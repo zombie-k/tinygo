@@ -1,6 +1,10 @@
 package car
 
-import "github.com/zombie-k/tinygo/pkg/pid"
+import (
+	"time"
+
+	"github.com/zombie-k/tinygo/pkg/pid"
+)
 
 // PIDConfig 是循迹 PID 的默认参数。
 type PIDConfig struct {
@@ -61,4 +65,35 @@ func YawReached(deltaCentiDeg, targetCentiDeg, toleranceCentiDeg int32, left boo
 		return deltaCentiDeg <= -threshold
 	}
 	return deltaCentiDeg >= threshold
+}
+
+// DriveAllowed 判断当前状态是否允许输出驱动。
+// 规则：ready=false 一律禁止；Link 模式允许（UART 保活不依赖 PS2）；
+// Manual 必须连接 PS2；Tracker/Auto 在 StopOnLinkLoss=true 时也必须连接 PS2。
+// 其他内部模式返回 true，由 control 的 default 分支兜底停车。
+func DriveAllowed(ready, conn bool, mode Mode, stopOnLinkLoss bool) bool {
+	if !ready {
+		return false
+	}
+	if mode == ModeLink {
+		return true
+	}
+	if !conn {
+		if mode == ModeManual {
+			return false
+		}
+		if (mode == ModeTracker || mode == ModeAuto) && stopOnLinkLoss {
+			return false
+		}
+	}
+	return true
+}
+
+// LinkExpired 判断 Link 控制命令是否已超过 timeout 未刷新。
+// last 为零值（从未收到命令）时视为已过期。
+func LinkExpired(now, last time.Time, timeout time.Duration) bool {
+	if last.IsZero() {
+		return true
+	}
+	return now.Sub(last) > timeout
 }

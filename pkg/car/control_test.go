@@ -2,6 +2,7 @@ package car
 
 import (
 	"testing"
+	"time"
 
 	"github.com/zombie-k/tinygo/pkg/pid"
 )
@@ -45,6 +46,57 @@ func TestYawTurn(t *testing.T) {
 	for _, tc := range cases {
 		if got := YawTurn(tc.err, tc.gain); got != tc.want {
 			t.Fatalf("YawTurn(%d,%d) = %d, want %d", tc.err, tc.gain, got, tc.want)
+		}
+	}
+}
+
+func TestDriveAllowed(t *testing.T) {
+	cases := []struct {
+		name           string
+		ready, conn    bool
+		mode           Mode
+		stopOnLinkLoss bool
+		want           bool
+	}{
+		{"not ready", false, true, ModeManual, true, false},
+		{"not ready link", false, false, ModeLink, true, false},
+		{"link no ps2", true, false, ModeLink, true, true},
+		{"link ps2", true, true, ModeLink, true, true},
+		{"manual no ps2", true, false, ModeManual, true, false},
+		{"manual ps2", true, true, ModeManual, true, true},
+		{"tracker no ps2 stop", true, false, ModeTracker, true, false},
+		{"tracker no ps2 no stop", true, false, ModeTracker, false, true},
+		{"tracker ps2", true, true, ModeTracker, true, true},
+		{"auto no ps2 stop", true, false, ModeAuto, true, false},
+		{"auto no ps2 no stop", true, false, ModeAuto, false, true},
+		{"auto ps2", true, true, ModeAuto, true, true},
+	}
+	for _, tc := range cases {
+		if got := DriveAllowed(tc.ready, tc.conn, tc.mode, tc.stopOnLinkLoss); got != tc.want {
+			t.Fatalf("%s: DriveAllowed(%v,%v,%d,%v) = %v, want %v",
+				tc.name, tc.ready, tc.conn, tc.mode, tc.stopOnLinkLoss, got, tc.want)
+		}
+	}
+}
+
+func TestLinkExpired(t *testing.T) {
+	base := time.Unix(1000, 0)
+	const timeout = 500 * time.Millisecond
+	cases := []struct {
+		name string
+		now  time.Time
+		last time.Time
+		want bool
+	}{
+		{"zero last", base, time.Time{}, true},
+		{"fresh", base, base, false},
+		{"under timeout", base.Add(499 * time.Millisecond), base, false},
+		{"exactly timeout", base.Add(timeout), base, false},
+		{"over timeout", base.Add(timeout + time.Millisecond), base, true},
+	}
+	for _, tc := range cases {
+		if got := LinkExpired(tc.now, tc.last, timeout); got != tc.want {
+			t.Fatalf("%s: LinkExpired = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

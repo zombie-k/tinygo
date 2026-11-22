@@ -124,6 +124,58 @@ func TestServoPulse(t *testing.T) {
 	}
 }
 
+func TestServoPulseReversed(t *testing.T) {
+	// 舵机反向安装：对调 Min/Max 后数值上 Min > Max。
+	cfg := ServoConfig{
+		MinPulseNs:     1_833_333,
+		MaxPulseNs:     1_166_666,
+		PeriodUs:       20_000,
+		TickResolution: 4096,
+	}
+	if got := ServoTurnPulse(-100, cfg); got != 1_833_333 {
+		t.Fatalf("reversed turn -100 = %d, want 1833333", got)
+	}
+	if got := ServoTurnPulse(100, cfg); got != 1_166_666 {
+		t.Fatalf("reversed turn 100 = %d, want 1166666", got)
+	}
+	if got := ServoTurnPulse(0, cfg); got != 1_500_000 {
+		t.Fatalf("reversed turn 0 = %d, want 1500000", got)
+	}
+	if got := ServoAnglePulse(0, cfg); got != 1_833_333 {
+		t.Fatalf("reversed angle 0 = %d, want 1833333", got)
+	}
+	if got := ServoAnglePulse(90, cfg); got != 1_500_000 {
+		t.Fatalf("reversed angle 90 = %d, want 1500000", got)
+	}
+	if got := ServoAnglePulse(180, cfg); got != 1_166_666 {
+		t.Fatalf("reversed angle 180 = %d, want 1166666", got)
+	}
+}
+
+func TestPulseToTickReversed(t *testing.T) {
+	cfg := ServoConfig{
+		MinPulseNs:     1_833_333,
+		MaxPulseNs:     1_166_666,
+		PeriodUs:       20_000,
+		TickResolution: 4096,
+	}
+	cases := []struct {
+		pulse int
+		tick  uint32
+	}{
+		{1_166_666, 238},
+		{1_500_000, 307},
+		{1_833_333, 375},
+		{500_000, 238},   // 低于数值下限，夹到 1.166ms
+		{2_500_000, 375}, // 高于数值上限，夹到 1.833ms
+	}
+	for _, tc := range cases {
+		if got := PulseToTick(tc.pulse, cfg); got != tc.tick {
+			t.Fatalf("reversed PulseToTick(%d) = %d, want %d", tc.pulse, got, tc.tick)
+		}
+	}
+}
+
 func TestPulseToTick(t *testing.T) {
 	cfg := ServoConfig{
 		MinPulseNs:     500_000,

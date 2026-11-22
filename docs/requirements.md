@@ -191,7 +191,7 @@
 | LINK-003 | P0 | 仅在 `ready=true` 时评估：500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual；`ready=false`（如 Stop/SELECT 后）时该分支不执行，模式保持 Link；期间的 SetDrive/SetWheel 仍刷新 `lastLink` | `ready=true` 时停止发送 0.5s 后车辆停、遥测 mode=0、ready=0；Stop/SELECT 后则保持 mode=3、ready=0；重新使能后仅当最后一次命令距使能不超过 500ms 时车辆按该值运动，否则回 Manual 不运动 |
 | LINK-004 | P0 | `SetMode(0/1/2)` 退出 Link，恢复 PS2；arcade 仅支持 0/1/3 | 主动切模式后 PS2 可再次控制 |
 
-> 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。超时分支仅在 `ready=true` 时评估。`host/gui/ui.py`、`pid.py` 仅在目标速度非 0 时以 200ms 周期重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link。`host/gui/simulator.py` 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
+> 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。超时分支仅在 `ready=true` 时评估。`host/gui/ui.py`、`pid.py` 仅在速度 0→非 0，或 PS2 接管（收到 `ResultNotReady`）后用户再次调速时发送一次 `SetMode(3)` 显式进入 Link；进入后每 200ms 只重发 `SetWheel` 保活，不再重发 `SetMode(3)`（后者会每 200ms 强制 `ready=true`，覆盖 PS2 的 L1/L2/Square/SELECT）。收到 `ResultNotReady` 后置 `link_engaged=False` 并停止保活驱动，PS2 保持控制；速度为 0 时停止保活，车辆约 500ms 后超时退出 Link；断开连接时取消定时链，重连时重置解析器并只调度一条保活链。`host/gui/simulator.py` 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
 
 ### 5.6 遥测与协议（TELEM）
 
@@ -217,7 +217,7 @@
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
 | SAFE-001 | P0 | `ready=false` 时电机停止；akeman 前轮回中；arcade 无转向舵机 | 不按 START 时车轮不转；akeman 前轮在中位 |
-| SAFE-002 | P0 | 手动/Link 失联立即停车；循迹/自动默认也停车（`StopOnLinkLoss=true`，可配）；手动模式始终停车 | 拔掉 PS2：Manual/Tracker/Auto 立即停；Link 由 500ms 超时停 |
+| SAFE-002 | P0 | 手动/Link 失联立即停车；循迹/自动默认也停车（`StopOnLinkLoss=true`，可配）；手动模式始终停车；失联后 `SetReady(1)` 不得绕过停车 | 拔掉 PS2：Manual/Tracker/Auto 立即停；随后即使 `SetReady(1)`（遥测 `FlagReady=1`）也因 `DriveAllowed` 拒绝而不输出（Manual 需要连接；Tracker/Auto 在 `StopOnLinkLoss=true` 时需要连接）；Link 由 500ms 超时停 |
 | SAFE-003 | P0 | 所有输出限幅 -100..100；舵机脉宽夹在目标通道配置范围内 | 单元测试 `TestClamp100`/`TestPulseToTick`；异常命令不能写出范围 |
 | SAFE-004 | P0 | 协议未知模式返回 `ResultBadArg` 且模式保持不变；内部 `control(default)` 异常模式回退到 Manual 并停车（协议不可达，需注入/单测验证） | 发送 `SetMode(9)` 收到错误码且 mode 不变；内部 default 分支通过注入测试覆盖 |
 | SAFE-005 | P0 | 协议 CRC/尾字节/长度错误时丢帧并重新同步 | 单元测试 `TestParserResync`、`TestParserBadCRC`、`TestParserBadTail`、`TestParserRejectsOversizeLenAndResyncs` |
@@ -239,11 +239,11 @@
 
 | ID | 优先级 | 需求 | 验收标准 / 当前证据 |
 |---|---|---|---|
-| NFR-001 | P0 | akeman Flash ≤63,000 字节；arcade ≤62,000 字节 | 当前 36,924 / 59,016 字节（`-size short`） |
+| NFR-001 | P0 | akeman Flash ≤63,000 字节；arcade ≤62,000 字节 | 当前 37,356 / 59,112 字节（`-size short`） |
 | NFR-002 | P0 | RAM ≤12,288 字节 | 当前 7,032 / 8,764 字节 |
 | NFR-003 | P1 | 基础调度 10ms；控制 20ms；输入/声呐 50ms；遥测默认 100ms；OLED 250ms | 代码中 tick/分频与本节一致 |
 | NFR-004 | P1 | I2C 400kHz；实车不稳定可回退 100kHz 并将 OLED 调到 500ms | 两车 I2C 配置 400_000；回退项写入配置说明 |
-| NFR-005 | P0 | 纯逻辑包可在电脑上 `go test`，不依赖 `machine` | `go test ./pkg/car ./pkg/protocol ./pkg/tool` 通过 |
+| NFR-005 | P0 | 纯逻辑包可在电脑上 `go test`，不依赖 `machine` | `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link` 通过 |
 | NFR-006 | P0 | 协议在噪声/截断/错误 CRC 下能重同步 | `pkg/protocol` 重同步测试通过 |
 | NFR-007 | P0 | 两车可独立编译、独立烧录，互不依赖构建标签 | 两条 `tinygo build` 命令分别成功 |
 | NFR-008 | P1 | 文档可让新开发者完成构建、烧录、调试与参数调整 | README、`docs/verification.md` 已具备；实现/协议/硬件见 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md` |
@@ -454,8 +454,8 @@
 
 | ID | 优先级 | 验收项 | 方法 | 通过条件 | 当前状态 |
 |---|---|---|---|---|---|
-| AC-001 | P0 | 两车独立编译与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman ≤63,000B、arcade ≤62,000B | 已通过（36,924 / 59,016） |
-| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui`（已知遗留未格式化：`sensor/mpu6050/mpu6050.go`、`sensor/ir_remote/ir.go`、`sensor/mpu6050dmp/registers.go`）、`go test ./pkg/car ./pkg/protocol ./pkg/tool`、`go build ./host/link`、`go build -o ./ioctrl ./host/ioctrl`、Python `py_compile` | 变更目录无格式输出；测试 PASS；构建/语法检查通过 | 分任务已通过；Task 16 复验 |
+| AC-001 | P0 | 两车独立编译与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman ≤63,000B、arcade ≤62,000B | 已通过（37,356 / 59,112） |
+| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui`（已知遗留未格式化：`sensor/mpu6050/mpu6050.go`、`sensor/ir_remote/ir.go`、`sensor/mpu6050dmp/registers.go`）、`go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`、`go build ./host/link`、`go build -o ./ioctrl ./host/ioctrl`、Python `py_compile` | 变更目录无格式输出；测试 PASS；构建/语法检查通过 | 分任务已通过；Task 16 复验；final fix wave 复验 |
 | AC-003 | P0 | 上电与自检 | 实车上电；观察 OLED、UART、LED；拔手柄上电 | 1s 后初始化；PS2 失败有提示；akeman 有 MPU 校准提示；LED 状态正确 | 实车待验证 |
 | AC-004 | P0 | 手动模式 | 实车：摇杆、level、START/SELECT、红外（akeman） | 油门/转向方向正确；level 单次缩放；SELECT 立即停；红外限速 30 | 实车待验证 |
 | AC-005 | P0 | 循迹模式 | 实车：直道、左右弯、全白丢线 | 不脱线；PID 限幅有效；丢线直行；切模式无积分残留 | 实车待验证 |
@@ -504,7 +504,7 @@
 | AUTO-010 | `pkg/car/avoid.go:Update`；akeman `controlAuto` | `TestAvoidScanAndArcTurn` | AC-006 |
 | LINK-001 | 两车 `execute(CmdSystemSetMode)` | — | AC-007 |
 | LINK-002 | 两车 `execute(SetDrive/SetWheel)`；`pkg/car/motion.go:WheelToArcade` | `TestWheelToArcade` | AC-007 |
-| LINK-003 | 两车 `control`（Link 超时分支） | — | AC-007 |
+| LINK-003 | 两车 `control`（Link 超时分支）；`pkg/car/control.go:LinkExpired` | `TestLinkExpired` | AC-007 |
 | LINK-004 | 两车 `execute(SetMode)`；akeman `clearLink` | — | AC-007 |
 | TELEM-001 | 两车 `sendTelemetry`；主循环 `telemetryDiv` | — | AC-009 |
 | TELEM-002 | 两车 `currentTelemetry` | `TestTelemetryRoundTrip` | AC-009 |
@@ -514,7 +514,7 @@
 | UI-002 | `app/stm32/akeman/main.go:draw` | — | AC-011 |
 | UI-003 | `app/stm32/arcade/main.go:draw` | — | AC-011 |
 | SAFE-001 | 两车 `control(!ready)`；akeman `stop` | — | AC-010 |
-| SAFE-002 | 两车 `pollPS2`；`control` Link 超时 | — | AC-007、AC-010 |
+| SAFE-002 | 两车 `pollPS2`；`control` 入口 `car.DriveAllowed`；`control` Link 超时 | `TestDriveAllowed`、`TestLinkExpired` | AC-007、AC-010 |
 | SAFE-003 | `pkg/car/motion.go:Clamp100/NormalizeMotorSpeed/PulseToTick` | `TestClamp100`、`TestNormalizeMotorSpeed`、`TestPulseToTick` | AC-010 |
 | SAFE-004 | 两车 `control(default)`（协议不可达，需注入测试）；`execute` 默认分支 | — | AC-010 |
 | SAFE-005 | `pkg/protocol/protocol.go:Parser` | `TestParserResync`、`TestParserBadCRC`、`TestParserBadTail`、`TestParserRejectsOversizeLenAndResyncs` | AC-008 |
@@ -533,7 +533,7 @@
 | NFR-002 | 同上 RAM 列；AC-001 |
 | NFR-003 | 两车主循环代码；AC-009、AC-011 |
 | NFR-004 | 两车 `setup` 的 I2C 400kHz；AC-003、AC-011 |
-| NFR-005 | `go test ./pkg/car ./pkg/protocol ./pkg/tool`；AC-002 |
+| NFR-005 | `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`；AC-002 |
 | NFR-006 | `pkg/protocol` 重同步测试；AC-008 |
 | NFR-007 | 两条独立构建命令；AC-001 |
 | NFR-008 | README 与 `docs/verification.md` 已有；实现/协议/硬件见 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`；AC-002、AC-012 |

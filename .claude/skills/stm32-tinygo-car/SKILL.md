@@ -17,9 +17,9 @@ description: Use when working on this repository's STM32F103C8T6 TinyGo car firm
 
 - 模块 `github.com/zombie-k/tinygo`；两车独立编译、独立烧录。
 - akeman：`pkg/dwt.NewTicker(10_000)` 10ms 节拍 + DWT 失效保护；arcade：`time.NewTicker(10ms)`。
-- 最终尺寸：akeman 36,924B Flash / 7,032B RAM；arcade 59,016B / 8,764B。上限：akeman 63,000B、arcade 62,000B、RAM 12,288B。
+- 最终尺寸：akeman 37,356B Flash / 7,032B RAM；arcade 59,112B / 8,764B。上限：akeman 63,000B、arcade 62,000B、RAM 12,288B。
 - 协议 v1（UART1 115200 8N1）；ping 金帧 `AA 55 01 01 00 01 01 00 35 ED`；`SetPulse` 单位为微秒。
-- Link 超时 500ms；GUI 在速度非 0 时每 200ms 保活。
+- Link 超时 500ms；GUI 仅在速度 0→非 0 或 PS2 接管后再次调速时发一次 `SetMode(3)`，之后每 200ms 只发 `SetWheel` 保活；收到 `ResultNotReady` 后停止保活，避免覆盖 PS2 优先权。
 - `host/pi4b`、`host/gamepad` 使用旧 `pkg/ioctrl`，与当前固件不兼容。
 
 ## 工作流
@@ -29,7 +29,7 @@ description: Use when working on this repository's STM32F103C8T6 TinyGo car firm
 3. 改完跑：
 
    ```bash
-   go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
+   go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
    tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
    tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
    ```

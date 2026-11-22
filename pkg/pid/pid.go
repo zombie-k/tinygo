@@ -106,9 +106,20 @@ func (pid *Controller) Compute(target, current int32) int32 {
 	pid.prevError = err
 
 	// 4. 计算总输出
-	output := pid.Kp*err + pid.Ki*pid.integral + pid.Kd*derivative
-
-	return output
+	// 使用 int64 中间量：Ki 与积分都可能较大，int32 相乘会溢出；
+	// 结果在返回前饱和到 int32 范围。
+	output := int64(pid.Kp)*int64(err) +
+		int64(pid.Ki)*int64(pid.integral) +
+		int64(pid.Kd)*int64(derivative)
+	const maxInt32 = int64(1<<31 - 1)
+	const minInt32 = int64(-1 << 31)
+	if output > maxInt32 {
+		return int32(maxInt32)
+	}
+	if output < minInt32 {
+		return int32(minInt32)
+	}
+	return int32(output)
 }
 
 // Reset 重置内部状态 (积分和历史误差)

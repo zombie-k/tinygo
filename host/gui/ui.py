@@ -15,7 +15,7 @@ from protocol import (
     DEV_SYSTEM, DEV_CHASSIS, DEV_STEERING,
     CMD_SYSTEM_STATUS, CMD_SYSTEM_SET_MODE, CMD_CHASSIS_SET_WHEEL, CMD_CHASSIS_SET_PID,
     CMD_CHASSIS_STOP, CMD_STEERING_SET_ANGLE,
-    TYPE_RSP, TYPE_EVT, EVT_TELEMETRY, RESULT_OK,
+    TYPE_RSP, TYPE_EVT, EVT_TELEMETRY, RESULT_OK, RESULT_NOT_READY,
 )
 
 class PIDTunerApp:
@@ -46,6 +46,11 @@ class PIDTunerApp:
         self.data_target = deque([0]*self.max_points, maxlen=self.max_points)
 
         self.target_speed = 0
+
+        # Link 保活状态：只有用户显式调速进入 Link 后才发送 SetWheel，
+        # 避免每 200ms 重发 SetMode(3) 覆盖 PS2 模式键/停车。
+        self.link_engaged = False
+        self.link_after_id = None
 
         # 舵机状态 (预留)
         self.servo_h_angle = 90
@@ -203,7 +208,10 @@ class PIDTunerApp:
                 self.btn_connect.config(text="Disconnect")
 
                 self.parser = Parser()
-                self.root.after(200, self.link_tick)
+                self.link_engaged = False
+                if self.link_after_id is not None:
+                    self.root.after_cancel(self.link_after_id)
+                self.link_after_id = self.root.after(200, self.link_tick)
 
                 self.read_thread = threading.Thread(target=self.read_loop, daemon=True)
                 self.read_thread.start()
@@ -212,6 +220,10 @@ class PIDTunerApp:
                 messagebox.showerror("Error", str(e))
         else:
             self.is_connected = False
+            self.link_engaged = False
+            if self.link_after_id is not None:
+                self.root.after_cancel(self.link_after_id)
+                self.link_after_id = None
             if self.ser:
                 self.ser.close()
             self.btn_connect.config(text="Connect")
@@ -224,15 +236,19 @@ class PIDTunerApp:
             self.ser.write(encode_request(dev_type, cmd, self.seq, payload))
         except Exception:
             self.is_connected = False
+            self.link_engaged = False
             self.btn_connect.config(text="Connect")
 
     def link_tick(self):
-        if self.is_connected:
-            if self.target_speed:
-                self.send_packet(DEV_SYSTEM, CMD_SYSTEM_SET_MODE, b"\x03")
-                self.send_packet(DEV_CHASSIS, CMD_CHASSIS_SET_WHEEL,
-                                 struct.pack('>bb', self.target_speed, self.target_speed))
-            self.root.after(200, self.link_tick)
+        self.link_after_id = None
+        if not self.is_connected:
+            return
+        # 只发送驱动保活，不重发 SetMode(3)：后者会强制 ready=true，
+        # 在约 200ms 内覆盖 PS2 的 L1/L2/Square/SELECT。
+        if self.target_speed and self.link_engaged:
+            self.send_packet(DEV_CHASSIS, CMD_CHASSIS_SET_WHEEL,
+                             struct.pack('>bb', self.target_speed, self.target_speed))
+        self.link_after_id = self.root.after(200, self.link_tick)
 
     def send_pid(self):
         kp = int(self.vars_pid['Kp'].get())
@@ -244,17 +260,25 @@ class PIDTunerApp:
 
     def on_speed_change(self, val):
         speed = int(float(val))
+        prev_speed = self.target_speed
         self.target_speed = speed
         if self.lbl_speed is not None:
             self.lbl_speed.config(text=f"Speed: {speed}%")
         if speed:
-            self.send_packet(DEV_SYSTEM, CMD_SYSTEM_SET_MODE, b"\x03")
+            # 仅在速度 0→非 0，或 PS2 接管（link_engaged 已被 NotReady 清除）
+            # 后用户再次调速时显式进入 Link。
+            if not self.link_engaged or prev_speed == 0:
+                self.send_packet(DEV_SYSTEM, CMD_SYSTEM_SET_MODE, b"\x03")
+                self.link_engaged = True
+        else:
+            self.link_engaged = False
         self.send_packet(DEV_CHASSIS, CMD_CHASSIS_SET_WHEEL,
                          struct.pack('>bb', speed, speed))
 
     def emergency_stop(self):
         self.scale_speed.set(0)
         self.target_speed = 0
+        self.link_engaged = False
         if self.lbl_speed is not None:
             self.lbl_speed.config(text="Speed: 0%")
         self.send_packet(DEV_CHASSIS, CMD_CHASSIS_STOP)
@@ -290,6 +314,10 @@ class PIDTunerApp:
                         if pkt["type"] == TYPE_RSP:
                             if pkt["payload"] and pkt["payload"][0] != RESULT_OK:
                                 print(f"RSP dev={pkt['dev']} cmd={pkt['cmd']} result={pkt['payload'][0]}")
+                                if pkt["payload"][0] == RESULT_NOT_READY:
+                                    # PS2 已接管或固件已退出 Link：停止保活驱动，
+                                    # 等用户再次调速时显式重新进入 Link。
+                                    self.link_engaged = False
                         elif pkt["type"] == TYPE_EVT and pkt["cmd"] == EVT_TELEMETRY:
                             self.parse_telemetry(pkt)
                 else:

@@ -184,6 +184,9 @@ func (a *app) initPS2() {
 func (a *app) pollPS2() {
 	if !a.ps2.ReadGamepad(false, 0) {
 		a.conn = false
+		// 失联时清空摇杆缓存，避免重新使能后按旧值驱动。
+		a.stickX = 0
+		a.stickY = 0
 		led.High()
 		if a.mode != car.ModeLink && (a.cfg.StopOnLinkLoss || a.mode == car.ModeManual) {
 			a.ready = false
@@ -231,7 +234,7 @@ func (a *app) pollPS2() {
 }
 
 func (a *app) control(now time.Time) {
-	if !a.ready {
+	if !car.DriveAllowed(a.ready, a.conn, a.mode, a.cfg.StopOnLinkLoss) {
 		a.throttle = 0
 		a.turn = 0
 		a.driver.SetSpeed(0, 0)
@@ -249,7 +252,7 @@ func (a *app) control(now time.Time) {
 		a.trkErr = a.tracker.GetErrors()
 		a.throttle, a.turn = car.TrackerOutput(a.trkErr, a.level, a.trackerPID, a.cfg.Tracker)
 	case car.ModeLink:
-		if now.Sub(a.lastLink) > a.cfg.LinkTimeout {
+		if car.LinkExpired(now, a.lastLink, a.cfg.LinkTimeout) {
 			a.mode = car.ModeManual
 			a.ready = false
 			a.throttle = 0

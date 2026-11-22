@@ -196,7 +196,27 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 - `servo 1 90` / `center 1` 回中；`servo 1 0` 与 `servo 1 180` 对应左右最大扫描角。
 - 自动避障使用的扫描角为 180/135/45/0（左 90°/左 45°/右 45°/右 90°）。
 - 手动模式下，左摇杆 Y（`PSS_LY`）可直接控制云台扫描，便于观察环境。
-- 如果云台方向与预期相反（左转时舵机往右），把 `Servo.MinPulseNs` 与 `MaxPulseNs` 对调或机械翻转安装。
+- 如果云台方向与预期相反（左转时舵机往右），把 `Servo.MinPulseNs` 与 `MaxPulseNs` 对调或机械翻转安装；对调后属于反转范围，`PulseToTick` 会先归一化上下限，两个端点仍能各自映射。操作与检查清单见 5.4。
+
+### 5.4 舵机方向反转（对调 Min/Max）
+
+适用于 `Servo`（超声波云台）与 `TurnServo`（前轮转向）。反转后的配置数值上 `MinPulseNs > MaxPulseNs`，这是预期状态，不需要额外改代码：
+
+| 映射 | 正常配置 | 反转配置（对调 Min/Max） |
+|---|---|---|
+| `ServoTurnPulse(-100)` | 数值最小脉宽 | 数值最大脉宽（`MinPulseNs`） |
+| `ServoTurnPulse(+100)` | 数值最大脉宽 | 数值最小脉宽（`MaxPulseNs`） |
+| `ServoAnglePulse(0)` | 最小脉宽端 | 最大脉宽端 |
+| `ServoAnglePulse(180)` | 最大脉宽端 | 最小脉宽端 |
+
+操作与检查清单：
+
+1. 断电，记录原始 `MinPulseNs/MaxPulseNs` 数值。
+2. 在对应 `config.go` 中对调两者；只反转方向，中心位置仍应是两端数值的平均值（前轮约 1.5ms、云台约 1.5ms）。
+3. 重新编译烧录，首次上电架空车轮，确认不会顶到机械限位。
+4. `./ioctrl servo <ch> 0` 与 `./ioctrl servo <ch> 180` 应分别到达反转后的两个机械端点；`./ioctrl center <ch>` 应停在中心。
+5. 用 `./ioctrl pulse <ch> 1166` 与 `./ioctrl pulse <ch> 1833` 检查前轮两端动作不同。旧版 `PulseToTick` 会把反转范围夹到同一端，当前版本已修复；若两端动作相同，确认烧录的是新固件。
+6. 反转只改变方向映射，不扩大脉宽范围：脉宽仍被夹在数值最小/最大之间，不会超出舵机机械限位。
 
 ---
 
@@ -311,7 +331,7 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 | 串口无遥测 | 波特率/接线错误、TX/RX 未交叉、蓝牙未连接 | 用 `go run ./host/ioctrl -p <port> monitor`；确认 115200；交换 TX/RX 试 |
 | `monitor` 有乱码 | 波特率不匹配或非 v1 帧 | 确认 115200；检查是否旧固件（22 字节帧） |
 | 手柄无反应 / `No PS2` | 接收器 5V 供电、SEL 未接低、时序不兼容 | 确认 3.3V 供电与四线顺序；换接收器；观察 LED 是否熄灭 |
-| 前轮往反方向打 | 舵机安装方向或 `TurnServo` 范围反向 | 机械翻转舵机臂；或对调 `TurnMin/MaxPulseNs` |
+| 前轮往反方向打 | 舵机安装方向或 `TurnServo` 范围反向 | 机械翻转舵机臂；或对调 `TurnServo.MinPulseNs/MaxPulseNs`（见 5.4，`PulseToTick` 已支持反转范围） |
 | 直行跑偏 | 左右电机差异、机械阻力、轮胎 | 检查机械；无闭环，软件不纠偏 |
 | 前进/后退相反 | 电机线或方向线接反 | 交换 AIN1/AIN2 或 BIN1/BIN2 |
 | 一侧车轮不转 | L298N 通道/EN 跳线帽、PWM 引脚错 | 测 PB8/PB9 有无 PWM；检查 ENA/ENB 跳线 |

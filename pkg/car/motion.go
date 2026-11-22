@@ -85,15 +85,21 @@ func ServoAnglePulse(angle int, cfg ServoConfig) int {
 }
 
 // PulseToTick 把纳秒脉宽换算为 PCA9685 的比较值。
+// 反向安装时 ServoConfig 的 Min/Max 会对调（Min > Max），这里先归一化
+// 再夹紧，保证两个端点都能映射到各自的 tick，而不是被夹到同一端。
 func PulseToTick(pulseNs int, cfg ServoConfig) uint32 {
 	if cfg.TickResolution == 0 || cfg.PeriodUs <= 0 {
 		return 0
 	}
-	if pulseNs < cfg.MinPulseNs {
-		pulseNs = cfg.MinPulseNs
+	lo, hi := cfg.MinPulseNs, cfg.MaxPulseNs
+	if lo > hi {
+		lo, hi = hi, lo
 	}
-	if pulseNs > cfg.MaxPulseNs {
-		pulseNs = cfg.MaxPulseNs
+	if pulseNs < lo {
+		pulseNs = lo
+	}
+	if pulseNs > hi {
+		pulseNs = hi
 	}
 	tick := uint32(pulseNs/1000) * cfg.TickResolution / uint32(cfg.PeriodUs)
 	if tick >= cfg.TickResolution {
