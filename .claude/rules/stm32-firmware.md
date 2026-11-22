@@ -20,7 +20,8 @@
 
 ## 单硬件所有者
 
-- 只有 10ms 主循环访问 I2C、电机、舵机；只有主循环写 UART。
+- 初始化完成后，运行时只有 10ms 主循环访问 I2C、电机、舵机并写 UART；
+  启动配置/MPU 校准/启动日志在进环前完成。
 - 唯一 UART RX goroutine 只做 `Decoder.Feed` + `mailbox.Push`，不写 UART、
   不碰 I2C、不读写控制状态。
 - 主环每拍最多 drain 4 帧；mailbox 8 槽 SPSC；不得把 `maxBatch` 调大。
@@ -40,7 +41,7 @@
 - 生产只用页级阻塞 SSD1306：每 250ms 重绘、每 20ms 最多刷 1 页、连续 5 次
   失败关闭显示。
 - 禁止 DMA、`oleddma`、`i2cbus`、中断刷屏；所有事务有界（OLED 133B、
-  PCA 4B、MPU 14B）且只在主循环。
+  PCA 4B、MPU 14B），运行时只在主循环。
 - `ui.Draw` 只写 framebuffer；文本用 `pkg/textfmt`，不用 `strconv`/`fmt`。
 
 ## 协议

@@ -72,8 +72,8 @@ firmware/{akeman,arcade} -> firmware/internal/*
 
 ## 安全门（硬性）
 
-1. 单 10ms 环、单硬件所有者：只有主循环碰 I2C/电机/舵机并写 UART；RX
-   goroutine 只 `Decoder.Feed` + `mailbox.Push`。
+1. 单 10ms 环、单硬件所有者：初始化完成后，运行时只有主循环碰
+   I2C/电机/舵机并写 UART；RX goroutine 只 `Decoder.Feed` + `mailbox.Push`。
 2. 所有输出经 `control.ApplySafety` → `hw.ApplyDrive`；只有
    `Armed && !Failsafe` 才运动，否则电机 `Stop()`、转向中位、声呐 90°。
    模式/FSM/坦克转向不得直接写执行器。
@@ -82,7 +82,7 @@ firmware/{akeman,arcade} -> firmware/internal/*
 4. 上电 disarmed、非 failsafe；无手柄不算 failsafe；恢复后不自动 arm。
 5. 主机被拒绝的命令不改变 `control.State`；只有 `control.SetMode` 回退。
 6. OLED 页级阻塞：250ms 重绘、20ms 最多 1 页、5 次失败关闭；禁止 DMA/
-   中断刷屏/总线仲裁；事务有界且只在主循环。
+   中断刷屏/总线仲裁；事务有界，运行时只在主循环。
 
 ## 常见故障（速查）
 

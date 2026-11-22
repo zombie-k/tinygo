@@ -703,7 +703,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `akeman/hardware.go:459-497` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
 | `akeman/hardware.go:595-629` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
 | `arcade/hardware.go:143-197` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
-| `arcade/hardware.go:266-278` `ApplyDrive` | 电机安全门 + 声呐 | 无转向舵机；Manual/Tracker 每拍写声呐角，Link 无驱动命令时跳过（OI-19） |
+| `arcade/hardware.go:266-278` `ApplyDrive` | 电机安全门 + 声呐 | 无转向舵机；Manual/Tracker 每拍写声呐角（OI-19）；Link 下驱动帧声呐角为 -1，armed 时 `ApplyDrive` 跳过（声呐由主机显式 `SetServoAngle` 控制）；disarm/failsafe 安全帧仍写 90° |
 | `drivers/motor/l298n.go:76-99` `set` | 方向/PWM/无哨兵 | `-1` 合法低速倒车；越界 clamp |
 | `drivers/ps2/playstation.go:192-230` `ReadGamepadFast` | 单次 0x42、无重试 | 50ms 快路径不拖垮 10ms 环；慢路径单独 reconfig |
 | `drivers/ultrasonic/hcsr04.go:79-90` `Take` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |

@@ -737,4 +737,4 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-16 | `FailsafeModeChange`/`FailsafeProtocol` 未使用 | 模式切换/未知模式只 disarm，不锁原因 | 开发者 | 诊断信息 |
 | OI-17 | 丢线停车未 `PID.Reset()` | 当前只在切模式/Link 超时 Reset | 开发者 | 恢复瞬间微分冲击 |
 | OI-18 | 显示页刷与 10ms 预算 | 页刷在控制后阻塞，未显式“超预算让位” | 开发者 | 最坏节拍抖动 |
-| OI-19 | Arcade 舵机写入是否缓存 | 当前 Manual/Tracker 每个控制拍都重写声呐舵机角（Link 无驱动命令时 `SonarAngle=-1` 跳过）；AkeMan 已缓存脉宽/角度 | 开发者 | 总线占用/一致性（当前无转向舵机，影响有限） |
+| OI-19 | Arcade 舵机写入是否缓存 | 当前 Manual/Tracker 每个控制拍都重写声呐舵机角；Link 下驱动帧声呐角为 -1，armed 时 `ApplyDrive` 跳过（声呐由主机显式 `SetServoAngle` 控制），disarm/failsafe 安全帧仍写 90°；AkeMan 已缓存脉宽/角度 | 开发者 | 总线占用/一致性（当前无转向舵机，影响有限） |

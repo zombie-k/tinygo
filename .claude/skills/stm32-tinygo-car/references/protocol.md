@@ -44,7 +44,8 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 | System 0x11 | SetReady | `1`=arm 仅 Link；`0`=disarm |
 | System 0x12 | SetTelemetry | 0/1，100ms EVT |
 | Chassis 0x01/0x02 | SetDrive / SetWheel | -100..100；仅 Link+armed |
-| Chassis 0x03/0x04 | SetPID / SetLevel | 增益 ×1000；仅可调时 |
+| Chassis 0x03 | SetPID | 3×i16，增益 ×1000；仅可调时 |
+| Chassis 0x04 | SetLevel | u8 0..MaxLevel(=90)；仅可调时 |
 | Steering 0x01/0x02/0x03 | SetAngle / SetPulse / Center | ch0；Arcade 无执行器但仍回 OK |
 | Sonar 0x01/0x02 | Read / SetServoAngle | Read 只回结果码；ch1 |
 | Tracker 0x01 | Read | 只回结果码 |

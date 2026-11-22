@@ -21,14 +21,14 @@ Flash / 20KB RAM），TinyGo 0.44.0 / `-target=bluepill`。
 | 路径 | 职责 | 边界 |
 |------|------|------|
 | `firmware/{akeman,arcade}/{main,config,hardware,ui}.go` | 启动、节拍、外设构造、执行器、OLED 画面 | 只装配与调度，不实现控制算法 |
-| `firmware/internal/board` | 引脚真相（`Akeman`/`Arcade`）、`DisableJTAG()` | 只导入 `machine` |
+| `firmware/internal/board` | 引脚真相（`Akeman`/`Arcade`）、`DisableJTAG()` | 导入 `machine` 及底层 `runtime/volatile`/`unsafe`（`jtag.go`） |
 | `firmware/internal/control` | 模式/安全/混控/PID/循迹/避障/Link | **纯包**：不导入 `machine`/`time`/驱动 |
 | `firmware/internal/comm` | 协议命令 → 状态/应答/动作、权限 | **纯包**：只依赖 `control`、`pkg/protocol` |
 | `firmware/internal/drivers/*` | motor/tracking/ultrasonic/mpu6050/encoder/ps2/oled/servo/dwt | 只做电气读写，不导入两车入口 |
 | `pkg/protocol`、`pkg/textfmt` | 帧/CRC/命令/遥测/mailbox；格式化 | 纯包，固件与 host 共用，可 `go test` |
 | `host/*` | `ioctl`、`pi4b`、`gui`、`gamepad`、`bluetooth` | 只依赖 `pkg/*`，不导入 `firmware/*` |
 | `legacy/`、根目录其余旧 `pkg/` 与 `sensor/` | 历史快照/迁移期旧包 | **生产禁止导入**，不得当权威实现 |
-| `firmware/compilecheck` | 临时 blank-import 编译检查 | 不烧录；Task 21 删除 |
+| `firmware/compilecheck` | 临时 blank-import 编译检查 | 不烧录；生产禁止导入；Task 21 计划清理 |
 
 依赖方向：`host -> pkg/*`；`firmware/{cars} -> firmware/internal/* -> machine`。
 `control`/`comm`/`pkg/protocol`/`pkg/textfmt` 不导入 `machine`/`time`；时间以
@@ -63,9 +63,10 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 ## 不可违反的规则
 
-1. **单环、单硬件所有者**：只有 10ms 主循环访问电机/舵机/I2C；唯一 UART
-   RX goroutine 只 `Decoder.Feed` + `mailbox.Push`，不写 UART、不碰硬件；
-   唯一 UART 写者是主循环。
+1. **单环、单硬件所有者**：初始化完成后，运行时只有 10ms 主循环访问
+   电机/舵机/I2C；唯一 UART RX goroutine 只 `Decoder.Feed` + `mailbox.Push`，
+   不写 UART、不碰硬件；运行时唯一 UART 写者是主循环（启动配置/MPU 校准/
+   启动日志都在进环前完成）。
 2. **安全门**：任何电机/舵机输出必须经 `control.ApplySafety` 和
    `hw.ApplyDrive`；只有 `Armed && !Failsafe` 才输出，否则电机 `Stop()`、
    转向中位、声呐 90°。模式/FSM 不得直接写执行器。
@@ -73,7 +74,7 @@ tinygo flash -target=bluepill ./firmware/arcade
    SELECT / `Stop` 永远急停并锁存 `Disarmed`。
 3. **显示/I2C**：生产只用页级阻塞 SSD1306（`drivers/oled`），每 20ms 最多
    一页、每 250ms 重绘，连续 5 次失败关闭显示。**禁止** DMA、`oleddma`、
-   `i2cbus`、中断刷屏；所有 I2C 事务有界且只在主循环。
+   `i2cbus`、中断刷屏；所有 I2C 事务有界，运行时只在主循环。
 4. **纯包边界**：`control`/`comm`/`pkg/protocol`/`pkg/textfmt` 不导入
    `machine`/`time`/驱动；热路径禁止堆分配；文本用 `pkg/textfmt`，不用
    `strconv`/`fmt`。
@@ -84,7 +85,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 7. **禁止导入** `legacy/`、根目录旧 `pkg/`（`protocol`/`textfmt` 除外）、
    `sensor/`、`firmware/compilecheck` 到生产路径；旧 22 字节协议已废弃。
 8. **资源**：Flash ≤63,000B、RAM ≤12,288B。Arcade 当前 62,408B，余量仅
-   **592B**；不要为抽象/日志/字符串增加 Flash，新功能先评估预算。
+   **592B**；不要为抽象/日志/字符串增加 Flash，新功能先评估预算。少引入
+   第三方依赖；TinyGo 兼容性优先。
 9. **不声称已调参/已验证**：PID、trim、`YawSign`、`LineOrder`、阈值均为
    默认值；没有实车证据不得写“已调好/已验证”。实车结果只记录到
    `docs/verification.md`。
