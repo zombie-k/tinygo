@@ -12,8 +12,9 @@ import (
 var ErrTimeout = errors.New("timeout")
 
 type Client struct {
-	port   serial.Port
-	parser *protocol.Parser
+	port    serial.Port
+	parser  *protocol.Parser
+	pending []protocol.Packet
 }
 
 func Open(portName string, baud int) (*Client, error) {
@@ -39,16 +40,41 @@ func (c *Client) Close() error {
 
 func (c *Client) Send(p protocol.Packet) error {
 	var buf [protocol.MaxFrameLen]byte
-	n := p.Encode(buf[:])
-	if n == 0 {
+	size := p.Encode(buf[:])
+	if size == 0 {
 		return errors.New("protocol encode failed")
 	}
-	_, err := c.port.Write(buf[:n])
-	return err
+	n, err := c.port.Write(buf[:size])
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return errors.New("short write")
+	}
+	return nil
+}
+
+// feed 逐字节解析数据，把所有完整数据包追加到待取队列。
+func (c *Client) feed(data []byte) {
+	for _, b := range data {
+		if p, ok := c.parser.Feed(b); ok {
+			c.pending = append(c.pending, p)
+		}
+	}
+}
+
+// popPending 取走队列中的第一个数据包。
+func (c *Client) popPending() protocol.Packet {
+	p := c.pending[0]
+	c.pending = c.pending[1:]
+	return p
 }
 
 // ReadOne 读取并返回任意一个完整数据包。
 func (c *Client) ReadOne(timeout time.Duration) (protocol.Packet, error) {
+	if len(c.pending) > 0 {
+		return c.popPending(), nil
+	}
 	deadline := time.Now().Add(timeout)
 	buf := make([]byte, 64)
 	for time.Now().Before(deadline) {
@@ -56,10 +82,9 @@ func (c *Client) ReadOne(timeout time.Duration) (protocol.Packet, error) {
 		if err != nil {
 			return protocol.Packet{}, err
 		}
-		for i := 0; i < n; i++ {
-			if p, ok := c.parser.Feed(buf[i]); ok {
-				return p, nil
-			}
+		c.feed(buf[:n])
+		if len(c.pending) > 0 {
+			return c.popPending(), nil
 		}
 	}
 	return protocol.Packet{}, ErrTimeout
