@@ -1,0 +1,109 @@
+# 已知限制与待实车验证清单
+
+- 更新日期：2026-11-22
+- 适用固件：`app/stm32/akeman`、`app/stm32/arcade`
+- 状态说明：
+  - **已实现/已测试**：主机单元测试或编译验证通过。
+  - **待实车**：代码已实现，但尚未在真实车辆上执行验证。
+  - **已知限制**：当前设计不覆盖或明确不做的能力。
+
+> 本文是交付时的“未完成事项”总表。未在本文标记为“已实车通过”的项目，一律视为未验证。
+
+---
+
+## 1. 构建、测试与资源状态
+
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| 主机单测 | 已实现/已测试 | `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`，56 项 PASS |
+| 两车编译 | 已实现/已测试 | `tinygo build -target=bluepill -size short` |
+| akeman 资源 | 已实现/已测试 | Flash 39,420 / RAM 7,032（上限 63,000 / 12,288） |
+| arcade 资源 | 已实现/已测试 | Flash 34,092 / RAM 7,024（上限 62,000 / 12,288） |
+| 实车功能 | **待实车** | 见第 2 节 |
+| 闭环参数标定 | **待实车** | 见第 3 节 |
+
+构建命令：
+
+```bash
+tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
+```
+
+---
+
+## 2. 待实车验证清单
+
+| ID | 项目 | 验证步骤 | 通过标准 | 当前状态 |
+|---|---|---|---|---|
+| HW-01 | 上电与启动 | 上电，观察 LED/OLED/UART | 启动日志、OLED 初始化、无复位循环 | 待实车 |
+| HW-02 | PS2 连接与按键 | 连接手柄，测试 L1/L2/Square/START/SELECT/摇杆 | 模式切换、ready、停车、level 调整正确 | 待实车 |
+| HW-03 | 非法模式命令 | 发送 `mode 9` | 返回 `ResultBadArg`，模式不变 | 待实车 |
+| HW-04 | 手动驾驶 | 前进/后退/左转/右转，逐级 level | 方向正确，无失控，低速可转向 | 待实车 |
+| HW-05 | 循迹 | 直线/左弯/右弯/丢线 | 不脱线，丢线按现状直行 | 待实车 |
+| HW-06 | 超声波 | 与卷尺对比 100/300/1000mm | 误差在可接受范围，近距离盲区有记录 | 待实车 |
+| HW-07 | 避障 | 左/右/双侧红外、正前方 35cm、4 方向扫描 | 停车、选向、45/90/180 转向符合预期 | 待实车 |
+| HW-08 | 弧线 vs 坦克 | 切换 `TurnMode`，同一障碍对比 | 记录通过性、打滑、耗时，确定默认值 | 待实车 |
+| HW-09 | MPU 偏航 | 右转 90°，记录 yaw 符号/误差；静止漂移 | 符号正确，90° 误差可接受；漂移有记录 | 待实车 |
+| HW-10 | 失联与安全 | 手动/循迹/自动中拔 PS2；再发 `ready 1`；Link 超时 | 非 Link 立即停车；`ready 1` 不复驶；Link 500ms 停 | 待实车 |
+| HW-11 | Link/GUI 接管 | GUI 驱动中按 PS2 L1/L2；GUI 发送 NotReady 后移动滑块 | PS2 立即接管；GUI 显式重新进入 Link 后才恢复 | 待实车 |
+| HW-12 | OLED/I2C 长跑 | 连续 10 分钟，观察 OLED/MPU/舵机 | 无 I2C 死锁、无复位、遥测与 OLED 一致 | 待实车 |
+| HW-13 | 闭环方向 | 架起车轮，开环 `closedloop 0`，点动前进 | 两轮同向；若反，调整 `EncoderSign` 或交换 A/B | 待实车 |
+| HW-14 | 闭环标定 | 开环 100% 跑 50ms 周期，读 `SpeedL/SpeedR` | 记录左右满速脉冲数，写入 `maxpulses` | 待实车 |
+| HW-15 | 闭环低速/高速 | 闭环 20%/50%/80% 各 10s | 速度稳定、无明显振荡；堵转能停机 | 待实车 |
+| HW-16 | 堵转保护 | 车轮顶住障碍，给 50% 目标 | 连续无脉冲后停机并进入非 ready；重新上电恢复 | 待实车 |
+| HW-17 | 归档隔离 | 根目录 `go test ./pkg/...`、按 README 构建 | 不进入 `archive/`；两车构建不受影响 | 待实车/编译已验证 |
+
+---
+
+## 3. 编码器闭环标定步骤（待实车）
+
+默认配置：`Enabled=true`、`MaxPulsesL/R=370`、`Kp=500, Ki=800, Kd=0`、`SlewLimit=30`、`StallPWM=60`、`StallCycles=20`、50ms 控制周期。默认值只是 JBG520 的估算，**必须标定**。
+
+1. 架起车轮，确保车上电后 `ready=false`。
+2. 连接上位机：
+   ```bash
+   go build -o ./ioctrl ./host/ioctrl
+   ./ioctrl -p /dev/rfcomm0 closedloop 0
+   ./ioctrl -p /dev/rfcomm0 mode 3
+   ./ioctrl -p /dev/rfcomm0 ready 1
+   ./ioctrl -p /dev/rfcomm0 wheel 100 100
+   ```
+3. 读取遥测 `SpeedL/SpeedR`（`monitor` 或 `status`）。若前进时速度为负，调整对应 `EncoderSign` 为 `-1`（当前需改 `config.go` 后重新编译；后续可加协议设置）。
+4. 记录 100% 目标下每个 50ms 周期的稳定脉冲数，设为 `maxpulses <left> <right>`。
+5. 设回闭环：
+   ```bash
+   ./ioctrl -p /dev/rfcomm0 speedpid 500 800 0
+   ./ioctrl -p /dev/rfcomm0 closedloop 1
+   ./ioctrl -p /dev/rfcomm0 ready 1
+   ./ioctrl -p /dev/rfcomm0 wheel 30 30
+   ```
+6. 从小到大测试 20%/50%/80%，若振荡：先降 `Kp`/`Ki`，再考虑加 `Kd`；每次只改一个参数。
+7. 记录最终参数到 `docs/verification.md`，并在 `config.go` 固化默认值。
+
+**注意**：闭环默认开启；首次烧录务必架起车轮，或先通过 `closedloop 0` 开环确认方向。
+
+---
+
+## 4. 已知功能限制
+
+1. **无硬件看门狗**：主循环若因 I2C/PS2 阻塞卡死，PWM 可能保持最后值。akeman/arcade 仅有 DWT 停摆检测与最小失效保护循环；没有独立 IWDG。
+2. **arcade 未注册红外**：`IRMask` 恒 0，`FlagObstacle` 在 arcade 恒 0；避障仅 akeman 具备。
+3. **MPU 无在线检测**：`HasIMU` 依赖 `a.mpu != nil`，而构造后始终非 nil；MPU 实际失效时只能依赖偏航不变 + 时间兜底。偏航漂移、符号需实车确认。
+4. **I2C 400kHz 线长限制**：OLED/MPU/PCA9685 共用 I2C1；长线或弱上拉可能导致 NACK/死锁。可回退 100kHz 并把 OLED 刷新降到 500ms。
+5. **无电池电压/电流检测**：不能报告电量或过流；堵转保护只依据编码器无脉冲。
+6. **无编码器物理量换算**：闭环使用“每 50ms 脉冲数”，不换算成 mm/s；轮径/减速比变化需重新标定 `maxpulses`。
+7. **低速脉冲少**：低速时每周期脉冲数少，PID 分辨率有限；可能出现轻微顿挫，属预期。
+8. **GUI 已知小问题**：无效距离 `0xFFFF` 显示为 65535mm；速度曲线 y 轴从 0 开始，倒车速度为负时可能被裁剪；`pid.py` 的 Space 同时绑定 Stop/Reset（历史行为）。
+9. **遗留上位机**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl` 协议，不兼容新固件；新控制请用 `host/ioctrl`。
+10. **归档代码不保证可编译**：`archive/` 仅作历史参考，已用独立 `archive/go.mod` 隔离；混合包中的旧文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`/`software.go`）仍随活跃包编译，但两个入口不使用。
+11. **闭环默认开启**：首次烧录若未架起车轮，可能因 PID/方向未标定而突然转动；请先 `closedloop 0` 或架起车轮。
+12. **参数不持久化**：`speedpid`/`maxpulses`/`closedloop` 通过协议设置，掉电恢复 `config.go` 默认值；需要固化的参数请改配置并重新编译。
+13. **无实车验证**：HW-01..HW-17 均未执行；任何“已调好”的结论都必须以 `docs/verification.md` 的实车记录为准。
+
+---
+
+## 5. 关闭条件
+
+- 每一项“待实车”在 `docs/verification.md` 中记录：日期、车辆、步骤、结果、现象、结论。
+- 闭环参数标定完成后，将最终 `maxpulses`、`EncoderSign`、`speedpid` 写回 `config.go`，并更新本文第 3 节的状态。
+- 若某项无法通过，记录为“已知缺陷”，不要从清单中删除；在 `docs/analysis.md` 增加根因与后续动作。

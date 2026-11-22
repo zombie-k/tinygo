@@ -5,7 +5,7 @@
 - 主控：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
 - 引脚表以 `app/stm32/akeman/main.go` 与 `app/stm32/arcade/main.go` 的变量定义为准；本文与代码一致。
 
-> 本文是接线与标定参考，**不代表已完成实车验证**。上电前请先断电检查接线与共地，首次上电建议架空车轮。
+> 本文是接线与标定参考，**不代表已完成实车验证**。上电前请先断电检查接线与共地，首次上电建议架空车轮。未完成事项与逐项状态以 `docs/known-limitations.md` 为准。
 
 ---
 
@@ -83,7 +83,7 @@
 | TIM2 | 右编码器 | 编码器模式 3（4 倍频），ARR=0xFFFF |
 | GPIO 中断 | HC-SR04 Echo（PB11） | 上升沿记 DWT 周期，下降沿算宽度 |
 | GPIO 中断 | 红外 PC15/PB1（仅 akeman） | `SensorHub` 原子更新掩码 |
-| DWT | 微秒延时、超声波计时、PS2 时序、akeman 10ms 节拍 | 见第 9 节 |
+| DWT | 微秒延时、超声波计时、PS2 时序、两车 10ms 主节拍 | 见第 9 节 |
 | I2C1 | OLED、PCA9685、MPU6050 | 400kHz |
 
 ---
@@ -153,9 +153,9 @@ GND          -----------> GND（与电池负极、主控地共地）
 2. 交换该电机的两根方向线（左轮交换 `AIN1/AIN2`，即 PB15/PB14；右轮交换 `BIN1/BIN2`，即 PB13/PB12）；
 3. 或在代码中交换 `NewL298N` 对应方向参数顺序（不推荐，容易与接线表不一致）。
 
-如果直行时车辆跑偏，先确认左右电机型号与减速比一致，再检查机械装配；代码中 `AckermannMix` 不会自动纠偏。
+如果直行时车辆跑偏，先确认左右电机型号与减速比一致，再检查机械装配。编码器闭环会按目标轮速分别调节左右 PWM，可补偿一部分电机差异，但不能修正机械不对中或轮胎差异；标定前不要依赖闭环纠偏。
 
-### 4.3 编码器
+### 4.3 编码器（闭环测速）
 
 | 编码器 | 定时器 | A 相 | B 相 | 说明 |
 |---|---|---|---|---|
@@ -164,8 +164,47 @@ GND          -----------> GND（与电池负极、主控地共地）
 
 - 引脚配置为**上拉输入**，适合开漏输出的霍尔/光电编码器。
 - 定时器配置：`CCMR1=0xF1F1`（IC1F/IC2F 最大滤波，CC1S/CC2S=01），`SMCR=0x0003`（编码器模式 3，TI1/TI2 双边沿，4 倍频），`ARR=0xFFFF`，`CCER=0`（不反相）。
-- `Get()` 返回**自上次调用以来的 16 位有符号增量**，每 100ms 遥测读取一次；不用于闭环。
-- 编码器计数方向与车轮方向不一致时，可交换 A/B 相接线（会改变计数符号）。
+- `Get()` 返回**自上次调用以来的 16 位有符号增量**。闭环启用后，主循环每 **50ms** 在 `speedTick()` 中读取一次，作为速度环的实际值，并用闭环输出写 L298N PWM。
+- 遥测 `SpeedL/SpeedR` 来自速度环缓存（已乘 `EncoderSign`），遥测本身不再读取编码器；OLED 第 7 行与遥测同源。
+- 闭环默认开启；`MaxPulsesL/R=370` 只是 JBG520 的估算值，**必须实车标定**。
+- 编码器计数方向与车轮方向不一致时，可交换 A/B 相接线，或在 `config.go` 把对应 `EncoderSign` 改为 `-1`。当前 `EncoderSign` 只能改配置后重新编译，协议暂不提供在线设置。
+
+### 4.4 编码器闭环标定（方向、满速脉冲、PID）
+
+> 以下 `./ioctrl` 需先在仓库根目录执行 `go build -o ./ioctrl ./host/ioctrl`；也可把 `./ioctrl` 换成 `go run ./host/ioctrl`。完整清单与通过标准见 `docs/known-limitations.md` 第 3 节。
+
+1. **架起车轮**：确认上电后 `ready=false`；首次烧录或更换编码器/电机后必须架空。
+2. **开环确认方向**：
+   ```bash
+   ./ioctrl -p /dev/rfcomm0 closedloop 0
+   ./ioctrl -p /dev/rfcomm0 mode 3
+   ./ioctrl -p /dev/rfcomm0 ready 1
+   ./ioctrl -p /dev/rfcomm0 wheel 100 100
+   ```
+   观察两轮是否同向。若某轮反向：断电后交换该电机方向线，或调整 `EncoderSignL/R`（若只是测速符号反）。注意：电机转向错误应优先改电机线，编码器符号只修正测速方向。
+3. **确认测速符号**：读遥测 `SpeedL/SpeedR`（`monitor`/`status`）。前进时若某侧为负，把对应 `EncoderSign` 设为 `-1` 并重新编译；两侧都应为正。
+4. **标定满速脉冲**：保持开环 100%，记录每个 50ms 周期的稳定脉冲数，分别作为 `maxpulses <left> <right>`：
+   ```bash
+   ./ioctrl -p /dev/rfcomm0 maxpulses <left> <right>
+   ```
+   脉冲数应随车轮转速线性变化；若饱和/跳变，检查编码器供电、上拉与 A/B 滤波。
+5. **闭环调 PID**：
+   ```bash
+   ./ioctrl -p /dev/rfcomm0 speedpid 500 800 0
+   ./ioctrl -p /dev/rfcomm0 closedloop 1
+   ./ioctrl -p /dev/rfcomm0 ready 1
+   ./ioctrl -p /dev/rfcomm0 wheel 30 30
+   ```
+   从小到大测试 20%/50%/80%；振荡先降 `Kp`/`Ki`，稳态误差再小幅加 `Ki`；`Kd` 默认 0。
+6. **落地复测**：架空通过后落地，检查起步、低速、转向和堵转；每次只改一个参数，并记录到 `docs/verification.md`。
+
+### 4.5 堵转测试
+
+1. 架起车轮或让车轮顶住固定障碍（确保不会突然冲出）。
+2. 闭环开启，给 50% 目标（`wheel 50 50` 或 `drive 50 0`）。
+3. 观察：连续约 `StallCycles=20` 个 50ms 周期（约 1s）PWM ≥ `StallPWM=60` 且无脉冲后，速度环锁定、PWM 清零、遥测 `FlagReady=0`（`ready=false`）。
+4. 清除：先排除机械卡死；发送 `stop`、`closedloop 1`、`maxpulses` 或重新使能。若锁定后仍持续输出，立即断电检查。
+5. 记录触发时间、目标值、现象；不通过时不得声称堵转保护已通过。
 
 ---
 
@@ -315,9 +354,9 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 ## 9. DWT 与调度相关硬件事实
 
 - DWT（Data Watchpoint and Trace）的 `CYCCNT` 每 CPU 周期 +1，72MHz 下约 13.8ns 分辨率；用于微秒延时、HC-SR04 计时、PS2 时序。
-- akeman 的主 10ms 节拍也由 DWT 提供（`pkg/dwt.NewTicker`）；若 `dwt.Enable()` 失败或计数停摆约 1s，进入失效保护：停车、前轮回中、只响应 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry。
-- arcade 的主节拍使用 `time.NewTicker(10ms)`，DWT 仅用于传感器时序；**arcade 没有 DWT 失效保护**。
-- 两车都没有独立看门狗（IWDG）。若 I2C/PS2 长时间阻塞，PWM 会保持最后值。
+- **两车**的主 10ms 节拍均由 DWT 提供（`pkg/dwt.NewTicker`）；若 `dwt.Enable()` 失败或计数停摆约 1s，进入失效保护：停车、前轮回中（akeman）、`ready=false`，只响应 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry，其余命令回 `ResultNotReady`。
+- `time.NewTicker` 已从两车 `app/stm32` 移除；arcade 不再是例外。失效保护只能复位恢复；`DWT FAIL`/`DWT STALL` 时先检查时钟配置与供电。
+- 两车都没有独立看门狗（IWDG）。若 I2C/PS2 长时间阻塞，PWM 会保持最后值；DWT 停摆检测不能替代看门狗。详见 `docs/known-limitations.md`。
 
 ---
 
@@ -332,10 +371,13 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 | `monitor` 有乱码 | 波特率不匹配或非 v1 帧 | 确认 115200；检查是否旧固件（22 字节帧） |
 | 手柄无反应 / `No PS2` | 接收器 5V 供电、SEL 未接低、时序不兼容 | 确认 3.3V 供电与四线顺序；换接收器；观察 LED 是否熄灭 |
 | 前轮往反方向打 | 舵机安装方向或 `TurnServo` 范围反向 | 机械翻转舵机臂；或对调 `TurnServo.MinPulseNs/MaxPulseNs`（见 5.4，`PulseToTick` 已支持反转范围） |
-| 直行跑偏 | 左右电机差异、机械阻力、轮胎 | 检查机械；无闭环，软件不纠偏 |
+| 直行跑偏 | 左右电机差异、机械不对中、轮胎；闭环未标定 | 先检查机械；按 4.4 标定 `maxpulses`/PID；闭环只能补偿部分电机差异 |
 | 前进/后退相反 | 电机线或方向线接反 | 交换 AIN1/AIN2 或 BIN1/BIN2 |
-| 一侧车轮不转 | L298N 通道/EN 跳线帽、PWM 引脚错 | 测 PB8/PB9 有无 PWM；检查 ENA/ENB 跳线 |
-| 编码器计数不变 | A/B 相接错、未上拉、TIM 引脚被占用 | 交换 A/B 看符号；确认 PA6/PA7、PA1/PA0 |
+| 一侧车轮不转 | L298N 通道/EN 跳线帽、PWM 引脚错、堵转锁定 | 测 PB8/PB9 有无 PWM；检查 ENA/ENB；`stop` 后重新使能 |
+| 编码器计数不变 | A/B 相接错、未上拉、TIM 引脚被占用 | 交换 A/B 看符号；确认 PA6/PA7、PA1/PA0；`monitor` 看 `SpeedL/SpeedR` |
+| 前进时 `SpeedL/SpeedR` 为负 | 编码器方向与车轮相反 | 交换 A/B 接线，或改 `EncoderSign` 后重新编译 |
+| 闭环速度振荡/跟不上 | `maxpulses` 不准、PID 过大/过小、`SlewLimit` 过小 | 先开环标定满速脉冲，再按 4.4 调 `speedpid` |
+| 闭环开启后突然停转、`ready=0` | 堵转锁定或参数未标定 | 架空检查机械；按 4.5 复测；先 `closedloop 0` 确认方向 |
 | 超声波总是 `0xFFFF` | Echo 无回波、Trig 时序、DWT 未启用 | OLED 看 `Dist`；示波器看 PB10/PB11；确认 `dwt.Enable` 成功 |
 | 超声波距离跳变 | 地面回波、软障碍、云台扫到车体 | 提高安装高度、缩短量程、调整云台角度 |
 | 自动避障不触发 | 距离无效（>150ms 无新样本）或红外误判 | 看遥测 `dist` 与 `ir_mask`；确认 `0<=dist<350` |

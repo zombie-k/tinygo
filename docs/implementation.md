@@ -3,9 +3,9 @@
 - 日期：2026-11-22
 - 适用固件：`app/stm32/akeman`、`app/stm32/arcade`
 - 目标硬件：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
-- 验证口径：编译与纯逻辑单元测试已执行；**实车行为待验证**，见 `docs/verification.md`。
+- 验证口径：编译与纯逻辑单元测试已执行；**实车行为待验证**，见 `docs/verification.md` 与 `docs/known-limitations.md`。
 
-本文面向需要阅读、修改或复刻固件的开发者。协议字节级细节见 `docs/protocol.md`，接线与标定见 `docs/hardware.md`，需求与追溯见 `docs/requirements.md`。
+本文面向需要阅读、修改或复刻固件的开发者。协议字节级细节见 `docs/protocol.md`，接线与标定见 `docs/hardware.md`，需求与追溯见 `docs/requirements.md`，未完成事项见 `docs/known-limitations.md`。
 
 ---
 
@@ -30,6 +30,7 @@
 | `pkg/car/motion.go` | 限幅、差速/阿克曼混控、轮速反解、脉宽换算 | 两车 |
 | `pkg/car/control.go` | 循迹转向、偏航转向/到角判断 | 两车 |
 | `pkg/car/mode.go` | Manual/Tracker/Link 输出 | 两车 |
+| `pkg/car/speed.go` | 编码器闭环：前馈 + 增量 PID + 斜率/死区 + 堵转锁定 | 两车 |
 | `pkg/car/avoid.go` | 选向与非阻塞避障状态机 | akeman |
 | `pkg/protocol/protocol.go` | v1 帧编解码、CRC-8、遥测布局 | 两车 |
 | `pkg/dwt/dwt_fix_coldstart.go` | DWT 冷启动修复、延时、Ticker、周期换算 | 两车 |
@@ -48,9 +49,12 @@
 | `host/ioctrl/cmd.go` | Go CLI | 上位机 |
 | `host/gui/protocol.py` | Python 协议库 | 上位机 |
 | `host/gui/ui.py`、`pid.py`、`simulator.py` | GUI、PID 调参、虚拟手柄 | 上位机 |
-| `host/pi4b`、`host/gamepad`、`pkg/ioctrl` | 旧协议遗留工具，**与当前固件不兼容** | 不进入固件 |
+| `archive/` | 旧工程、实验目录、旧上位机与旧二进制（保留原相对路径，独立 `archive/go.mod`） | 不进入固件 |
+| `archive/host/pi4b`、`archive/host/gamepad`、`archive/pkg/ioctrl` | 旧协议遗留工具，**与当前固件不兼容** | 不进入固件 |
 
 `pkg/car` 与 `pkg/protocol` 不导入 `machine`，可在电脑上直接 `go test`。控制/协议路径使用定长数组与值类型，不做堆分配。
+
+> `archive/` 仅作历史参考，不保证可编译；根目录 `go test ./pkg/...`、`go build ./app/...` 不会进入该目录。混合包中仍随活跃包编译的遗留文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`、`software.go`）见 `archive/README.md` 与 `docs/known-limitations.md`。
 
 ---
 
@@ -67,7 +71,7 @@
 | 1 | `tool.DisableJTAG()` | 关闭 JTAG，释放 PA15/PB3/PB4 给循迹（保留 SWD） |
 | 2 | `uart.Configure(115200)` | 上位机通信 |
 | 3 | `led.Configure(output); led.High()` | 运行/失联指示 |
-| 4 | `dwt.Enable()` | 微秒延时、超声波计时、PS2 时序；akeman 还用于 10ms 节拍 |
+| 4 | `dwt.Enable()` | 微秒延时、超声波计时、PS2 时序；两车还用于 10ms 主节拍 |
 | 5 | `display.RecoverI2C(PB6, PB7)` | 9 个时钟脉冲 + STOP，解除从机拉死 |
 | 6 | `time.Sleep(50ms)` | 总线恢复后稳定 |
 | 7 | `i2c.Configure(400_000, PB6, PB7)` | OLED/PCA9685/MPU 共用总线 |
@@ -104,7 +108,7 @@
 ### 2.3 arcade 差异
 
 - 不创建 MPU、红外、`SensorHub`、`Avoider`；
-- `dwt.Enable()` 的返回值被忽略（DWT 仅用于超声波/PS2 时序）；
+- 与 akeman 一样检查 `dwt.Enable()` 返回值：失败进入 `failSafe("DWT FAIL")`；主循环同样由 `dwt.NewTicker(10_000)` 驱动并带停摆检测；
 - PCA9685 与 OLED 在 L298N/编码器之前初始化；
 - 只初始化超声波舵机 90°，无前轮转向通道。
 
@@ -123,7 +127,7 @@
   | mode=Manual, ready=false
   | 启动 uartReceiver goroutine
   v
-主循环 10ms
+主循环 10ms（DWT，两车）
 ```
 
 ---
@@ -136,15 +140,17 @@
 
 | 周期 | 分频 | akeman 任务 | arcade 任务 |
 |---:|---|---|---|
-| 10ms | 每 tick | 取一次 `time.Now()`；`handleUART` | `handleUART`（`now` 来自 ticker） |
-| 20ms | `tick%2` | `updateIMU()`、`control(now)` | `control(now)` |
-| 50ms | `tick%5` | `pollPS2()`；读取超声波新样本；`ultrasonic.Trigger()` | 同左 |
+| 10ms | 每 tick | 取一次 `time.Now()`；`handleUART` | 同左 |
+| 20ms | `tick%2` | `updateIMU()`、`control(now)`（只更新速度目标/舵机） | `control(now)`（只更新速度目标） |
+| 50ms | `tick%5` | `pollPS2()`；读取超声波新样本；`ultrasonic.Trigger()`；`speedTick()` | 同左（无 IMU/红外） |
 | >150ms 无新距离 | `tick-lastDistTick>15` | `dist = -1`（无效） | 同左 |
 | 100ms（默认） | `tick%telemetryDiv` | `sendTelemetry()` | 同左 |
 | 250ms | `tick%25` | `draw()` OLED 整屏刷新 | 同左 |
-| 1ms | 未到 tick 时 | `time.Sleep(1ms)` 轮询 DWT | —（`time.Ticker` 阻塞） |
+| 1ms | 未到 tick 时 | `time.Sleep(1ms)` 轮询 DWT | 同左 |
 
 > **实时性**：tick 只用于分频；Link 超时和避障 `NowMs` 使用真实时间 `now`（`time.Now`），避免节拍抖动导致截止时间漂移。`NowMs = now - a.start` 在 akeman 的 `controlAuto` 中计算。
+>
+> **输出路径**：20ms `control()` 只计算油门/转向、写舵机并调用 `speed.SetTarget(left,right)`；L298N PWM 只在 50ms `speedTick()` 中写出。同一 tick 同时满足 `tick%2` 与 `tick%5`（即每 100ms 的 10ms 倍数）时，`control()` 先执行、`speedTick()` 后执行，因此新目标会立即参与该周期速度环。
 
 ### 3.2 为什么不用多个 Ticker
 
@@ -155,10 +161,11 @@
 
 最终方案：
 
-- **akeman**：`dwt.NewTicker(10_000)`（参数单位为微秒，即 10ms）驱动主循环，未到期时睡 1ms 轮询；Flash 从 62,804 降到 37,356。
-- **arcade**：仍使用 `time.NewTicker(10ms)`（Flash 余量约 2.9KB，尚未迁移）；两车任务划分保持一致。
+- **两车**：`dwt.NewTicker(10_000)`（参数单位为微秒，即 10ms）驱动主循环，未到期时睡 1ms 轮询；`dwt.Enable()` 失败或 tick 停摆时进入失效保护。
+- 迁移 DWT 时 akeman Flash 从 62,804 降到 37,356；加入编码器闭环后为 39,420。arcade 迁移 DWT 后从 58,000 降到 34,092，`time.NewTicker` 已从 `app/stm32` 完全移除。
+- 两车任务划分保持一致；新增 50ms 速度环任务见 3.1 与 3.5。
 
-### 3.3 DWT 失效保护（仅 akeman）
+### 3.3 DWT 失效保护（两车）
 
 | 触发 | 行为 |
 |---|---|
@@ -184,6 +191,82 @@
 | HC-SR04 Echo | GPIO 中断 | 上升沿记录 DWT 周期，下降沿算宽度并原子发布 |
 | 红外 PC15/PB1 | GPIO 中断（akeman） | 原子更新 `SensorHub` 掩码 |
 | TIM2/TIM3 | 硬件外设 | 正交计数，`Get()` 返回自上次读取以来的增量 |
+| 速度环 | 主循环内 50ms 任务（非独立 goroutine） | 每个周期读一次左右编码器，运行闭环，写 L298N；遥测只读缓存 |
+
+### 3.5 编码器闭环速度控制
+
+#### 3.5.1 文件与职责
+
+| 文件 | 职责 |
+|---|---|
+| `pkg/car/speed.go` | `SpeedConfig`、`SpeedController`；纯逻辑，可在主机侧单测 |
+| `app/stm32/{akeman,arcade}/config.go` | `Speed` 默认参数（两车相同） |
+| `app/stm32/{akeman,arcade}/main.go` | `speedTick()`：50ms 读编码器、更新闭环、写 L298N；`control()` 只设置目标 |
+| `pkg/car/speed_test.go` | 7 项速度环单元测试 |
+
+#### 3.5.2 50ms 循环顺序
+
+```text
+tick%2 == 0（20ms control）
+  Manual/Tracker/Link/Auto → 油门/转向
+    → 本车混控（AckermannMix / ArcadeMix）→ speed.SetTarget(left, right)
+    → akeman 同时写前轮舵机
+
+tick%5 == 0（50ms speedTick）
+  ready=false:
+    speed.SetTarget(0,0); speed.Update(0,0); driver.SetSpeed(0,0); return
+  ready=true:
+    rawL, rawR := encL.Get(), encR.Get()      // 每个周期只读一次
+    pwmL, pwmR := speed.Update(rawL, rawR)    // 前馈 + 增量 PID
+    driver.SetSpeed(pwmL, pwmR)
+    if speed.Locked() { ready=false; throttle=0; turn=0 }
+```
+
+- 编码器只在 `speedTick()` 读取；`sendTelemetry()` 调用 `speed.Speeds()` 取缓存，避免吞掉速度环的脉冲。
+- `ready=false` 时速度环仍执行一次 `Update(0,0)`，用于清状态并确保 PWM 为 0。
+
+#### 3.5.3 目标 → PID → PWM
+
+```text
+target（-100..100）
+  → setpoint = target × MaxPulses / 100          // 本周期期望脉冲数
+  → inc = incrementalPID(setpoint, actual)       // 系数内部放大 1000
+  → out = target + inc/1000                      // 目标前馈 + PID 修正
+  → clamp(-100..100)
+  → slew：每周期相对上一次 PWM 最多变化 SlewLimit
+  → deadzone：非零但 |out| < MinPWM 时抬到 ±MinPWM
+  → L298N PWM 百分比
+```
+
+- 增量 PID 使用 `pid.Controller.ComputeIncremental`；`SetPID` 后左右 PID 都 `Reset()`。
+- 目标由正转负或由负转正时，对应侧 PID 与堵转计数复位，避免积分反向拖拽。
+- 目标为 0 时 PID 复位、输出 0；左右目标都为 0 时调用 `Reset()`（清 PWM、速度缓存、锁定）。
+
+#### 3.5.4 配置字段
+
+| 字段 | 默认 | 说明 |
+|---|---:|---|
+| `Enabled` | true | 闭环默认开启；false 时 `openLoop = target + deadzone` |
+| `MaxPulsesL/R` | 370 | 50ms 满速脉冲数（JBG520 估算，必须标定） |
+| `EncoderSignL/R` | 1 | 编码器方向修正（1 或 -1） |
+| `MinPWM` | 5 | 电机死区补偿 |
+| `Kp/Ki/Kd` | 500/800/0 | 增量 PID 系数（原始值，内部 ×1000） |
+| `SlewLimit` | 30 | 每 50ms PWM 最大变化量 |
+| `StallPWM` | 60 | 堵转检测的 PWM 下限 |
+| `StallCycles` | 20 | 连续无脉冲周期数（约 1s） |
+| `ControlPeriodMs` | 50 | 文档用途；实际由主循环固定 50ms |
+
+#### 3.5.5 堵转锁定
+
+- 判定：`|out| ≥ StallPWM` 且 `|actual| < MaxPulses/10` 连续 `StallCycles` 个周期。
+- 锁定时左右 PWM 清零，`SpeedController.Locked()` 为 true；app 在 `speedTick()` 中把 `ready=false`、油门/转向清零。
+- 清除：目标 0（`SetTarget(0,0)` → `Reset()`）、`SetEnabled`、`SetPID`、`SetMaxPulses`、`Reset()`。重新使能前请先排除机械卡死。
+
+#### 3.5.6 遥测与 OLED
+
+- 遥测 `SpeedL/SpeedR` = `speed.Speeds()`，即应用 `EncoderSign` 后的实际脉冲数（每 50ms 更新）；默认 100ms 遥测会重复最近 1–2 个速度环缓存值。
+- akeman OLED 第 7 行 `Spd L:<speedL> R:<speedR>` 与遥测同源。
+- 遥测值不是 mm/s；轮径/减速比变化后需重新标定 `MaxPulsesL/R`。
 
 ---
 
@@ -271,6 +354,8 @@ PulseToTick(ns):       先夹到 [min,max]；
 
 ### 4.8 电机输出
 
+L298N 的 PWM 只由 50ms 速度环写出：`control()` 通过混控设置 `SpeedController` 的左/右目标，`speedTick()` 得到闭环输出的 PWM 百分比后调用 `driver.SetSpeed(pwmL, pwmR)`。开环（`closedloop 0`）时速度环直接把目标（经死区）当作 PWM。
+
 `NormalizeMotorSpeed` 把 -100..100 拆成方向与幅值：
 
 - `dir=1`：IN1 高、IN2 低；
@@ -327,15 +412,17 @@ PulseToTick(ns):       先夹到 [min,max]；
 
 1. `irL, irR := irState()`（akeman；arcade 恒 false）；
 2. `ManualOutput` 计算油门/转向；任一红外触发且前进油门 > 30 时压到 30；
-3. akeman `applyAckermann` 同时写前轮舵机与左右轮；arcade `ArcadeMix` 写左右轮；
-4. akeman 用左摇杆 Y 控制超声波云台（`ServoTurnPulse(sonarStick, Servo)`）。
+3. akeman `applyAckermann` 同时写前轮舵机并设置左右轮目标；arcade `ArcadeMix` 设置左右轮目标；
+4. 实际 PWM 由下一个 50ms `speedTick()` 写出；
+5. akeman 用左摇杆 Y 控制超声波云台（`ServoTurnPulse(sonarStick, Servo)`）。
 
 ### 5.5 Tracker
 
 1. `tracker.GetErrors()` 读 5 路；
 2. `TrackerOutput(err, level, trackerPID, cfg)`；
-3. 输出经本车混控；
-4. akeman 把超声波云台回 90°。
+3. 输出经本车混控后设置速度目标；
+4. 实际 PWM 由 50ms 速度环写出；
+5. akeman 把超声波云台回 90°。
 
 丢线时 err=0，车辆按 level 直行；“丢线停车”未实现。
 
@@ -357,7 +444,7 @@ app 侧：
 - 进入：仅 `SetMode(3)`；`ready=true`。
 - 刷新：`SetDrive`、`SetWheel`（`SetMode(3)` 也刷新）。
 - `ready=false` 时 `SetDrive/SetWheel` 仍被接受并刷新 `lastLink`、保存下发值，但不产生运动；重新使能后，仅当最后一次命令距使能不超过 500ms（在使能后的首个控制周期判定）时才会继续执行，否则 Link 超时回 Manual 且不运动。
-- 输出：`LinkOutput` 限幅后混控。
+- 输出：`LinkOutput` 限幅后混控，写入速度环目标；PWM 由 50ms 速度环写出。
 - 超时：`ready=true` 且 `now-lastLink>500ms` → Manual、`ready=false`、停车。
 - Stop/SELECT 后 `ready=false`，超时分支不评估，模式保持 Link；重新使能后是否超时取决于 `lastLink`：若已被清零或最后一次命令距使能超过 500ms，下一次控制超时回 Manual；只有 `ready=false` 期间收到的新 `SetDrive/SetWheel` 距使能不超过 500ms 时才会继续执行。
 - 详细时序见 `docs/protocol.md` 第 7 节。
@@ -459,8 +546,11 @@ execute(packet, now)
 |---|---|
 | `SetMode` | 0/1/2/3；arcade 的 2 返回 BadArg；进入 Link 强制 ready |
 | `SetDrive/SetWheel` | 非 Link 返回 NotReady；Link 下即使 `ready=false` 也接受并刷新 `lastLink`，但不运动 |
-| `SetPID` | 3×i16；写入后 `Reset()` |
+| `SetPID` | 循迹 PID，3×i16；写入后 `Reset()` |
 | `SetLevel` | u8，夹到 0..MaxLevel |
+| `SetSpeedPID` | 3×i16；负值 BadArg；写入 `SpeedController` 后左右 PID/堵转状态复位 |
+| `SetClosedLoop` | u8，非 0=闭环；`SetEnabled` 清锁定/堵转/PID |
+| `SetMaxPulses` | u16 左/右；任一为 0 BadArg；设置后速度环状态复位 |
 | `SetTelemetry` | u16 ms → div=ms/10 夹 1..100 |
 | `SetReady` | 0=false，非 0=true |
 | `SetAngle/SetPulse/Center` | 通道 ≤15；`SetPulse` 的 µs ×1000 后按通道夹紧 |
@@ -471,7 +561,7 @@ execute(packet, now)
 
 ### 7.3 遥测生成
 
-`currentTelemetry()` 汇总：模式、flags（Ready/PS2/Avoiding/Obstacle/IMU/LineActive/Link）、油门/转向、距离（无效 0xFFFF）、红外掩码、循迹掩码、偏航、左右编码器增量。编码为 16 字节大端载荷后由 `NewTelemetryPacket` 包装成 `EVT/System/Telemetry`。
+`currentTelemetry()` 汇总：模式、flags（Ready/PS2/Avoiding/Obstacle/IMU/LineActive/Link）、油门/转向、距离（无效 0xFFFF）、红外掩码、循迹掩码、偏航、左右轮速。左右轮速来自 50ms 速度环缓存（`SpeedController.Speeds()`，已乘编码器方向符号），遥测本身不再读取编码器。编码为 16 字节大端载荷后由 `NewTelemetryPacket` 包装成 `EVT/System/Telemetry`。
 
 ---
 
@@ -490,7 +580,7 @@ execute(packet, now)
 | 4 | `Yaw:<centideg> Lvl:<level>` | `Yaw:9000 Lvl:50` |
 | 5 | `Err:<trackerErr> Avo:<state>` | `Err:0 Avo:0` |
 | 6 | `T:<5 路电平>` | `T: 1 1 0 1 1` |
-| 7 | `Spd L:<speedL> R:<speedR>` | `Spd L:12 R:-8` |
+| 7 | `Spd L:<speedL> R:<speedR>`（50ms 速度环缓存） | `Spd L:12 R:-8` |
 
 > 完整一行为 `Dist:<mm> OL:<bool> OR:<bool>`；`BoolStr` 输出 `true/false`，两个布尔字段会使该行超过约 21 个字符，实车右侧（`OR` 字段）会被裁剪，表中示例为可见前缀。
 
@@ -520,14 +610,14 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 ```
 
-当前最终尺寸（final fix wave 实测）：
+当前最终尺寸（2026-11-22 闭环 + arcade DWT + 归档后实测）：
 
 ```text
-akeman: code 32852  data 4504  bss 2528 | flash 37356  ram 7032
-arcade: code 52916  data 6196  bss 2568 | flash 59112  ram 8764
+akeman: code 34916  data 4504  bss 2528 | flash 39420  ram 7032
+arcade: code 29596  data 4496  bss 2528 | flash 34092  ram 7024
 ```
 
-约束：akeman Flash ≤ 63,000、arcade ≤ 62,000；RAM ≤ 12,288。arcade 余量仅约 2.9KB，新增功能前先测尺寸。
+约束：akeman Flash ≤ 63,000、arcade ≤ 62,000；RAM ≤ 12,288。arcade 迁移 DWT 后余量约 27.9KB；新增功能仍应先测尺寸。
 
 ### 9.2 烧录
 
@@ -541,12 +631,14 @@ tinygo flash -target=bluepill ./app/stm32/arcade
 ### 9.3 测试
 
 ```bash
-go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
+go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link   # 56 项
 gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui
 python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
 go build ./host/link
 go build -o ./ioctrl ./host/ioctrl   # 生成可执行文件；多包 go build 只做编译检查
 ```
+
+测试分布：`pkg/car` 31（含 `speed_test.go` 7 项）、`pkg/protocol` 17、`pkg/pid` 3、`pkg/tool` 2、`host/link` 3。
 
 ### 9.4 串口与 CLI
 
@@ -563,6 +655,9 @@ screen /dev/ttyUSB0 115200
 ./ioctrl -p /dev/ttyUSB0 drive 50 0
 ./ioctrl -p /dev/ttyUSB0 wheel 40 60
 ./ioctrl -p /dev/ttyUSB0 pid 300 0 800
+./ioctrl -p /dev/ttyUSB0 speedpid 500 800 0
+./ioctrl -p /dev/ttyUSB0 closedloop 0
+./ioctrl -p /dev/ttyUSB0 maxpulses 370 370
 ./ioctrl -p /dev/ttyUSB0 level 50
 ./ioctrl -p /dev/ttyUSB0 servo 1 90
 ./ioctrl -p /dev/ttyUSB0 pulse 0 1500
@@ -588,7 +683,7 @@ python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
 
 ### 9.6 遗留工具
 
-`host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节 `0x55 0xAA` XOR 帧/8 字节帧），**不能控制当前固件**；请使用 `host/ioctrl` 或 `host/gui`。
+`host/pi4b`、`host/gamepad` 已随其他历史工程归档到 `archive/host/`，仍使用旧 `pkg/ioctrl`（22 字节 `0x55 0xAA` XOR 帧/8 字节帧），**不能控制当前固件**；请使用 `host/ioctrl` 或 `host/gui`。归档目录不参与构建，详见 `archive/README.md`。
 
 ---
 
@@ -645,7 +740,21 @@ python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
 | `LinkTimeout` | 500ms | 主机保活间隔应明显小于该值 |
 | `StopOnLinkLoss` | true | 循迹/自动是否因 PS2 掉线停车；手动始终停车 |
 
-调参建议顺序：先机械与舵机中位 → level 与手动手感 → 循迹 PID → 避障阈值/转向参数。每次只改一组参数并记录。
+### 10.5 编码器闭环
+
+| 参数 | 默认 | 调法 |
+|---|---:|---|
+| `MaxPulsesL/R` | 370 | 开环 100% 跑稳定后读 `SpeedL/SpeedR`，填入每个 50ms 周期的脉冲数；左右分别标定 |
+| `EncoderSignL/R` | 1 | 前进时速度为负则改为 -1（需改 `config.go` 重新编译） |
+| `Kp/Ki/Kd` | 500/800/0 | 先确认方向与满速；振荡先降 `Kp`/`Ki`，稳态误差再小幅加 `Ki`；`Kd` 默认 0 |
+| `SlewLimit` | 30 | 起步过猛/电流冲击大时降低；太小会跟不上目标 |
+| `MinPWM` | 5 | 电机不转的最小 PWM；按实车死区调整 |
+| `StallPWM` | 60 | 堵转判定的 PWM 下限；太低会误判低速 |
+| `StallCycles` | 20 | 连续无脉冲周期数；20 × 50ms ≈ 1s |
+
+标定顺序：架起车轮 → `closedloop 0` 确认两轮同向 → `maxpulses` → 闭环 20%/50%/80% 调 `speedpid` → 落地复测。完整步骤与通过标准见 `docs/known-limitations.md` 第 3 节与 HW-13..HW-16。
+
+调参建议顺序：先机械与舵机中位 → level 与手动手感 → 循迹 PID → 避障阈值/转向参数 → 编码器闭环（满速脉冲 → PID → 堵转）。每次只改一组参数并记录。
 
 ---
 
@@ -665,8 +774,13 @@ python3 simulator.py   # 虚拟 PS2 手柄（键盘 W/S/A/D 等）
 | 自动避障转不停 | 偏航未到角且时间未到；检查 IMU 安装/符号；临时 `UseYaw=false` |
 | 遥测距离恒 0xFFFF | 超声波无回波/DWT 未启用；见硬件文档 |
 | 手柄按键偶尔无反应 | 50ms 轮询 + 边沿检测，极短点按可能漏检；多按一次或改用 UART |
-| 烧录后 Flash 超限 | arcade 余量约 2.9KB；先降 OLED/遥测频率或裁剪功能 |
-| akeman 串口显示 `DWT FAIL/STALL` | DWT 不可用/停摆，进入失效保护；复位重试，仍失败检查时钟配置 |
+| 烧录后 Flash 超限 | 当前余量充足；仍应先用 `-size short` 检查，超限时降 OLED/遥测频率或裁剪功能 |
+| 串口显示 `DWT FAIL/STALL` | 两车 DWT 不可用/停摆，进入失效保护；复位重试，仍失败检查时钟配置 |
+| 前进时 `SpeedL/SpeedR` 为负 | `EncoderSign` 方向错误；先 `closedloop 0`，改符号后重新编译 |
+| 闭环起步/低速顿挫 | 低速每周期脉冲少、分辨率有限；可降低 `MinPWM` 或提高 `MaxPulses` 标定精度 |
+| 闭环速度跟不上或振荡 | 先确认 `maxpulses` 准确；振荡降 `Kp`/`Ki`，跟不上适当加 `Kp`，并检查 `SlewLimit` |
+| 车辆突然停转且 `ready=0` | 可能触发堵转锁定；架空车轮检查是否卡死，`stop`/`closedloop 1` 或重新使能清除 |
+| 闭环开启后上电突然转动 | 未标定方向/PID；首次烧录必须架起车轮或先 `closedloop 0` |
 
 ---
 
@@ -866,7 +980,7 @@ case psTail:
 	p.reset(b) // 尾字节或 CRC 错误：从当前字节重新同步
 ```
 
-### 12.9 akeman 主循环节拍（`app/stm32/akeman/main.go`）
+### 12.9 主循环节拍（两车；`app/stm32/*/main.go`）
 
 ```go
 ticker := dwt.NewTicker(10_000) // 10ms @72MHz，单位 µs
@@ -891,16 +1005,19 @@ for {
 			a.dist = d
 			a.distSeq++
 			a.lastDistTick = tick
-			a.hub.UpdateMeasures(d, -1, -1, -1)
+			a.hub.UpdateMeasures(d, -1, -1, -1) // akeman
 		}
 		ultrasonic.Trigger()
 	}
 	if tick-a.lastDistTick > 15 { // >150ms 无新样本：距离无效
 		a.dist = -1
 	}
-	if tick%2 == 0 { // 20ms：IMU + 控制
+	if tick%2 == 0 { // 20ms：IMU + 控制（只设置速度目标）
 		a.updateIMU()
 		a.control(now)
+	}
+	if tick%5 == 0 { // 50ms：读编码器、跑速度环、写 L298N
+		a.speedTick()
 	}
 	if tick%a.telemetryDiv == 0 { // 默认 100ms
 		a.sendTelemetry()
@@ -947,12 +1064,55 @@ func (a *app) control(now time.Time) {
 }
 ```
 
+注意：`applyAckermann`/`ArcadeMix` 现在只调用 `a.speed.SetTarget(left, right)`，不再直接写 L298N；PWM 在 `speedTick()` 中产生。
+
+### 12.11 速度环核心（`pkg/car/speed.go`）
+
+```go
+func (s *SpeedController) step(target int16, actual int32, ctrl *pid.Controller, stall *int, prev int16, maxPulses int32) int16 {
+	if target == 0 {
+		ctrl.Reset()
+		*stall = 0
+		return 0
+	}
+	setpoint := int32(target) * maxPulses / 100
+	inc := ctrl.ComputeIncremental(setpoint, actual)
+	out := int32(Clamp100(int32(target) + inc/1000)) // 前馈 + PID
+	// 斜率限制：每 50ms 最多变化 SlewLimit
+	if out > int32(prev)+int32(s.cfg.SlewLimit) {
+		out = int32(prev) + int32(s.cfg.SlewLimit)
+	}
+	if out < int32(prev)-int32(s.cfg.SlewLimit) {
+		out = int32(prev) - int32(s.cfg.SlewLimit)
+	}
+	out = int32(s.applyDeadzone(out)) // 抬到 ±MinPWM
+	stallThreshold := maxPulses / 10
+	if stallThreshold < 1 {
+		stallThreshold = 1
+	}
+	// PWM 足够但脉冲远低于预期：累计堵转周期
+	if abs32(out) >= int32(s.cfg.StallPWM) && abs32(actual) < stallThreshold {
+		*stall++
+	} else {
+		*stall = 0
+	}
+	if *stall > s.cfg.StallCycles {
+		return 0
+	}
+	return int16(out)
+}
+```
+
+`Update()` 在启用闭环时对左右轮各调用一次 `step`；任一侧堵转计数超限即置 `locked=true` 并把两轮 PWM 清零。完整实现见文件本身。
+
 ---
 
 ## 13. 相关文档
 
 - 需求与追溯矩阵：`docs/requirements.md`
 - 字节级协议、金帧、Link 时序：`docs/protocol.md`
-- 引脚、接线、舵机标定、故障排查：`docs/hardware.md`
+- 引脚、接线、舵机/编码器标定、故障排查：`docs/hardware.md`
 - 构建/测试记录、实车清单模板：`docs/verification.md`
+- 已知限制与待实车清单（权威）：`docs/known-limitations.md`
 - 重构前问题与最终实现对照：`docs/analysis.md`
+- 历史归档说明：`archive/README.md`

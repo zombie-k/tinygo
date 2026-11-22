@@ -1,12 +1,12 @@
 # STM32F103 双车项目代码分析报告
 
 - 日期：2026-11-22
-- 分析对象：重构前基线 `ab1ee67` 与重构后最终实现 `ea600e2`
+- 分析对象：重构前基线 `ab1ee67` 与重构后最终实现（final fix wave `ea600e2` + 2026-11-22 闭环/DWT/归档补充）
 - 入口：`app/stm32/akeman`、`app/stm32/arcade`
 - 目标硬件：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
-- 验证状态：两车编译、纯逻辑单元测试与上位机语法检查已执行；**实车验证尚未执行**，见 `docs/verification.md`。
+- 验证状态：两车编译、56 项纯逻辑单元测试与上位机语法检查已执行；**实车验证尚未执行**，见 `docs/verification.md` 与 `docs/known-limitations.md`。
 
-本报告以“重构前的问题”和“最终代码的事实”两条线并行记录：第 4 节列出重构前问题及分级，第 8 节给出每条问题对应的任务编号与目标行为。文中描述的“当前实现”均指 `ea600e2`（final fix wave 后）的代码，不引用旧计划中已废止的中间方案。
+本报告以“重构前的问题”和“最终代码的事实”两条线并行记录：第 4 节列出重构前问题及分级，第 8 节给出每条问题对应的任务编号与目标行为。文中描述的“当前实现”指重构后的活跃代码；重构基线之后又在 2026-11-22 增加了编码器闭环、arcade DWT 调度与 `archive/` 归档（见第 10 节），不引用旧计划中已废止的中间方案。
 
 ---
 
@@ -27,18 +27,20 @@
 | 循迹 | 5 路（PA15/PB3/PB4/PB5/PC1） | 5 路（PA15/PB3/PB4/PB5/PC14，第 5 路不同） |
 | 自动避障 | 支持（Square 进入） | 不支持 |
 | 模式 | Manual / Tracker / Auto / Link | Manual / Tracker / Link |
-| 调度实现 | DWT 周期计数器 10ms 节拍，1ms 轮询；DWT 失效保护 | `time.NewTicker(10ms)` |
-| 最终 Flash / RAM | 37,356 / 7,032 字节 | 59,112 / 8,764 字节 |
+| 调度实现 | DWT 周期计数器 10ms 节拍，1ms 轮询；DWT 失效保护 | 同左（2026-11-22 由 `time.NewTicker` 迁移） |
+| 编码器闭环 | 50ms，默认开启（前馈 + 增量 PID + 斜率/死区 + 堵转） | 同左 |
+| 当前 Flash / RAM | 39,420 / 7,032 字节 | 34,092 / 7,024 字节 |
 
 控制链路：
 
 ```text
 PS2 手柄 ──软件SPI──┐
-UART1 主机命令 ─────┼─> 模式选择/安全联锁 ─> pkg/car 纯函数 ─> L298N PWM+方向
-5 路循迹 ──GPIO─────┤                                      └─> PCA9685 舵机
-2 路红外 ──中断─────┤
-HC-SR04 ──DWT 中断──┤
-MPU6050 ──I2C──────┘
+UART1 主机命令 ─────┼─> 模式选择/安全联锁 ─> pkg/car 纯函数 ─> 速度目标
+5 路循迹 ──GPIO─────┤                                      └─> 50ms 速度环（编码器）
+2 路红外 ──中断─────┤                                            └─> L298N PWM+方向
+HC-SR04 ──DWT 中断──┤                                            └─> PCA9685 舵机
+MPU6050 ──I2C───────┤
+编码器 TIM2/TIM3 ───┘
                          └─> SSD1306 OLED（250ms）
                          └─> UART1 遥测/响应（默认 100ms）
 ```
@@ -52,7 +54,7 @@ MPU6050 ──I2C──────┘
 - 超声波：Trig 为 PB10，Echo 为 PB11，Echo 上升/下降沿中断中用 DWT 周期计数计算回波宽度。
 - 循迹与红外：上拉输入，低电平表示触发/压线。
 - PS2：软件 SPI（CLK PA5、SEL/ATT PA4、CMD PA3、DAT PA2），通信时序由 DWT 微秒延时保证。
-- 编码器：左 TIM3（PA6/PA7）、右 TIM2（PA1/PA0），硬件正交 4 倍频；仅用于遥测，不参与闭环。
+- 编码器：左 TIM3（PA6/PA7）、右 TIM2（PA1/PA0），硬件正交 4 倍频；用于 50ms 编码器闭环（默认开启），遥测 `SpeedL/SpeedR` 读速度环缓存。
 
 ### 1.3 akeman 与 arcade 差异表
 
@@ -67,7 +69,8 @@ MPU6050 ──I2C──────┘
 | OLED 行数 | 8 行 | 7 行（第 8 行未用） |
 | `SetMode(2)` | 进入 Auto | 返回 `ResultBadArg` |
 | `DevIMU` 命令 | ReadYaw / ResetYaw | 返回 `ResultBadCmd` |
-| 节拍实现 | DWT + 1ms 轮询 + 失效保护 | `time.NewTicker(10ms)` |
+| 节拍实现 | DWT + 1ms 轮询 + 失效保护 | 同左（DWT + 1ms 轮询 + 失效保护） |
+| 闭环 | 50ms 速度环，默认开启 | 同左 |
 | 上电默认模式 | Manual | Manual（重构前为 Tracker） |
 
 ---
@@ -113,32 +116,23 @@ akeman 额外步骤：
 
 arcade 额外说明：
 
-- 不创建 MPU、红外和避障对象；`dwt.Enable()` 的返回值被忽略，仅用于超声波与 PS2 的微秒计时。
+- 不创建 MPU、红外和避障对象；
+- 与 akeman 一样检查 `dwt.Enable()` 返回值并进入 `failSafe`；主循环由 `dwt.NewTicker(10_000)` 驱动并带停摆检测（2026-11-22 由 `time.NewTicker` 迁移）；
+- 同样创建 `car.NewSpeedController(cfg.Speed)`，50ms 速度环写 L298N。
 
 ### 2.3 运行时调度与并发单元
 
-akeman 主循环（`app/stm32/akeman/main.go`）：
+两车主循环共享同一任务划分（`app/stm32/akeman/main.go`、`app/stm32/arcade/main.go`）：
 
-| 周期 | 任务 |
-|---|---|
-| 10ms（DWT ticker） | 取一次 `time.Now()`，`handleUART` |
-| 50ms（tick%5） | `pollPS2`；读取一次超声波结果；`ultrasonic.Trigger` |
-| >150ms 无新距离 | `dist=-1`（无效） |
-| 20ms（tick%2） | `updateIMU`、`control`（含避障状态机、舵机与电机输出） |
-| 默认 100ms（tick%`telemetryDiv`） | `sendTelemetry` |
-| 250ms（tick%25） | `draw`（OLED 全屏刷新） |
-| 1ms | DWT ticker 未到期时的轮询睡眠 |
-
-arcade 主循环（`app/stm32/arcade/main.go`）：
-
-| 周期 | 任务 |
-|---|---|
-| 10ms（`time.NewTicker`） | `handleUART` |
-| 50ms（tick%5） | `pollPS2`；读取超声波；`Trigger` |
-| >150ms 无新距离 | `dist=-1` |
-| 20ms（tick%2） | `control` |
-| 默认 100ms | `sendTelemetry` |
-| 250ms | `draw`（OLED） |
+| 周期 | akeman | arcade |
+|---|---|---|
+| 10ms（DWT ticker） | 取一次 `time.Now()`，`handleUART` | 同左 |
+| 50ms（tick%5） | `pollPS2`；读取超声波；`Trigger`；`speedTick`（闭环） | 同左（无 IMU/红外） |
+| >150ms 无新距离 | `dist=-1` | 同左 |
+| 20ms（tick%2） | `updateIMU`、`control`（只设置速度目标/舵机） | `control`（只设置速度目标） |
+| 默认 100ms | `sendTelemetry`（轮速读速度环缓存） | 同左 |
+| 250ms（tick%25） | `draw`（OLED） | 同左 |
+| 1ms | DWT ticker 未到期时的轮询睡眠 | 同左 |
 
 并发与中断单元：
 
@@ -148,13 +142,13 @@ arcade 主循环（`app/stm32/arcade/main.go`）：
 | 主循环 | goroutine | 唯一执行 I2C、UART 发送、电机/舵机写出的上下文 |
 | HC-SR04 Echo | GPIO 中断 | 上升沿记录 DWT 周期，下降沿计算回波并原子发布 |
 | 红外 PC15/PB1 | GPIO 中断（仅 akeman） | `SensorHub` 在 `PinToggle` 中断中更新原子掩码 |
-| 编码器 TIM2/TIM3 | 硬件外设 | 4 倍频正交计数，`Get()` 返回自上次读取以来的增量 |
+| 编码器 TIM2/TIM3 | 硬件外设 | 4 倍频正交计数；50ms 速度环读取一次，遥测读缓存 |
 
-DWT 失效保护（仅 akeman）：
+DWT 失效保护（两车）：
 
 - `dwt.Enable()` 失败：不构造 `time.Ticker`（避免 period=0 热循环），直接进入 `failSafe("DWT FAIL")`。
 - 主循环连续 1000 次（约 1s）未得到 10ms tick：进入 `failSafe("DWT STALL")`。
-- `failSafe` 不返回：停车、前轮回中、`ready=false`、`conn=false`、距离无效；每 10ms 轮询 UART，只处理 Ping / Status / Stop / SetTelemetry（底盘 Stop 也允许），其余命令回 `ResultNotReady`；遥测继续按分频上报无效距离。恢复运行只能复位。
+- `failSafe` 不返回：停车、前轮回中（akeman）、`ready=false`、`conn=false`、距离无效；每 10ms 轮询 UART，只处理 Ping / Status / Stop / SetTelemetry（底盘 Stop 也允许），其余命令回 `ResultNotReady`；遥测继续按分频上报无效距离。恢复运行只能复位。
 
 ### 2.4 文件职责与固件构建关系
 
@@ -167,8 +161,9 @@ DWT 失效保护（仅 akeman）：
 | `pkg/car/motion.go` | 限幅、差速/阿克曼混控、轮速反解、舵机脉宽换算 | 是（两车） |
 | `pkg/car/control.go` | 循迹转向、偏航转向、偏航到达判断 | 是（两车） |
 | `pkg/car/mode.go` | Manual/Tracker/Link 输出纯函数 | 是（两车） |
+| `pkg/car/speed.go` | 编码器闭环速度控制器（前馈 + 增量 PID + 斜率/死区/堵转） | 是（两车） |
 | `pkg/car/avoid.go` | 避障选向与非阻塞状态机 | 是（akeman） |
-| `pkg/car/*_test.go` | 纯逻辑测试 | 否 |
+| `pkg/car/*_test.go` | 纯逻辑测试（含 `speed_test.go` 7 项） | 否 |
 | `pkg/protocol/protocol.go` | v1 帧编解码、CRC-8、遥测布局 | 是（两车） |
 | `pkg/protocol/protocol_test.go` | 协议测试 | 否 |
 | `pkg/dwt/dwt_fix_coldstart.go` | DWT 冷启动修复、延时、ticker、周期换算 | 是（两车） |
@@ -176,22 +171,22 @@ DWT 失效保护（仅 akeman）：
 | `pkg/tool/tool.go` | 支持负数的 `Itoa`、`BoolStr` | 是（两车） |
 | `pkg/tool/utils.go` | `DisableJTAG`，带 `//go:build tinygo` | 是（两车） |
 | `pkg/display/oled.go` | SSD1306 封装、I2C 恢复 | 是（两车） |
-| `pkg/display/lcd.go` | PCF8574 LCD1602 实验实现 | 随包编译，符号未被引用则由链接器裁剪 |
+| `pkg/display/lcd.go` | PCF8574 LCD1602 实验实现（混合包遗留） | 随包编译，符号未被引用则由链接器裁剪 |
 | `pkg/device/sensor_hub.go` | 数字量中断掩码、测量值原子存储 | 是（akeman） |
 | `pkg/remote/playstation.go` | PS2 软件 SPI、按键/摇杆解析 | 是（两车） |
 | `pkg/remote/ir.go`、`keyboard.go` | 其他输入实验 | 随包编译，未引用符号被裁剪 |
 | `pkg/encoder/hardware.go` | TIM2/TIM3 硬件编码器 | 是（两车） |
 | `pkg/encoder/{encoder,optical,software}.go` | 编码器接口与实验实现 | 随包编译 |
 | `sensor/motor/l298n.go` | L298N 双路 PWM/方向驱动 | 是（两车） |
-| `sensor/motor/motor.go`、`spec.go` | 编码器闭环控制器与电机规格（未使用） | 随包编译 |
+| `sensor/motor/motor.go`、`spec.go` | 旧编码器闭环控制器与电机规格（未使用；新闭环在 `pkg/car/speed.go`） | 随包编译（混合包遗留） |
 | `sensor/tracking/track.go` | 5 路循迹误差与掩码 | 是（两车） |
 | `sensor/ultrasonic/hcsr04.go` | HC-SR04 中断计时与距离换算 | 是（两车） |
 | `sensor/mpu6050/*.go` | MPU6050 扩展驱动、偏航积分、四元数 | 是（akeman） |
 | `host/link`、`host/ioctrl` | 上位机串口客户端与 CLI | 否 |
 | `host/gui` | Python GUI 与模拟器 | 否 |
-| `host/pi4b`、`host/gamepad` | 遗留上位机（旧 `pkg/ioctrl`） | 否，且与当前固件不兼容 |
-| `pkg/ioctrl` | 旧 22 字节协议 | 否（仅遗留上位机使用） |
-| `test/`、`terminal/`、`stm32/`、`xiangqian5/`、`examples/` | 实验与历史代码 | 否 |
+| `archive/host/pi4b`、`archive/host/gamepad` | 遗留上位机（旧 `pkg/ioctrl`） | 否，且与当前固件不兼容 |
+| `archive/pkg/ioctrl`、`archive/pkg/uart`、`archive/pkg/dma` 等 | 旧协议与旧工具 | 否（独立 `archive/go.mod`） |
+| `archive/test/`、`archive/terminal/`、`archive/stm32/`、`archive/xiangqian5/`、`archive/examples/`、`archive/sensor/*` | 实验与历史代码 | 否 |
 
 ### 2.5 分层与依赖规则
 
@@ -218,7 +213,7 @@ DWT 失效保护（仅 akeman）：
 | 超声波 | `sensor/ultrasonic/hcsr04.go`、两车主循环 | 50ms `Trigger`；Echo 中断 → `GetDistance` → `dist`/`distSeq` → 150ms 过期 |
 | 红外 | `pkg/device/sensor_hub.go`、`app/stm32/akeman/main.go:irState` | 引脚中断 → 原子掩码 → `irState()` → 手动限速/避障触发 |
 | MPU | `sensor/mpu6050`、`app/stm32/akeman/main.go:updateIMU` | 20ms `Update` → `yawCenti` → 避障偏航闭环与遥测 |
-| 编码器 | `pkg/encoder/hardware.go`、两车 `sendTelemetry` | 100ms 读取增量 → `speedL/speedR` → 遥测第 12–15 字节 |
+| 编码器闭环 | `pkg/car/speed.go`、两车 `main.go:speedTick` | 20ms `control` 设目标 → 50ms 读编码器 → 前馈 + 增量 PID → L298N；遥测读缓存 |
 | 安全联锁 | 两车 `control`、`pollPS2`、`execute` | `ready` 检查 → `stop`/`SetSpeed(0,0)`；模式未知回 Manual |
 | 失效保护 | `app/stm32/akeman/main.go:failSafe` | DWT 失败/停摆 → 停车回中 → 最小 UART 命令集 |
 
@@ -267,7 +262,7 @@ DWT 失效保护（仅 akeman）：
 ### 3.7 OLED
 
 - 每 250ms `Clear` 后整屏刷新；akeman 8 行，arcade 7 行。
-- akeman：模式、连接/ready、距离/左右红外、油门/转向、偏航/level、循迹误差/避障状态、5 路循迹电平、左右编码器增量。
+- akeman：模式、连接/ready、距离/左右红外、油门/转向、偏航/level、循迹误差/避障状态、5 路循迹电平、左右轮速（50ms 速度环缓存）。
 - arcade：模式、连接/ready、距离、油门/转向、level、循迹误差、5 路循迹电平。
 - 行宽按 128px / 6px 约 21 个半角字符设计；极端数值（如较长布尔串）可能被 SSD1306 裁剪，见第 7 节风险。
 
@@ -276,7 +271,7 @@ DWT 失效保护（仅 akeman）：
 - PS2：`ReadGamepad` 有 1.5s 重配置与 5 次重试；读取间隔最小 1ms；失败时 `conn=false`、LED 高。
 - 超声波：`Trigger` 输出约 2µs 低 + 10µs 高；Echo 中断只在 DWT 可用时注册；`GetDistance` 每次只返回一次新样本，`-1` 表示无新数据。
 - MPU：上电静止 2s 校准 256 次；默认死区 1.5°/s；每 20ms `Update`；偏航轴 Y、符号 +1 由 `config.go` 配置。
-- 编码器：`HardwareEncoder.Get()` 返回自上次调用以来的 16 位有符号增量；遥测每 100ms 读取一次，不做单位换算。
+- 编码器：`HardwareEncoder.Get()` 返回自上次调用以来的 16 位有符号增量；50ms 速度环读取一次（每周期），遥测复用缓存，不做单位换算。
 
 ---
 
@@ -323,20 +318,20 @@ DWT 失效保护（仅 akeman）：
 |---|---:|---|---|---|
 | `app/stm32/akeman/car.go.bak`、`car.go.bak2` | 1,098 行 | 重构前备份 | 可删 | 已删除（Task 10） |
 | `pkg/dwt/dwt.go` | 203 行 | 除包声明外全部为注释的旧 DWT 实现 | 可删 | 已删除（Task 16） |
-| `pkg/playstation/playstation.go` | 363 行 | 整体注释的 PS2 实现 | 可删 | 未处理（遗留） |
-| `pkg/playstation/playstation2.go` | 359 行 | 与 `pkg/remote/playstation.go` 重复的活跃实现（package remote） | 可删或合并 | 未处理（遗留） |
-| `sensor/display/` | 836 行 | SSD1306/字体/图形重复实现，且 `font.go` 引用缺失的 `font5x7.bin` | 可删 | 未处理（非目标） |
-| `pkg/oled-display/` | 1,739 行 | 另一套 OLED 栈（含 `package main` 的 `main.go`） | 可删 | 未处理（非目标） |
-| `sensor/motor/motor.go`、`spec.go` | 384 行 | 编码器闭环电机控制器与规格，两车未使用 | 可保留作后续闭环基础，也可删 | 未处理（非目标） |
-| `sensor/ir/` | 179 行 | 红外驱动重复实现 | 可删 | 未处理（非目标） |
-| `sensor/ir_remote/ir.go` | 124 行 | 另一套红外实现 | 可删 | 未处理（非目标） |
-| `pkg/uart/serial.go` | 97 行 | 引用不存在的 `github.com/zombie-k/tinygo/protocol` | 可删 | 未处理（遗留，`host/uart` 依赖） |
-| `pkg/ioctrl/` | 249 行 | 旧 22 字节协议，仍被 `host/pi4b`、`host/gamepad` 引用 | 暂不可删（遗留上位机依赖） | 保留并标记遗留 |
-| 根目录 `cmd`、`uart` | 各约 2.9MB | 已提交的 x86-64 ELF 二进制 | 可删 | 未处理（遗留） |
-| `stm32/stm32_ioctrlv2.go` | 280 行 | 大段注释的历史协议实现 | 可删 | 未处理（非目标） |
-| `test/`、`terminal/`、`xiangqian5/`、`examples/` | — | 实验与历史工程 | 可整理 | 未处理（非目标） |
+| `archive/pkg/playstation/playstation.go` | 363 行 | 整体注释的 PS2 实现 | 可删 | 已归档（2026-11-22） |
+| `archive/pkg/playstation/playstation2.go` | 359 行 | 与 `pkg/remote/playstation.go` 重复的实现 | 可删或合并 | 已归档（2026-11-22） |
+| `archive/sensor/display/` | 836 行 | SSD1306/字体/图形重复实现，且 `font.go` 引用缺失的 `font5x7.bin` | 可删 | 已归档（2026-11-22） |
+| `archive/pkg/oled-display/` | 1,739 行 | 另一套 OLED 栈（含 `package main` 的 `main.go`） | 可删 | 已归档（2026-11-22） |
+| `sensor/motor/motor.go`、`spec.go` | 384 行 | 旧编码器闭环电机控制器与规格；新闭环已由 `pkg/car/speed.go` 实现 | 可保留作参考，也可删 | 混合包遗留（未移动） |
+| `archive/sensor/ir/` | 179 行 | 红外驱动重复实现 | 可删 | 已归档（2026-11-22） |
+| `archive/sensor/ir_remote/ir.go` | 124 行 | 另一套红外实现 | 可删 | 已归档（2026-11-22） |
+| `archive/pkg/uart/serial.go`、`archive/host/uart` | 97 行 | 引用不存在的 `github.com/zombie-k/tinygo/protocol` | 可删 | 已归档（2026-11-22） |
+| `archive/pkg/ioctrl/` | 249 行 | 旧 22 字节协议，被 `archive/host/pi4b`、`archive/host/gamepad` 引用 | 保留作历史参考 | 已归档（2026-11-22） |
+| `archive/cmd`、`archive/uart` | 各约 2.9MB | 已提交的 x86-64 ELF 二进制 | 可删 | 已归档（2026-11-22） |
+| `archive/stm32/` | — | 大段注释的历史协议/实验实现 | 可删 | 已归档（2026-11-22） |
+| `archive/test/`、`archive/terminal/`、`archive/xiangqian5/`、`archive/examples/`、`archive/sensor/{sound,mpu6050dmp}`、`archive/host/test` | — | 实验与历史工程 | 可整理 | 已归档（2026-11-22） |
 
-> 结论：本次重构只保证两个入口及其直接依赖清晰、可测；重复实验目录不在范围内。根目录二进制是仍可见的“低风险清理项”（`pkg/dwt/dwt.go` 已于 Task 16 删除）。
+> 结论：两个入口及其直接依赖保持清晰、可测；未使用的历史工程已整体移入 `archive/`（保留原相对路径、独立 `archive/go.mod`，不参与构建/测试）。混合包中的少量遗留文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`、`software.go`）仍随活跃包编译，已在 `archive/README.md` 与 `docs/known-limitations.md` 说明。
 
 ---
 
@@ -349,25 +344,26 @@ DWT 失效保护（仅 akeman）：
 | akeman | 56,580 | 6,224 | 2,632 | 62,804 / 65,536（96%） | 8,856 / 20,480 |
 | arcade | 51,796 | 6,204 | 2,584 | 58,000 / 65,536（89%） | 8,788 / 20,480 |
 
-### 6.2 重构后最终（`ea600e2`，final fix wave）
+### 6.2 重构后最终（2026-11-22，闭环 + arcade DWT + 归档）
 
 | 固件 | code | data | bss | Flash | RAM | 约束 | 余量 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| akeman | 32,852 | 4,504 | 2,528 | **37,356 / 65,536** | **7,032 / 20,480** | ≤63,000 | 25,644 字节（约 39.1%） |
-| arcade | 52,916 | 6,196 | 2,568 | **59,112 / 65,536** | **8,764 / 20,480** | ≤62,000 | 2,888 字节（约 4.4%） |
+| akeman | 34,916 | 4,504 | 2,528 | **39,420 / 65,536** | **7,032 / 20,480** | ≤63,000 | 23,580 字节（约 36.0%） |
+| arcade | 29,596 | 4,496 | 2,528 | **34,092 / 65,536** | **7,024 / 20,480** | ≤62,000 | 27,908 字节（约 42.6%） |
 
 构建命令：
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman_finalfix.elf ./app/stm32/akeman
-tinygo build -target=bluepill -size short -o /tmp/arcade_finalfix.elf ./app/stm32/arcade
+tinygo build -target=bluepill -size short -o /tmp/akeman_loop.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade_loop.elf ./app/stm32/arcade
 ```
 
 关键结论：
 
-- akeman 的 Flash 从 62,804 降到 37,356，主要原因是主节拍由 `time.NewTicker` 改为 DWT 周期计数器，避免了 `time.Now → Local → tzdata`、`reflect`、`sync` 等约 28KB 的依赖链；同时移除 `strconv`、旧协议与重复脉宽换算。
-- arcade 仍使用 `time.NewTicker`，Flash 比基线增加约 1,112 字节（新协议 + `pkg/car` + 安全校验），仍在 62,000 约束内，但余量只有约 2.9KB，是后续加功能的主要瓶颈。
-- RAM 均低于 12,288 字节目标；新增状态均为定长结构，未引入动态分配。
+- akeman：DWT 节拍把 Flash 从基线 62,804 降到 37,356；编码器闭环（`pkg/car/speed.go` + 50ms 调度）增加约 2KB，当前 39,420。
+- arcade：2026-11-22 由 `time.NewTicker` 迁移到 DWT 后，Flash 从 59,112 降到 34,092，消除了 `time.Now → Local → tzdata`、`reflect`、`sync` 等依赖链；余量约 27.9KB。
+- RAM 均低于 12,288 字节目标；闭环状态均为定长结构，未引入动态分配。
+- 历史基线（`ab1ee67`）：akeman 62,804 / 8,856，arcade 58,000 / 8,788；这些数字仅用于对比，不是当前值。
 
 ---
 
@@ -375,17 +371,20 @@ tinygo build -target=bluepill -size short -o /tmp/arcade_finalfix.elf ./app/stm3
 
 | 风险 | 影响 | 当前缓解 | 状态 |
 |---|---|---|---|
-| akeman Flash 余量 | 中：余量约 25KB，但若恢复 `time.NewTicker`/`strconv` 会迅速超限 | DWT 节拍、`tool.Itoa`、定长协议；构建时检查尺寸 | 已验证编译尺寸 |
-| arcade Flash 余量仅约 2.9KB | 高：后续新增功能可能超 62KB/64KB | 已移除 `strconv`、复用 `pkg/car`；超限优先降 OLED/遥测频率 | 风险未消除，需持续监控 |
+| akeman Flash 余量 | 中：余量约 23.6KB，但若恢复 `time.NewTicker`/`strconv` 会迅速超限 | DWT 节拍、`tool.Itoa`、定长协议；构建时检查尺寸 | 已验证编译尺寸 |
+| arcade Flash 余量 | 低：DWT 迁移后约 27.9KB（34,092 / 62,000） | 已移除 `strconv`/`time.NewTicker`；仍按 `-size short` 持续监控 | 当前余量充足 |
 | I2C 400kHz 线长/干扰 | 中：OLED/MPU/PCA9685 同总线，长线或上拉不足会 NACK/死锁 | 启动 I2C 恢复；仍可在 `config.go` 回退 100kHz 并把 OLED 调到 500ms | 实车待验证 |
 | PS2 兼容性/供电 | 中：不同副厂接收器时序差异，3.3V 供电不稳 | 6 次握手重试、1.5s 自动重配置、读取延迟自适应；OLED 提示 `No PS2` | 实车待验证 |
 | 超声波回波串扰/盲区 | 中：连续 50ms Ping 可能收到上一次回波；软障碍吸收声波 | `SampleSeq` 只接受新样本，150ms 无新数据判无效，测量超时按 999mm | 实车待验证 |
 | MPU 偏航漂移/安装方向 | 中：积分漂移、Y 轴符号或垂直安装误差导致转向结束不准 | 上电 2s 静止校准、1.5°/s 死区、`YawAxis/Sign` 可配；无 IMU 时按时间兜底 | 实车待验证；运行时无法识别 MPU 缺失 |
 | 默认弧线转向未实车调参 | 中：ArcThrottle=60、转向 ±100、超时参数可能不适合地面/轮胎 | `TurnMode` 可切回坦克式；参数集中在 `config.go` | 实车待验证 |
 | 失联停车策略误伤循迹 | 低：`StopOnLinkLoss=true` 时手柄短暂掉线会中断循迹 | 可配置为 false（手动模式仍强制停车） | 需按使用场景确认 |
-| 新协议与旧上位机不兼容 | 中：`host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl` | 文档标记遗留；新工具为 `host/ioctrl`、`host/gui` | 已知限制 |
-| DWT 依赖 | 低：akeman 有失效保护；arcade 无失效保护，DWT 失败时超声波/PS2 时序异常 | akeman `failSafe`；arcade 可后续补充 | 已知限制 |
-| 无看门狗 | 高：主循环若因 I2C/PS2 阻塞卡死，PWM 保持最后值 | 目前只有 akeman 的 DWT 停摆检测；未启用独立看门狗 | 已知限制 |
+| 新协议与旧上位机不兼容 | 中：`archive/host/pi4b`、`archive/host/gamepad` 仍使用旧 `pkg/ioctrl` | 已归档并标记遗留；新工具为 `host/ioctrl`、`host/gui` | 已知限制 |
+| DWT 依赖 | 低：两车均依赖 DWT 10ms 节拍；DWT 失败时传感器时序也异常 | 两车均有 `failSafe`（停车、最小 UART 命令集）；`DWT FAIL`/`DWT STALL` 只能复位恢复 | 已实现，实车待验证 |
+| 无看门狗 | 高：主循环若因 I2C/PS2 阻塞卡死，PWM 保持最后值 | 两车只有 DWT 停摆检测；未启用独立看门狗 | 已知限制 |
+| 闭环参数未标定 | 中：`MaxPulsesL/R=370`、`speedpid=500/800/0` 为估算；方向/满速错误会导致速度不稳或堵转锁定 | 默认值可关闭闭环；按 HW-13..HW-16 标定并写回 `config.go` | 实车待验证 |
+| 闭环默认开启 | 中：首次烧录未架起车轮时可能因参数未标定突然转动 | 文档要求首次架空或先 `closedloop 0` | 已知限制 |
+| 归档代码不可构建 | 低：`archive/` 保留历史工程，不保证编译 | 独立 `archive/go.mod`；混合包遗留文件已在 README/限制文档标注 | 已知限制 |
 | OLED 行宽 | 低：极端数值可能超过 21 个半角字符被裁剪 | 缩短字段名/数值范围；重新设计时可固定列宽 | 已知限制 |
 
 ---
@@ -417,7 +416,22 @@ tinygo build -target=bluepill -size short -o /tmp/arcade_finalfix.elf ./app/stm3
 
 ## 9. 结论
 
-1. 重构把两车从“多个 `time.Ticker` + 重复实现 + 三端不一致协议”收敛为“单 10ms 节拍 + `pkg/car` 纯逻辑 + `pkg/protocol` v1 + 明确安全联锁”。
-2. P0 功能/安全问题均已落地修复；P1 大部分修复，遗留项集中在实验目录、旧上位机与根目录二进制。
-3. 资源方面 akeman 余量充足，arcade 余量偏紧；后续任何新增功能都必须先测 Flash。
-4. **所有控制效果（level 缩放后的车速、转向增益、弧线转向、扫描 300ms、失联停车、协议端到端）仍需实车验证；本报告不声称已通过硬件测试。**
+1. 重构把两车从“多个 `time.Ticker` + 重复实现 + 三端不一致协议”收敛为“单 10ms DWT 节拍 + `pkg/car` 纯逻辑 + `pkg/protocol` v1 + 明确安全联锁”。
+2. P0 功能/安全问题均已落地修复；P1 大部分修复，遗留项集中在混合包旧文件与 `archive/` 历史工程。
+3. 资源方面 akeman 39,420 / 7,032、arcade 34,092 / 7,024，余量均充足；新增功能仍必须先测 Flash/RAM。
+4. **所有控制效果（level 缩放后的车速、转向增益、弧线转向、扫描 300ms、失联停车、协议端到端、编码器闭环）仍需实车验证；本报告不声称已通过硬件测试。**
+5. 闭环默认开启但参数未标定；在完成 `docs/known-limitations.md` 的 HW-13..HW-16 前，只能声称“代码与单测完成”，不能声称“速度稳定”。
+
+---
+
+## 10. 重构后补充（2026-11-22）
+
+以下三项是在重构基线（`ea600e2`）之后新增的内容，已并入当前文档与代码：
+
+| 补充 | 内容 | 影响 | 文档 |
+|---|---|---|---|
+| 编码器闭环 | `pkg/car/speed.go`；两车 50ms 速度环；默认开启；协议 `0x05/0x06/0x07`；遥测读缓存 | akeman Flash +2,064；轮速可控（待标定）；堵转保护 | `docs/requirements.md` 第 13 节、`docs/implementation.md` 3.5、`docs/protocol.md` 5.20–5.22 |
+| arcade DWT | arcade 改用 `pkg/dwt.NewTicker(10_000)` + 1ms 轮询 + 失效保护；`time.NewTicker` 从 `app/stm32` 移除 | arcade Flash 34,092（−25,020）；两车调度一致 | `docs/implementation.md` 3.2/3.3、`docs/hardware.md` 第 9 节 |
+| 代码归档 | 未使用工程移入 `archive/`（保留路径、独立 `go.mod`）；混合包遗留文件保留 | 活跃树清晰；归档不参与构建 | `archive/README.md`、`docs/known-limitations.md` |
+
+未完成项（实车验证、闭环标定、看门狗、参数持久化等）以 `docs/known-limitations.md` 为权威清单；本报告的历史基线与各阶段尺寸仍保留在第 6 节，便于对照。

@@ -7,7 +7,9 @@
 - 字节序：所有多字节字段为**大端序**（高字节在前）
 - 协议版本：`VER = 0x01`
 
-> 本文描述的是**已实现**的协议行为。除编译与单元测试外，实车/端到端联调尚未执行，见 `docs/verification.md`。
+> 本文描述的是**已实现**的协议行为。除编译与单元测试外，实车/端到端联调尚未执行，见 `docs/verification.md` 与 `docs/known-limitations.md`。
+>
+> 编码器闭环默认开启；`MaxPulsesL/R`、`speedpid` 的默认值只是估算，使用前必须按 `docs/known-limitations.md` 第 3 节标定。闭环相关命令见 5.20–5.22。
 
 ---
 
@@ -109,6 +111,10 @@ AA 55 01 01 00 01 01 00 35 ED
 SetMode(3)  SEQ=2 : AA 55 01 01 00 10 02 01 03 5B ED
 SetDrive(50,-20) SEQ=7 : AA 55 01 01 01 01 07 02 32 EC 6A ED
 SetPulse(ch1,1500us) SEQ=9 : AA 55 01 01 02 02 09 03 01 05 DC F0 ED
+SetSpeedPID(500,800,0) SEQ=10 : AA 55 01 01 01 05 0A 06 01 F4 03 20 00 00 14 ED
+SetClosedLoop(1) SEQ=11 : AA 55 01 01 01 06 0B 01 01 1E ED
+SetMaxPulses(370,370) SEQ=12 : AA 55 01 01 01 07 0C 04 01 72 01 72 9E ED
+SetClosedLoop(0) SEQ=13 : AA 55 01 01 01 06 0D 01 00 64 ED
 ```
 
 ### 1.5 遥测事件金帧
@@ -199,6 +205,9 @@ RSP: AA 55 01 02 DEV CMD SEQ 01 <result> <crc> ED
 | 0x01 | 0x02 | Chassis.SetWheel | `i8 left, i8 right` | 结果码 |
 | 0x01 | 0x03 | Chassis.SetPID | `i16 kp, i16 ki, i16 kd` | 结果码 |
 | 0x01 | 0x04 | Chassis.SetLevel | `u8 level` | 结果码 |
+| 0x01 | 0x05 | Chassis.SetSpeedPID | `i16 kp, i16 ki, i16 kd` | 结果码 |
+| 0x01 | 0x06 | Chassis.SetClosedLoop | `u8 enabled` | 结果码 |
+| 0x01 | 0x07 | Chassis.SetMaxPulses | `u16 left, u16 right` | 结果码 |
 | 0x02 | 0x01 | Steering.SetAngle | `u8 ch, u8 angle` | 结果码 |
 | 0x02 | 0x02 | Steering.SetPulse | `u8 ch, u16 pulse_us` | 结果码 |
 | 0x02 | 0x03 | Steering.Center | `u8 ch` | 结果码 |
@@ -298,7 +307,7 @@ i8 turn：    -100（左）..100（右）
 
 - **仅在 Link 模式生效**；`ready=false` 时命令被接受并刷新 `lastLink`，但不产生运动。重新使能后，仅当最后一次命令距使能不超过 500ms 时才会继续执行，否则 Link 超时回 Manual 且不运动。非 Link 模式返回 `ResultNotReady`。
 - 被接受时保存为 `linkThrottle/linkTurn` 并刷新 `lastLink`；输出前再经 `LinkOutput` 限幅到 -100..100。
-- 控制周期 20ms：油门/转向 → 混控（akeman `AckermannMix`，arcade `ArcadeMix`）。
+- 控制周期 20ms：油门/转向 → 混控（akeman `AckermannMix`，arcade `ArcadeMix`）→ 设置速度环目标；L298N PWM 由 50ms 速度环写出。
 
 ### 5.9 Chassis.SetWheel（0x01/0x02）
 
@@ -408,6 +417,69 @@ u16 mask： 直接读取的 5 路电平，bit0..bit4 对应第 1..5 路，低电
 
 无载荷，`mpu.ResetYaw()` 并把遥测偏航清零。
 
+### 5.20 Chassis.SetSpeedPID（0x01/0x05）
+
+```text
+i16 kp, i16 ki, i16 kd：编码器闭环的增量 PID 原始系数（固件内部放大 1000 倍）
+```
+
+| 字节 | 字段 | 说明 |
+|---:|---|---|
+| 0–1 | `kp` | 比例系数，非负 |
+| 2–3 | `ki` | 积分系数，非负 |
+| 4–5 | `kd` | 微分系数，非负 |
+
+- 载荷不足 6 字节或任一系数为负：`ResultBadArg`，参数不变。
+- 成功时写入 `SpeedController`，左右轮 PID 与堵转计数复位；掉电后恢复 `config.go` 默认值（500/800/0）。
+- 只影响速度环，不影响循迹 PID（`Chassis.SetPID`）。
+
+示例（Kp=500, Ki=800, Kd=0, SEQ=10）：
+
+```text
+REQ: AA 55 01 01 01 05 0A 06 01 F4 03 20 00 00 14 ED
+```
+
+### 5.21 Chassis.SetClosedLoop（0x01/0x06）
+
+```text
+u8 enabled：0=开环，非 0=闭环
+```
+
+- 载荷不足 1 字节：`ResultBadArg`。
+- 写入后清锁定/堵转计数与 PID 积分；默认 `Enabled=true`。
+- 开环时 PWM = 目标（经 `MinPWM` 死区补偿），不做编码器反馈；编码器仍被读取以更新遥测 `SpeedL/SpeedR`。
+- 关闭闭环不会改变 `ready`、模式或目标值；再次开启后从当前目标继续。
+
+示例（开启闭环，SEQ=11）：
+
+```text
+REQ: AA 55 01 01 01 06 0B 01 01 1E ED
+```
+
+### 5.22 Chassis.SetMaxPulses（0x01/0x07）
+
+```text
+u16 left： 左轮满速脉冲数（一个 50ms 周期的编码器脉冲数）
+u16 right：右轮满速脉冲数
+```
+
+| 字节 | 字段 | 说明 |
+|---:|---|---|
+| 0–1 | `left` | 1..65535；0 非法 |
+| 2–3 | `right` | 1..65535；0 非法 |
+
+- 载荷不足 4 字节或任一侧为 0：`ResultBadArg`，参数不变。
+- 目标脉冲设定值为 `target × MaxPulses / 100`；默认 370 只是 JBG520 估算，必须实车标定。
+- 成功时复位左右 PID、堵转计数与锁定状态。
+
+示例（左右各 370，SEQ=12）：
+
+```text
+REQ: AA 55 01 01 01 07 0C 04 01 72 01 72 9E ED
+```
+
+> 闭环默认开启：首次烧录或更换编码器/电机后，先 `closedloop 0` 开环确认方向，再用 `maxpulses` 标定，最后闭环调 `speedpid`。完整步骤见 `docs/known-limitations.md` 第 3 节。
+
 ---
 
 ## 6. 遥测（16 字节）
@@ -424,8 +496,8 @@ u16 mask： 直接读取的 5 路电平，bit0..bit4 对应第 1..5 路，低电
 | 6 | 2 | u16 | ir_mask | bit0 左、bit1 右；arcade 固定 0 |
 | 8 | 2 | u16 | tracker_mask | bit0..bit4 对应 5 路循迹 |
 | 10 | 2 | i16 | yaw_centi_deg | 0.01°；积分回绕；arcade 固定 0 |
-| 12 | 2 | i16 | speed_l | 左编码器在上一个遥测周期的原始增量 |
-| 14 | 2 | i16 | speed_r | 右编码器在上一个遥测周期的原始增量 |
+| 12 | 2 | i16 | speed_l | 左轮 50ms 速度环缓存的实际脉冲数（已乘 `EncoderSignL`） |
+| 14 | 2 | i16 | speed_r | 右轮 50ms 速度环缓存的实际脉冲数（已乘 `EncoderSignR`） |
 
 ### 6.2 标志位（flags）
 
@@ -532,7 +604,10 @@ go build -o ./ioctrl ./host/ioctrl   # 或每次使用 go run ./host/ioctrl
 | `level <0..100>` | Chassis.SetLevel | u8 |
 | `drive <thr> <turn>` | Chassis.SetDrive | i8,i8 |
 | `wheel <l> <r>` | Chassis.SetWheel | i8,i8 |
-| `pid <kp> <ki> <kd>` | Chassis.SetPID | 3×i16 |
+| `pid <kp> <ki> <kd>` | Chassis.SetPID | 3×i16（循迹） |
+| `speedpid <kp> <ki> <kd>` | Chassis.SetSpeedPID | 3×i16（闭环，非负） |
+| `closedloop <0\|1>` | Chassis.SetClosedLoop | u8 |
+| `maxpulses <left> <right>` | Chassis.SetMaxPulses | u16,u16（1..65535） |
 | `servo <ch> <angle>` | Steering.SetAngle | u8,u8 |
 | `pulse <ch> <us>` | Steering.SetPulse | u8,u16（CLI 限制 500..2500） |
 | `center <ch>` | Steering.Center | u8 |
@@ -573,6 +648,10 @@ CLI 的 SEQ 取 `time.Now().UnixNano()` 低 8 位，发送后等待同 SEQ 的 R
 | 非 Link 下 `SetDrive/SetWheel` | 返回 `ResultNotReady` | 先 `SetMode(3)` |
 | 舵机通道 >15 | 返回 `ResultBadArg`，不写 PCA9685 | 限制 0..15 |
 | `SetPulse` 脉宽越界 | 接受并按通道范围夹紧 | 推荐 500..2500µs |
+| `SetSpeedPID` 任一系数为负 | 返回 `ResultBadArg`，PID 不变 | 使用非负原始系数 |
+| `SetMaxPulses` 任一侧为 0 | 返回 `ResultBadArg`，参数不变 | 传入实车标定值（1..65535） |
+| `SetClosedLoop` 载荷不足 | 返回 `ResultBadArg` | 传 1 字节 0/1 |
+| 闭环堵转锁定 | PWM 清零、`ready=false`；需停车/重设参数恢复 | 检查机械卡死后重新使能 |
 | UART 命令队列满（容量 4） | 丢弃新包 | 降低发送频率或重试 |
 | 坏帧后紧跟好帧 | 解析器可恢复并解析出好帧（`TestParserRecoversAfterBadCRC`） | — |
 | 连续多帧同一 `read` | 全部解析（Go `link.feed` 修复） | — |
@@ -583,9 +662,9 @@ CLI 的 SEQ 取 `time.Now().UnixNano()` 低 8 位，发送后等待同 SEQ 的 R
 
 ## 10. 版本与兼容性
 
-- 当前版本 `VER=0x01`。修改以下任一内容必须提升 `VER` 并同步 `host/link`、`host/ioctrl`、`host/gui/protocol.py`：
+- 当前版本 `VER=0x01`。`SetSpeedPID(0x05)`/`SetClosedLoop(0x06)`/`SetMaxPulses(0x07)` 是向后兼容的新增命令，不改变帧格式与既有命令语义，仍为 `VER=0x01`。修改以下任一内容必须提升 `VER` 并同步 `host/link`、`host/ioctrl`、`host/gui/protocol.py`：
   - 帧头/帧尾/字段顺序/CRC 参数；
-  - 设备号或命令号；
+  - 既有设备号或命令号的含义；
   - 任一载荷或遥测布局。
-- `host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节 `0x55 0xAA` XOR 帧）和 8 字节简化帧，**与 v1 固件不兼容**，仅作为遗留工具保留。
+- `host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节 `0x55 0xAA` XOR 帧）和 8 字节简化帧，**与 v1 固件不兼容**，已归档到 `archive/host/`。
 - 旧 GUI 模拟器使用 `AA 55 ... CC` 帧尾，已被 `host/gui` 下的 v1 实现取代。

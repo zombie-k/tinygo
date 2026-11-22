@@ -2,7 +2,7 @@
 
 - 日期：2026-11-22
 - 适用固件：`app/stm32/akeman`、`app/stm32/arcade`
-- 当前口径：**Task 16 最终验证与 final fix wave（GUI PS2 优先、`DriveAllowed`/`LinkExpired` 安全门、舵机反转、PID 溢出）已完成（格式、单元测试、上位机构建、Python 语法检查、两车编译与尺寸均通过）；实车清单状态为“未执行/待实车”，本文不声称已通过硬件验收。**
+- 当前口径：**编码器闭环、arcade DWT 调度与遗留代码归档已完成（2026-11-22）。格式、56 项单元测试、上位机构建、Python 语法检查、两车编译与尺寸均通过；实车清单（HW-01..HW-17）状态为“未执行/待实车”，本文不声称已通过硬件验收。** 未完成事项以 `docs/known-limitations.md` 为准。
 
 ---
 
@@ -34,23 +34,25 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 | Task 14 复测（历史） | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | 59,016 | 8,764 |
 | Task 16 交付前复测（历史） | 2026-11-22 | akeman | 32,420 | 4,504 | 2,528 | 36,924 | 7,032 |
 | Task 16 交付前复测（历史） | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | 59,016 | 8,764 |
-| **最终交付（Final fix wave，实测）** | 2026-11-22 | akeman | 32,852 | 4,504 | 2,528 | **37,356** | **7,032** |
-| **最终交付（Final fix wave，实测）** | 2026-11-22 | arcade | 52,916 | 6,196 | 2,568 | **59,112** | **8,764** |
+| Final fix wave（历史） | 2026-11-22 | akeman | 32,852 | 4,504 | 2,528 | 37,356 | 7,032 |
+| Final fix wave（历史） | 2026-11-22 | arcade | 52,916 | 6,196 | 2,568 | 59,112 | 8,764 |
+| **闭环 + arcade DWT + 归档（最终，实测）** | 2026-11-22 | akeman | 34,916 | 4,504 | 2,528 | **39,420** | **7,032** |
+| **闭环 + arcade DWT + 归档（最终，实测）** | 2026-11-22 | arcade | 29,596 | 4,496 | 2,528 | **34,092** | **7,024** |
 
-> 表中最后两行为当前最终交付值，具权威性；基线、Task 9/10/14/16 行为历史快照，仅用于对比。
+> 表中最后两行为当前最终交付值，具权威性；基线、Task 9/10/14/16 与 final fix wave 行为历史快照，仅用于对比。
 
-余量（final fix wave）：
+余量（当前最终）：
 
 | 固件 | Flash 余量 | RAM 余量 |
 |---|---:|---:|
-| akeman | 63,000 − 37,356 = 25,644 字节 | 12,288 − 7,032 = 5,256 字节 |
-| arcade | 62,000 − 59,112 = 2,888 字节 | 12,288 − 8,764 = 3,524 字节 |
+| akeman | 63,000 − 39,420 = 23,580 字节 | 12,288 − 7,032 = 5,256 字节 |
+| arcade | 62,000 − 34,092 = 27,908 字节 | 12,288 − 7,024 = 5,264 字节 |
 
-> arcade Flash 余量仅约 2.9KB，是后续加功能的主要瓶颈；新增功能必须先测尺寸。
+> arcade 迁移 DWT 后 Flash 余量约 27.9KB，不再是主要瓶颈；新增功能仍必须先测尺寸。
 
 ### 1.3 阶段记录
 
-> 以下为各历史阶段的构建记录，其中的尺寸仅代表当时快照；当前最终值以 1.2 表最后两行（Final fix wave）为准。
+> 以下为各历史阶段的构建记录，其中的尺寸仅代表当时快照；当前最终值以 1.2 表最后两行（闭环 + arcade DWT + 归档）为准。
 
 #### 基线（2026-11-22，重构前）
 
@@ -145,6 +147,22 @@ arcade  code 52916  data 6196  bss 2568 | flash 59112  ram 8764
 
 较 Task 16：akeman +432 Flash、RAM 不变；arcade +96 Flash、RAM 不变。两车仍满足 Flash ≤63,000/≤62,000、RAM ≤12,288 约束。
 
+#### 闭环 + arcade DWT + 归档（2026-11-22，当前最终）
+
+新增 `pkg/car/speed.go` 编码器闭环（`SpeedConfig`/`SpeedController`，默认开启，50ms 速度环）；arcade 主节拍由 `time.NewTicker` 改为 `pkg/dwt.NewTicker` 并加入 DWT 失效保护；未使用代码整体移入 `archive/`（独立 `archive/go.mod`）。
+
+```bash
+tinygo build -target=bluepill -size short -o /tmp/akeman_loop.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade_loop.elf ./app/stm32/arcade
+```
+
+```text
+akeman  code 34916  data 4504  bss 2528 | flash 39420  ram 7032
+arcade  code 29596  data 4496  bss 2528 | flash 34092  ram 7024
+```
+
+较 final fix wave：akeman +2,064 Flash（速度环代码）；arcade −25,020 Flash（移除 `time.NewTicker` 依赖链）、RAM −1,740。两车均满足 Flash ≤63,000/≤62,000、RAM ≤12,288 约束。
+
 ---
 
 ## 2. 测试命令与单元测试
@@ -160,7 +178,7 @@ gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl h
 # 纯逻辑测试（不需要硬件）
 go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
 
-# 详细输出（final fix wave 实际执行，49 项全部 PASS）
+# 详细输出（2026-11-22 闭环/DWT/归档后实际执行，56 项全部 PASS）
 go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link
 
 # 上位机构建（-o 才会生成可执行文件）
@@ -172,7 +190,7 @@ PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host
 
 ### 2.2 测试清单
 
-`pkg/car`（24 项）：
+`pkg/car`（31 项）：
 
 | 文件 | 测试 | 覆盖点 |
 |---|---|---|
@@ -200,6 +218,13 @@ PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host
 | | `TestAvoidMeasureTimeout` | 测量超时按 999mm 继续 |
 | | `TestAvoidTankMode` | Tank 模式输出交给 app |
 | | `TestAvoidReset` | Reset 回 Idle |
+| `speed_test.go` | `TestSpeedOpenLoopAndDeadzone` | 开环输出与 `MinPWM` 死区补偿 |
+| | `TestSpeedTargetMappingAndSlew` | 目标×MaxPulses/100 映射、每周期斜率限制 |
+| | `TestSpeedPIDConverges` | 增量 PID 使实际脉冲收敛到设定值 |
+| | `TestSpeedDirectionSign` | `EncoderSign` 方向修正 |
+| | `TestSpeedStallLockAndReset` | 连续无脉冲锁定、目标 0/Reset 清除 |
+| | `TestSpeedSetPIDAndMaxPulses` | 在线设置 PID/满速脉冲并复位状态 |
+| | `TestSpeedDisableClearsLock` | 关闭闭环清除锁定并走开环 |
 
 `pkg/pid`（3 项）：
 
@@ -239,13 +264,13 @@ PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host
 
 ### 2.3 当前结果
 
-2026-11-22（final fix wave）执行 `go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`：**全部 PASS**（49 项：pkg/car 24、pkg/protocol 17、pkg/pid 3、pkg/tool 2、host/link 3）。`gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui` 无输出；Python `py_compile` 通过。这仅证明纯逻辑与编解码正确，不覆盖硬件与实时行为。
+2026-11-22（闭环 + arcade DWT + 归档后）执行 `go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`：**全部 PASS**（56 项：pkg/car 31、pkg/protocol 17、pkg/pid 3、pkg/tool 2、host/link 3）。`gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl host/gui` 无输出；Python `py_compile` 通过；`archive/` 为独立模块，不参与上述测试与构建。这仅证明纯逻辑与编解码正确，不覆盖硬件与实时行为。
 
 ---
 
-## 3. 实车验证清单（12 项模板）
+## 3. 实车验证清单（17 项模板）
 
-> **状态：未执行/待实车（2026-11-22 Task 16 确认）。** 本表为**待执行模板**，当前“结果”均为“待验证”。执行时填写实际结果、记录人和日期，并在第 4 节记录未通过项。
+> **状态：未执行/待实车（2026-11-22 闭环/DWT/归档后确认）。** 本表为**待执行模板**，当前“结果”均为“待验证”。执行时填写实际结果、记录人和日期，并在第 4 节记录未通过项。HW-13..HW-17 与 `docs/known-limitations.md` 第 2 节一致。
 
 | 编号 | 项目 | 步骤 | 预期 | 结果 | 记录人/日期 |
 |---:|---|---|---|---|---|
@@ -256,11 +281,16 @@ PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host
 | HW-05 | 自动避障触发与扫描（AC-006） | 按 Square 进入 Auto；正前方放 30cm 纸板；观察云台顺序 | 进入避障；扫描顺序左 90/左 45/右 45/右 90；单方向约 450ms 内完成 | 待验证 | |
 | HW-06 | 避障选向与结束（AC-006） | 分别遮挡左/右/正前/三面；观察转向 | 单侧遮挡不向该侧转；45° 优先；三面围堵 180° 调头；到角或超时后停车 300ms、直行 300ms 回 Idle | 待验证 | |
 | HW-07 | Link 模式与超时（AC-007） | `./ioctrl -p <port> mode 3`；循环发 `drive/wheel`；停止发送；按 L1；再用 GUI（`ui.py`/`pid.py`）调速进入 Link 后按 PS2 L1 | 远程可控；停止 0.5s 后停车、mode 回 0、ready=0；L1 立即回 Manual；GUI 的 200ms 保活收到 `ResultNotReady` 后停止发送，不再用 `SetMode(3)` 把模式拉回 Link，用户再次调速才重新进入；断开 GUI 串口后无残留保活帧 | 待验证 | |
-| HW-08 | 协议端到端与鲁棒性（AC-008） | 分别执行 `./ioctrl -p <port> ping`、`./ioctrl -p <port> status`、`./ioctrl -p <port> sonar`、`./ioctrl -p <port> tracker`、`./ioctrl -p <port> yaw`；用 Python 注入坏 CRC/坏尾字节/超长 LEN 帧（见 3.1）后再发正常命令 | 请求/响应/遥测互通；坏帧被丢弃；后续好帧仍可解析；越界参数返回错误码 | 待验证 | |
+| HW-08 | 协议端到端与鲁棒性（AC-008） | 分别执行 `./ioctrl -p <port> ping`、`status`、`sonar`、`tracker`、`yaw`、`speedpid 500 800 0`、`closedloop 1`、`maxpulses 370 370`；用 Python 注入坏 CRC/坏尾字节/超长 LEN 帧（见 3.1）后再发正常命令 | 请求/响应/遥测互通；闭环命令返回 OK；负 PID/0 脉冲返回 BadArg；坏帧被丢弃；后续好帧仍可解析 | 待验证 | |
 | HW-09 | 遥测与 OLED 一致性（AC-009） | `monitor` 同时观察 OLED 4 分钟 | 默认 100ms 周期；字段一致；无回波时距离 0xFFFF；标志位与状态一致 | 待验证 | |
-| HW-10 | PS2 失联与 DWT 保护（AC-010） | Manual/Tracker/Auto 中拔掉接收器；拔掉后再发 `SetReady(1)` 与 `SetDrive`；akeman 人为制造 DWT 停摆后复位 | 非 Link 模式立即停车；PS2 失联后即使 `SetReady(1)`（遥测 `FlagReady=1`）也不得运动（`DriveAllowed`：Manual 必须连接 PS2；Tracker/Auto 在 `StopOnLinkLoss=true` 时必须连接）；Link 由 500ms 超时停；akeman 进入失效保护后仅 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry 可用；复位恢复 | 待验证 | |
+| HW-10 | PS2 失联与 DWT 保护（AC-010） | Manual/Tracker/Auto 中拔掉接收器；拔掉后再发 `SetReady(1)` 与 `SetDrive`；两车分别人为制造 DWT 停摆后复位 | 非 Link 模式立即停车；PS2 失联后即使 `SetReady(1)`（遥测 `FlagReady=1`）也不得运动（`DriveAllowed`：Manual 必须连接 PS2；Tracker/Auto 在 `StopOnLinkLoss=true` 时必须连接）；Link 由 500ms 超时停；两车进入失效保护后仅 Ping/Status/System.Stop/Chassis.Stop/SetTelemetry 可用；复位恢复 | 待验证 | |
 | HW-11 | OLED 显示（AC-011） | 两车各运行 4 分钟观察 | 250ms 刷新；akeman 8 行、arcade 7 行；负值正常显示；无明显闪烁 | 待验证 | |
-| HW-12 | 10 分钟长跑与配置记录（AC-012） | 连续运行 10 分钟；检查复位、I2C 死锁、PS2 掉线；记录任何参数变更 | 无异常复位；控制可用；配置变更与验证结果写入本文件 | 待验证 | |
+| HW-12 | 10 分钟长跑与配置记录（AC-012） | 连续运行 10 分钟；检查复位、I2C 死锁、PS2 掉线；记录任何参数变更（含 `speedpid`/`closedloop`/`maxpulses`） | 无异常复位；控制可用；配置变更与验证结果写入本文件 | 待验证 | |
+| HW-13 | 闭环方向（AC-015） | 架起车轮；`./ioctrl closedloop 0`、`mode 3`、`ready 1`、`wheel 100 100`；读 `SpeedL/SpeedR` | 两轮同向；前进时两侧速度为正；若反，调整电机线或 `EncoderSign` | 待验证 | |
+| HW-14 | 闭环满速脉冲标定（AC-015） | 开环 100% 跑稳定；记录每个 50ms 周期脉冲数；`./ioctrl maxpulses <left> <right>` | 左右脉冲随转速线性；写入后遥测与设定一致；参数记录 | 待验证 | |
+| HW-15 | 闭环低速/高速与 PID（AC-015） | 闭环 20%/50%/80% 各 10s；`./ioctrl speedpid <kp> <ki> <kd>` 调整 | 速度稳定、无明显振荡；20% 不死区卡住；参数记录 | 待验证 | |
+| HW-16 | 堵转保护（AC-015/AC-016） | 车轮顶住障碍，闭环给 50% 目标；观察 `ready` 与 PWM；`closedloop 1`/重设参数/重新使能后恢复 | 连续无脉冲约 1s 后停机、`ready=false`；清除锁定后可控；不冒烟/不堵转发热 | 待验证 | |
+| HW-17 | 归档隔离（AC-016） | 根目录执行 `go test ./pkg/...`、`go build ./app/...`；访问 `archive/` | 不进入 `archive/`；两车构建不受影响；`archive/go.mod` 隔离生效 | 编译已验证；实车/构建待复核 | |
 
 ### 3.1 坏帧注入（HW-08）
 
@@ -329,20 +359,20 @@ serial.Serial("/dev/ttyUSB0", 115200, timeout=0.5).write(frame)
 
 ## 5. 已知限制
 
-以下限制来自最终代码与需求分析（详见 `docs/requirements.md` 第 12 节、`docs/analysis.md` 第 7 节），在实车验证前不应视为缺陷。Task 16 已逐项核对 Task 14 报告列出的已知限制（arcade 无 DWT fail-safe、无看门狗、无编码器闭环、旧上位机不兼容、MPU 不可探测、Cooldown 盲行、配置不持久等），均已包含，无遗漏、无新增：
+以下限制来自当前最终代码；**权威清单与逐项状态以 `docs/known-limitations.md` 为准**（另见 `docs/requirements.md` 第 12 节、`docs/analysis.md` 第 7 节）。在实车验证前不应视为缺陷：
 
-1. **arcade 无 DWT 失效保护**：主节拍为 `time.NewTicker(10ms)`；DWT 失败时超声波/PS2 时序异常，但没有最小安全循环（akeman 有）。
-2. **无独立看门狗**：主循环若被 I2C/PS2 长时间阻塞，PWM 会保持最后值；未启用 IWDG。
-3. **无编码器闭环**：编码器仅用于遥测，`SpeedL/SpeedR` 是原始增量，不参与速度控制。
-4. **旧上位机工具不兼容**：`host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧），与 v1 固件不兼容；新的控制请用 `host/ioctrl` 或 `host/gui`。
-5. **MPU 缺失不可检测**：`mpu6050.New` 总是返回非 nil，`HasIMU` 实际恒为 true；无 IMU 时可能按错误偏航结束转向。可临时 `UseYaw=false` 走时间兜底。
-6. **偏航积分漂移**：长时间运行偏航会漂移；需要时 `ResetYaw` 或重新上电校准。
-7. **Cooldown 盲行**：避障转向后 300ms Cooldown 内不重新检测障碍。
-8. **OLED 行宽**：极端数值可能超过约 21 个半角字符，被 SSD1306 裁剪。
-9. **PS2 边沿检测**：50ms 轮询 + 边沿检测，极短点按可能漏检。
-10. **配置不持久**：参数只存在 RAM，复位后恢复 `config.go` 默认值。
-11. **协议无重传/认证**：8 位 SEQ 回绕；UART 命令队列（容量 4）满时丢弃新包。
-12. **EVT 未发送**：`Obstacle/ModeChanged/Error` 事件已定义但未实现，主机只能轮询/看遥测。
-13. **循迹丢线直行**：全白时按 level 直行，未实现“丢线停车”。
-14. **arcade Flash 余量小**：约 2.9KB，新功能易超限。
-15. **实车行为全部待验证**：本文所有“已通过”仅指编译与纯逻辑单元测试；AC-003..AC-012 尚未执行，见第 3 节模板。
+1. **无独立看门狗**：主循环若被 I2C/PS2 长时间阻塞，PWM 会保持最后值；两车仅有 DWT 停摆检测与最小失效保护循环，未启用 IWDG。
+2. **MPU 缺失不可检测**：`mpu6050.New` 总是返回非 nil，`HasIMU` 实际恒为 true；无 IMU 时可能按错误偏航结束转向。可临时 `UseYaw=false` 走时间兜底。
+3. **偏航积分漂移**：长时间运行偏航会漂移；需要时 `ResetYaw` 或重新上电校准。
+4. **Cooldown 盲行**：避障转向后 300ms Cooldown 内不重新检测障碍。
+5. **OLED 行宽**：极端数值可能超过约 21 个半角字符，被 SSD1306 裁剪。
+6. **PS2 边沿检测**：50ms 轮询 + 边沿检测，极短点按可能漏检。
+7. **配置不持久**：参数（含 `speedpid`/`maxpulses`/`closedloop`）只存在 RAM，复位后恢复 `config.go` 默认值。
+8. **协议无重传/认证**：8 位 SEQ 回绕；UART 命令队列（容量 4）满时丢弃新包。
+9. **EVT 未发送**：`Obstacle/ModeChanged/Error` 事件已定义但未实现，主机只能轮询/看遥测。
+10. **循迹丢线直行**：全白时按 level 直行，未实现“丢线停车”。
+11. **闭环参数未标定**：`MaxPulsesL/R=370`、`speedpid=500/800/0` 仅为估算；未完成 HW-13..HW-16 前不得声称速度稳定。闭环默认开启，首次烧录必须架空车轮或先 `closedloop 0`。
+12. **闭环无物理量换算**：`SpeedL/SpeedR` 是每 50ms 脉冲数，不是 mm/s；轮径/减速比变化后需重新标定。低速每周期脉冲少，可能存在轻微顿挫。
+13. **归档代码不保证可编译**：`archive/` 仅作历史参考（独立 `archive/go.mod`）；混合包中的遗留文件（`sensor/motor/motor.go`、`pkg/display/lcd.go`、`pkg/remote/ir.go`、`pkg/remote/keyboard.go`、`pkg/encoder/optical.go`、`software.go`）仍随活跃包编译，但两个入口不使用。
+14. **旧上位机不兼容**：`host/pi4b`、`host/gamepad` 已归档到 `archive/host/`，仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧）；新控制请用 `host/ioctrl` 或 `host/gui`。
+15. **实车行为全部待验证**：本文所有“已通过”仅指编译与纯逻辑单元测试；HW-01..HW-17 / AC-003..AC-016 尚未执行，见第 3 节模板与 `docs/known-limitations.md`。

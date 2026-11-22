@@ -8,12 +8,13 @@
 - 入口（两车独立编译、独立烧录）：
   - `app/stm32/akeman`：前轮转向舵机 + 后轮差速（阿克曼）+ MPU6050 + 自动避障
   - `app/stm32/arcade`：左右轮差速
-- 共享纯逻辑：`pkg/car`（运动学/模式/避障）与 `pkg/protocol`（v1 协议）；两者不得导入 `machine`，可在电脑上直接测试。
-- 调度：akeman 用 `pkg/dwt.NewTicker(10_000)`（参数单位微秒，即 10ms）驱动主循环，并带 DWT 失效保护；arcade 仍用 `time.NewTicker(10 * time.Millisecond)`。两车任务划分相同（10/20/50/100/250ms）。
-- 最终尺寸（`-size short`）：akeman Flash 37,356 / RAM 7,032；arcade Flash 59,112 / RAM 8,764。
-- 协议：UART1 115200 8N1，协议 v1；`Steering.SetPulse` 载荷单位为微秒；Link 超时 500ms。
-- 遗留工具：`host/pi4b`、`host/gamepad` 仍使用旧 `pkg/ioctrl`（22 字节/8 字节帧），与当前固件不兼容；新控制请用 `host/ioctrl` 或 `host/gui`。
-- 文档：`docs/requirements.md`、`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md`。
+- 共享纯逻辑：`pkg/car`（运动学/模式/避障/速度环）与 `pkg/protocol`（v1 协议）；两者不得导入 `machine`，可在电脑上直接测试。
+- 调度：两车都用 `pkg/dwt.NewTicker(10_000)`（参数单位微秒，即 10ms）驱动主循环，并带 DWT 失效保护。任务划分：10ms 基础 / 20ms 控制 / 50ms 输入、声呐、速度环 / 100ms 遥测 / 250ms OLED。
+- 编码器闭环：`pkg/car/speed.go`，50ms 周期，默认开启；目标轮速 -100..100%，增量 PID + 前馈 + 斜率限制 + 堵转保护；`MaxPulsesL/R` 默认 370（JBG520 估算），**必须实车标定**。
+- 最终尺寸（`-size short`）：akeman Flash 39,420 / RAM 7,032；arcade Flash 34,092 / RAM 7,024。
+- 协议：UART1 115200 8N1，协议 v1；`Steering.SetPulse` 载荷单位为微秒；Link 超时 500ms；闭环命令 `Chassis.SetSpeedPID(0x05)`、`SetClosedLoop(0x06)`、`SetMaxPulses(0x07)`。
+- 归档：`archive/` 保存旧工程代码（含 `archive/host/pi4b`、`archive/host/gamepad`、`archive/test/`、`archive/terminal/`、`archive/pkg/ioctrl` 等），保留原相对路径且不参与构建；新控制请用 `host/ioctrl` 或 `host/gui`。
+- 文档：`docs/requirements.md`、`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md`、`docs/known-limitations.md`。
 
 ## 黄金命令
 
@@ -36,10 +37,12 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 
 ## 硬约束
 
-- akeman Flash 不得超过 63,000 字节（重构前 62,804/65,536，当前 37,356）；arcade 不得超过 62,000 字节（当前 59,112，余量约 2.9KB）；两车 RAM ≤12,288。每次改动报告 `-size short`。
+- akeman Flash 不得超过 63,000 字节（当前 39,420）；arcade 不得超过 62,000 字节（当前 34,092）；两车 RAM ≤12,288。每次改动报告 `-size short`。
 - `pkg/car`、`pkg/protocol` 不得导入 `machine`；控制与协议路径不得堆分配。
 - 两车独立编译、独立烧录；不得引入 `Board` 抽象或按车构建标签；`pkg/tool/utils.go` 使用 `//go:build tinygo` 以便主机侧 `go test` 编译。
-- 不修改 `test/`、`terminal/`、`stm32/`、`xiangqian5/`、`examples/`、`sensor/display` 等遗留目录。
+- 不修改 `archive/`（仅历史参考，不参与构建）；混合包中的遗留文件见 `archive/README.md`。
+- 编码器闭环默认开启；首次烧录必须架起车轮或先 `closedloop 0`，未标定前不得声称速度稳定。
+- 速度环周期固定 50ms；`MaxPulsesL/R`、`EncoderSign`、`speedpid` 变更后必须重新做 HW-13..HW-16。
 - 所有新增/修改的 Go 文件必须 `gofmt`；注释/文档用中文，标识符用英文。
 - 控制参数未经实车验证，不得声称“已调好”。
 
@@ -65,7 +68,10 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 - 舵机脉宽：超声波 0.5–2.5ms，前轮 1.166–1.833ms，不可混用。
 - Link 模式下 `ready=true` 时，500ms 无 `SetDrive`/`SetWheel` 续期超时回 Manual；Stop/SELECT 后 `ready=false` 会保持 Link，重新使能后的下一控制周期再判定；GUI 仅在速度 0→非 0 或 PS2 接管后再次调速时发送一次 `SetMode(3)`，之后每 200ms 只发 `SetWheel` 保活；收到 `ResultNotReady` 后停止保活，避免覆盖 PS2 优先权。
 - 改协议时先更新金帧测试 `AA 55 01 01 00 01 01 00 35 ED`，并升级 `VER`。
-- akeman 依赖 DWT 节拍与失效保护；`DWT FAIL`/`DWT STALL` 时只有复位能恢复。
+- 两车都依赖 DWT 节拍与失效保护；`DWT FAIL`/`DWT STALL` 时只有复位能恢复。
+- 闭环默认开启：`SpeedL/SpeedR` 现在来自 50ms 速度环缓存，不要再在遥测里调用 `enc.Get()`（会吞掉速度环的脉冲）。
+- 堵转会锁定并置 `ready=false`；需要先停车/重新使能。第一次调闭环先 `closedloop 0` 标定方向和 `maxpulses`。
+- 关闭条件与未验证项以 `docs/known-limitations.md` 为准，不得把“待实车”写成“通过”。
 
 ## 验证与诚实
 
@@ -80,4 +86,5 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 - 协议：`docs/protocol.md`
 - 硬件：`docs/hardware.md`
 - 验证：`docs/verification.md`
+- 已知限制：`docs/known-limitations.md`
 - 技能：`.claude/skills/stm32-tinygo-car/SKILL.md`
