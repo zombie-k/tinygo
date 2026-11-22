@@ -1,0 +1,16 @@
+# IDE
+.idea/
+*.swp
+*.swo
+
+# TinyGo / 构建产物
+*.elf
+*.hex
+*.bin
+*.map
+build/
+dist/
+
+# 临时文件
+*.tmp
+*.log
