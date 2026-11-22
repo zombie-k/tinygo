@@ -52,13 +52,29 @@ type hardware struct {
 	servo   *servo.Controller
 	tracker *tracking.Tracker
 
-	mpu         *mpu6050.Dev
-	yawCentiDeg int32
+	mpu           *mpu6050.Dev
+	mpuCalibrated bool // latched true only after a successful boot Calibrate
+	yawCentiDeg   int32
 
 	lastSteerPulse int32
 	steerPulseSet  bool
 	lastSonarAngle int16
 	sonarAngleSet  bool
+
+	// Host servo overrides persist across ticks while the host is allowed to
+	// tune (!Armed or Link) so an explicit Steering/Sonar position is not
+	// re-centred by the next drive/safety frame.
+	hostSteerPulseNs int32
+	hostSteerActive  bool
+	hostSonarAngle   int16
+	hostSonarActive  bool
+
+	// Previous safety state, used to drop the overrides once when the host
+	// loses control (arm outside Link, Stop, mode switch).
+	lastMode     control.Mode
+	lastArmed    bool
+	lastFailsafe bool
+	lastReason   control.FailsafeReason
 
 	display      *oled.Device
 	displayOK    bool
@@ -126,10 +142,12 @@ func newHardware() *hardware {
 	h.setSonarAngle(90)
 
 	// The MPU is optional: when New or the first read fails the car runs
-	// without yaw and the avoidance FSM falls back to its timeouts.
+	// without yaw and the avoidance FSM falls back to its timeouts. The driver
+	// sign stays +1; cfg.YawSign is applied exactly once, by control's
+	// avoidance turn check, so the two cannot cancel.
 	if dev, err := mpu6050.New(machine.I2C1); err == nil {
 		h.mpu = dev
-		h.mpu.SetYawAxis(mpu6050.YawAxisY, int32(cfg.YawSign))
+		h.mpu.SetYawAxis(mpu6050.YawAxisY, 1)
 	}
 
 	h.display = oled.New(machine.I2C1, 0x3C)
@@ -150,8 +168,12 @@ func (h *hardware) configurePS2() {
 
 // calibrateMPU probes the sensor, then calibrates the gyro zero offsets after
 // a two-second keep-still prompt. Healthy is false right after New, so the
-// probe read is what makes the result trustworthy. An absent or unhealthy MPU
-// skips the wait entirely and leaves IMUOK false; the car keeps running.
+// probe read is what makes the result trustworthy.
+//
+// IMUOK is gated by the latched mpuCalibrated flag, not by Healthy alone: a
+// sensor that fails the boot probe stays untrusted for the whole session even
+// if it starts answering later. Integrating yaw with zero gyro offsets would
+// silently mis-terminate Auto turns, so the time fallback is the safe choice.
 func (h *hardware) calibrateMPU() {
 	if h.mpu == nil {
 		h.uart.Write([]byte("[STM32] MPU6050 absent; IMU off\r\n"))
@@ -165,9 +187,12 @@ func (h *hardware) calibrateMPU() {
 	h.uart.Write([]byte("[STM32] MPU6050 calibrating in 2s; keep still\r\n"))
 	time.Sleep(time.Duration(mpuCalibrateDelayMs) * time.Millisecond)
 	h.mpu.Calibrate()
-	if h.mpu.Healthy() {
-		h.uart.Write([]byte("[STM32] MPU6050 calibrated\r\n"))
+	if !h.mpu.Healthy() {
+		h.uart.Write([]byte("[STM32] MPU6050 calibration failed; IMU off\r\n"))
+		return
 	}
+	h.mpuCalibrated = true
+	h.uart.Write([]byte("[STM32] MPU6050 calibrated\r\n"))
 }
 
 // servicePS2Recovery re-runs the slow configuration handshake while the car is
@@ -234,7 +259,10 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 		h.yawCentiDeg = h.mpu.GetYawCentiDeg()
 	}
 	in.YawCentiDeg = h.yawCentiDeg
-	in.IMUOK = h.mpu != nil && h.mpu.Healthy()
+	// Only a calibrated sensor is trusted. Healthy can flip true later on a
+	// sensor that failed the boot probe; without offsets that yaw is unusable
+	// for turn termination.
+	in.IMUOK = h.mpu != nil && h.mpuCalibrated && h.mpu.Healthy()
 
 	if tick%encoderReadTicks == 0 {
 		h.readEncoders()
@@ -350,6 +378,10 @@ func countsPerSec(delta int32) int16 {
 // the safety state. The control layer's ApplySafety already zeroes Steering
 // and centers the sonar when disarmed, so both servo writes remain safe in
 // every state and keep the actuators at their safe pose on a failsafe.
+//
+// Host servo overrides win over the frame only while the host is allowed to
+// tune. When the car is armed outside Link the override is cleared below and
+// the safety/control frame always wins.
 func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 	h.lastFrame = f
 
@@ -359,10 +391,42 @@ func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 		h.motor.Stop()
 	}
 
-	h.setSteering(control.TurnPulseNs(f.Steering, cfg.Servo))
-	if f.SonarAngle >= 0 {
-		h.setSonarAngle(f.SonarAngle)
+	// The host loses the servos when it arms outside Link, stops the car, or
+	// switches mode. Clear once on the transition; a host position written
+	// afterwards while disarmed or in Link is allowed to persist.
+	if st.Mode != h.lastMode ||
+		(st.Armed && !h.lastArmed && st.Mode != control.ModeLink) ||
+		(st.Failsafe && (!h.lastFailsafe || h.lastReason != control.FailsafeDisarmed) &&
+			st.Reason == control.FailsafeDisarmed) {
+		h.clearHostOverrides()
 	}
+	h.lastMode = st.Mode
+	h.lastArmed = st.Armed
+	h.lastFailsafe = st.Failsafe
+	h.lastReason = st.Reason
+
+	hostTune := control.HostAllows(st, control.PermTune)
+
+	steer := control.TurnPulseNs(f.Steering, cfg.Servo)
+	if hostTune && h.hostSteerActive {
+		steer = h.hostSteerPulseNs
+	}
+	h.setSteering(steer)
+
+	sonar := f.SonarAngle
+	if hostTune && h.hostSonarActive {
+		sonar = h.hostSonarAngle
+	}
+	if sonar >= 0 {
+		h.setSonarAngle(sonar)
+	}
+}
+
+// clearHostOverrides hands both servos back to the control frame. The
+// last-written caches are kept so an unchanged pulse still skips I2C.
+func (h *hardware) clearHostOverrides() {
+	h.hostSteerActive = false
+	h.hostSonarActive = false
 }
 
 // setSteering writes channel 0 only when the pulse actually changes; the
@@ -388,24 +452,44 @@ func (h *hardware) setSonarAngle(angle int16) {
 }
 
 // ApplyAction executes one deferred communication action after the drive
-// frame was applied, so host positioning wins for this tick. PID/level tuning
-// is already applied by comm and needs no hardware write.
+// frame was applied, so host positioning wins for this tick. Each steering or
+// sonar write also becomes a persistent override that ApplyDrive re-asserts
+// on later ticks while the host is allowed to tune. PID/level tuning is
+// already applied by comm and needs no hardware write.
 func (h *hardware) ApplyAction(a comm.Action) {
 	switch a.Kind {
 	case comm.ActionSteeringAngle:
-		// SetAngle uses the driver's 0.5..2.5ms span, so its pulse cannot be
-		// compared with the calibrated driving pulse; force the next drive
-		// tick to re-assert the control pulse.
-		h.servo.SetAngle(steeringServoChannel, int(a.A))
-		h.steerPulseSet = false
+		// Map the generic 0..180 angle onto the calibrated turn range so the
+		// host cannot drive the servo past its mechanical endpoints. 90 is
+		// straight ahead; the resulting pulse includes the configured trim.
+		turn := control.Clamp100((a.A - 90) * 100 / 90)
+		pulse := control.TurnPulseNs(turn, cfg.Servo)
+		h.hostSteerPulseNs = pulse
+		h.hostSteerActive = true
+		h.setSteering(pulse)
 	case comm.ActionSteeringPulse:
-		h.setSteering(a.A)
+		// The wire pulse is in nanoseconds but still has to respect this
+		// car's calibrated steering span.
+		pulse := a.A
+		if pulse < cfg.Servo.MinPulseNs {
+			pulse = cfg.Servo.MinPulseNs
+		} else if pulse > cfg.Servo.MaxPulseNs {
+			pulse = cfg.Servo.MaxPulseNs
+		}
+		h.hostSteerPulseNs = pulse
+		h.hostSteerActive = true
+		h.setSteering(pulse)
 	case comm.ActionSteeringCenter:
+		h.hostSteerActive = false
 		h.setSteering(control.TurnPulseNs(0, cfg.Servo))
 	case comm.ActionSonarAngle:
-		h.setSonarAngle(int16(a.A))
+		h.hostSonarAngle = int16(a.A)
+		h.hostSonarActive = true
+		h.setSonarAngle(h.hostSonarAngle)
 	case comm.ActionResetYaw:
-		if h.mpu != nil && h.mpu.Healthy() {
+		// Only a calibrated, currently healthy sensor has a yaw worth
+		// resetting; an untrusted sensor is ignored by control anyway.
+		if h.mpu != nil && h.mpuCalibrated && h.mpu.Healthy() {
 			h.mpu.ResetYaw()
 			h.yawCentiDeg = 0
 		}

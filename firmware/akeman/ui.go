@@ -30,7 +30,8 @@ func Draw(b *fb.Buffer, st *control.State) {
 	// E is the tracker's last line error; Raw is the PID-corrected turn.
 	b.ShowLine(4, "E:"+textfmt.Itoa(int(st.Line.LastError))+" Raw:"+textfmt.Itoa(int(frame.Turn)))
 	b.ShowLine(5, "Enc L:"+textfmt.Itoa(int(encL))+" R:"+textfmt.Itoa(int(encR)))
-	b.ShowLine(6, "Av:"+avoidName(st.Avoid.Phase)+" P:"+bitString(ps2OK)+" Lk:"+bitString(st.Mode == control.ModeLink))
+	// I is the latched IMU trust flag (present, healthy and calibrated).
+	b.ShowLine(6, "Av:"+avoidName(st.Avoid.Phase)+" P:"+bitString(ps2OK)+" I:"+bitString(in.IMUOK)+" Lk:"+bitString(st.Mode == control.ModeLink))
 	b.ShowLine(7, firmwareVersion+" "+reasonName(st.Reason))
 }
 

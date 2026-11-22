@@ -23,6 +23,10 @@ PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向�
 4. `ApplyDrive`（唯一电机/舵机写点，电机仅在 armed 且无 failsafe 时输出）→
    执行 batch 动作：`SteeringAngle/Pulse/Center` → ch0，`SonarAngle` → ch1，
    `ResetYaw` → MPU，`SetPID/SetLevel` 已由 comm 应用（无硬件动作）。
+   Host 可调（disarmed 或 Link）时，动作写入的舵机位置会作为**持久覆盖**
+   在后续拍继续生效；armed 到非 Link、Stop 或切模式时清除覆盖，由控制帧
+   （含安全中位）重新接管。`SteeringAngle` 按 0..180 映射到标定转向范围，
+   `SteeringPulse` 夹在 `MinPulseNs..MaxPulseNs`，两者都不会越过机械端点。
 5. 主环写应答帧。
 6. 慢路径 PS2 恢复：仅 disarm、无接收器时，≤1 次/秒 `Reconfigure()`。
 7. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
@@ -63,8 +67,15 @@ tinygo flash -target=bluepill ./firmware/akeman
 
 `mpu6050.New` 失败（未接/总线错误）时车辆照常运行：`IMUOK=false`，避障
 转弯仅按时间兜底。`New` 成功后先 `Update()` 一次探测健康；只有健康时才
-提示并等待 2 秒静止后 `Calibrate()`。校准后每 20ms `Update()` 一次，yaw
-以 0.01° 供避障与遥测使用。
+提示并等待 2 秒静止后 `Calibrate()`。
+
+IMU 是否可信由**锁存的校准标志**决定：只有成功 `Calibrate()` 后才置位，
+`IMUOK = 存在 && 校准锁存 && 当前 Healthy`。若启动探测或校准失败，即使
+传感器稍后恢复应答，本次上电也不再信任它（零偏未标定的 yaw 会让 Auto 转
+角判断出错），避障继续用时间兜底。校准后每 20ms `Update()` 一次，yaw 以
+0.01° 供避障与遥测使用；`YawSign` 只在 control 层应用一次，驱动符号固定
+为 +1，避免两次取反相互抵消。OLED 第 6 行 `I:` 与遥测 bit4 均表示该锁存
+后的可信标志。
 
 ## 硬件映射
 
