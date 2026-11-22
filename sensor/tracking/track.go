@@ -48,6 +48,18 @@ func (t *Tracker) GetErrors() int32 {
 	return errorVal
 }
 
+// GetMask 返回 5 路循迹的位掩码，bit0..bit4 对应引脚 0..4。
+// 低电平表示压线/触发，置 1。
+func (t *Tracker) GetMask() uint16 {
+	var mask uint16
+	for i := range t.pins {
+		if !t.pins[i].Get() {
+			mask |= 1 << uint(i)
+		}
+	}
+	return mask
+}
+
 func (t *Tracker) GetPinState() string {
 	state := ""
 	for i := range t.pins {

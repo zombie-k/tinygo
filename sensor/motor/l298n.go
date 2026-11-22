@@ -2,6 +2,8 @@ package motor
 
 import (
 	"machine"
+
+	"github.com/zombie-k/tinygo/pkg/car"
 )
 
 const (
@@ -98,38 +100,20 @@ func (m *L298N) Stop() {
 }
 
 func (m *L298N) SetSingleMotor(speed int16, p1, p2 machine.Pin, ch uint8) {
-	if 0xFFFF == uint16(speed) {
-		return
-	}
-	//if speed > 100 || speed < -100 {
-	//	return
-	//}
-	if speed > 100 {
-		speed = 99
-	}
-	if speed < -100 {
-		speed = -99
-	}
-
-	if speed > 0 {
-		// 前进
+	dir, mag := car.NormalizeMotorSpeed(speed)
+	switch dir {
+	case 1:
 		p1.High()
 		p2.Low()
-	} else if speed < 0 {
-		// 后退
+	case -1:
 		p1.Low()
 		p2.High()
-		speed = -speed
-	} else {
-		// Stop
+	default:
 		p1.Low()
 		p2.Low()
 	}
 
-	// 控制 PWM 占空比
-	// Top() 返回计数器的最大值
 	top := m.pwm.Top()
-	val := (uint32(speed) * top) / 100
-
+	val := uint32(mag) * top / 100
 	m.pwm.Set(ch, val)
 }
