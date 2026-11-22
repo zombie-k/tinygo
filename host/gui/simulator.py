@@ -5,6 +5,8 @@ import serial.tools.list_ports
 import threading
 import time
 
+from protocol import encode_request, DEV_SYSTEM, DEV_CHASSIS, CMD_SYSTEM_SET_MODE, CMD_CHASSIS_SET_DRIVE
+
 class PS2Simulator:
     def __init__(self, root):
         self.root = root
@@ -66,6 +68,7 @@ class PS2Simulator:
                 self.serial_port = serial.Serial(self.cb_ports.get(), 115200, timeout=0.1)
                 self.is_connected = True
                 self.btn_connect.config(text="断开", bg="lightgreen")
+                self.serial_port.write(encode_request(DEV_SYSTEM, CMD_SYSTEM_SET_MODE, 1, b"\x03"))
             except Exception as e:
                 print(f"连接失败: {e}")
         else:
@@ -117,21 +120,20 @@ class PS2Simulator:
         self.lbl_data.config(text=f"LX: {self.state['LX']:03d} | RY: {self.state['RY']:03d} \nBTN1: {bin(self.state['BTN1'])} | BTN2: {bin(self.state['BTN2'])}")
 
     def serial_tx_loop(self):
+        seq = 2
         while True:
             if self.is_connected and self.serial_port:
-                # 组装自定义的二进制协议包 (包头 0xAA 0x55, 然后是数据, 结尾 0xCC)
-                packet = bytearray([
-                    0xAA, 0x55,
-                    self.state['LX'], self.state['LY'],
-                    self.state['RX'], self.state['RY'],
-                    self.state['BTN1'], self.state['BTN2'],
-                    0xCC
-                ])
+                throttle = int((128 - self.state['RY']) * 100 / 128)
+                turn = int((self.state['LX'] - 128) * 100 / 128)
                 try:
-                    self.serial_port.write(packet)
-                except:
+                    self.serial_port.write(
+                        encode_request(DEV_CHASSIS, CMD_CHASSIS_SET_DRIVE, seq,
+                                       bytes([throttle & 0xFF, turn & 0xFF]))
+                    )
+                    seq = (seq + 1) & 0xFF
+                except Exception:
                     pass
-            time.sleep(0.05) # 50ms 发送一次
+            time.sleep(0.05)
 
 if __name__ == "__main__":
     root = tk.Tk()
