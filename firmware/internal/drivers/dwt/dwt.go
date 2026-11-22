@@ -5,7 +5,8 @@
 // 单位：Get 返回 cycles，换算函数在 cycles 与 ns/µs 之间转换；读计数器只有
 // 一条寄存器 load 的开销，适合 µs 级软件时序。
 // 边界：跨回绕的差值用无符号减法仍然正确，但单次延时不能接近回绕周期；
-// Enable 失败时 DelayNs/DelayUs 直接返回（不阻塞）。
+// Enable 自检最多重试 10 次，DelayNs/DelayUs 会先触发该重试，全部失败才
+// 直接返回（不阻塞）。
 package dwt
 
 import (
@@ -118,9 +119,9 @@ func NanosToCycles(nanos uint32) uint32 {
 	return uint32(uint64(nanos) * uint64(cpuFreq) / 1_000_000_000)
 }
 
-// DelayNs 至少忙等 ns 纳秒。Enable 失败时立即返回。
-// 循环用无符号差值 Get()-start 判断，跨 CYCCNT 回绕仍然正确；调用方不应
-// 传入接近 59 s 回绕周期的延时。
+// DelayNs 至少忙等 ns 纳秒。首次调用会触发 Enable 自检（最多 10 次重试），
+// 自检最终失败才立即返回。循环用无符号差值 Get()-start 判断，跨 CYCCNT
+// 回绕仍然正确；调用方不应传入接近 59 s 回绕周期的延时。
 func DelayNs(ns uint32) {
 	if !Enable() {
 		return
@@ -145,8 +146,8 @@ func CyclesToMicros(cycles uint32) uint32 {
 	return cycles / cyclesPerMicros
 }
 
-// DelayUs 至少忙等 us 微秒。Enable 失败时立即返回；同样依赖无符号差值
-// 处理计数器回绕。
+// DelayUs 至少忙等 us 微秒。与 DelayNs 一样，Enable 自检最终失败时立即
+// 返回；同样依赖无符号差值处理计数器回绕。
 func DelayUs(us uint32) {
 	if !Enable() {
 		return

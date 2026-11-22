@@ -1,16 +1,14 @@
+// 本文件实现解码帧的传输队列：UART 接收 goroutine 作为唯一生产者 Push，
+// 控制循环作为唯一消费者 Pop，二者之间不加锁。容量 8 个 Frame 槽，每槽
+// 37 字节（5 字节头字段 + 32 字节固定载荷），无堆分配。
+// 内存顺序：生产者先写槽位，再 atomic.StoreUint32(head) 发布；消费者先
+// atomic.LoadUint32(head) 观察发布，再读槽位；消费完成后 Store(tail) 归还。
+// Go 的 atomic Load/Store 顺序一致，强于 acquire/release，足以防止槽位读写
+// 越过计数器重排。只允许单生产者单消费者；队列满时丢弃新帧并锁存 overflow。
+
 package protocol
 
 import "sync/atomic"
-
-// 本文件实现解码帧的传输队列：UART 接收 goroutine 作为唯一生产者 Push，
-// 控制循环作为唯一消费者 Pop，二者之间不加锁。单位/容量：8 个 Frame 槽，
-// 每槽 37 字节（5 字节头字段 + 32 字节固定载荷），无堆分配。
-// 内存顺序：生产者先写槽位，再 atomic.StoreUint32(head) 发布；消费者先
-// atomic.LoadUint32(head) 观察发布，再读槽位；消费完成后 Store(tail) 归还。
-// Go 的 atomic Load/Store 是顺序一致的，强于 acquire/release，足以保证
-// 槽位读写不会越过计数器操作重排。
-// 安全边界：只允许单生产者单消费者；多生产者或多消费者会破坏 head/tail
-// 的唯一写者假设。队列满时丢弃新帧并锁存 overflow，不阻塞接收侧。
 
 // mailboxCap 是环形队列可容纳的帧数。必须为 2 的幂，槽位索引才能用
 // counter&(mailboxCap-1) 取模，替代开销更大的除法。

@@ -70,7 +70,8 @@ type FailsafeReason uint8
 const (
 	// FailsafeNone 无故障。
 	FailsafeNone FailsafeReason = iota
-	// FailsafeDisarmed 操作员主动 Stop（SELECT）或未武装。
+	// FailsafeDisarmed 操作员经 Stop 原语锁存（PS2 SELECT 或上位机 Stop）；
+	// 上电未武装是 Failsafe=false/Reason=None，不在本状态。
 	FailsafeDisarmed
 	// FailsafePS2Lost PS2 连续读取失败（曾成功连接过才锁存）。
 	FailsafePS2Lost
@@ -130,12 +131,13 @@ type Config struct {
 	LostLinePolicy     LostLinePolicy
 	LineOrder          LineOrder
 
-	StopOnLinkLoss bool  // PS2/Link 丢失时是否额外 disarm
-	LinkTimeoutMs  int64 // Link 无有效驾驶命令的超时（ms）
+	StopOnLinkLoss bool  // PS2 掉线锁存时是否额外 disarm；Link 超时总是 disarm
+	LinkTimeoutMs  int64 // Link 无格式正确驾驶帧的超时（ms）
 }
 
-// Safety 是锁存式安全门。Armed 表示操作员意图；Failsafe 锁存一个停车原因，
-// 直到被显式清除（START/SetReady、进入 Link，或 PS2 恢复）并重新武装。
+// Safety 是锁存式安全门。Armed 表示操作员意图；Failsafe 锁存一个停车原因。
+// START/SetReady(true) 清除全部锁存并武装；进入 Link 清除锁存但不武装；
+// PS2 恢复只清除 PS2Lost，且不会自动重新武装。
 type Safety struct {
 	Armed    bool           // 操作员已武装
 	Failsafe bool           // 有锁存的故障/停车原因
@@ -168,7 +170,7 @@ type HostInput struct {
 	Turn        int16 // 转向 [-100,100]
 	WheelSet    bool  // 有直接轮速命令（优先于 DriveSet）
 	Left, Right int16 // 左右轮速 [-100,100]
-	LastDriveMs int64 // 最近一次有效驾驶命令的时间戳（ms）
+	LastDriveMs int64 // 最近一次格式正确的驾驶帧时间戳（ms，含被权限拒绝的帧）
 }
 
 // Inputs 是一个 10ms 控制 tick 的完整、硬件无关快照。
@@ -177,7 +179,7 @@ type Inputs struct {
 	PS2         PS2Input
 	IRLeft      bool      // 左前 IR 见障碍
 	IRRight     bool      // 右前 IR 见障碍
-	Line        [5]bool   // 五路循迹，true=压线（低有效取反由驱动层完成）
+	Line        [5]bool   // 五路循迹，true=压线（低有效取反由应用层采样时完成）
 	SonarMM     int32     // 声呐距离（mm）
 	SonarValid  bool      // 声呐读数是否在有效窗口内
 	YawCentiDeg int32     // 偏航角（0.01°）

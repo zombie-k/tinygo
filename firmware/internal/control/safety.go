@@ -2,7 +2,8 @@
 // 安全优先级：FAILSAFE（锁存故障）> READY（Armed 且无故障）> DISARMED。
 // PS2 连续 3 次读取失败（≈150ms，按 50ms 读取节拍）锁存 PS2Lost；
 // Link 超过 LinkTimeoutMs（默认 500ms）没有驾驶命令锁存 LinkLost 并退回
-// Manual；Stop 锁存 FailsafeDisarmed，只能由操作员显式重新武装。
+// Manual；Stop 锁存 FailsafeDisarmed。锁存只能显式清除：START/SetReady(true)
+// 清除并武装，进入 Link 清除但不武装，PS2 恢复只清 PS2Lost。
 package control
 
 const (
@@ -80,9 +81,10 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 	}
 }
 
-// Stop 是急停：总是 disarm 并锁存 FailsafeDisarmed，且不改模式，因此 Link
-// 中的急停仍保持链路。Link 下会重启链路丢失计时，给上位机时间用
-// SetReady(true) 重新武装；操作员必须显式再次武装。
+// Stop 是急停原语：总是 disarm 并锁存 FailsafeDisarmed，且不改模式，因此
+// Link 中的上位机 Stop 仍保持链路，并重启链路丢失计时，给主机时间用
+// SetReady(true) 重新武装。PS2 SELECT 在本函数之后还会 SetMode(Manual)
+// 退出 Link；两条路径都必须显式重新武装（START 或 SetReady(true)）。
 func Stop(st *State, nowMs int64) {
 	st.Armed = false
 	st.Failsafe = true

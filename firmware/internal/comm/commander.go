@@ -1,8 +1,7 @@
 // Package comm 是固件的 UART 命令处理层：把解码后的请求帧翻译为响应与延迟
-// 动作（Action）。唯一入口 Handler.HandleBatch 只通过 control 包 API 修改
-// control.State。
-// 数据流：UART → protocol.Decoder → Mailbox → HandleBatch → 响应回 UART；
-// Batch.Host 每 tick 交给 control.Update，时间由调用方以毫秒 nowMs 注入。
+// 动作（Action）。唯一入口 Handler.HandleBatch 通过 control 包的类型/API
+// （含直接字段赋值）修改 control.State；数据流为 UART → protocol.Decoder →
+// Mailbox → HandleBatch → 响应回 UART，Batch.Host 每 tick 交给 control.Update。
 // 单位：PID ×1000；速度档 0..100；舵机角 0..180 度；转向脉宽线上 µs、Action 内 ns。
 // 并发：Handler 仅限控制循环单 goroutine；Batch 固定 4 槽、零堆分配。
 // 安全：权限表见 HandleBatch；Stop 永远受理并清本批驾驶/动作；Link 锁存并重放
@@ -59,11 +58,12 @@ const maxBatch = 4
 // 本 tick 的主机输入快照。
 //
 // Host 必须每 tick 传给 control.Update，即使本批没有帧。LastDriveMs 始终是
-// 处理器最近一次被接受的驾驶时间戳；Link 且已武装时，DriveSet/WheelSet 与
-// 数值会在每批由锁存命令填充（见 Handler），使 20Hz 上位机产生连续运动，
-// 而不是 10ms 脉冲夹 40ms 停车。之后的 Stop、SetReady、模式切换或离开 Link
-// 会清锁存，防止停车前的驾驶命令在重新武装后复活。没有持久化的时间戳，
-// control.UpdateSafety 会在空闲批次上看到过期的链路宽限并误判 LinkLost。
+// 最近一次格式正确的驾驶帧时间戳（包括被权限拒绝的帧）；Link 且已武装时，
+// DriveSet/WheelSet 与数值会在每批由锁存命令填充（见 Handler），使 20Hz
+// 上位机产生连续运动，而不是 10ms 脉冲夹 40ms 停车。之后的 Stop、SetReady、
+// 模式切换或离开 Link 会清锁存，防止停车前的驾驶命令在重新武装后复活。
+// 没有持久化的时间戳，control.UpdateSafety 会在空闲批次上看到过期的链路
+// 宽限并误判 LinkLost。
 type Batch struct {
 	Replies [maxBatch]Reply
 	ReplyN  int

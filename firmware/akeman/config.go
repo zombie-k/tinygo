@@ -1,3 +1,8 @@
+// 本文件是 AkeMan 的整车标定与 tick 分频常量：阿克曼混控、转向舵机行程、
+// 循迹 PID、避障阈值/超时以及 PS2/Link 安全参数。
+// 单位：速度/转向为百分比，舵机脉宽 ns，距离 mm，角度 0.01°，时间 ms；
+// PID 增益 ×1000。所有数值由 PCB V2 设计与实车标定固定。
+
 package main
 
 import (
@@ -36,7 +41,7 @@ var cfg = control.Config{
 	SonarValidWindowMs:        150,                   // 回波超过 150ms 未更新即无效
 	ScanSettleMs:              250,                   // 扫描舵机到位后等待 250ms 再采样
 	AvoidCooldownMs:           300,                   // 转向结束后的冷却时间
-	AvoidPrefer45HysteresisMM: 100,                   // 45° 扇区落后不超过 100mm 时仍优先 90°
+	AvoidPrefer45HysteresisMM: 100,                   // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
 	AvoidTurnMode:             control.AvoidTurnTank, // 坦克转向，不依赖转向舵机
 	TankTurnSpeedPct:          50,                    // 坦克转向轮速 ±50%
 	ArcTurnThrottlePct:        60,                    // 仅 Arc 转向模式使用；Tank 下不生效

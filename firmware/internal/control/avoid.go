@@ -265,6 +265,8 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 // avoidTurnDone 判断转向是否到达 yaw 目标（IMU 健康时）或时间兜底。
 // 时间兜底在 IMUOK=false 时也必须生效，否则缺失 MPU 会一直旋转。
 // YawSign=0 等于关闭 yaw 判据，只依赖超时。
+// 注意：delta 直接相减，未对 ±180° 回绕做最短角差归一化；若转向过程中
+// yaw 跨过 ±18000（0.01°），判据可能失真，最终依赖时间兜底结束。
 func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 	if in.IMUOK && cfg.YawSign != 0 {
 		// 统一到“左转 delta 为负、右转 delta 为正”的约定。

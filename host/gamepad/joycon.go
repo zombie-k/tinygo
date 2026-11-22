@@ -1,11 +1,7 @@
 // Command gamepad 用 Switch/Xbox 手柄在 Link 模式下以 20Hz 驱动小车。
 //
-// 串口默认 /dev/rfcomm0 @115200，帧格式见 host/internal/link。使用前必须
-// 先用 host/ioctl 进入 Link 并武装：
-//
-//	ioctl -port /dev/rfcomm0 mode link
-//	ioctl -port /dev/rfcomm0 arm 1
-//
+// 串口默认 /dev/rfcomm0 @115200；使用前必须先用 host/ioctl 进入 Link 并
+// 武装（ioctl -port /dev/rfcomm0 mode link；ioctl ... arm 1）。
 // 之后每个 50ms tick 都发一帧 Chassis.SetDrive（摇杆不动也发），固件锁存
 // 最后驱动并在 500ms 无新帧时超时停车，因此本程序退出或蓝牙掉线都会自动
 // 停车；退出前还会尽力补发 System.Stop。未满足 Link+armed 时固件返回

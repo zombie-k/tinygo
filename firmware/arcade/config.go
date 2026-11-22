@@ -1,3 +1,8 @@
+// 本文件是 Arcade 的整车标定与 tick 分频常量：差速混控、循迹 PID、声呐
+// 阈值以及 PS2/Link 安全参数；没有转向舵机、IMU 与前向 IR。
+// 单位：速度/转向为百分比，距离 mm，时间 ms；PID 增益 ×1000。所有数值由
+// PCB V2 简化设计与实车标定固定。
+
 package main
 
 import (

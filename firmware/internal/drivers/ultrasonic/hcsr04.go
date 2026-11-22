@@ -4,8 +4,9 @@
 // 时序：Trigger 先发 2 µs 低电平，再发 10 µs 高电平；模块随后把 Echo 拉高，
 // 高电平宽度就是声波往返时间。上升沿记录起始周期，下降沿用周期差得到脉宽。
 // 单位：内部用 CPU cycles 和 ns，对外的距离单位是 mm。
-// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃；Take 用原子
-// 交换保证一次测量只被消费一次；DWT 未启用时不安装 Echo 中断，Trigger 空转。
+// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃；Take 以原子
+// 交换尽力消费一次，swap 与读宽度之间到达的新回波可能造成重复或丢失；
+// DWT 未启用时不安装 Echo 中断，Trigger 空转。
 package ultrasonic
 
 import (
@@ -80,8 +81,9 @@ func Trigger() {
 	trigger.Low()
 }
 
-// Take 返回最新距离（mm）以及是否有新测量。测量只消费一次：先用原子交换
-// 清掉标志，再读取脉宽，两个并发调用者最多只有一个能拿到数据。
+// Take 返回最新距离（mm）以及是否有新测量。消费是尽力而为的一次性语义：
+// 先用原子交换清标志再读脉宽，两个并发调用者最多只有一个能拿到数据；若新
+// 回波恰好落在 swap 与 load 之间，可能重复返回同一测量或丢失一次测量。
 func Take() (mm int32, ok bool) {
 	if atomic.SwapUint32(&hasNewData, 0) != 1 {
 		return 0, false

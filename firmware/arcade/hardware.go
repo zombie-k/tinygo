@@ -1,3 +1,10 @@
+// hardware.go 汇总 Arcade 的全部外设与执行器写入点：L298N 双电机、PCA9685
+// 声呐舵机、五路循迹、HC-SR04、PS2、编码器与 OLED；没有转向舵机、IR 和 IMU。
+// 总线：I2C1 400kHz，OLED(0x3C)、PCA9685(0x40) 共享；所有 I2C/UART 写都在
+// 主循环 goroutine，接收 goroutine 只解码协议帧。
+// 时序：ReadInputs 按 tick 分频采样；ApplyDrive 是唯一电机驱动写入点。
+// 安全：电机受 Armed && !Failsafe 门控；未武装时声呐舵机保持中位。
+
 package main
 
 import (
@@ -19,12 +26,7 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-// hardware.go 汇总 Arcade 的全部外设与执行器写入点：L298N 双电机、PCA9685
-// 声呐舵机、五路循迹、HC-SR04、PS2、编码器与 OLED；没有转向舵机、IR 和 IMU。
-// 总线：I2C1 400kHz，OLED(0x3C)、PCA9685(0x40) 共享；所有 I2C/UART 写都在
-// 主循环 goroutine，接收 goroutine 只解码协议帧。
-// 时序：ReadInputs 按 tick 分频采样；ApplyDrive 是唯一执行器写入点。
-// 安全：电机受 Armed && !Failsafe 门控；未武装时声呐舵机保持中位。
+// hardware 汇总 Arcade 的外设句柄、执行器写入缓存与采样状态。
 type hardware struct {
 	uart *machine.UART
 	led  machine.Pin
@@ -262,8 +264,9 @@ var ps2ButtonMasks = [...]uint16{
 }
 
 // readEncoders 把 100ms 的正交增量换算成 counts/s，并饱和到遥测的 int16
-// 字段。与 AkeMan 不同，这里不丢弃首个 delta：定时器构造时已把 lastCount
-// 对齐当前计数，首个窗口仍对应约 100ms 的增量。
+// 字段。与 AkeMan 不同，这里不丢弃首个 delta：构造时 lastCount 已对齐当前
+// 计数，tick 0 的首个 delta 只覆盖构造到首拍（很小），首个完整 100ms 窗口
+// 在 tick 10 结束。
 func (h *hardware) readEncoders() {
 	if h.encLeft != nil {
 		h.encL = countsPerSec(h.encLeft.Get())
@@ -285,7 +288,7 @@ func countsPerSec(delta int32) int16 {
 	return int16(v)
 }
 
-// ApplyDrive 是唯一执行器写入点。电机只在 Armed && !Failsafe 时输出，否则
+// ApplyDrive 是唯一电机驱动写入点。电机只在 Armed && !Failsafe 时输出，否则
 // 滑行停车；声呐舵机按控制帧定位（未武装时 control.ApplySafety 会把角度
 // 固定为 90°）。Arcade 没有转向舵机，因此没有主机舵机覆盖。
 func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {

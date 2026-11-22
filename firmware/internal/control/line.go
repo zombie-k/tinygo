@@ -1,7 +1,7 @@
 // 本文件把五路循迹采样转成转向误差，并维护丢线记忆。
 // 误差量纲与转向一致：正=线在右；单路权重 [-200,-100,0,100,200]；
 // 丢线时保持上次误差符号并用 ±300 继续朝该方向搜索。
-// 输入 pins 已是逻辑有效（true=压线），低有效取反由 tracking 驱动完成。
+// 输入 pins 已是逻辑有效（true=压线），低有效取反由应用层采样时完成。
 package control
 
 // lineWeights 把传感器下标 0..4（左到右）映射为误差权重；
@@ -12,8 +12,8 @@ var lineWeights = [5]int32{-200, -100, 0, 100, 200}
 const lostLineError int32 = 300
 
 // LineError 把五路采样转换成循迹误差。pins[i] 为 true 表示第 i 路看到线
-// （低有效取反属于驱动层），因此这里不做任何取反。多路同时有效时取权重
-// 平均；同时返回有效路数，便于区分“线在中间”（err 0, active 1）与
+// （低有效取反在应用层采样时完成），因此这里不做任何取反。多路同时有效时
+// 取权重平均；同时返回有效路数，便于区分“线在中间”（err 0, active 1）与
 // “完全丢线”（active 0）。
 func LineError(pins [5]bool, order LineOrder) (err int32, active int) {
 	var sum int32

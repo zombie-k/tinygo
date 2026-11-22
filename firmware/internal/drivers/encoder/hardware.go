@@ -40,7 +40,7 @@ const (
 type HardwareEncoder struct {
 	timBase   uintptr
 	lastCount int16 // 上次读取的 16 位计数器值
-	total     int32 // 累计增量，32 位会话内不会回绕
+	total     int32 // 累计增量；长时间会话可能溢出回绕
 }
 
 // NewHardwareEncoder 把定时器（1–4）配置成 4 倍频正交解码器，pinA 接

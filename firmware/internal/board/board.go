@@ -3,10 +3,9 @@
 // 把 Pins 交给硬件驱动；驱动层不硬编码引脚号。两车唯一差异是 Tracking5
 // （AkeMan=PC1，Arcade=PC14）。
 // 单位/配置：本包只描述引脚与定时器归属；电机 TIM4 PWM 为 100Hz、I2C1 为
-// 400kHz，由驱动层设置。
-// 并发：Pins 初始化后只读，任意 goroutine 可读；引脚复用只在初始化阶段完成。
+// 400kHz，由驱动层设置；Pins 初始化后只读，引脚复用只在初始化阶段完成。
 // 安全边界：PA15/PB3/PB4 用作 Tracking1..3 前必须先调用 DisableJTAG；I2C1
-// 是 OLED/PCA9685/MPU6050 的共享总线（见 jtag.go）。
+// 是 OLED/PCA9685/MPU6050 的共享总线。
 package board
 
 import "machine"
@@ -36,7 +35,7 @@ type Pins struct {
 	// 红外避障（低有效）：遮挡时输出低电平，故配置为上拉输入
 	IRLeft, IRRight machine.Pin
 
-	// PS2 手柄四线串行接口（CLK/SEL/CMD/DAT），使用 pkg/remote
+	// PS2 手柄四线串行接口（CLK/SEL/CMD/DAT），使用 firmware/internal/drivers/ps2
 	PS2CLK, PS2SEL, PS2CMD, PS2DAT machine.Pin
 
 	// 5 路循迹（低有效，压线=低电平），配置为上拉输入；Tracking5 两车不同

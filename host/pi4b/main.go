@@ -100,8 +100,9 @@ func run() int {
 	return 0
 }
 
-// printEvent 把主动上报的遥测事件渲染成一行紧凑文本；非遥测帧直接忽略。
-// 距离 0xFFFF 是固件的“本次读数无效”约定。
+// printEvent 把主动上报的遥测事件渲染成一行紧凑文本。过滤只检查 TypeEvt +
+// CmdEvtTelemetry，未校验 DEV 是否为 DevSystem：其他设备同 Cmd 号的 16 字节
+// 事件也会被按遥测解析打印。距离 0xFFFF 是固件的“本次读数无效”约定。
 func printEvent(f protocol.Frame) {
 	if f.Type != protocol.TypeEvt || f.Cmd != protocol.CmdEvtTelemetry {
 		return

@@ -1,10 +1,10 @@
-package protocol
-
 // 本文件定义 System.Telemetry 事件的 16 字节定长载荷（TypeEvt / DevSystem /
 // CmdEvtTelemetry）。多字节字段一律大端序，与帧头字节序一致；有符号字段
 // 用补码表示。遥测是单向事件：控制 tick 填充快照，UART 发送侧编码，上位机
 // 解码，不产生响应。编解码均为纯函数，不分配内存。
 // 安全边界：距离 0xFFFF 表示本次读数无效；编码器速度在采样侧饱和到 int16。
+
+package protocol
 
 // Telemetry 是 System.Telemetry 事件携带的 16 字节载荷，字段布局：
 //

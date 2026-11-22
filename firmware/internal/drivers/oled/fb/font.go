@@ -1,5 +1,6 @@
 // 本文件提供 fb 包的内置 5x7 ASCII 字模数据（字符 32..126），
 // 由 ShowLineBytes 逐列展开成像素；字形布局见下方 font5x7 说明。
+// 字模复制自 pkg/oleddma/font.go，使 fb 保持纯包并减少 Flash 依赖。
 
 package fb
 

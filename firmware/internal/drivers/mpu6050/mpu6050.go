@@ -230,14 +230,15 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 }
 
 // yawDegrees 返回积分的整度 yaw。
-// 累加器是 int64，但返回值是 int32：累计超过约 ±2147° 后转换会溢出，
-// 长时间运行应周期性 ResetYaw。
+// 累加器是 int64，但先除 1e6 再转 int32：累计约 ±2.147e9° 才会溢出，远超
+// 正常行驶范围，但仍建议长时间运行时定期 ResetYaw。
 func (d *Dev) yawDegrees() int32 {
 	return int32(d.yawAccumulator / 1_000_000)
 }
 
 // GetYawCentiDeg 返回 0.01° 为单位的 yaw（9000 = 90.00°），与避障控制器
-// 使用的单位一致。与 yawDegrees 相同，int32 输出在约 ±2147° 处溢出。
+// 使用的单位一致。累加器先除 1e4 再转 int32：累计约 ±2.147e7° 才溢出，
+// 同样建议长时间运行时定期 ResetYaw。
 func (d *Dev) GetYawCentiDeg() int32 {
 	return int32(d.yawAccumulator / 10_000)
 }

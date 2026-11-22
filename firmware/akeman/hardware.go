@@ -1,3 +1,10 @@
+// hardware.go 汇总 AkeMan 的全部外设与执行器写入点：L298N 双电机、PCA9685
+// 转向/声呐舵机、五路循迹、前向 IR、HC-SR04、MPU6050、PS2、编码器与 OLED。
+// 总线：I2C1 400kHz，OLED(0x3C)、PCA9685(0x40)、MPU6050 共享；所有 I2C/UART
+// 写都发生在主循环 goroutine，接收 goroutine 只解码协议帧。
+// 时序：ReadInputs 按 tick 分频采样；ApplyDrive 是唯一电机驱动写入点。
+// 安全：电机受 Armed && !Failsafe 门控；未武装时转向/声呐保持安全中位。
+
 package main
 
 import (
@@ -20,12 +27,7 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-// hardware.go 汇总 AkeMan 的全部外设与执行器写入点：L298N 双电机、PCA9685
-// 转向/声呐舵机、五路循迹、前向 IR、HC-SR04、MPU6050、PS2、编码器与 OLED。
-// 总线：I2C1 400kHz，OLED(0x3C)、PCA9685(0x40)、MPU6050 共享；所有 I2C/UART
-// 写都发生在主循环 goroutine，接收 goroutine 只解码协议帧。
-// 时序：ReadInputs 按 tick 分频采样；ApplyDrive 是唯一执行器写入点。
-// 安全：电机受 Armed && !Failsafe 门控；未武装时转向/声呐保持安全中位。
+// hardware 汇总 AkeMan 的外设句柄、执行器写入缓存与采样状态。
 type hardware struct {
 	uart *machine.UART
 	led  machine.Pin
@@ -394,7 +396,7 @@ func countsPerSec(delta int32) int16 {
 	return int16(v)
 }
 
-// ApplyDrive 是唯一执行器写入点。电机只在 Armed && !Failsafe 时输出，否则
+// ApplyDrive 是唯一电机驱动写入点。电机只在 Armed && !Failsafe 时输出，否则
 // 滑行停车；control.ApplySafety 已把未武装/故障时的 Steering 清零、声呐回中，
 // 所以两路舵机在所有状态下都有安全目标。
 //
@@ -488,8 +490,8 @@ func (h *hardware) ApplyAction(a comm.Action) {
 		h.hostSteerActive = true
 		h.setSteering(pulse)
 	case comm.ActionSteeringPulse:
-		// 线上脉宽已是 ns，但仍要夹到本车标定的转向行程，而不是通用
-		// 0.5–2.5ms。
+		// Action 内脉宽已是 ns（线上 µs 由 comm 层 ×1000），但仍要夹到本车
+		// 标定的转向行程，而不是通用 0.5–2.5ms。
 		pulse := a.A
 		if pulse < cfg.Servo.MinPulseNs {
 			pulse = cfg.Servo.MinPulseNs
