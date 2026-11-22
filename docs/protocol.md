@@ -1,0 +1,412 @@
+# UART 协议（pkg/protocol v1）
+
+- 日期：2026-11-22
+- 适用：`firmware/akeman`、`firmware/arcade`、`host/ioctl`、`host/pi4b`、
+  `host/gamepad`、`host/gui/protocol.py`
+- 实现：`pkg/protocol`（Go）、`host/gui/protocol.py`（Python 镜像）
+- 物理层：UART1，115200 8N1，TTL；默认端口蓝牙 `/dev/rfcomm0`、
+  树莓派 `/dev/serial0`
+- 状态：代码与 host 测试一致；**未实车抓包验证**
+
+> 本协议是固件与上位机之间**唯一**的通信格式。旧的 22 字节 `pkg/ioctrl`
+> 协议和旧 8/9 字节演示帧已退出主路径，仅存在于 `legacy/` 与归档文档。
+
+---
+
+## 1. 帧格式
+
+所有多字节载荷字段为**大端序（big-endian）**。
+
+| 偏移 | 字段 | 长度 | 说明 |
+|-----:|------|-----:|------|
+| 0 | `SYNC0` | 1 | 固定 `0xAA` |
+| 1 | `SYNC1` | 1 | 固定 `0x55` |
+| 2 | `VER` | 1 | 固定 `0x01` |
+| 3 | `TYPE` | 1 | `0x01` REQ、`0x02` RSP、`0x03` EVT |
+| 4 | `DEV` | 1 | 设备类型，见 §3 |
+| 5 | `CMD` | 1 | 命令，见 §3 |
+| 6 | `SEQ` | 1 | 序号；响应/遥测回填或自增 |
+| 7 | `LEN` | 1 | 载荷长度 `0..32` |
+| 8.. | `PAYLOAD` | LEN | 载荷 |
+| N+1 | `CRC8` | 1 | 多项式 `0x07`、初值 `0x00`，覆盖 `VER..PAYLOAD` |
+| N+2 | `TAIL` | 1 | 固定 `0xED` |
+
+- 最大帧长 42B：8B 头 + 32B 载荷 + CRC + Tail。
+- 不转义、不做字节填充；接收方按 `LEN` 定界。
+- `CRC8` 的覆盖范围从 **VER（偏移 2）到最后一个 PAYLOAD 字节**，包含
+  `VER/TYPE/DEV/CMD/SEQ/LEN`；不覆盖 `AA 55`、CRC 自身和 Tail。
+- `LEN > 32` 的帧直接丢弃并重同步。
+
+## 2. CRC-8
+
+- 多项式：`0x07`（CRC-8/ATM 风格）
+- 初值：`0x00`
+- 反射：无；不 xor-out
+- 覆盖：`VER..PAYLOAD`
+- 实现：`pkg/protocol/frame.go` 的 `CRC8`/`crc8Update`，逐位运算，无 256B 表
+
+参考向量（与 `pkg/protocol/frame_test.go` 的 `TestCRC8Golden` 一致）：
+
+```
+CRC8("123456789")=0xF4
+```
+
+编码/解码器用同一个 `crc8Update` 累积，因此 golden 帧和 host Python 实现
+逐字节一致。
+
+### 2.1 Golden 帧（`System.Ping`，seq `0x2A`，无载荷）
+
+```
+AA 55 01 01 00 01 2A 00 0C ED
+```
+
+字段拆解：
+
+| 字节 | 值 | 含义 |
+|------|----|------|
+| `AA 55` | 同步 | |
+| `01` | VER | 协议版本 1 |
+| `01` | TYPE | REQ |
+| `00` | DEV | `DevSystem` |
+| `01` | CMD | `CmdSystemPing` |
+| `2A` | SEQ | 0x2A |
+| `00` | LEN | 无载荷 |
+| `0C` | CRC8 | 覆盖 `01 01 00 01 2A 00` |
+| `ED` | TAIL | |
+
+该帧同时用于 Go 与 Python 测试，任何协议改动都必须先保持此向量不变或
+显式升级 `VER`。
+
+## 3. 设备、命令与结果码
+
+### 3.1 设备类型（DEV）
+
+| DEV | 名称 | 说明 |
+|----:|------|------|
+| `0x00` | System | 系统/模式/arm/遥测 |
+| `0x01` | Chassis | 底盘驱动、PID、level |
+| `0x02` | Steering | 转向舵机（ch0） |
+| `0x03` | Sonar | 超声读取、声呐舵机 |
+| `0x04` | Tracker | 循迹读取 |
+| `0x05` | IMU | 偏航读取/复位 |
+
+### 3.2 命令（CMD）
+
+| DEV | CMD | 名称 | 载荷 | 说明 |
+|-----|----:|------|------|------|
+| System | `0x00` | Stop | 无 | 急停：停车 + disarm；Link 中保持 Link 并重启 500ms grace |
+| System | `0x01` | Ping | 无 | 存活探测 |
+| System | `0x02` | GetStatus | 无 | 返回 `[result, mode, armed, level, flags]` |
+| System | `0x10` | SetMode | u8 `0..3` | Manual/Tracker/Auto/Link |
+| System | `0x11` | SetReady | u8 `0/1` | 1=arm（仅 Link）；0=disarm（任意） |
+| System | `0x12` | SetTelemetry | u8 `0/1` | 开/关 100ms 遥测 EVT |
+| System | `0xFF` | Reset | — | 本版不实现，返回 `UNSUPPORTED` |
+| Chassis | `0x00` | Stop | 无 | 同 System.Stop |
+| Chassis | `0x01` | SetDrive | i8 throttle, i8 turn | -100..100；Link + armed 才接受 |
+| Chassis | `0x02` | SetWheel | i8 left, i8 right | -100..100；Link + armed 才接受 |
+| Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 增益 ×1000；仅可调时接受 |
+| Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)`；仅可调时接受 |
+| Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位 |
+| Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件换算 ns 并夹到 `MinPulseNs..MaxPulseNs` |
+| Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs` |
+| Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
+| Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | 声呐舵机 ch1 |
+| Tracker | `0x01` | Read | 无 | 只回结果码 |
+| IMU | `0x01` | ReadYaw | 无 | 只回结果码 |
+| IMU | `0x02` | ResetYaw | 无 | 仅 AkeMan、MPU 可信时生效；仅可调时接受 |
+
+**只读命令的数据返回限制**：`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw`
+当前应答载荷只有结果码 `OK`，不携带测量值；实时数据通过 `System.Telemetry`
+EVT（§5）或 OLED 获取。`System.GetStatus` 是唯一带结构化载荷的查询。
+
+### 3.3 结果码（RSP 载荷首字节）
+
+| 值 | 名称 | 含义 |
+|---:|------|------|
+| `0` | `OK` | 成功 |
+| `1` | `BAD_FRAME` | 坏帧（当前固件不主动发送；预留给显式校验） |
+| `2` | `UNKNOWN_CMD` | 未知 DEV/CMD |
+| `3` | `BAD_PARAM` | 长度或参数非法 |
+| `4` | `BUSY` | 当前状态不允许（如 armed 时调参） |
+| `5` | `NOT_ARMED` | 未 armed（如 Link 中未 `SetReady(true)` 就驱动） |
+| `6` | `UNSUPPORTED` | 该车/该版本不支持（如 Arcade 的 Auto、System.Reset） |
+
+响应帧的 `DEV/CMD/SEQ` 必须回填请求值；`TYPE=0x02`。结果码非法/被拒绝的
+请求**不得改变** `control.State`（唯一例外是长度合法但被权限拒绝的
+Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
+
+### 3.4 `System.GetStatus` 响应载荷
+
+固定 5 字节：
+
+| 偏移 | 字段 |
+|-----:|------|
+| 0 | result（`OK`） |
+| 1 | mode（0 Manual、1 Tracker、2 Auto、3 Link） |
+| 2 | armed（0/1） |
+| 3 | level（0..90） |
+| 4 | flags |
+
+`flags` 与遥测位定义一致，但只包含 `State` 能回答的位：
+
+- bit0 armed
+- bit1 PS2 OK
+- bit2 avoiding（`Avoid.Phase != Idle`）
+- bit3 obstacle —— 状态层不填，恒 0（看遥测）
+- bit4 IMU —— 状态层不填，恒 0（看遥测）
+- bit5 line active
+- bit6 Link
+- bit7 failsafe
+
+## 4. 帧示例（CRC 已核对）
+
+### 4.1 System.Stop（seq 1）
+
+```
+AA 55 01 01 00 00 01 00 5E ED
+```
+
+### 4.2 Chassis.SetDrive（throttle=40, turn=10, seq 5）
+
+```
+AA 55 01 01 01 01 05 02 28 0A 2F ED
+```
+
+### 4.3 Steering.SetPulse（1500µs, seq 7）
+
+```
+AA 55 01 01 02 02 07 02 05 DC B5 ED
+```
+
+`0x05DC = 1500`（µs）。注意：**线上是微秒，不是纳秒**。固件
+`comm` 执行 `A = int32(pulse)*1000`，再夹到本车
+`MinPulseNs..MaxPulseNs`（AkeMan 为 1.166–1.833ms）。
+
+### 4.4 Ping 响应（seq 0x2A）
+
+```
+AA 55 01 02 00 01 2A 01 00 4A ED
+```
+
+`TYPE=0x02`、`LEN=1`、载荷 `00`（`OK`）。
+
+### 4.5 遥测 EVT 示例（seq `0x10`）
+
+载荷 16B：mode=0、flags=0x01（armed）、throttle=40、turn=10、
+distance=300mm、IR=0x0001、line=0x0010、yaw=10000（100.00°）、
+encL=100、encR=50：
+
+```
+AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
+```
+
+## 5. 遥测（16 字节 EVT）
+
+`TYPE=0x03`、`DEV=System(0x00)`、`CMD=0x20`；`SEQ` 每帧自增（8 位回绕），
+默认每 100ms 发送一次，`SetTelemetry(0)` 可关闭。
+
+| 偏移 | 类型 | 字段 | 说明 |
+|-----:|------|------|------|
+| 0 | u8 | mode | 0 Manual、1 Tracker、2 Auto、3 Link |
+| 1 | u8 | flags | 见下 |
+| 2 | i8 | throttle | 最近驱动帧油门（-100..100） |
+| 3 | i8 | turn | 最近驱动帧转向（-100..100） |
+| 4–5 | u16 | distance mm | 无效/未就绪为 `0xFFFF` |
+| 6–7 | u16 | IR mask | bit0 左 IR、bit1 右 IR；Arcade 恒 0 |
+| 8–9 | u16 | line mask | bit0–4 对应 Tracking1..5（逻辑有效） |
+| 10–11 | i16 | yaw | 0.01° 单位（`10000` = 100.00°） |
+| 12–13 | i16 | encL | 左轮 counts/s，饱和 |
+| 14–15 | i16 | encR | 右轮 counts/s，饱和 |
+
+`flags`：
+
+| 位 | 含义 |
+|---:|------|
+| 0 | armed |
+| 1 | PS2 OK |
+| 2 | avoiding（避障 FSM 非 Idle） |
+| 3 | obstacle（驱动帧 flag、IR 任一、或有效距离 <350mm） |
+| 4 | IMU 可信（AkeMan：存在 + 已校准 + Healthy；Arcade 恒 0） |
+| 5 | line active（当前看到线） |
+| 6 | Link 模式 |
+| 7 | failsafe（锁存原因非 None） |
+
+注意：
+
+- 距离字段只在 `SonarValid` 且 `0 ≤ mm ≤ 65535` 时填有效值；否则
+  `0xFFFF`。驱动层的“最近有效值 + 150ms 有效窗”在这里体现。
+- `encL/encR` 是每 100ms 的增量换算成 counts/s 后的值，不是累计计数。
+- 遥测只由主环 `uart.Write` 发送；编码使用固定 42B 栈缓冲，无堆分配。
+
+## 6. 请求 / 响应 / 事件时序
+
+### 6.1 单次请求
+
+```
+Host                         Car
+ │  REQ(seq=N, DEV, CMD)      │
+ ├───────────────────────────>│  Decoder.Feed → Mailbox
+ │                            │  主环 HandleBatch → 修改 State / 生成 Action
+ │  RSP(seq=N, 结果码+载荷)    │
+ │<───────────────────────────│  主环 writeFrame（唯一 TX）
+ │                            │
+ │  EVT Telemetry（异步）      │
+ │<───────────────────────────│  每 100ms
+```
+
+- 响应必须匹配请求的 `DEV/CMD/SEQ`；host 的 `Request` 会跳过遥测和其他
+  不相关帧。
+- 遥测是异步的，不要求请求/响应配对。
+- 一条请求最多产生一条响应；`SONAR.Read`/`TRACKER.Read`/`IMU.ReadYaw`
+  只回结果码。
+
+### 6.2 Link 会话（典型）
+
+```
+ioctl mode link          -> OK；进入 Link，disarmed；清 PS2Lost/Failsafe
+ioctl arm 1              -> OK；armed（仅 Link）
+ioctl drive 40 10        -> OK；本拍驱动
+ioctl drive 40 10        -> ... 必须持续发送（见下）
+ioctl stop               -> OK；disarm，Reason=Disarmed；仍在 Link
+ioctl arm 1              -> OK；重新 arm
+ioctl mode manual        -> OK；退出 Link + disarm
+```
+
+- `Chassis.SetDrive/SetWheel` 只在 Link + armed 时接受；非 Link 返回
+  `UNSUPPORTED`，Link 未 arm 返回 `NOT_ARMED`。
+- **驱动命令不跨拍锁存**：`control.updateLink` 在没有本拍驱动命令时输出 0。
+  因此主机要持续发送（gamepad 每 50ms 一帧）；500ms 只是 Link 超时，
+  不是“保持最后速度”。
+- `System.SetReady(true)` 在非 Link 返回 `NOT_ARMED`；非 Link 请用手柄
+  START arm。
+- `System.Stop`/`Chassis.Stop` 永远 `OK`；Link 中保持 Link 并重启 grace，
+  可再次 `SetReady(true)`。
+- 500ms 无有效驱动 → 停车、disarm、`Reason=LinkLost`、退回 Manual、
+  复位 PID/Line/Avoid。
+- PS2 模式键（L1/L2/Square）退出 Link 并 disarm；PS2 SELECT 急停并退回
+  Manual；Link 中 PS2 START 被忽略。
+- 退出 Link 一律 `Armed=false`；Link 不持久化到 Flash。
+
+### 6.3 错误/坏帧
+
+- 固件解码器在 `VER` 不符、`LEN>32`、CRC 错、Tail 错时回到寻找 `AA 55`；
+  若出错字节本身是 `0xAA`，保留为下一帧的潜在同步字节。坏帧不会产生
+  `BAD_FRAME` 响应。
+- 截断帧不会被发出；后续合法 `AA` 可以重新同步。
+- RX goroutine 只解析并入 8 槽 mailbox；满时丢新帧并置 `overflow`，不会
+  阻塞串口。主环每 10ms 最多处理 4 帧；固件目前不上报 overflow 事件。
+- host `Request` 默认等待 1.5s；超时返回错误，CLI 退出码 3。
+
+## 7. 主机命令权限矩阵（实现版，§10.4）
+
+“可调”指 `HostAllows(PermTune)`：`!Armed || Mode==Link`。
+“驱动”指 `HostAllows(PermDrive)`：仅 `Mode==Link`，且还需 `Armed=true`。
+
+| 命令 | 非 Link、disarmed | 非 Link、armed | Link、disarmed | Link、armed |
+|------|-------------------|----------------|----------------|-------------|
+| `System.Stop`、`Chassis.Stop` | OK：停车 + disarm | OK：停车 + disarm | OK：停车 + disarm，仍在 Link | OK：停车 + disarm，仍在 Link |
+| `System.Ping`、`System.GetStatus`、`System.SetTelemetry`、`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
+| `Chassis.SetPID`、`Chassis.SetLevel` | OK | BUSY | OK | OK |
+| `Steering.SetAngle/SetPulse/Center`、`Sonar.SetServoAngle`、`IMU.ResetYaw` | OK | BUSY | OK | OK |
+| `System.SetReady(true)` | NOT_ARMED | NOT_ARMED | OK（arm） | OK |
+| `System.SetReady(false)` | OK（disarm） | OK（disarm） | OK（disarm） | OK（disarm） |
+| `System.SetMode(0/1/2)` | OK（只切模式，不 arm） | BUSY | OK（退出 Link + disarm） | OK（退出 Link + disarm） |
+| `System.SetMode(Link)` | OK（需 `AllowLink`；进入即 disarm） | OK（需 `AllowLink`；进入即 disarm） | OK（重置 grace） | OK（重置 grace + disarm） |
+| `System.SetMode(Auto)` | 需 `AllowAuto` | 需 `AllowAuto` + BUSY | 需 `AllowAuto` + 退出 Link | 需 `AllowAuto` + 退出 Link |
+| `Chassis.SetDrive/SetWheel` | UNSUPPORTED | UNSUPPORTED | NOT_ARMED | OK（500ms 超时） |
+| `System.Reset` | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |
+| 未知 DEV/CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD |
+| 长度/参数非法 | BAD_PARAM | BAD_PARAM | BAD_PARAM | BAD_PARAM |
+
+补充：
+
+- Arcade 的 `AllowAuto=false`：任何状态的 `SetMode(Auto)` 都返回
+  `UNSUPPORTED`，且**不退出 Link**；PS2 Square 在非 Link 被忽略，在 Link
+  由 `control.SetMode` 回退 Manual。
+- `SetMode(Link)` 的 `AllowLink` 默认两车都为 true。
+- 被拒绝的请求不改变 `control.State`；只有 `control.SetMode`（PS2 按键/
+  控制层兜底）会回退 Manual。
+- 非 Link armed 时 `SetPID/SetLevel/舵机` 返回 `BUSY`（不是“PS2 优先”，
+  而是行驶中不允许改执行器/参数）。
+- 急停 `System.Stop`/`Chassis.Stop` 永远 `OK`，即使其他命令被拒绝。
+
+## 8. 上位机 CLI 映射
+
+### 8.1 `host/ioctl`
+
+默认 `-port /dev/rfcomm0`、`-baud 115200`、`-timeout 1.5s`。
+
+| CLI | 帧 | 说明 |
+|-----|----|------|
+| `ioctl stop` | System.Stop | 急停 |
+| `ioctl ping` | System.Ping | |
+| `ioctl status` | System.GetStatus | 额外打印 mode/armed/level/flags |
+| `ioctl drive <throttle> <turn>` | Chassis.SetDrive i8,i8 | -100..100；需 Link + armed |
+| `ioctl wheel <left> <right>` | Chassis.SetWheel i8,i8 | -100..100；需 Link + armed |
+| `ioctl mode manual\|tracker\|auto\|link` | System.SetMode u8 | |
+| `ioctl arm 0\|1` | System.SetReady u8 | `arm 1` 只在 Link 生效 |
+| `ioctl pid <kp> <ki> <kd>` | Chassis.SetPID 3×i16 | 增益 ×1000；int16 |
+| `ioctl level <0-255>` | Chassis.SetLevel u8 | 固件夹到 0..90 |
+| `ioctl servo <ch> <angle>` | ch0=Steering.SetAngle；ch1=Sonar.SetServoAngle | angle 0..180 |
+| `ioctl servo-pulse <ch> <us>` | Steering.SetPulse | **仅 ch0；单位 µs** |
+| `ioctl sonar` | Sonar.Read | 只回结果码 |
+
+退出码：`0` 结果码 OK；`1` 固件返回非 OK；`2` CLI 参数错误；
+`3` 串口打开失败/超时。
+
+当前 CLI 没有暴露：`Tracker.Read`、`IMU.ReadYaw`、`IMU.ResetYaw`、
+`System.SetTelemetry`、`Steering.Center`、`Chassis.Stop`、`System.Reset`。
+GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
+`Chassis.SetDrive` 和退出时的 `System.Stop`。
+
+### 8.2 `host/pi4b`
+
+默认 `-port /dev/serial0`、115200；交互命令与 `ioctl` 相同，另有
+`help`、`q/quit/exit`。每条命令后把刚到达的遥测事件打印一行；没有持续
+后台接收。
+
+### 8.3 `host/gui`
+
+`protocol.py` 是 Go 协议的逐字节镜像（CRC、帧、遥测）。`ui.py`/`pid.py`
+使用 `Chassis.SetPID/SetWheel`、`System.Stop`、`Steering.SetAngle`、
+`Sonar.SetServoAngle`。`simulator.py` 是旧 9 字节演示，不兼容新固件。
+
+## 9. 错误处理与重同步
+
+### 9.1 固件侧
+
+- 解码器是逐字节状态机，`Feed` 对任意字节序列都不会 panic。
+- 校验失败（VER/LEN/CRC/TAIL）→ `resync`：回到寻找 `AA 55`；若失败字节
+  是 `0xAA`，保留为潜在同步字节（处理 `AA AA 55` 连串）。
+- 截断帧不会发出；噪声不会产生帧。
+- mailbox 8 槽 SPSC：RX 只 `Push`，主环只 `Pop`；满时丢新帧并置
+  `overflow`。主环每拍最多 4 帧。
+- 每批最多 4 条应答/4 个动作；超出的请求留在 mailbox / 下一拍。
+- UART 写只在主环；RX goroutine 不写 UART。
+
+### 9.2 上位机侧
+
+- `Conn.Request` 发送后按 `DEV/CMD/SEQ` 匹配响应；遥测/事件和不相关响应
+  被跳过。
+- 默认超时 1.5s；超时报告 `no response from car (timeout)`，退出码 3。
+- 坏 CRC/坏 Tail 的帧被解码器丢弃；host 会继续等待直到超时。
+- 没有重传协议；需要时由上层重新执行 CLI/命令。
+
+## 10. 兼容性与变更规则
+
+- `VER=0x01` 是当前唯一版本；任何不兼容的字段/命令语义变化必须升
+  `VER`，并同步 Go、Python、host CLI 和本文档。
+- 命令/DEV 常量只追加，不重编号；结果码只追加。
+- 遥测固定 16B；扩展要用新 `CMD` 或新版本，不能偷偷加长。
+- `SetPulse` 永远保持 **µs** 线单位；固件内部 ns 换算是实现细节。
+- 命令不持久化到 Flash；重启回到 `config.go` 默认值。
+
+## 11. 相关文件
+
+- Go 实现：`pkg/protocol/frame.go`、`commands.go`、`telemetry.go`、`mailbox.go`
+- 命令处理：`firmware/internal/comm/commander.go`
+- 权限/状态：`firmware/internal/control/safety.go`
+- host 传输层：`host/internal/link/link.go`
+- Python 镜像：`host/gui/protocol.py`
+- Golden/单元测试：`pkg/protocol/frame_test.go`、`pkg/protocol/mailbox_test.go`、
+  `firmware/internal/comm/commander_test.go`、`host/gui/test_protocol.py`

@@ -25,7 +25,7 @@
 | 迁移期旧包 | 根 `pkg/{board,device,display,dwt,encoder,i2cbus,ioctrl,oleddma,pid,remote,servoctrl,tool}`、`sensor/{motor,tracking,ultrasonic,mpu6050}` | **生产固件已不导入**；计划 Task 21 迁入 `legacy/`，当前仍在树内，不能当权威实现 |
 | 历史归档 | `legacy/**`、`docs/archive/**` | 冻结快照，不参与正式构建，不保证可编译 |
 
-迁移前入口为 `app/stm32/*`（历史）；该路径只出现在归档与旧提交中。当前构建命令：
+迁移前的旧固件入口目录（历史）只出现在归档与旧提交中。当前构建命令：
 
 ```bash
 tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman

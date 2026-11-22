@@ -1,0 +1,355 @@
+# 硬件说明（AkeMan / Arcade PCB V2）
+
+- 日期：2026-11-22
+- MCU：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
+- 引脚真相：`firmware/internal/board/board.go`（`Akeman` / `Arcade`）
+- 本文状态：与当前代码核对；**实车接线/电气未逐项验证**
+
+> 根目录 `pkg/board/pcbv2.go` 是迁移期旧副本，内容与
+> `firmware/internal/board` 相同但**不是**生产路径；Task 21 会归档。
+> 修改引脚/接线时只改 `firmware/internal/board`，并同步本文。
+
+---
+
+## 1. 两车差异总览
+
+两车使用同一 PCB V2 家族、同一 MCU 和绝大多数引脚，差异仅：
+
+| 项目 | AkeMan | Arcade |
+|------|--------|--------|
+| Tracking5 | **PC1** | **PC14** |
+| 前向 IR | 左 PC15 / 右 PB1，已启用 | 引脚定义存在，但固件不配置/不读取 |
+| MPU6050 | 0x68，已启用 | 不安装/不使用 |
+| 转向舵机 | PCA9685 ch0，已启用 | 不使用 ch0（`HasSteeringServo=false`） |
+| 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 |
+| 默认模式 | Manual | Tracker |
+| Auto 避障 | 支持 | 不支持（`AllowAuto=false`） |
+| 固件入口 | `firmware/akeman` | `firmware/arcade` |
+
+其余引脚、电机、编码器、超声、PS2、OLED、I2C、UART 相同。若 Arcade 实物
+确实安装了 ch0 转向舵机，需要改 `firmware/arcade/config.go` 的
+`HasSteeringServo`/`Chassis` 并在 `hardware.go` 增加 ch0 写入（开放问题
+OI-01）；当前固件不会驱动它。
+
+## 2. MCU、调试与启动指示
+
+| 项目 | 说明 |
+|------|------|
+| MCU | STM32F103C8T6，Cortex-M3，TinyGo `bluepill` 目标 |
+| 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
+| Flash/RAM | 64KB / 20KB；当前两车实测见 [`verification.md`](verification.md) |
+| SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
+| JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
+| 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
+| 串口日志 | UART1 115200，上电打印固件名/DWT/PS2/MPU 状态 |
+
+**为什么必须关 JTAG**：Tracking1=PA15（JTDI）、Tracking2=PB3（JTDO）、
+Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不到这三路
+循迹，表现为“中间/左侧传感器永远无效”。
+
+## 3. 完整引脚表
+
+### 3.1 两车共用
+
+| 功能 | 引脚 | 模式/复用 | 说明 |
+|------|------|-----------|------|
+| UART1 TX | PA9 | 复用 AF | 115200 8N1，TTL |
+| UART1 RX | PA10 | 复用 AF | 同上 |
+| LED | PC13 | 输出 | `machine.LED` |
+| 电机 PWM A（左） | PB8 | TIM4_CH3 | `MotorPWMTimer = TIM4`；100Hz（Period=10ms） |
+| 电机 PWM B（右） | PB9 | TIM4_CH4 | 同上 |
+| 左电机方向 AIN1 | PB15 | 输出 | `motor.NewL298N(..., AIN1, AIN2, BIN1, BIN2)` |
+| 左电机方向 AIN2 | PB14 | 输出 | 正转/反转由 AIN1/AIN2 电平决定 |
+| 右电机方向 BIN1 | PB13 | 输出 | |
+| 右电机方向 BIN2 | PB12 | 输出 | |
+| 左编码器 A | PA6 | TIM3_CH1，输入上拉 | 4 倍频 |
+| 左编码器 B | PA7 | TIM3_CH2，输入上拉 | 4 倍频 |
+| 右编码器 A | PA1 | TIM2，输入上拉 | 4 倍频；顺序按实物 AB 相 |
+| 右编码器 B | PA0 | TIM2，输入上拉 | 4 倍频 |
+| 超声 Trig | PB10 | 输出 | HC-SR04 触发：2µs 低 + 10µs 高 |
+| 超声 Echo | PB11 | 输入下拉 | 回波上升/下降沿中断，DWT 测宽 |
+| PS2 CLK | PA5 | 输出 | 软件 SPI 时钟 |
+| PS2 SEL/ATT | PA4 | 输出 | 低有效片选 |
+| PS2 CMD | PA3 | 输出 | 主机→手柄 |
+| PS2 DAT | PA2 | 输入上拉 | 手柄→主机 |
+| 循迹 T1 | PA15 | 输入上拉 | 低有效；JTDI，需关 JTAG |
+| 循迹 T2 | PB3 | 输入上拉 | 低有效；JTDO |
+| 循迹 T3 | PB4 | 输入上拉 | 低有效；NJTRST |
+| 循迹 T4 | PB5 | 输入上拉 | 低有效 |
+| I2C1 SCL | PB6 | 复用 AF，400kHz | OLED/PCA9685/MPU6050 共用 |
+| I2C1 SDA | PB7 | 复用 AF，400kHz | 需上拉、共地 |
+
+### 3.2 车特异
+
+| 功能 | AkeMan | Arcade | 说明 |
+|------|--------|--------|------|
+| 循迹 T5 | **PC1** | **PC14** | 低有效、上拉；两车唯一不同的循迹脚 |
+| 前向 IR 左 | PC15 | 不使用 | 输入上拉、低有效；AkeMan 50ms 轮询 |
+| 前向 IR 右 | PB1 | 不使用 | 输入上拉、低有效 |
+| MPU6050 | I2C 0x68 | 不使用 | 仅 AkeMan；垂直/水平安装由 `SetYawAxis` 决定 |
+| 转向舵机 | PCA9685 ch0 | 不使用 | 仅 AkeMan；1.166–1.833ms + trim |
+| 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | 两车都用 |
+
+注意：`board.Arcade` 结构体里仍保留 `IRLeft/IRRight` 字段（同一 PCB
+布局），但 `firmware/arcade/hardware.go` 不配置也不读取它们，遥测 IR
+掩码恒 0。不要因为看到引脚定义就认为 Arcade 有 IR。
+
+## 4. I2C1 总线
+
+| 项目 | 值 |
+|------|----|
+| 引脚 | SCL=PB6，SDA=PB7 |
+| 频率 | 400kHz（`hardware.go` 配置） |
+| 地址（7 位） | SSD1306 OLED `0x3C`；PCA9685 `0x40`；MPU6050 `0x68`（仅 AkeMan） |
+| 上拉 | 必须有上拉（板载或外置，常见 4.7kΩ 到 3.3V）；所有器件共地 |
+| 所有者 | 只有主循环访问；RX goroutine 不碰 I2C |
+| 事务上限 | OLED 页 133B、PCA 写入 4B、MPU 突发读 14B |
+| DMA/中断 | **不使用**；没有 `i2cbus` 仲裁、没有 DMA 刷屏 |
+
+### 4.1 OLED（SSD1306 128×64，0x3C）
+
+- 初始化：显示关闭、时钟、multiplex 64、偏移 0、起始行 0、电荷泵、
+  页寻址（`0x20 0x02`）、段重映射、COM 扫描、对比度、预充电、VCOMH、
+  显示 RAM、正常极性、开显示。
+- 页刷新一次事务 133B：
+  `0x00, 0xB0|page, 0x00, 0x10, 0x40, 128B`；400kHz 约 3.3ms。
+- 250ms 全屏重绘；20ms 最多刷 1 页；失败保留 dirty，连续 5 次失败关闭显示。
+
+### 4.2 PCA9685（0x40）
+
+- 输出 50Hz（周期 20ms）；12 位分辨率。
+- ch0：AkeMan 转向舵机；Arcade 不使用。
+- ch1：两车声呐舵机。
+- 逻辑电源按模块要求（3.3V 或 5V），必须与 MCU 的 I2C 电平兼容；舵机
+  电源 V+ 用 5V。**不要从 MCU 3.3V 直接给舵机供电**。
+- 脉宽→tick：`tick = (pulseNs/1000) * 4096 / 20000`，即 `µs*4096/20000`，
+  最大 4095；`SetPulse` 先夹到 0.5–2.5ms。
+
+### 4.3 MPU6050（0x68，仅 AkeMan）
+
+- 一次突发读 14B：加速度 X/Y/Z、温度、陀螺 X/Y/Z。
+- 驱动选择 yaw 轴与符号：当前 `SetYawAxis(YawAxisY, 1)`；`cfg.YawSign`
+  只在控制层应用一次（避免双重取反）。
+- 启动先 `Update()` 探测；健康才阻塞 2s 等静止并 `Calibrate()`（256 个
+  样本平均零偏）。只有校准成功才锁存 `IMUOK` 可信。
+- 无 MPU/未校准：`IMUOK=false`，Auto 转向只用时间兜底。
+
+## 5. UART1
+
+| 项目 | 值 |
+|------|----|
+| 引脚 | TX=PA9，RX=PA10 |
+| 参数 | 115200 8N1，TTL（3.3V） |
+| 用途 | 启动日志；协议 REQ/RSP/EVT；100ms 遥测 |
+| 默认 host 端口 | 蓝牙 `/dev/rfcomm0`；树莓派 `/dev/serial0` |
+| 电平 | 与蓝牙模块/树莓派 UART 共地；若对方 5V TTL，需电平转换 |
+
+协议帧见 [`protocol.md`](protocol.md)。固件只有主循环写 UART；RX
+goroutine 只解析字节并入 mailbox。
+
+## 6. 电机与 H 桥
+
+| 项目 | 说明 |
+|------|------|
+| 驱动模型 | PWM + 双 IN 方向（软件类型名 `L298N`；实物可能是 TB6612FNG，引脚语义兼容） |
+| PWM | TIM4，`Period100Hz = 10ms` → **100Hz** |
+| 方向 | 左：AIN1/AIN2=PB15/PB14；右：BIN1/BIN2=PB13/PB12 |
+| 速度 | -100..100；`>0` 正转、`<0` 反转、`0` 两方向脚低（滑行停车） |
+| 特殊值 | **无 `-1` 哨兵**；`-1` 是合法低速倒车 |
+| 电源 | 电机由电池经 H 桥供电；H 桥地与 MCU 地必须共地 |
+| 注意 | 100Hz 可能有可听噪声/发热；改频率需实车评估，不在当前调参范围 |
+
+左右轮的正方向取决于电机接线；如果整车前进时一侧反转，交换该电机两根
+线或调整板级方向脚定义（改前先确认，不要只改控制符号）。
+
+## 7. 编码器
+
+| 项目 | 左 | 右 |
+|------|----|----|
+| 定时器 | TIM3 | TIM2 |
+| 引脚 | PA6（A）/ PA7（B） | PA1 / PA0 |
+| 模式 | 4 倍频（编码器模式 3） | 同左 |
+| 计数 | 16 位，ARR=0xFFFF；`Get()` 增量、`GetTotal()` 累计 | 同左 |
+| 采样 | 每 100ms 读增量，换算 counts/s，饱和 int16 | 同左 |
+
+- 输入上拉；AB 相加最大滤波（`CCMR1=0xF1F1`）。
+- AkeMan 丢弃启动后第一个 100ms 增量（配置毛刺）；Arcade 不丢弃。
+- 编码器只用于 UI/遥测，**没有闭环速度 PID**（明确非目标）。
+
+## 8. 舵机与校准
+
+### 8.1 转向舵机（AkeMan ch0）
+
+| 参数 | 值 |
+|------|----|
+| 周期 | 50Hz（20ms） |
+| 最小脉宽 | `1_166_666 ns` ≈ **1.166ms** |
+| 中位（未 trim） | `1_500_000 ns` = **1.5ms** |
+| 最大脉宽 | `1_833_333 ns` ≈ **1.833ms** |
+| 中位 trim | `+50_000 ns` = **+50µs** |
+| 实际中位 | 1.5ms + 50µs = **1.55ms** |
+| turn 范围 | -100..100；turn=0 与 Stop/安全帧同一中位 |
+| 端点保护 | `TurnPulseNs` 最终夹到 `MinPulseNs..MaxPulseNs`；trim 不会越界 |
+
+`TurnPulseNs` 从“trim 后的中位”向两端线性插值：`turn<0` 靠近 Min，
+`turn>0` 靠近 Max；实际左右方向由舵机安装/连杆决定，**用实车确认**，
+不要仅凭符号假设。
+
+主机命令：
+
+- `Steering.SetAngle(0..180)`：映射到 turn `(angle-90)*100/90`，再走
+  `TurnPulseNs`；90° 是实际中位（含 trim）。
+- `Steering.SetPulse(u16)`：**线单位 µs**；固件乘 1000 转 ns，并夹到
+  1.166–1.833ms。
+- `Steering.Center`：回到 `TurnPulseNs(0)`。
+
+标定步骤：
+
+1. 上电 disarmed，OLED 第 3 行 `Trn:0` 或主机 `servo 0 90`。
+2. 观察前轮是否正前；偏左/偏右以 10–20µs 步长改 `TrimNs`。
+3. 左右满舵测试机械端点，确认不顶死、不堵转；必要时调整舵机臂/连杆，
+   不要靠改 Min/Max 硬顶。
+4. 记录最终 `TrimNs` 到 [`verification.md`](verification.md)。
+
+### 8.2 声呐舵机（两车 ch1）
+
+- `SetAngle(0..180)` 映射到 0.5–2.5ms；**90° = 1.5ms = 车头正前**。
+- Manual：LY 摇杆 `(LY+100)*180/200`，±90 对应约 9..171°。
+- Tracker：保持 90°。
+- Auto（AkeMan）：扫描角 `[180,135,45,0]`（左 90/左 45/右 45/右 90）；
+  退出/失联回 90°。
+- 若角度与车头方向不符，先检查舵机安装/连杆，再考虑改角度表。
+
+## 9. 超声波（HC-SR04）
+
+| 项目 | 值 |
+|------|----|
+| 引脚 | Trig=PB10（输出），Echo=PB11（输入下拉） |
+| 触发 | 2µs 低，10µs 高，再低 |
+| 测宽 | Echo 上升沿记录 DWT 周期，下降沿发布脉宽；DWT 中断 |
+| 距离 | `pulseNs * 1715 / 10_000_000` mm（声速≈343m/s，往返/2） |
+| 最小脉宽 | >500 周期才记录（滤毛刺） |
+| 采样 | 每 50ms：先 `Take()` 上次结果，再 `Trigger()` 下一次 |
+| 有效窗 | 最近一次有效距离保持 150ms；超窗编码 `0xFFFF`/UI `--` |
+| 4m 回波 | 约 23ms，小于 50ms 周期 |
+
+- 超声无效（无回波/超时）**不能覆盖**最近有效距离；`Take()` 单次消费。
+- Auto 扫描时无效扇区记 `999mm`，不会让“无回波方向”看起来安全。
+- DWT 未启用时 `Trigger()` 直接返回，`Take()` 不会产生新数据；先看启动
+  日志的 DWT 状态。
+
+## 10. 前向 IR（仅 AkeMan）
+
+| 项目 | 左 | 右 |
+|------|----|----|
+| 引脚 | PC15 | PB1 |
+| 模式 | 输入上拉 | 输入上拉 |
+| 有效电平 | 低有效（遮挡→低） | 低有效 |
+| 采样 | 50ms 轮询（`irReadTicks=5`） | 同左 |
+
+- 固件取反为逻辑有效：`IRLeft = !PC15`，`IRRight = !PB1`。
+- Manual：任一 IR 且前进油门 >30 → 限到 30；倒车不受限。
+- Auto：IR 触发避障；左 IR 否决左 90/左 45 扇区，右 IR 否决右 45/右 90。
+- Arcade 不配置这两路；不要安装后误以为固件会读。
+
+## 11. 五路循迹
+
+| 通道 | 引脚 | 说明 |
+|------|------|------|
+| Tracking1 | PA15 | 最左（默认 `LineTracking1Leftmost`）；JTDI，需关 JTAG |
+| Tracking2 | PB3 | JTDO |
+| Tracking3 | PB4 | NJTRST |
+| Tracking4 | PB5 | |
+| Tracking5 | **AkeMan=PC1 / Arcade=PC14** | 两车唯一不同的循迹脚 |
+
+- 输入上拉，低有效：看到线 → 引脚低 → 逻辑 `true`。
+- 每 10ms 读一次；驱动只返回原始电平，应用层取反。
+- 权重（默认 Tracking1 最左）：`[-200,-100,0,100,200]`；若 Tracking1
+  实际最右，改 `LineOrder` 为 `LineTracking1Rightmost`（权重取反）。
+- 标定：线放 Tracking1 下，OLED `E:` 应为负且车向左修正；否则先改
+  `LineOrder`，不要改 PID 符号。
+- **不要混用两车 Tracking5**：AkeMan PC1、Arcade PC14；接错会导致第 5 路
+  无效或读到错误电平。
+
+## 12. PS2 手柄
+
+| 信号 | 引脚 | 方向 |
+|------|------|------|
+| CLK | PA5 | MCU→接收器 |
+| SEL/ATT | PA4 | MCU→接收器（低有效） |
+| CMD | PA3 | MCU→接收器（MOSI） |
+| DAT | PA2 | 接收器→MCU（MISO，上拉） |
+
+- 3.3V 供电/电平；四线软件 SPI（模式 3），依赖 DWT µs 延时。
+- 上电 `ConfigGamepad(false,false)` 进入模拟模式；失败不致命。
+- 主路径 `ReadGamepadFast` 每 50ms 一次，单次 0x42，不重试、不 reconfig；
+  目标 ≤5ms。连续 3 次失败（约 150ms）→ `PS2Lost` failsafe；默认
+  `StopOnLinkLoss=true` 同时 disarm。
+- 慢路径 `Reconfigure()` 只在 `Armed=false` 且本地无接收器时，≤1 次/秒；
+  armed 时绝不重配置，避免长阻塞拖垮 10ms 环。
+- 摇杆原始 0..255，中心 128，死区 118..138 → 0；映射
+  `(raw-128)*90/128`，所以满杆约 ±90（不是 ±100）。硬件层对 RY 取反，
+  前推为正。
+- 未接手柄不算 failsafe；UI 显示 `DISARMED`。重新连接后必须按 START
+  （非 Link）才能 arm。
+- Arcade 的本地 presence 在一次坏包后即置 false（AkeMan 连续 3 次），
+  安全层仍按 3 次失败锁存；行为差异见 OI-13。
+
+## 13. 供电与接地
+
+| 域 | 供电 | 说明 |
+|----|------|------|
+| MCU/逻辑 | 3.3V | Blue Pill 板载稳压或外部 3.3V；OLED、PS2 接收器同域；PCA9685 逻辑电源按模块要求且与 I2C 电平兼容 |
+| 舵机 | 5V | PCA9685 V+；双舵机堵转电流大，需足够线径/去耦 |
+| 电机 | 电池经 H 桥 | 与逻辑共地；电机噪声大，避免与 I2C/PS2 走线并行 |
+| 公共地 | 所有域必须共地 | 不共地会导致 PS2/I2C/超声随机异常 |
+
+- **禁止**从 MCU 3.3V 直接给舵机供电；舵机电流会拉垮 MCU。
+- 双电机 + 双舵机同时动作/堵转时，5V/3.3V 不得跌到 MCU 复位阈值以下；
+  建议电池端大电容、舵机/逻辑分开稳压。
+- 当前仓库**没有记录**电池化学体系、标称电压、容量、稳压器型号
+  （需求 HR-PWR-04 / 开放问题 OI-08）。交付前必须实测并补到本节。
+- 固件没有电池电压监测/低电压保护；低压表现为随机复位、OLED 花屏、
+  舵机抖动。
+
+## 14. 常见故障
+
+| 故障 | 现象 | 可能原因 | 排查/处理 |
+|------|------|----------|-----------|
+| I2C 死锁/挂死 | OLED 冻结、舵机不响应、主环卡住 | SDA/SCL 被拉低；器件未供电；上拉缺失；线太长/干扰 | 断电重启；查 3.3V/共地/上拉；缩短线；必要时把 I2C 降到 100kHz（改 `hardware.go` 的 `Frequency`，需重新构建） |
+| OLED 不亮 | 屏幕全黑 | 0x3C 地址错、接线、初始化失败；连续 5 次页失败后固件关闭显示 | 查 PB6/PB7、上拉；重启；确认 `displayOK`；必要时换屏 |
+| PS2 掉线 | 行驶中突然停车、`PS2Lost` | 3 次坏包（约 150ms）锁存 failsafe；供电/振动/接收器模式 | 查 3.3V/接线/晶振；重新按 START；检查 `StopOnLinkLoss` 配置 |
+| PS2 无法识别 | 上电一直 DISARMED、按键无效 | 未进入模拟模式/接线错/接收器损坏 | 看启动日志；disarm 下等待每秒重连；换接收器；确认 DAT 上拉 |
+| 超声无回波 | 距离一直 `--`/`0xFFFF` | DWT 未启用、Trig/Echo 接反、无 5V、目标太远/吸音 | 看 DWT 日志；示波器看 PB10/PB11；确认 150ms 有效窗；4m 外无回波正常 |
+| 超声距离跳变 | 距离偶尔 999/0 | 无回波/多径；扫描舵机未到位 | 增大 `ScanSettleMs`；检查舵机供电；确认最近有效值窗口 |
+| 电源跌落 | 随机复位、OLED 花屏、舵机抖 | 电机/舵机堵转；电池内阻大；未共地 | 分开供电、加电容、查电池；避免长时间堵转 |
+| 舵机堵转/发热 | 舵机嗡嗡响、电流大 | 机械端点顶死、trim 过头、连杆卡住 | 立即断电；调 `TrimNs`/装正舵机臂；不要用 Min/Max 硬顶 |
+| 循迹某几路无效 | Tracking1/2/3 恒 0 | 未关 JTAG（PA15/PB3/PB4 仍是 JTAG） | 确认启动调用 `board.DisableJTAG()`；检查焊接 |
+| 循迹方向反 | 线在左却向右修正 | `LineOrder` 与物理顺序不符 | 改 `LineOrder`，不要改 PID 符号 |
+| 电机不转/单侧反转 | 无法前进或原地转 | 未 arm、level=0、failsafe、IR 限速；电机线接反 | 看 OLED/遥测；按 START、加 level；交换电机线 |
+| 编码器无计数 | UI Enc 恒 0 | 定时器/引脚/上拉；AkeMan 首样本丢弃 | 手转轮看计数；查 PA6/PA7/PA1/PA0；首 100ms 为 0 正常 |
+| Link 一冲一停 | 主机驱动不连续 | 驱动命令不跨拍锁存 | 以 ≥20Hz 持续发送；500ms 只是超时 |
+| Arcade Flash 不足 | 构建超 63KB | ticker 运行时 + 功能 | 精简字符串/代码；评估改 `Sleep` 网格（OI-10） |
+
+## 15. 接线检查清单（实车前）
+
+1. 所有地共地；3.3V 与 5V 不混接。
+2. I2C SCL/SDA 有上拉，OLED/PCA/MPU 地址正确（0x3C/0x40/0x68）。
+3. 电机方向脚/PWM 与 `board.go` 一致；H 桥电源与地正确。
+4. 编码器 A/B 上拉，TIM3 左、TIM2 右。
+5. 超声 Trig/Echo 分别为 PB10/PB11；Echo 下拉。
+6. PS2 四线顺序 CLK/SEL/CMD/DAT = PA5/PA4/PA3/PA2，DAT 上拉。
+7. 循迹 5 路低有效、上拉；Tracking5 按车型（PC1/PC14）；PA15/PB3/PB4
+   已通过关 JTAG 释放。
+8. 转向舵机 ch0、声呐舵机 ch1；舵机 5V 供电、共地。
+9. UART TX/RX 交叉接 host；115200 8N1。
+10. 电池电压/容量/稳压器记录到 §13（当前缺失，OI-08）。
+
+## 16. 相关文件
+
+- 引脚：`firmware/internal/board/board.go`
+- 板级初始化：`firmware/internal/board/jtag.go`
+- 外设构造/采样/执行器：`firmware/akeman/hardware.go`、`firmware/arcade/hardware.go`
+- 驱动：`firmware/internal/drivers/*`
+- 协议：[`protocol.md`](protocol.md)
+- 验证：[`verification.md`](verification.md)

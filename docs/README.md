@@ -1,6 +1,6 @@
 # 文档索引（唯一真相）
 
-> **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。** `implementation.md`、`protocol.md`、`hardware.md`、`verification.md` 计划于 Task 19 创建；创建前以 `analysis.md`、`requirements.md` 与代码为准。
+> **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。** `implementation.md`、`protocol.md`、`hardware.md`、`verification.md` 已于 2026-11-22 创建并与当前代码核对；实车验证状态以 `verification.md` 为准。
 > 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/archive/` 是历史快照；两者只用于追溯，**不得作为修改代码的依据**。
 
@@ -10,12 +10,13 @@
 |------|------|------|
 | [`analysis.md`](analysis.md) | ✅ 当前 | 2026-11-22 分层重写后的架构、包职责、P0/P1/P2 发现、修复映射、资源基线、风险与验证边界 |
 | [`requirements.md`](requirements.md) | ✅ 当前 | 可作为重新设计唯一输入的需求基线：HR/FR/NFR/IF 编号、用例、状态机、配置默认值、验收标准、追溯矩阵、开放问题 |
-| [`implementation.md`](implementation.md) | ⏳ 计划 Task 19 | 目录职责、启动顺序、10ms 循环时序、模式/避障算法、协议调用链、OLED 页刷新、调参、故障排查 |
-| [`protocol.md`](protocol.md) | ⏳ 计划 Task 19 | 帧格式、CRC-8、命令/结果码、遥测布局、golden 帧、时序、上位机映射 |
-| [`hardware.md`](hardware.md) | ⏳ 计划 Task 19 | 两车引脚、接线、供电、舵机/电机参数、传感器安装、校准、常见故障 |
-| [`verification.md`](verification.md) | ⏳ 计划 Task 19 | 编译、单元测试、逐项实车清单、回归记录；当前未实车验证 |
+| [`implementation.md`](implementation.md) | ✅ 当前 | 目录职责、启动顺序、10ms 循环时序与两种循环实现、模式/避障算法、协议调用链、OLED 页刷新、调参、故障排查、扩展方法 |
+| [`protocol.md`](protocol.md) | ✅ 当前 | 帧格式、CRC-8、命令/结果码、遥测布局、golden 帧、请求/响应/事件时序、权限矩阵、上位机映射、错误重同步 |
+| [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/UART、电机/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
+| [`verification.md`](verification.md) | ✅ 当前（未实车验证） | 编译/测试命令、资源表、单元测试摘要、14 项实车清单（待填）、回归模板；**当前未实车验证** |
 
-状态含义：✅ 已与当前代码核对；⏳ 已列入实施计划、尚未创建。⏳ 文档创建后以新内容为准，不再保留“计划”标记。
+状态含义：✅ 已创建并与当前代码核对。`verification.md` 中的实车项仍全部
+为“未执行”，在回填之前不得视为通过。
 
 ## 过程文档（设计 / 计划）
 
