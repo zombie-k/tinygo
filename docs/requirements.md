@@ -127,7 +127,7 @@
 | PCA9685 | 0x40 | 0x40 | 通道 0 转向、通道 1 超声波；arcade 仅通道 1 |
 | MPU6050 | 0x68 | 无 | 垂直安装 Y 轴 |
 
-> 引脚表最终以 `app/stm32/akeman/main.go` 与 `app/stm32/arcade/main.go` 为准；`docs/hardware.md`（Task 14）提供接线与故障排查细节。
+> 引脚表最终以 `app/stm32/akeman/main.go` 与 `app/stm32/arcade/main.go` 为准；`docs/hardware.md`（Task 14 待交付）提供接线与故障排查细节。
 
 ---
 
@@ -188,17 +188,17 @@
 |---|---|---|---|
 | LINK-001 | P0 | UART `System.SetMode(3)` 进入 Link，自动 `ready=true` | 发送命令后遥测 `FlagLink=1`、`FlagReady=1` |
 | LINK-002 | P0 | Link 下 `Chassis.SetDrive` / `SetWheel` 生效；PS2 模式键优先（L1/L2/Square 可切出） | `drive/wheel` 子命令能控制；按 L1 立即回 Manual |
-| LINK-003 | P0 | 500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual | 停止发送 0.5s 后车辆停；遥测 mode=0、ready=0 |
+| LINK-003 | P0 | 仅在 `ready=true` 时评估：500ms 无新的 SetDrive/SetWheel 时自动停车、`ready=false` 并回 Manual；`ready=false`（如 Stop/SELECT 后）时该分支不执行，模式保持 Link | `ready=true` 时停止发送 0.5s 后车辆停、遥测 mode=0、ready=0；Stop/SELECT 后则保持 mode=3、ready=0 |
 | LINK-004 | P0 | `SetMode(0/1/2)` 退出 Link，恢复 PS2；arcade 仅支持 0/1/3 | 主动切模式后 PS2 可再次控制 |
 
-> 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。主机 GUI 以 200ms 周期重发 `SetMode(3)` + `SetWheel`。
+> 刷新 Link 超时的只有 `SetMode(3)`、`SetDrive`、`SetWheel`；Ping/Status 不续期。超时分支仅在 `ready=true` 时评估。`host/gui/ui.py`、`pid.py` 仅在目标速度非 0 时以 200ms 周期重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link。`host/gui/simulator.py` 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
 
 ### 5.6 遥测与协议（TELEM）
 
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
 | TELEM-001 | P0 | 默认每 100ms 发送 16 字节遥测事件帧；`SetTelemetry` 可设 10–1000ms（载荷毫秒，固件除以 10 后夹到 1–100） | 串口 monitor 默认约 10 帧/秒；设置 200ms 后约 5 帧/秒 |
-| TELEM-002 | P0 | 遥测含模式、标志、油门、转向、距离、红外掩码、循迹掩码、偏航、左右轮速 | 字段与 7.4 节布局一致；OLED 与遥测数值一致 |
+| TELEM-002 | P0 | 遥测含模式、标志、油门、转向、距离、红外掩码、循迹掩码、偏航、左右轮速 | 字段与 8.5 节布局一致；OLED 与遥测数值一致 |
 | TELEM-003 | P0 | `System.Status` 响应 = 结果码 + 16 字节遥测 | `host/ioctrl status` 能打印完整遥测 |
 | TELEM-004 | P0 | 所有多字节字段大端序；距离无效为 `0xFFFF` | 单元测试 `TestTelemetryGoldenFrame`；无回波时距离字段为 `0xFFFF` |
 
@@ -246,7 +246,7 @@
 | NFR-005 | P0 | 纯逻辑包可在电脑上 `go test`，不依赖 `machine` | `go test ./pkg/car ./pkg/protocol ./pkg/tool` 通过 |
 | NFR-006 | P0 | 协议在噪声/截断/错误 CRC 下能重同步 | `pkg/protocol` 重同步测试通过 |
 | NFR-007 | P0 | 两车可独立编译、独立烧录，互不依赖构建标签 | 两条 `tinygo build` 命令分别成功 |
-| NFR-008 | P1 | 文档可让新开发者完成构建、烧录、调试与参数调整 | README、`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/verification.md` 齐全 |
+| NFR-008 | P1 | 文档可让新开发者完成构建、烧录、调试与参数调整 | README、`docs/verification.md` 已具备；`docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md` 为 Task 14 待交付 |
 
 ---
 
@@ -254,10 +254,10 @@
 
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
-| IF-001 | P0 | 两车引脚表见 `docs/hardware.md`，以 `app/stm32/*/main.go` 为准 | 文档与代码一致；差异（循迹第 5 路、红外、MPU）明确标注 |
+| IF-001 | P0 | 两车引脚表见 `docs/hardware.md`（Task 14 待交付），当前以 `app/stm32/*/main.go` 为准 | 文档与代码一致；差异（循迹第 5 路、红外、MPU）明确标注 |
 | IF-002 | P0 | UART 帧：`AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD CRC8 ED` | `pkg/protocol` 编解码与 golden 帧测试一致 |
-| IF-003 | P0 | 命令表见 `docs/protocol.md`；`SetPulse` 参数单位为微秒（推荐 500–2500），固件乘 1000 后按目标通道配置范围夹紧 | CLI `pulse` 子命令范围 500–2500；越界/未知通道返回错误 |
-| IF-004 | P0 | 遥测 16 字节布局见 `docs/protocol.md` 与 7.4 节 | Go/Python 解析一致；golden 帧通过 |
+| IF-003 | P0 | 命令表见 `docs/protocol.md`（Task 14 待交付）；`SetPulse` 参数单位为微秒（推荐 500–2500），固件乘 1000 后按目标通道配置范围夹紧 | CLI `pulse` 子命令范围 500–2500；越界/未知通道返回错误 |
+| IF-004 | P0 | 遥测 16 字节布局见 `docs/protocol.md`（Task 14 待交付）与 8.5 节 | Go/Python 解析一致；golden 帧通过 |
 | IF-005 | P1 | 上位机 CLI 为 `host/ioctrl`，支持 ping/status/stop/mode/ready/level/drive/wheel/pid/servo/pulse/center/sonar/tracker/yaw/reset-yaw/monitor | 帮助信息完整；无串口时给出明确错误 |
 | IF-006 | P1 | 上位机 GUI 为 `host/gui`（Python，依赖 `pyserial`、`matplotlib`） | `python3 -m py_compile` 通过；协议常量与 Go 一致 |
 | IF-007 | P2 | 蓝牙 HC-05 115200、从机模式、配对码 1234 | 与 `utils/bluetooth/Configuration.md` 一致；`/dev/rfcomm0` 可收发 |
@@ -287,11 +287,11 @@
 | Manual / Tracker / Auto（akeman） | PS2 Square / `SetMode(2)` | Auto | 复位避障；arcade 返回 `ResultBadArg` |
 | 任意 | `SetMode(3)` | Link | `ready=true`、`lastLink=now`、下发值清零 |
 | Manual / Tracker / Auto | PS2 失联 | 不变 | 若 `StopOnLinkLoss` 或 Manual，则 `ready=false` |
-| Link | `SetMode(0/1/2)` | 对应模式 | `clearLink()`；恢复 PS2 控制 |
-| Link | 500ms 无 SetDrive/SetWheel | Manual | `ready=false`、`clearLink()`、停车 |
-| Link | PS2 L1/L2/Square | 对应模式 | PS2 模式键优先，退出 Link |
-| Link | PS2 SELECT / `System.Stop` | Link（ready=false） | 清下发值与 lastLink；下一控制周期超时回 Manual |
-| 任意 | `System.Reset` | Manual | `ready=false`、清 Link、复位避障 |
+| Link | `SetMode(0/1/2)` | 对应模式 | akeman 离开 Link 时 `clearLink()`；arcade 仅切换模式（`lastLink` 保留）；恢复 PS2 控制 |
+| Link | 500ms 无 SetDrive/SetWheel（仅 `ready=true` 时评估） | Manual | `ready=false`、停车；akeman `clearLink()`，arcade 保留 `lastLink` |
+| Link | PS2 L1/L2/Square | 对应模式 | PS2 模式键优先，退出 Link；akeman 离开 Link 时 `clearLink()`，arcade 不清 |
+| Link | PS2 SELECT / `System.Stop` / `Chassis.Stop` | Link（ready=false） | 清下发值与 `lastLink`；`control()` 因 `!ready` 提前返回，超时分支不执行：保持 Link（遥测 mode=3、FlagLink=1、FlagReady=0）。之后 START/SetReady 重新使能时 `lastLink` 已为 0，下一控制周期会超时回 Manual（除非同周期先收到 SetDrive/SetWheel）；`SetMode(3)` 重新进入 Link |
+| 任意 | `System.Reset` | Manual | `ready=false`、清下发值；akeman `clearLink()` 并复位避障；arcade 不清 `lastLink` |
 | 任意 | 内部模式值非法 | Manual | `ready=false`，停车 |
 | Auto | PS2 START 使能 | Auto | `avoider.Reset()`，从 Idle 重新开始 |
 | Auto | PS2 Square | Auto | `avoider.Reset()`（重新触发扫描） |
@@ -303,7 +303,7 @@
 | Manual | `stickY × level / 100` | `stickX × SteeringGainPct / 100` | akeman 红外触发时前进油门 ≤30 |
 | Tracker | `level` | `PID(0, err)/1000`，限幅 `clamp(level×2,30,100)` | 丢线 err=0，直行 |
 | Auto | 状态机 `out.Throttle` | 状态机 `out.Turn`（Tank 时由 app 执行） | 仅 akeman |
-| Link | `linkThrottle` 限幅 | `linkTurn` 限幅 | 500ms 无刷新回 Manual |
+| Link | `linkThrottle` 限幅 | `linkTurn` 限幅 | 仅 `ready=true` 时：500ms 无刷新回 Manual |
 | 任意（ready=false） | 0 | 0 | akeman 前轮回中 |
 
 ### 8.4 避障状态表（akeman）
@@ -345,7 +345,7 @@
 | 0 | Ready | `ready=true` |
 | 1 | PS2 | 最近一次 PS2 读取成功 |
 | 2 | Avoiding | akeman 处于 Auto 且避障状态 ≠ Idle；arcade 恒 0 |
-| 3 | Obstacle | 任一红外触发，或 `0 ≤ dist < Avoid.ThresholdMM` |
+| 3 | Obstacle | akeman：任一红外触发，或 `0 ≤ dist < Avoid.ThresholdMM`；arcade 恒 0（未注册 IR/未按距离置位） |
 | 4 | IMU | akeman `mpu != nil`；arcade 恒 0 |
 | 5 | LineActive | 循迹掩码非 0 |
 | 6 | Link | 当前 mode=3 |
@@ -388,8 +388,8 @@
 | 0x04 Tracker | 0x01 | Read | 无 | i16 误差 + u16 掩码 | 最近一次控制周期结果 |
 | 0x05 IMU | 0x01 | ReadYaw | 无 | i32 0.01° | 仅 akeman；arcade 返回 BadCmd |
 | 0x05 | 0x02 | ResetYaw | 无 | 结果码 | 仅 akeman |
-| EVT 0x03 | 0x20 | Telemetry | 16B 遥测 | — | 默认 100ms 主动上报 |
-| EVT 0x03 | 0x21/0x22/0x23 | Obstacle/ModeChanged/Error | — | — | 已定义，当前未发送 |
+| 0x00 System（Type=EVT 0x03） | 0x20 | Telemetry | 16B 遥测 | — | 默认 100ms 主动上报 |
+| 0x00 System（Type=EVT 0x03） | 0x21/0x22/0x23 | Obstacle/ModeChanged/Error | — | — | 已定义，当前未发送 |
 
 > `SetPulse` 的推荐输入范围为 500–2500µs；转向通道（akeman 通道 0）实际会被 `TurnServo` 限制在 1.166–1.833ms，超声波通道限制在 0.5–2.5ms。协议层只校验通道号，不单独校验脉宽。
 
@@ -455,7 +455,7 @@
 | ID | 优先级 | 验收项 | 方法 | 通过条件 | 当前状态 |
 |---|---|---|---|---|---|
 | AC-001 | P0 | 两车独立编译与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman ≤63,000B、arcade ≤62,000B | 已通过（36,924 / 59,016） |
-| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l`、`go test ./pkg/car ./pkg/protocol ./pkg/tool`、`go build ./host/link ./host/ioctrl`、Python `py_compile` | 无格式输出；测试 PASS；构建/语法检查通过 | 分任务已通过；Task 16 复验 |
+| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui`（已知遗留未格式化：`sensor/mpu6050/mpu6050.go`、`sensor/ir_remote/ir.go`、`sensor/mpu6050dmp/registers.go`）、`go test ./pkg/car ./pkg/protocol ./pkg/tool`、`go build ./host/link ./host/ioctrl`、Python `py_compile` | 变更目录无格式输出；测试 PASS；构建/语法检查通过 | 分任务已通过；Task 16 复验 |
 | AC-003 | P0 | 上电与自检 | 实车上电；观察 OLED、UART、LED；拔手柄上电 | 1s 后初始化；PS2 失败有提示；akeman 有 MPU 校准提示；LED 状态正确 | 实车待验证 |
 | AC-004 | P0 | 手动模式 | 实车：摇杆、level、START/SELECT、红外（akeman） | 油门/转向方向正确；level 单次缩放；SELECT 立即停；红外限速 30 | 实车待验证 |
 | AC-005 | P0 | 循迹模式 | 实车：直道、左右弯、全白丢线 | 不脱线；PID 限幅有效；丢线直行；切模式无积分残留 | 实车待验证 |
@@ -505,7 +505,7 @@
 | LINK-001 | 两车 `execute(CmdSystemSetMode)` | — | AC-007 |
 | LINK-002 | 两车 `execute(SetDrive/SetWheel)`；`pkg/car/motion.go:WheelToArcade` | `TestWheelToArcade` | AC-007 |
 | LINK-003 | 两车 `control`（Link 超时分支） | — | AC-007 |
-| LINK-004 | 两车 `execute(SetMode)`；`clearLink` | — | AC-007 |
+| LINK-004 | 两车 `execute(SetMode)`；akeman `clearLink` | — | AC-007 |
 | TELEM-001 | 两车 `sendTelemetry`；主循环 `telemetryDiv` | — | AC-009 |
 | TELEM-002 | 两车 `currentTelemetry` | `TestTelemetryRoundTrip` | AC-009 |
 | TELEM-003 | 两车 `execute(CmdSystemStatus)`；`host/ioctrl:printTelemetry` | — | AC-008、AC-009 |
@@ -536,7 +536,7 @@
 | NFR-005 | `go test ./pkg/car ./pkg/protocol ./pkg/tool`；AC-002 |
 | NFR-006 | `pkg/protocol` 重同步测试；AC-008 |
 | NFR-007 | 两条独立构建命令；AC-001 |
-| NFR-008 | README 与 `docs/`（Task 14 交付）；AC-002、AC-012 |
+| NFR-008 | README 与 `docs/verification.md` 已有；其余 `docs/`（`implementation.md`、`protocol.md`、`hardware.md`）为 Task 14 待交付；AC-002、AC-012 |
 
 ---
 
