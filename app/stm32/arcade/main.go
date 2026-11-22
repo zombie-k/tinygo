@@ -70,18 +70,20 @@ type app struct {
 	stickY int16
 	stickX int16
 
-	throttle int16
-	turn     int16
-	trkErr   int32
-	dist     int32
-	speedL   int16
-	speedR   int16
+	throttle     int16
+	turn         int16
+	trkErr       int32
+	dist         int32
+	lastDistTick int
+	speedL       int16
+	speedR       int16
 
 	linkThrottle int16
 	linkTurn     int16
 	lastLink     time.Time
 
 	telemetrySeq uint8
+	telemetryDiv int
 	uartCmd      chan protocol.Packet
 }
 
@@ -101,13 +103,17 @@ func main() {
 			a.pollPS2()
 			if d := ultrasonic.GetDistance(); d >= 0 {
 				a.dist = d
+				a.lastDistTick = tick
 			}
 			ultrasonic.Trigger()
+		}
+		if tick-a.lastDistTick > 15 {
+			a.dist = -1
 		}
 		if tick%2 == 0 {
 			a.control(now)
 		}
-		if tick%10 == 0 {
+		if tick%a.telemetryDiv == 0 {
 			a.sendTelemetry()
 		}
 		if tick%25 == 0 {
@@ -158,6 +164,7 @@ func (a *app) setup() {
 
 	a.mode = car.ModeManual
 	a.uartCmd = make(chan protocol.Packet, 4)
+	a.telemetryDiv = 10
 	a.setServoAngle(a.cfg.UltrasonicChannel, 90)
 }
 
@@ -199,6 +206,9 @@ func (a *app) pollPS2() {
 	}
 	if a.ps2.ButtonPressed(remote.PSB_SELECT) {
 		a.ready = false
+		a.throttle = 0
+		a.turn = 0
+		a.clearLink()
 	}
 	if a.ps2.ButtonPressed(remote.PSB_TRIANGLE) {
 		a.level += a.cfg.LevelStep
@@ -222,6 +232,8 @@ func (a *app) pollPS2() {
 
 func (a *app) control(now time.Time) {
 	if !a.ready {
+		a.throttle = 0
+		a.turn = 0
 		a.driver.SetSpeed(0, 0)
 		return
 	}
@@ -258,6 +270,12 @@ func (a *app) control(now time.Time) {
 	}
 	left, right := car.ArcadeMix(a.throttle, a.turn)
 	a.driver.SetSpeed(left, right)
+}
+
+func (a *app) clearLink() {
+	a.linkThrottle = 0
+	a.linkTurn = 0
+	a.lastLink = time.Time{}
 }
 
 func (a *app) sendTelemetry() {
@@ -360,6 +378,7 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 			a.ready = false
 			a.throttle = 0
 			a.turn = 0
+			a.clearLink()
 		case protocol.CmdSystemPing:
 		case protocol.CmdSystemStatus:
 			t := a.currentTelemetry()
@@ -388,6 +407,18 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 				return
 			}
 		case protocol.CmdSystemSetTelemetry:
+			if p.Len < 2 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			div := int(binary.BigEndian.Uint16(p.Payload[0:2])) / 10
+			if div < 1 {
+				div = 1
+			}
+			if div > 100 {
+				div = 100
+			}
+			a.telemetryDiv = div
 		case protocol.CmdSystemSetReady:
 			if p.Len < 1 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -412,6 +443,7 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 			a.ready = false
 			a.throttle = 0
 			a.turn = 0
+			a.clearLink()
 		case protocol.CmdChassisSetDrive:
 			if p.Len < 2 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -445,6 +477,7 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 			a.trackerPID.Kp = int32(int16(binary.BigEndian.Uint16(p.Payload[0:2])))
 			a.trackerPID.Ki = int32(int16(binary.BigEndian.Uint16(p.Payload[2:4])))
 			a.trackerPID.Kd = int32(int16(binary.BigEndian.Uint16(p.Payload[4:6])))
+			a.trackerPID.Reset()
 		case protocol.CmdChassisSetLevel:
 			if p.Len < 1 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
@@ -470,20 +503,35 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
 				return
 			}
-			a.setServoAngle(p.Payload[0], int(p.Payload[1]))
+			ch := p.Payload[0]
+			if ch > 15 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			a.setServoAngle(ch, int(p.Payload[1]))
 		case protocol.CmdSteeringSetPulse:
 			if p.Len < 3 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
 				return
 			}
+			ch := p.Payload[0]
+			if ch > 15 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
 			pulseUs := int(binary.BigEndian.Uint16(p.Payload[1:3]))
-			a.setServoPulse(p.Payload[0], pulseUs*1000)
+			a.setServoPulse(ch, pulseUs*1000)
 		case protocol.CmdSteeringCenter:
 			if p.Len < 1 {
 				a.sendResponse(p, protocol.ResultBadArg, nil)
 				return
 			}
-			a.setServoAngle(p.Payload[0], 90)
+			ch := p.Payload[0]
+			if ch > 15 {
+				a.sendResponse(p, protocol.ResultBadArg, nil)
+				return
+			}
+			a.setServoAngle(ch, 90)
 		default:
 			a.sendResponse(p, protocol.ResultBadCmd, nil)
 			return
