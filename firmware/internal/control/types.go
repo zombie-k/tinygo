@@ -117,7 +117,15 @@ type Safety struct {
 	HostOK   bool
 }
 
-// PS2Input is one sample of the PS2 receiver.
+// PS2Input is one sample of the PS2 receiver. Buttons holds the buttons
+// currently down and Pressed the ones that went down since the previous
+// sample, both as logical active-high masks using the Btn* constants. Pressed
+// is edge data and must be a one-tick pulse: the hardware layer clears it on
+// ticks that did not read a new frame.
+//
+// Stick values are already normalized: RY is forward-positive (the driver's
+// raw Y axis is inverted by the hardware), LX is right-positive, both nominally
+// in [-100, 100]. LY drives the sonar servo in Manual.
 type PS2Input struct {
 	Attempted bool
 	Present   bool
