@@ -13,9 +13,9 @@ import matplotlib.animation as animation
 from protocol import (
     Parser, encode_request, decode_telemetry, crc8,
     DEV_SYSTEM, DEV_CHASSIS, DEV_STEERING,
-    CMD_SYSTEM_STATUS, CMD_CHASSIS_SET_WHEEL, CMD_CHASSIS_SET_PID,
+    CMD_SYSTEM_STATUS, CMD_SYSTEM_SET_MODE, CMD_CHASSIS_SET_WHEEL, CMD_CHASSIS_SET_PID,
     CMD_CHASSIS_STOP, CMD_STEERING_SET_ANGLE,
-    TYPE_EVT, EVT_TELEMETRY,
+    TYPE_RSP, TYPE_EVT, EVT_TELEMETRY, RESULT_OK,
 )
 
 class PIDTunerApp:
@@ -202,6 +202,9 @@ class PIDTunerApp:
                 self.is_connected = True
                 self.btn_connect.config(text="Disconnect")
 
+                self.parser = Parser()
+                self.root.after(200, self.link_tick)
+
                 self.read_thread = threading.Thread(target=self.read_loop, daemon=True)
                 self.read_thread.start()
 
@@ -223,6 +226,14 @@ class PIDTunerApp:
             self.is_connected = False
             self.btn_connect.config(text="Connect")
 
+    def link_tick(self):
+        if self.is_connected:
+            if self.target_speed:
+                self.send_packet(DEV_SYSTEM, CMD_SYSTEM_SET_MODE, b"\x03")
+                self.send_packet(DEV_CHASSIS, CMD_CHASSIS_SET_WHEEL,
+                                 struct.pack('>bb', self.target_speed, self.target_speed))
+            self.root.after(200, self.link_tick)
+
     def send_pid(self):
         kp = int(self.vars_pid['Kp'].get())
         ki = int(self.vars_pid['Ki'].get())
@@ -236,6 +247,8 @@ class PIDTunerApp:
         self.target_speed = speed
         if self.lbl_speed is not None:
             self.lbl_speed.config(text=f"Speed: {speed}%")
+        if speed:
+            self.send_packet(DEV_SYSTEM, CMD_SYSTEM_SET_MODE, b"\x03")
         self.send_packet(DEV_CHASSIS, CMD_CHASSIS_SET_WHEEL,
                          struct.pack('>bb', speed, speed))
 
@@ -274,7 +287,10 @@ class PIDTunerApp:
             try:
                 if self.ser.in_waiting:
                     for pkt in self.parser.feed(self.ser.read(self.ser.in_waiting)):
-                        if pkt["type"] == TYPE_EVT and pkt["cmd"] == EVT_TELEMETRY:
+                        if pkt["type"] == TYPE_RSP:
+                            if pkt["payload"] and pkt["payload"][0] != RESULT_OK:
+                                print(f"RSP dev={pkt['dev']} cmd={pkt['cmd']} result={pkt['payload'][0]}")
+                        elif pkt["type"] == TYPE_EVT and pkt["cmd"] == EVT_TELEMETRY:
                             self.parse_telemetry(pkt)
                 else:
                     time.sleep(0.01)

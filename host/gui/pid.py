@@ -13,8 +13,8 @@ import matplotlib.animation as animation
 from protocol import (
     Parser, encode_request, decode_telemetry,
     DEV_SYSTEM, DEV_CHASSIS,
-    CMD_SYSTEM_RESET, CMD_CHASSIS_SET_WHEEL, CMD_CHASSIS_SET_PID,
-    CMD_CHASSIS_STOP, TYPE_EVT, EVT_TELEMETRY,
+    CMD_SYSTEM_RESET, CMD_SYSTEM_SET_MODE, CMD_CHASSIS_SET_WHEEL, CMD_CHASSIS_SET_PID,
+    CMD_CHASSIS_STOP, TYPE_RSP, TYPE_EVT, EVT_TELEMETRY, RESULT_OK,
 )
 
 class PIDTunerApp:
@@ -161,6 +161,9 @@ class PIDTunerApp:
                 self.is_connected = True
                 self.btn_connect.config(text="Disconnect")
 
+                self.parser = Parser()
+                self.root.after(200, self.link_tick)
+
                 # 启动读取线程
                 self.read_thread = threading.Thread(target=self.read_loop, daemon=True)
                 self.read_thread.start()
@@ -187,7 +190,19 @@ class PIDTunerApp:
         if not self.is_connected or not self.ser:
             return
         self.seq = (self.seq + 1) & 0xFF
-        self.ser.write(encode_request(DEV_SYSTEM, cmd, self.seq, payload))
+        try:
+            self.ser.write(encode_request(DEV_SYSTEM, cmd, self.seq, payload))
+        except Exception:
+            self.is_connected = False
+            self.btn_connect.config(text="Connect")
+
+    def link_tick(self):
+        if self.is_connected:
+            if self.target_speed:
+                self.send_system(CMD_SYSTEM_SET_MODE, b"\x03")
+                self.send_packet(CMD_CHASSIS_SET_WHEEL,
+                                 struct.pack('>bb', self.target_speed, self.target_speed))
+            self.root.after(200, self.link_tick)
 
     def send_pid(self):
         kp = int(self.vars_pid['Kp'].get())
@@ -200,6 +215,8 @@ class PIDTunerApp:
         speed = int(float(val))
         self.target_speed = speed
         self.lbl_speed.config(text=f"Speed: {speed}%")
+        if speed:
+            self.send_system(CMD_SYSTEM_SET_MODE, b"\x03")
         self.send_packet(CMD_CHASSIS_SET_WHEEL, struct.pack('>bb', speed, speed))
 
     def emergency_stop(self):
@@ -219,7 +236,10 @@ class PIDTunerApp:
             try:
                 if self.ser.in_waiting:
                     for pkt in self.parser.feed(self.ser.read(self.ser.in_waiting)):
-                        if pkt["type"] == TYPE_EVT and pkt["cmd"] == EVT_TELEMETRY:
+                        if pkt["type"] == TYPE_RSP:
+                            if pkt["payload"] and pkt["payload"][0] != RESULT_OK:
+                                print(f"RSP dev={pkt['dev']} cmd={pkt['cmd']} result={pkt['payload'][0]}")
+                        elif pkt["type"] == TYPE_EVT and pkt["cmd"] == EVT_TELEMETRY:
                             self.parse_telemetry(pkt)
                 else:
                     time.sleep(0.01)

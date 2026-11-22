@@ -131,7 +131,7 @@ class Parser:
             if len(self.buf) < total:
                 break
             frame = bytes(self.buf[:total])
-            if frame[-1] != TAIL or crc8(frame[2:8 + ln]) != frame[8 + ln]:
+            if frame[2] != VER or frame[-1] != TAIL or crc8(frame[2:8 + ln]) != frame[8 + ln]:
                 del self.buf[0]
                 continue
             packets.append(
