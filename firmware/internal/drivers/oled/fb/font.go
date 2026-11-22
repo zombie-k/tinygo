@@ -1,13 +1,13 @@
 // 本文件提供 fb 包的内置 5x7 ASCII 字模数据（字符 32..126），
 // 由 ShowLineBytes 逐列展开成像素；字形布局见下方 font5x7 说明。
-// 字模复制自 pkg/oleddma/font.go，使 fb 保持纯包并减少 Flash 依赖。
+// 字模复制自 legacy/pkg/oleddma/font.go，使 fb 保持纯包并减少 Flash 依赖。
 
 package fb
 
 // font5x7 是一个 5x7 的小型 ASCII 字体，覆盖字符 32..126（' ' 到 '~'），
 // 共 95 个字形。每个字形占 5 个字节（5 列），每字节的 bit0 表示该列最上面
 // 一行像素，bit6 是最下面一行（bit7 不用）；绘制时由 ShowLineBytes 逐列
-// 展开成像素。字模复制自 pkg/oleddma/font.go，目的是让 fb 保持纯包并减少
+// 展开成像素。字模复制自 legacy/pkg/oleddma/font.go，目的是让 fb 保持纯包并减少
 // Flash 依赖。
 var font5x7 = [95][5]byte{
 	{0x00, 0x00, 0x00, 0x00, 0x00}, // ' '

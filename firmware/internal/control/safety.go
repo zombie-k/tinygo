@@ -82,9 +82,10 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 }
 
 // Stop 是急停原语：总是 disarm 并锁存 FailsafeDisarmed，且不改模式，因此
-// Link 中的上位机 Stop 仍保持链路，并重启链路丢失计时，给主机时间用
-// SetReady(true) 重新武装。PS2 SELECT 在本函数之后还会 SetMode(Manual)
-// 退出 Link；两条路径都必须显式重新武装（START 或 SetReady(true)）。
+// Link 中的上位机 Stop 仍保持链路，并重启链路丢失计时，给主机时间重新武装。
+// 非 Link 的武装路径是 PS2 START；Link 的武装路径是主机 SetReady(true)
+// （Link 中 START 被忽略）。PS2 SELECT 在本函数之后还会 SetMode(Manual)，
+// 退出 Link 后回到非 Link 的 START 路径。
 func Stop(st *State, nowMs int64) {
 	st.Armed = false
 	st.Failsafe = true
