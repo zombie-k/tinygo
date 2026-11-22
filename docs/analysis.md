@@ -255,7 +255,7 @@ DWT 失效保护（仅 akeman）：
 1. 仅由 UART `System.SetMode(3)` 进入（无 PS2 按键）；进入即 `ready=true`、`lastLink=now`、下发值清零。
 2. `Chassis.SetDrive` / `SetWheel` 仅在 Link 下生效，并刷新 `lastLink`；`SetWheel` 用 `WheelToArcade` 反解为油门/转向。
 3. 仅在 `ready=true` 时评估超时：超过 500ms 没有新的 SetDrive/SetWheel（`time.Now` 实时判断）时自动回 Manual、`ready=false`、停车；akeman 同时 `clearLink()`，arcade 只切换模式（不清 `lastLink`）。
-4. SELECT / `System.Stop` / `Chassis.Stop` 置 `ready=false`、油门/转向清零并 `clearLink()`。由于 `control()` 在 `!ready` 时提前返回，Link 超时分支不会被评估：模式保持 Link，遥测 `mode=3`、`FlagLink=1`、`FlagReady=0`，直到 START/SetReady 重新使能或 SetMode 切换。此时 `lastLink` 已被清零，仅 START/SetReady 重新使能后，下一个控制周期会按超时回 Manual（除非同一周期前已收到新的 SetDrive/SetWheel）；`SetMode(3)` 则重新进入 Link（`ready=true`、`lastLink=now`）。`SetMode(0/1/2)` 主动退出 Link：akeman 在离开 Link 时 `clearLink()`，arcade 直接切换模式、不清 `lastLink`。
+4. SELECT / `System.Stop` / `Chassis.Stop` 置 `ready=false`、油门/转向清零并 `clearLink()`。由于 `control()` 在 `!ready` 时提前返回，Link 超时分支不会被评估：模式保持 Link，遥测 `mode=3`、`FlagLink=1`、`FlagReady=0`，直到 START/SetReady 重新使能或 SetMode 切换。此时 `lastLink` 已被清零，仅 START/SetReady 重新使能后，且最后一次 SetDrive/SetWheel 距使能不超过 500ms 时，下一个控制周期才会继续执行；否则按超时回 Manual；`SetMode(3)` 则重新进入 Link（`ready=true`、`lastLink=now`）。`SetMode(0/1/2)` 主动退出 Link：akeman 在离开 Link 时 `clearLink()`，arcade 直接切换模式、不清 `lastLink`。
 5. `host/gui/ui.py`、`pid.py` 仅在 `target_speed != 0` 时每 200ms 重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，若此时 `ready=true`，车辆在 500ms 后因超时退出 Link（急停会先 `Chassis.Stop` 置 `ready=false`，之后超时不评估，保持 Link/ready=false）。`simulator.py` 连接时只发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive` 续期。
 
 ### 3.6 UART 与遥测

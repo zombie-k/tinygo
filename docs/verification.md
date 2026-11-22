@@ -2,7 +2,7 @@
 
 - 日期：2026-11-22
 - 适用固件：`app/stm32/akeman`、`app/stm32/arcade`
-- 当前口径：**编译与纯逻辑单元测试已执行；实车清单尚未执行，本文不声称已通过硬件验收。**
+- 当前口径：**Task 16 最终验证已完成（格式、单元测试、上位机构建、Python 语法检查、两车编译与尺寸均通过）；实车清单状态为“未执行/待实车”，本文不声称已通过硬件验收。**
 
 ---
 
@@ -30,8 +30,10 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 | Task 9 初版 | 2026-11-22 | arcade | 52,372 | 6,196 | 2,568 | 58,568 | 8,764 |
 | Task 9 修复 | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | 59,016 | 8,764 |
 | Task 10 最终 | 2026-11-22 | akeman | 32,420 | 4,504 | 2,528 | **36,924** | **7,032** |
-| Task 14 复测（最终） | 2026-11-22 | akeman | 32,420 | 4,504 | 2,528 | **36,924** | **7,032** |
-| Task 14 复测（最终） | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | **59,016** | **8,764** |
+| Task 14 复测 | 2026-11-22 | akeman | 32,420 | 4,504 | 2,528 | **36,924** | **7,032** |
+| Task 14 复测 | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | **59,016** | **8,764** |
+| Task 16 最终交付（实测） | 2026-11-22 | akeman | 32,420 | 4,504 | 2,528 | **36,924** | **7,032** |
+| Task 16 最终交付（实测） | 2026-11-22 | arcade | 52,820 | 6,196 | 2,568 | **59,016** | **8,764** |
 
 余量：
 
@@ -105,6 +107,22 @@ akeman  code 32420  data 4504  bss 2528 | flash 36924  ram 7032
 arcade  code 52820  data 6196  bss 2568 | flash 59016  ram 8764
 ```
 
+#### Task 16：交付前最终复测（2026-11-22）
+
+删除死文件 `pkg/dwt/dwt.go`（全文为注释，实现保留在 `dwt_fix_coldstart.go`），并补 `.gitignore`（`ioctrl`、`__pycache__/`、`*.pyc`）。用最终命令重新构建：
+
+```bash
+tinygo build -target=bluepill -size short -o /tmp/akeman_final.elf ./app/stm32/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade_final.elf ./app/stm32/arcade
+```
+
+```text
+akeman  code 32420  data 4504  bss 2528 | flash 36924  ram 7032
+arcade  code 52820  data 6196  bss 2568 | flash 59016  ram 8764
+```
+
+与 Task 10/14 一致；删除注释文件不影响尺寸。两车均满足 Flash ≤63,000/≤62,000、RAM ≤12,288 约束。
+
 ---
 
 ## 2. 测试命令与单元测试
@@ -112,22 +130,22 @@ arcade  code 52820  data 6196  bss 2568 | flash 59016  ram 8764
 ### 2.1 命令
 
 ```bash
+# 格式检查（Task 16 最终范围；无输出即通过）
+# 已知遗留未格式化文件不在该范围：sensor/mpu6050/mpu6050.go、
+# sensor/ir_remote/ir.go、sensor/mpu6050dmp/registers.go
+gofmt -l pkg/car pkg/protocol pkg/tool sensor/motor sensor/tracking app/stm32 host/link host/ioctrl host/gui
+
 # 纯逻辑测试（不需要硬件）
 go test ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
 
-# 详细输出
-go test -v ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
+# 详细输出（Task 16 实际执行，42 项全部 PASS）
+go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/tool ./host/link
 
-# 格式检查（已知遗留未格式化文件：sensor/mpu6050/mpu6050.go、
-# sensor/ir_remote/ir.go、sensor/mpu6050dmp/registers.go）
-gofmt -l pkg/car pkg/protocol app/stm32 host/link host/ioctrl host/gui
+# 上位机构建（-o 才会生成可执行文件）
+go build -o /tmp/ioctrl-check ./host/ioctrl
 
-# 上位机构建（多包 go build 只做编译检查；-o 才会生成可执行文件）
-go build ./host/link
-go build -o ./ioctrl ./host/ioctrl
-
-# Python 语法检查
-python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
+# Python 语法检查（避免在工作树生成 __pycache__）
+PYTHONPYCACHEPREFIX=/tmp/pycache python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/gui/simulator.py
 ```
 
 ### 2.2 测试清单
@@ -187,13 +205,13 @@ python3 -m py_compile host/gui/protocol.py host/gui/ui.py host/gui/pid.py host/g
 
 ### 2.3 当前结果
 
-2026-11-22 执行 `go test -v ./pkg/car ./pkg/protocol ./pkg/tool ./host/link`：**全部 PASS**（42 项）。这仅证明纯逻辑与编解码正确，不覆盖硬件与实时行为。
+2026-11-22（Task 16 最终验证）执行 `go test -count=1 -v ./pkg/car ./pkg/protocol ./pkg/tool ./host/link`：**全部 PASS**（42 项：pkg/car 20、pkg/protocol 17、pkg/tool 2、host/link 3）。`gofmt -l` 指定范围无输出；`go build -o /tmp/ioctrl-check ./host/ioctrl` 成功；Python 语法检查通过。这仅证明纯逻辑与编解码正确，不覆盖硬件与实时行为。
 
 ---
 
 ## 3. 实车验证清单（12 项模板）
 
-> 本表为**待执行模板**，当前“结果”均为“待验证”。执行时填写实际结果、记录人和日期，并在第 4 节记录未通过项。
+> **状态：未执行/待实车（2026-11-22 Task 16 确认）。** 本表为**待执行模板**，当前“结果”均为“待验证”。执行时填写实际结果、记录人和日期，并在第 4 节记录未通过项。
 
 | 编号 | 项目 | 步骤 | 预期 | 结果 | 记录人/日期 |
 |---:|---|---|---|---|---|
@@ -277,7 +295,7 @@ serial.Serial("/dev/ttyUSB0", 115200, timeout=0.5).write(frame)
 
 ## 5. 已知限制
 
-以下限制来自最终代码与需求分析（详见 `docs/requirements.md` 第 12 节、`docs/analysis.md` 第 7 节），在实车验证前不应视为缺陷：
+以下限制来自最终代码与需求分析（详见 `docs/requirements.md` 第 12 节、`docs/analysis.md` 第 7 节），在实车验证前不应视为缺陷。Task 16 已逐项核对 Task 14 报告列出的已知限制（arcade 无 DWT fail-safe、无看门狗、无编码器闭环、旧上位机不兼容、MPU 不可探测、Cooldown 盲行、配置不持久等），均已包含，无遗漏、无新增：
 
 1. **arcade 无 DWT 失效保护**：主节拍为 `time.NewTicker(10ms)`；DWT 失败时超声波/PS2 时序异常，但没有最小安全循环（akeman 有）。
 2. **无独立看门狗**：主循环若被 I2C/PS2 长时间阻塞，PWM 会保持最后值；未启用 IWDG。

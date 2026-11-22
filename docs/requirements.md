@@ -289,7 +289,7 @@
 | Manual / Tracker / Auto | PS2 失联 | 不变 | 若 `StopOnLinkLoss` 或 Manual，则 `ready=false` |
 | Link | `SetMode(0/1/2)` | 对应模式 | akeman 离开 Link 时 `clearLink()`；arcade 仅切换模式（`lastLink` 保留）；恢复 PS2 控制 |
 | Link | 500ms 无 SetDrive/SetWheel（仅 `ready=true` 时评估） | Manual | `ready=false`、停车；akeman `clearLink()`，arcade 保留 `lastLink` |
-| Link | PS2 L1/L2/Square | 对应模式 | PS2 模式键优先，退出 Link；两车直接改 `mode`，不调用 `clearLink()`（残留下发值在下次 `SetMode(3)` 时清零） |
+| Link | PS2 L1/L2/Square | 对应模式 | PS2 模式键优先，退出 Link；两车直接改 `mode`，不调用 `clearLink()`，`lastLink` 保留（清除 `lastLink` 的只有 `SetMode`/`Stop`/`Reset`/SELECT，其中 `SetMode`、`Reset` 仅 akeman 清）；残留下发值在下次 `SetMode(3)` 时清零 |
 | Link | PS2 SELECT / `System.Stop` / `Chassis.Stop` | Link（ready=false） | 清下发值与 `lastLink`；`control()` 因 `!ready` 提前返回，超时分支不执行：保持 Link（遥测 mode=3、FlagLink=1、FlagReady=0）。之后 START/SetReady 重新使能时：若无新 SetDrive/SetWheel，下一控制周期超时回 Manual；`ready=false` 期间的 SetDrive/SetWheel 会被接受并刷新 lastLink、保存下发值，但不产生运动；重新使能后，仅当最后一次命令距使能不超过 500ms 时才继续执行，否则 Link 超时回 Manual 且不运动；`SetMode(3)` 重新进入 Link |
 | 任意 | `System.Reset` | Manual | `ready=false`、清下发值；akeman `clearLink()` 并复位避障；arcade 不清 `lastLink` |
 | 任意 | 内部模式值非法 | Manual | `ready=false`，停车 |

@@ -151,7 +151,7 @@
 重构前使用 5 个独立 `time.Ticker`（10/50/50/100/100ms）。在 TinyGo 下：
 
 - 每个 ticker 都依赖 `time.Now → Local → tzdata` 及 `reflectlite`/`sync`/`hashmap` 等运行时，akeman 实测因此多出约 28KB Flash；
-- 多个 ticker 的控制环相互抢占，OLED 全屏刷新（约 90ms）会拉长 50ms/10ms 任务，造成采样与控制抖动。
+- 多个 ticker 的控制环相互抢占，OLED 全屏刷新（I2C 400kHz 下约 23ms；旧 100kHz 配置约 90ms）会拉长 50ms/10ms 任务，造成采样与控制抖动。
 
 最终方案：
 

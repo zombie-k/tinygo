@@ -504,7 +504,7 @@ Link 模式下 PS2 模式键仍然有效且**优先**：按 `L1`→Manual、`L2`
 
 | 工具 | 行为 |
 |---|---|
-| `./ioctrl drive/wheel` | 单次发送；一条命令只续期 500ms，远程驾驶需循环调用或使用 GUI |
+| `./ioctrl drive` / `./ioctrl wheel` | 单次发送；一条命令只续期 500ms，远程驾驶需循环调用或使用 GUI |
 | `host/gui/ui.py`、`pid.py` | 仅在 `target_speed != 0` 时每 200ms 重发 `SetMode(3)` + `SetWheel`；速度为 0 时停止重发，车辆约 500ms 后超时退出 Link（急停先发 `Chassis.Stop`，之后保持 Link/ready=false） |
 | `host/gui/simulator.py` | 连接时发送一次 `SetMode(3)`，之后每 50ms 发送 `SetDrive`（含中位 0），持续续期 |
 
