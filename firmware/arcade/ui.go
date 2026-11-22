@@ -1,3 +1,8 @@
+// ui.go 把主循环快照绘制成 OLED 的 8 行调试界面。Draw 只写显存，不碰 I2C；
+// 页刷新由 hardware.ServiceDisplay 调度。
+// 行号 0..7 与 SSD1306 的 8 个 page 一一对应，每行最多 21 个 5x7 字符。
+// 零分配：所有行复用同一个 [64]byte 栈缓冲，用 append 和 textfmt.AppendItoa
+// 拼装，再交给 fb.ShowLineBytes；不使用 fmt/strconv/字符串拼接。
 package main
 
 import (
@@ -6,16 +11,23 @@ import (
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// Draw renders the eight-row debug screen into the framebuffer. It never
-// touches I2C: hardware.ServiceDisplay owns the page flush schedule. Live
-// sensor data comes from the main-loop hardware snapshot.
+// Draw 把 8 行调试界面画进 framebuffer。它不访问 I2C：ServiceDisplay 负责页
+// 刷新。实时数据全部来自主循环维护的 hw 快照，因此可在同一循环内安全读取。
 //
-// Every row is assembled in a reused 64-byte stack buffer and handed to
-// ShowLineBytes, so the 250ms redraw performs no heap allocation (NFR-RES-03):
-// no fmt/strconv, no string concatenation and no textfmt.Itoa.
+// 行布局（0 起）：
+//
+//	0 Arcade 模式 武装状态
+//	1 声呐距离(mm) IR 左/右
+//	2 油门 转向
+//	3 速度档 五路循迹 T1..T5
+//	4 循迹线误差 与“看到线”标志
+//	5 左右编码器 counts/s
+//	6 PS2 已配置 Link 故障锁存
+//	7 固件版本 安全原因
 func Draw(b *fb.Buffer, st *control.State) {
 	b.Clear()
 
+	// 复制快照；hw 为 nil 时（理论上仅测试）显示零值。
 	var in control.Inputs
 	var frame control.DriveFrame
 	ps2Present := false
@@ -27,6 +39,7 @@ func Draw(b *fb.Buffer, st *control.State) {
 		encL, encR = hw.encL, hw.encR
 	}
 
+	// 唯一的行缓冲，反复以 buf[:0] 复用；容量足够 21 字符加余量。
 	var buf [64]byte
 
 	line := buf[:0]
@@ -36,6 +49,7 @@ func Draw(b *fb.Buffer, st *control.State) {
 	line = append(line, armedName(st.Armed)...)
 	b.ShowLineBytes(0, line)
 
+	// Arcade 没有 IR 探头，IR 两位恒为 0；保留布局便于与 AkeMan 对照。
 	line = buf[:0]
 	line = append(line, "D:"...)
 	line = appendDistance(line, in)
@@ -59,6 +73,8 @@ func Draw(b *fb.Buffer, st *control.State) {
 	line = appendLine(line, in.Line)
 	b.ShowLineBytes(3, line)
 
+	// 标签沿用历史名 PIDerr，实际显示的是循迹器最近一次线误差 LastError
+	// （不是 PID 内部误差）；A 表示本拍是否看到线。
 	line = buf[:0]
 	line = append(line, "PIDerr:"...)
 	line = textfmt.AppendItoa(line, int(st.Line.LastError))
@@ -73,6 +89,7 @@ func Draw(b *fb.Buffer, st *control.State) {
 	line = textfmt.AppendItoa(line, int(encR))
 	b.ShowLineBytes(5, line)
 
+	// PS2 位显示“已握手且最近快读有效”，FS 位是 failsafe 锁存。
 	line = buf[:0]
 	line = append(line, "PS2:"...)
 	line = appendBit(line, ps2Present)
@@ -89,7 +106,7 @@ func Draw(b *fb.Buffer, st *control.State) {
 	b.ShowLineBytes(7, line)
 }
 
-// appendBit appends "1" or "0" without allocating.
+// appendBit 追加 "1"/"0"，不分配内存。
 func appendBit(dst []byte, v bool) []byte {
 	if v {
 		return append(dst, '1')
@@ -97,8 +114,7 @@ func appendBit(dst []byte, v bool) []byte {
 	return append(dst, '0')
 }
 
-// appendDistance appends the sonar distance in millimetres, or "--" while the
-// last echo is older than the validity window.
+// appendDistance 追加声呐距离（mm）；回波超出有效窗时显示 "--"。
 func appendDistance(dst []byte, in control.Inputs) []byte {
 	if !in.SonarValid || in.SonarMM < 0 {
 		return append(dst, '-', '-')
@@ -106,7 +122,7 @@ func appendDistance(dst []byte, in control.Inputs) []byte {
 	return textfmt.AppendItoa(dst, int(in.SonarMM))
 }
 
-// appendLine appends the five logical line-sensor states left to right.
+// appendLine 按左到右顺序追加五路循迹逻辑状态。
 func appendLine(dst []byte, pins [5]bool) []byte {
 	for _, on := range pins {
 		dst = appendBit(dst, on)
@@ -114,6 +130,8 @@ func appendLine(dst []byte, pins [5]bool) []byte {
 	return dst
 }
 
+// modeName 返回模式的三/四字母缩写，未知模式显示 "?"。Arcade 不允许 Auto，
+// 但显示函数仍保留该分支以便共用格式。
 func modeName(m control.Mode) string {
 	switch m {
 	case control.ModeManual:
@@ -129,6 +147,7 @@ func modeName(m control.Mode) string {
 	}
 }
 
+// armedName 返回武装状态的显示文本。
 func armedName(armed bool) string {
 	if armed {
 		return "ARMED"
@@ -136,6 +155,7 @@ func armedName(armed bool) string {
 	return "DISARMED"
 }
 
+// reasonName 把锁存的停车原因缩成 OLED 可显示的短名。
 func reasonName(r control.FailsafeReason) string {
 	switch r {
 	case control.FailsafeNone:

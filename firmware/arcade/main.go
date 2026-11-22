@@ -1,7 +1,9 @@
-// Command arcade is the simplified PCB V2 firmware: arcade mixing, five-way
-// line tracking, HC-SR04 sonar and a PS2 remote, with no IMU, front IR or
-// steering servo. Everything runs from one 10ms loop; the only other goroutine
-// decodes UART bytes into the protocol mailbox.
+// Command arcade 是 Arcade（PCB V2 简化版）固件入口：差速混控、五路循迹、
+// HC-SR04 声呐和 PS2 手柄，没有 IMU、前向 IR 与转向舵机。
+// 时序：全部工作跑在单一 10ms 主循环里；唯一额外的 goroutine 只把 UART 字节
+// 解码成协议帧，I2C/UART 写都发生在主循环。
+// 单位：控制量 [-100,100]，声呐距离 mm，时间 ms。
+// 安全边界：电机输出经 Armed && !Failsafe 门控；未武装/失锁时声呐舵机回中。
 package main
 
 import (
@@ -16,13 +18,15 @@ import (
 )
 
 var (
-	// hw is also read by ui.Draw, which must stay free of direct I2C.
+	// hw 同时被 ui.Draw 读取；Draw 只读快照，绝不直接访问 I2C。
 	hw *hardware
 
 	uart = pins.UART
 	led  = pins.LED
 )
 
+// init 在 main 之前释放 JTAG 引脚（PA15/PB3/PB4 给循迹用）、配置 UART1
+// 115200 8N1 与板载 LED，并先点亮 LED 作为上电指示。
 func init() {
 	board.DisableJTAG()
 
@@ -31,42 +35,60 @@ func init() {
 	led.High()
 }
 
+// main 完成上电指示、DWT 时基、外设构造与 PS2 握手，然后进入固定 10ms 的
+// 控制循环。每拍顺序固定：ReadInputs → 最多取 4 帧 → comm.HandleBatch →
+// control.Update → ApplyDrive → Actions → 回复 → PS2 慢恢复 → 100ms 遥测 →
+// 显示。
 func main() {
+	// 等电源与串口稳定，确保复位后的第一行启动日志能被抓到。
 	time.Sleep(time.Second)
+	// 六次翻转 = 3 个完整闪烁，表示固件已启动；无串口时也可目视确认。
 	for i := 0; i < 6; i++ {
 		led.Set(!led.Get())
 		time.Sleep(100 * time.Millisecond)
 	}
 	uart.Write([]byte("\r\n[STM32] Arcade firmware booting\r\n"))
 
+	// DWT 是超声回波计时和 PS2 位操作的时基。启用失败只记录、不阻断启动：
+	// 超声会退化为无数据，PS2 快读也不会有有效时序。
 	if dwt.Enable() {
 		uart.Write([]byte("[STM32] DWT enabled\r\n"))
 	}
 
 	hw = newHardware()
+	// 手柄缺失不致命：车辆保持未武装，慢路径会每秒重试握手。
 	hw.configurePS2()
 
+	// 纯控制状态：未武装、速度档 0、遥测默认开启。
 	st := control.NewState(cfg)
 
+	// SPSC 邮箱：UART 接收 goroutine 是唯一生产者，主循环是唯一消费者。
 	var mailbox protocol.Mailbox
+	// 命令处理器保存 Link 心跳与锁存驾驶命令，仅主循环调用。
 	handler := comm.NewHandler()
+	// 唯一的额外 goroutine：只解码与入队，见 uartReceiverTask。
 	go uartReceiverTask(&mailbox)
 
+	// Arcade 的 flash 预算足够，直接用 time.Ticker 获得固定 10ms 节拍；
+	// 通道容量为 1，错过多个周期时只保留一个待处理 tick，不会突发补拍。
 	start := time.Now()
 	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	defer ticker.Stop() // main 永不返回；保留 Stop 表示资源归属
 
-	var tick uint32
-	lastTelemetryMs := int64(-telemetryIntervalMs)
+	var tick uint32                                // 10ms 拍计数，用于取模分频；回绕只让采样相位错一拍
+	lastTelemetryMs := int64(-telemetryIntervalMs) // 负初值让首拍就发一次遥测
 
 	for now := range ticker.C {
 		nowMs := now.Sub(start).Milliseconds()
 
-		// 1) Inputs.
+		// 1) 采样：按 tick 分频读取 PS2/声呐/编码器，并取本次快照。
+		//    周期：PS2/超声 50ms，循迹每拍（10ms），编码器 100ms；分频常量
+		//    见 config.go。
 		in := hw.ReadInputs(tick, nowMs)
 
-		// 2) Commands: drain at most four frames, apply them through the
-		//    pure handler and persist the host snapshot for the safety gate.
+		// 2) 命令：固定 4 槽数组避免分配，多余帧留在邮箱下一拍处理。
+		//    HandleBatch 只通过 control API 修改 st，并给出本拍 Host 快照，
+		//    供 UpdateSafety 判定 Link 心跳与锁存驾驶。
 		var frames [4]protocol.Frame
 		n := 0
 		for n < len(frames) {
@@ -80,16 +102,16 @@ func main() {
 		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
 		in.Host = batch.Host
 
-		// 3) Control. Remember the safety state the batch was accepted in:
-		// a PS2 SELECT or mode key can disarm/switch mode inside Update.
+		// 3) 控制：先记下本拍开始时的武装/模式。Update 内部固定先跑安全
+		//    状态机，再处理 PS2 按键/模式，因此 SELECT、模式键或 Link 超时
+		//    可能在同一拍内 disarm/切模式，后面要用它判断动作是否还能执行。
 		prevArmed, prevMode := st.Armed, st.Mode
 		frame := control.Update(&st, in, cfg, nowMs)
 
-		// 4) Actuators, then deferred host actions so servo commands win.
-		// If this tick disarmed the car or changed mode (PS2 SELECT, mode
-		// keys, Link timeout), skip the whole action batch: the actions were
-		// accepted before the transition and would move a servo after the
-		// safety centre.
+		// 4) 执行器：先写驾驶帧，再执行本批延迟动作，让上位机声呐命令覆盖
+		//    本拍的安全回中。若本拍刚 disarm 或切换模式（SELECT、模式键、
+		//    Link 超时），整批动作丢弃：它们是在状态迁移前被接受的，执行会在
+		//    安全回中之后再次转动舵机。
 		hw.ApplyDrive(&st, frame)
 		if !(prevArmed && !st.Armed) && st.Mode == prevMode {
 			for i := 0; i < batch.ActionN; i++ {
@@ -97,18 +119,18 @@ func main() {
 			}
 		}
 
-		// 5) Replies (main loop is the only UART writer).
+		// 5) 回复：主循环是唯一 UART 写者，接收 goroutine 只读。
 		for i := 0; i < batch.ReplyN; i++ {
 			if batch.Replies[i].Valid {
 				hw.writeFrame(batch.Replies[i].Frame)
 			}
 		}
 
-		// 6) Slow-path PS2 recovery: only while disarmed, at most once a
-		//    second.
+		// 6) PS2 慢恢复：仅在未武装时、最多每秒一次重跑握手，不打断
+		//    50ms 快读路径。
 		hw.servicePS2Recovery(nowMs, st.Armed)
 
-		// 7) Telemetry at 100ms.
+		// 7) 遥测：每 100ms 一帧；seq 是 uint8，自然回绕。
 		if nowMs-lastTelemetryMs >= telemetryIntervalMs {
 			lastTelemetryMs = nowMs
 			if st.TelemetryEnabled {
@@ -117,16 +139,18 @@ func main() {
 			}
 		}
 
-		// 8) Display (after control and communication).
+		// 8) 显示：放在控制与通信之后，避免慢 I2C 拖延本拍输入/执行器。
+		//    每 250ms 重绘整屏，每 20ms 最多刷新一个脏页。
 		hw.ServiceDisplay(nowMs, &st)
 
+		// tick 自增放在最后；uint32 回绕只会让分频相位错开一拍。
 		tick++
 	}
 }
 
-// uartReceiverTask is the single UART reader. It only feeds the protocol
-// decoder and publishes complete frames to the mailbox: no hardware access,
-// no UART writes, no control state.
+// uartReceiverTask 是唯一的 UART 读者，也是邮箱的唯一生产者。它只做
+// Decoder.Feed 与 Mailbox.Push：不碰硬件、不写 UART、不读控制状态，从而
+// 与主循环没有共享可变状态。没有字节时睡 1ms，避免忙等。
 func uartReceiverTask(mailbox *protocol.Mailbox) {
 	decoder := protocol.NewDecoder()
 	for {

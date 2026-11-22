@@ -20,32 +20,35 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-// hardware owns every peripheral of the AkeMan car. All I2C/UART writes happen
-// on the caller's goroutine (the main loop); the UART receiver goroutine only
-// decodes frames into the mailbox.
+// hardware.go 汇总 AkeMan 的全部外设与执行器写入点：L298N 双电机、PCA9685
+// 转向/声呐舵机、五路循迹、前向 IR、HC-SR04、MPU6050、PS2、编码器与 OLED。
+// 总线：I2C1 400kHz，OLED(0x3C)、PCA9685(0x40)、MPU6050 共享；所有 I2C/UART
+// 写都发生在主循环 goroutine，接收 goroutine 只解码协议帧。
+// 时序：ReadInputs 按 tick 分频采样；ApplyDrive 是唯一执行器写入点。
+// 安全：电机受 Armed && !Failsafe 门控；未武装时转向/声呐保持安全中位。
 type hardware struct {
 	uart *machine.UART
 	led  machine.Pin
 
 	ps2           *ps2.PlayStation
-	ps2Present    bool // receiver configured; a re-handshake is allowed only when false
-	ps2OK         bool // last fast read was valid; this is PS2Input.Present
+	ps2Present    bool // 接收机已完成握手；只有 false 时才允许重新握手
+	ps2OK         bool // 最近一次快读有效；作为 PS2Input.Present 上报
 	ps2FailCount  uint8
-	ps2Buttons    uint16
-	ps2Pressed    uint16
+	ps2Buttons    uint16 // 最近有效包的按键电平；非读取拍沿用
+	ps2Pressed    uint16 // 仅读取拍生成的按下边沿
 	ps2LX, ps2LY  int16
 	ps2RX, ps2RY  int16
-	lastPS2Config int64
+	lastPS2Config int64 // 上次慢恢复握手的时间，用于 1s 限流
 
-	sonarMM int32
-	sonarMs int64
+	sonarMM int32 // 最近一次成功回波距离（mm）
+	sonarMs int64 // 该回波被 Take 的时间；用于 150ms 有效窗
 
-	line            [5]bool
-	irLeft, irRight bool
+	line            [5]bool // 逻辑值：true=压线（已从低有效原始电平取反）
+	irLeft, irRight bool    // 逻辑值：true=见障碍
 
 	encLeft, encRight *encoder.HardwareEncoder
-	encL, encR        int16
-	encPrimed         bool
+	encL, encR        int16 // counts/s，已饱和到 int16
+	encPrimed         bool  // 首个 delta 已丢弃
 
 	motor   *motor.L298N
 	pca     pca9685.Dev
@@ -53,24 +56,23 @@ type hardware struct {
 	tracker *tracking.Tracker
 
 	mpu           *mpu6050.Dev
-	mpuCalibrated bool // latched true only after a successful boot Calibrate
-	yawCentiDeg   int32
+	mpuCalibrated bool  // 启动校准成功后锁存；单独看 Healthy 不可信
+	yawCentiDeg   int32 // 0.01°，每 20ms 更新
 
+	// 舵机写缓存：值未变化时跳过共享 I2C 上的重复事务。
 	lastSteerPulse int32
 	steerPulseSet  bool
 	lastSonarAngle int16
 	sonarAngleSet  bool
 
-	// Host servo overrides persist across ticks while the host is allowed to
-	// tune (!Armed or Link) so an explicit Steering/Sonar position is not
-	// re-centred by the next drive/safety frame.
+	// 上位机舵机覆盖：在允许调参（!Armed 或 Link）期间跨拍保持，避免显式
+	// 位置命令被下一拍驾驶帧/安全回中抹掉。
 	hostSteerPulseNs int32
 	hostSteerActive  bool
 	hostSonarAngle   int16
 	hostSonarActive  bool
 
-	// Previous safety state, used to drop the overrides once when the host
-	// loses control (arm outside Link, Stop, mode switch).
+	// 上一拍安全状态：用于在“失去调参权限”的瞬间清除上面的覆盖，且只清一次。
 	lastMode     control.Mode
 	lastArmed    bool
 	lastFailsafe bool
@@ -78,78 +80,84 @@ type hardware struct {
 
 	display      *oled.Device
 	displayOK    bool
-	displayFails uint8
+	displayFails uint8 // 连续失败页数；成功一页即清零
 	lastDrawMs   int64
 	lastFlushMs  int64
-	displayPage  int
+	displayPage  int // 轮询刷新起点
 
-	lastInputs   control.Inputs
+	lastInputs   control.Inputs // 供遥测/UI 的快照
 	lastFrame    control.DriveFrame
 	telemetrySeq uint8
 }
 
-// newHardware constructs and configures every peripheral. DWT must already be
-// enabled by main. PS2 configuration is the caller's job because a missing
-// receiver is not fatal; MPU calibration is a separate boot step because it
-// blocks for two seconds.
+// newHardware 构造并配置全部外设。DWT 必须已由 main 启用（超声/PS2 依赖它）；
+// PS2 握手留给 configurePS2，因为缺手柄不致命；MPU 校准另起一步，因为它会
+// 阻塞两秒。
 func newHardware() *hardware {
 	h := &hardware{
 		uart:        pins.UART,
 		led:         pins.LED,
-		lastDrawMs:  -drawIntervalMs,
+		lastDrawMs:  -drawIntervalMs, // 负初值让第一拍就绘制
 		lastFlushMs: -flushIntervalMs,
 	}
 
+	// init 已配置过 LED，这里重复配置以保持构造函数自包含。
 	h.led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	h.led.High()
 
+	// 电机 PWM 走 TIM4（100Hz），上电先滑行停车。
 	h.motor = motor.NewL298N(board.MotorPWMTimer,
 		pins.PWMA, pins.PWMB,
 		pins.AIN1, pins.AIN2, pins.BIN1, pins.BIN2)
 	h.motor.Stop()
 
+	// 五路循迹引脚全部配置为上拉输入。
 	h.tracker = tracking.NewTracker(
 		pins.Tracking1, pins.Tracking2, pins.Tracking3,
 		pins.Tracking4, pins.Tracking5)
 
-	// Left encoder on TIM3 (PA6/PA7), right encoder on TIM2 (PA1/PA0),
-	// matching the PCB V2 wiring.
+	// 左编码器 TIM3（PA6/PA7）、右编码器 TIM2（PA1/PA0），与 PCB V2 接线
+	// 一致；硬件按正交模式 3 做 4 倍频解码。
 	h.encLeft = encoder.NewHardwareEncoder(3, pins.EncLA, pins.EncLB)
 	h.encRight = encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
 
+	// 注册回波中断并触发第一次测距；DWT 未启用时 Trigger 为空操作。
 	ultrasonic.Register(pins.Trig, pins.Echo)
 	ultrasonic.Trigger()
 
-	// Front obstacle IR sensors are active low, so enable the pull-ups.
+	// 前向 IR 低有效，配置上拉输入；读取时再取反为逻辑值。
 	pins.IRLeft.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
 	pins.IRRight.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
 
+	// PS2 四线串行接口；此时只建对象，握手在 configurePS2。
 	h.ps2 = ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
 
+	// 共享 I2C1：400kHz 是 OLED/PCA9685/MPU6050 的公共上限。
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,
 		SDA:       pins.I2CSDA,
 	})
+	// 上电后给 PCA9685/OLED 一点稳定时间再访问。
 	time.Sleep(50 * time.Millisecond)
 
 	h.pca = pca9685.New(machine.I2C1, 0x40)
 	h.pca.Configure(pca9685.PWMConfig{Period: servo.PeriodNs})
 	h.servo = servo.New(&h.pca)
-	// Park both servos in their safe positions before the loop starts. The
-	// cache is primed so the first drive tick does not rewrite the same values.
+	// 循环开始前把两个舵机停到安全位置：转向 turn=0（中位+trim），声呐 90°
+	// （正前方）。写缓存同时被预热，首拍不会重复写相同值。
 	h.setSteering(control.TurnPulseNs(0, cfg.Servo))
 	h.setSonarAngle(90)
 
-	// The MPU is optional: when New or the first read fails the car runs
-	// without yaw and the avoidance FSM falls back to its timeouts. The driver
-	// sign stays +1; cfg.YawSign is applied exactly once, by control's
-	// avoidance turn check, so the two cannot cancel.
+	// MPU6050 可选：New 或首次读取失败时本次上电没有 yaw，避障 FSM 退回
+	// 纯超时判定。驱动内部符号保持 +1；方向校正由 cfg.YawSign 在 control 的
+	// 转向判定里只应用一次，两处相乘会互相抵消。
 	if dev, err := mpu6050.New(machine.I2C1); err == nil {
 		h.mpu = dev
 		h.mpu.SetYawAxis(mpu6050.YawAxisY, 1)
 	}
 
+	// OLED 在 0x3C；Init 失败只关闭显示，控制循环继续运行。
 	h.display = oled.New(machine.I2C1, 0x3C)
 	if err := h.display.Init(); err == nil {
 		h.displayOK = true
@@ -158,27 +166,26 @@ func newHardware() *hardware {
 	return h
 }
 
-// configurePS2 runs the boot handshake. A failure only means the receiver is
-// absent: the car stays disarmed and servicePS2Recovery retries later.
+// configurePS2 执行开机握手：返回 0 表示接收机就绪。失败只说明手柄缺席，
+// 车辆保持未武装，之后由 servicePS2Recovery 限流重试。
 func (h *hardware) configurePS2() {
 	if h.ps2.ConfigGamepad(false, false) == 0 {
 		h.ps2Present = true
 	}
 }
 
-// calibrateMPU probes the sensor, then calibrates the gyro zero offsets after
-// a two-second keep-still prompt. Healthy is false right after New, so the
-// probe read is what makes the result trustworthy.
+// calibrateMPU 先探测传感器，再在 2 秒静止提示后校准陀螺零偏。New 之后
+// Healthy 为 false，必须先 Update 读一次，校准结果才可信。
 //
-// IMUOK is gated by the latched mpuCalibrated flag, not by Healthy alone: a
-// sensor that fails the boot probe stays untrusted for the whole session even
-// if it starts answering later. Integrating yaw with zero gyro offsets would
-// silently mis-terminate Auto turns, so the time fallback is the safe choice.
+// IMUOK 由锁存的 mpuCalibrated 门控，而不只看 Healthy：启动探测失败的传感器
+// 即使后来开始应答，本次上电也始终不信任。没有零偏的 yaw 积分会让 Auto 转向
+// 静默错过终止点，退回纯时间兜底才是安全选择。
 func (h *hardware) calibrateMPU() {
 	if h.mpu == nil {
 		h.uart.Write([]byte("[STM32] MPU6050 absent; IMU off\r\n"))
 		return
 	}
+	// 首次 Update 只读样本、不积分，用来确认传感器真的在应答。
 	h.mpu.Update()
 	if !h.mpu.Healthy() {
 		h.uart.Write([]byte("[STM32] MPU6050 not responding; IMU off\r\n"))
@@ -186,6 +193,7 @@ func (h *hardware) calibrateMPU() {
 	}
 	h.uart.Write([]byte("[STM32] MPU6050 calibrating in 2s; keep still\r\n"))
 	time.Sleep(time.Duration(mpuCalibrateDelayMs) * time.Millisecond)
+	// Calibrate 取静止样本均值作为零偏，并清零 yaw 累加器。
 	h.mpu.Calibrate()
 	if !h.mpu.Healthy() {
 		h.uart.Write([]byte("[STM32] MPU6050 calibration failed; IMU off\r\n"))
@@ -195,44 +203,47 @@ func (h *hardware) calibrateMPU() {
 	h.uart.Write([]byte("[STM32] MPU6050 calibrated\r\n"))
 }
 
-// servicePS2Recovery re-runs the slow configuration handshake while the car is
-// disarmed, at most once per second. It never runs while armed and never
-// touches the 50ms fast path.
+// servicePS2Recovery 是 PS2 慢恢复路径：仅在未武装且接收机不在线时，最多
+// 每 1 秒重跑一次完整握手。它不会在武装中运行，也不碰 50ms 快读路径。
 func (h *hardware) servicePS2Recovery(nowMs int64, armed bool) {
+	// 武装中不重配，避免慢握手干扰正在进行的控制。
 	if armed || h.ps2Present {
 		return
 	}
+	// 限流：两次握手至少间隔 ps2ReconfigIntervalMs。
 	if nowMs-h.lastPS2Config < ps2ReconfigIntervalMs {
 		return
 	}
 	h.lastPS2Config = nowMs
 	if h.ps2.Reconfigure() == 0 {
+		// 握手成功：立即恢复在线标志，失败计数清零。
 		h.ps2Present = true
 		h.ps2OK = true
 		h.ps2FailCount = 0
 	}
 }
 
-// ReadInputs samples every sensor for one 10ms tick. PS2, IR and the
-// ultrasonic ranger are sampled every 50ms, the MPU every 20ms, the line array
-// every tick and the encoders every 100ms. The PS2 sample keeps the previous
-// buttons on non-read ticks but reports Pressed only as a one-tick pulse.
+// ReadInputs 为一个 10ms tick 采样全部传感器，返回硬件无关快照。PS2、前向
+// IR 与超声按 50ms 节拍（tick%5），MPU 每 20ms，循迹每拍，编码器每 100ms。
+// PS2 在非读取拍沿用按键电平，但 Pressed 只作为单拍脉冲上报。
 func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	var in control.Inputs
 	in.NowMs = nowMs
 
+	// 每拍先清边沿掩码；只有 readPS2 的拍会重新填充，保证单拍脉冲。
 	h.ps2Pressed = 0
 	if tick%ps2ReadTicks == 0 {
 		h.readPS2()
 	}
 
+	// 循迹每拍采样；传感器低有效，取反后 true=压线。
 	raw := h.tracker.Read()
 	for i := range raw {
-		// The sensors are active low: logical true means the line is seen.
 		h.line[i] = !raw[i]
 	}
 	in.Line = h.line
 
+	// 前向 IR 每 50ms 采样一次，低有效取反。
 	if tick%irReadTicks == 0 {
 		h.irLeft = !pins.IRLeft.Get()
 		h.irRight = !pins.IRRight.Get()
@@ -240,6 +251,7 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.IRLeft = h.irLeft
 	in.IRRight = h.irRight
 
+	// 先取走上一次回波，再触发下一次；两次触发间隔 50ms。
 	if tick%sonarTriggerTicks == 0 {
 		if mm, ok := ultrasonic.Take(); ok {
 			h.sonarMM = mm
@@ -247,6 +259,7 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 		}
 		ultrasonic.Trigger()
 	}
+	// 回波在 150ms 有效窗内才上报；无效读数用 -1 表示。
 	if h.sonarMs > 0 && nowMs-h.sonarMs <= cfg.SonarValidWindowMs {
 		in.SonarMM = h.sonarMM
 		in.SonarValid = true
@@ -254,22 +267,25 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 		in.SonarMM = -1
 	}
 
+	// 每 20ms 积分一次 yaw；非更新拍沿用缓存值。
 	if h.mpu != nil && tick%mpuUpdateTicks == 0 {
 		h.mpu.Update()
 		h.yawCentiDeg = h.mpu.GetYawCentiDeg()
 	}
 	in.YawCentiDeg = h.yawCentiDeg
-	// Only a calibrated sensor is trusted. Healthy can flip true later on a
-	// sensor that failed the boot probe; without offsets that yaw is unusable
-	// for turn termination.
+	// 只有“存在 + 启动校准成功 + 当前健康”同时成立才信任 yaw。Healthy 可能
+	// 在启动探测失败后自行变真，但没有零偏的 yaw 不能用于转向终止。
 	in.IMUOK = h.mpu != nil && h.mpuCalibrated && h.mpu.Healthy()
 
+	// 编码器每 100ms 把增量换算成 counts/s。
 	if tick%encoderReadTicks == 0 {
 		h.readEncoders()
 	}
 	in.EncLeft = int32(h.encL)
 	in.EncRight = int32(h.encR)
 
+	// Present 用最近一次快读结果（而非“已握手”），让安全层把坏包当作掉线；
+	// Attempted 只在真正尝试读取的拍为真，避免非采样拍推进失败计数。
 	in.PS2 = control.PS2Input{
 		Attempted: tick%ps2ReadTicks == 0,
 		Present:   h.ps2OK,
@@ -281,32 +297,34 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 		Pressed:   h.ps2Pressed,
 	}
 
+	// 快照供遥测/UI 使用；只由主循环写。
 	h.lastInputs = in
 	return in
 }
 
-// readPS2 performs exactly one fast packet read. The button edge masks are
-// consumed here, so Pressed is a pulse covering only the read tick.
-//
-// A failed read clears ps2OK immediately (the safety layer latches after three
-// consecutive failures), but the local presence flag is torn down only after
-// three bad packets in a row so a single dropped frame cannot trigger a
-// re-handshake storm while disarmed.
+// readPS2 恰好执行一次快读。按键边沿掩码在这里消费，所以 Pressed 只覆盖
+// 读取拍。读失败会立即清 ps2OK（安全层累计 3 次尝试后锁存 PS2Lost），但本地
+// “已握手”标志要连续 3 个坏包才清除，避免单帧丢失在未武装时引发反复重握手。
 func (h *hardware) readPS2() {
 	if !h.ps2.ReadGamepadFast() {
+		// 坏包不更新按键，避免噪声包凭空制造按键。
 		h.ps2OK = false
+		// 计数封顶，避免长期掉线后 uint8 回绕。
 		if h.ps2FailCount < ps2FailLimit {
 			h.ps2FailCount++
 		}
+		// 连续 3 个坏包（≈150ms）才允许慢路径重新握手。
 		if h.ps2FailCount >= ps2FailLimit {
 			h.ps2Present = false
 		}
 		return
 	}
+	// 好包同时证明接收机在线，清零失败计数。
 	h.ps2OK = true
 	h.ps2Present = true
 	h.ps2FailCount = 0
 
+	// 用固定掩码表重建当前按键与边沿集合，未支持的位保持 0。
 	h.ps2Buttons = 0
 	h.ps2Pressed = 0
 	for _, mask := range ps2ButtonMasks {
@@ -318,16 +336,17 @@ func (h *hardware) readPS2() {
 		}
 	}
 
-	// The right stick Y axis is inverted by the hardware layer so forward is
-	// positive. LX is right-positive; LY drives the sonar servo in Manual.
+	// 右摇杆 Y 轴在这里取反，使前向为正；LX 右向为正；LY 在手动模式驱动
+	// 声呐舵机。
 	h.ps2RX = h.ps2.GetStick(ps2.PSS_RX)
 	h.ps2RY = -h.ps2.GetStick(ps2.PSS_RY)
 	h.ps2LX = h.ps2.GetStick(ps2.PSS_LX)
 	h.ps2LY = h.ps2.GetStick(ps2.PSS_LY)
 }
 
-// ps2ButtonMasks is every button the control layer understands. The remaining
-// controller bits (D-pad, L3/R3) are unused by the car.
+// ps2ButtonMasks 是控制层认识的全部按键。掩码语义：SELECT 急停、START 武装、
+// L1/L2/Square 切模式、Triangle/Cross 调速度档、R1/R2 档位清零；详见
+// control.Btn* 常量。手柄的 D-pad、L3/R3 等其余位不参与车辆控制，故不采集。
 var ps2ButtonMasks = [...]uint16{
 	control.BtnSelect,
 	control.BtnStart,
@@ -340,9 +359,8 @@ var ps2ButtonMasks = [...]uint16{
 	control.BtnSquare,
 }
 
-// readEncoders converts the 100ms quadrature delta into counts per second.
-// The very first delta is discarded: it covers everything counted since the
-// timer was enabled at boot, including configuration glitches.
+// readEncoders 把 100ms 的正交增量换算成 counts/s。首个 delta 必须丢弃：它
+// 包含定时器自启动以来（含初始化抖动）的全部计数，不代表一个采样周期。
 func (h *hardware) readEncoders() {
 	if !h.encPrimed {
 		h.encPrimed = true
@@ -363,6 +381,8 @@ func (h *hardware) readEncoders() {
 	}
 }
 
+// countsPerSec 把每 100ms 的计数差换算成 counts/s（×10），并饱和到 int16，
+// 以匹配遥测的 16 位字段。
 func countsPerSec(delta int32) int16 {
 	v := delta * (1000 / int32(encoderReadTicks*10))
 	if v > 32767 {
@@ -374,26 +394,25 @@ func countsPerSec(delta int32) int16 {
 	return int16(v)
 }
 
-// ApplyDrive is the only actuator write point. The motor output is gated by
-// the safety state. The control layer's ApplySafety already zeroes Steering
-// and centers the sonar when disarmed, so both servo writes remain safe in
-// every state and keep the actuators at their safe pose on a failsafe.
+// ApplyDrive 是唯一执行器写入点。电机只在 Armed && !Failsafe 时输出，否则
+// 滑行停车；control.ApplySafety 已把未武装/故障时的 Steering 清零、声呐回中，
+// 所以两路舵机在所有状态下都有安全目标。
 //
-// Host servo overrides win over the frame only while the host is allowed to
-// tune. When the car is armed outside Link the override is cleared below and
-// the safety/control frame always wins.
+// 上位机舵机覆盖只在“允许调参”时压过控制帧；车辆在 Link 之外被武装、急停
+// 或切换模式时，覆盖在迁移瞬间清除，之后由控制/安全帧接管。
 func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 	h.lastFrame = f
 
+	// 安全门：武装且无锁存故障才给电机速度，否则滑行停车。
 	if st.Armed && !st.Failsafe {
 		h.motor.SetSpeed(f.Left, f.Right)
 	} else {
 		h.motor.Stop()
 	}
 
-	// The host loses the servos when it arms outside Link, stops the car, or
-	// switches mode. Clear once on the transition; a host position written
-	// afterwards while disarmed or in Link is allowed to persist.
+	// 覆盖失效的三个时机：模式切换、Link 之外重新武装、进入急停
+	// （FailsafeDisarmed）。只在迁移瞬间清除；之后未武装/Link 中写入的主机
+	// 位置可以继续保持。
 	if st.Mode != h.lastMode ||
 		(st.Armed && !h.lastArmed && st.Mode != control.ModeLink) ||
 		(st.Failsafe && (!h.lastFailsafe || h.lastReason != control.FailsafeDisarmed) &&
@@ -405,14 +424,17 @@ func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 	h.lastFailsafe = st.Failsafe
 	h.lastReason = st.Reason
 
+	// 未武装或 Link 模式允许上位机调舵机（control.PermTune）。
 	hostTune := control.HostAllows(st, control.PermTune)
 
+	// 默认跟控制帧；允许调参且有持久覆盖时用主机脉宽。
 	steer := control.TurnPulseNs(f.Steering, cfg.Servo)
 	if hostTune && h.hostSteerActive {
 		steer = h.hostSteerPulseNs
 	}
 	h.setSteering(steer)
 
+	// SonarAngle=-1 表示 Link 下“保持不动”；有覆盖时同样让主机角度优先。
 	sonar := f.SonarAngle
 	if hostTune && h.hostSonarActive {
 		sonar = h.hostSonarAngle
@@ -422,16 +444,15 @@ func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 	}
 }
 
-// clearHostOverrides hands both servos back to the control frame. The
-// last-written caches are kept so an unchanged pulse still skips I2C.
+// clearHostOverrides 把两路舵机交还控制帧；保留最近写入缓存，下一拍若目标
+// 相同仍然跳过 I2C。
 func (h *hardware) clearHostOverrides() {
 	h.hostSteerActive = false
 	h.hostSonarActive = false
 }
 
-// setSteering writes channel 0 only when the pulse actually changes; the
-// PCA9685 is on the shared I2C bus and the steering pulse repeats unchanged
-// for most ticks.
+// setSteering 仅在脉宽变化时写通道 0。PCA9685 与 OLED/MPU 共享 I2C，转向
+// 脉宽大多数拍不变，缓存能显著减少总线事务。
 func (h *hardware) setSteering(pulseNs int32) {
 	if h.steerPulseSet && pulseNs == h.lastSteerPulse {
 		return
@@ -441,7 +462,7 @@ func (h *hardware) setSteering(pulseNs int32) {
 	h.steerPulseSet = true
 }
 
-// setSonarAngle writes channel 1 only when the angle changes.
+// setSonarAngle 仅在角度变化时写通道 1，理由同 setSteering。
 func (h *hardware) setSonarAngle(angle int16) {
 	if h.sonarAngleSet && angle == h.lastSonarAngle {
 		return
@@ -451,25 +472,24 @@ func (h *hardware) setSonarAngle(angle int16) {
 	h.sonarAngleSet = true
 }
 
-// ApplyAction executes one deferred communication action after the drive
-// frame was applied, so host positioning wins for this tick. Each steering or
-// sonar write also becomes a persistent override that ApplyDrive re-asserts
-// on later ticks while the host is allowed to tune. PID/level tuning is
-// already applied by comm and needs no hardware write.
+// ApplyAction 执行一条延迟通信动作。动作在本拍 ApplyDrive 之后按批内顺序
+// 执行，因此同一批里后面的舵机命令覆盖前面的，且能压过本拍的安全回中。
+//
+// AkeMan 支持的舵机/IMU 动作会写硬件；ActionSetLevel/ActionSetPID 已由 comm
+// 直接改 State，ActionNone 或未知枚举在这里是 no-op。
 func (h *hardware) ApplyAction(a comm.Action) {
 	switch a.Kind {
 	case comm.ActionSteeringAngle:
-		// Map the generic 0..180 angle onto the calibrated turn range so the
-		// host cannot drive the servo past its mechanical endpoints. 90 is
-		// straight ahead; the resulting pulse includes the configured trim.
+		// 把通用的 0..180° 映射到本车标定的转向行程，防止上位机把舵机
+		// 驱到机械端点之外。90° 是正前方；脉宽计算包含配置的 trim。
 		turn := control.Clamp100((a.A - 90) * 100 / 90)
 		pulse := control.TurnPulseNs(turn, cfg.Servo)
 		h.hostSteerPulseNs = pulse
 		h.hostSteerActive = true
 		h.setSteering(pulse)
 	case comm.ActionSteeringPulse:
-		// The wire pulse is in nanoseconds but still has to respect this
-		// car's calibrated steering span.
+		// 线上脉宽已是 ns，但仍要夹到本车标定的转向行程，而不是通用
+		// 0.5–2.5ms。
 		pulse := a.A
 		if pulse < cfg.Servo.MinPulseNs {
 			pulse = cfg.Servo.MinPulseNs
@@ -480,15 +500,17 @@ func (h *hardware) ApplyAction(a comm.Action) {
 		h.hostSteerActive = true
 		h.setSteering(pulse)
 	case comm.ActionSteeringCenter:
+		// 清除覆盖并回到 turn=0（中位+trim）。
 		h.hostSteerActive = false
 		h.setSteering(control.TurnPulseNs(0, cfg.Servo))
 	case comm.ActionSonarAngle:
+		// 记录持久覆盖，后续拍 ApplyDrive 会继续使用该角度。
 		h.hostSonarAngle = int16(a.A)
 		h.hostSonarActive = true
 		h.setSonarAngle(h.hostSonarAngle)
 	case comm.ActionResetYaw:
-		// Only a calibrated, currently healthy sensor has a yaw worth
-		// resetting; an untrusted sensor is ignored by control anyway.
+		// 只有已校准且当前健康的传感器才值得复位；控制层本来也不使用
+		// 不可信传感器的 yaw。
 		if h.mpu != nil && h.mpuCalibrated && h.mpu.Healthy() {
 			h.mpu.ResetYaw()
 			h.yawCentiDeg = 0
@@ -496,41 +518,48 @@ func (h *hardware) ApplyAction(a comm.Action) {
 	}
 }
 
-// SendTelemetry builds and writes one 16-byte telemetry event. UART writes are
-// main-loop only. IR mask bit0 is the left sensor and bit1 the right sensor.
+// SendTelemetry 编码并发送一帧 16 字节遥测事件（每 100ms，seq 是 uint8，自然
+// 回绕）。UART 写仅限主循环。
+//
+// flags 位映射：bit0 armed、bit1 PS2 在线、bit2 避障进行中、bit3 有障碍、
+// bit4 IMU 有效、bit5 循迹见线、bit6 Link、bit7 failsafe 锁存。
+// IRMask bit0=左、bit1=右；LineMask 低 5 位对应 Tracking1..5；距离无效或超出
+// uint16 时填 0xFFFF；yaw 饱和到 int16（约 ±327.67°）；编码器单位 counts/s，
+// 已在采样处饱和。
 func (h *hardware) SendTelemetry(st *control.State, seq uint8) {
 	var t protocol.Telemetry
 	t.Mode = uint8(st.Mode)
 
 	var flags uint8
 	if st.Armed {
-		flags |= 1 << 0
+		flags |= 1 << 0 // bit0: 已武装
 	}
 	if st.PS2OK {
-		flags |= 1 << 1
+		flags |= 1 << 1 // bit1: PS2 最近一次读取正常
 	}
 	if st.Avoid.Phase != control.AvoidIdle {
-		flags |= 1 << 2
+		flags |= 1 << 2 // bit2: 避障 FSM 非 Idle
 	}
 	if h.obstacle() {
-		flags |= 1 << 3
+		flags |= 1 << 3 // bit3: 当前有障碍
 	}
 	if h.lastInputs.IMUOK {
-		flags |= 1 << 4
+		flags |= 1 << 4 // bit4: IMU 已校准且健康
 	}
 	if st.Line.Active {
-		flags |= 1 << 5
+		flags |= 1 << 5 // bit5: 循迹看到线
 	}
 	if st.Mode == control.ModeLink {
-		flags |= 1 << 6
+		flags |= 1 << 6 // bit6: Link 模式
 	}
 	if st.Failsafe {
-		flags |= 1 << 7
+		flags |= 1 << 7 // bit7: 有锁存故障
 	}
 	t.Flags = flags
 
 	t.Throttle = int8(h.lastFrame.Throttle)
 	t.Turn = int8(h.lastFrame.Turn)
+	// 0xFFFF 是协议约定的“本次无效”；超范围也按无效处理。
 	if h.lastInputs.SonarValid && h.lastInputs.SonarMM >= 0 && h.lastInputs.SonarMM <= 0xFFFF {
 		t.DistanceMM = uint16(h.lastInputs.SonarMM)
 	} else {
@@ -547,6 +576,7 @@ func (h *hardware) SendTelemetry(st *control.State, seq uint8) {
 			t.LineMask |= 1 << uint(i)
 		}
 	}
+	// 遥测只有 int16：饱和而不是回绕，避免上位机把大角度看成反方向。
 	t.YawCenti = clampInt16(h.lastInputs.YawCentiDeg)
 	t.EncL = h.encL
 	t.EncR = h.encR
@@ -554,9 +584,8 @@ func (h *hardware) SendTelemetry(st *control.State, seq uint8) {
 	h.writeFrame(protocol.EncodeTelemetry(t, seq))
 }
 
-// obstacle reports the live obstacle condition used by the telemetry flag:
-// the last drive frame's flag, either front IR sensor, or a valid sonar echo
-// inside the threshold.
+// obstacle 计算遥测的实时障碍位：本拍驾驶帧已标记、任一路 IR 见障碍，或
+// 声呐有效读数严格小于阈值（等于阈值仍可通行）。
 func (h *hardware) obstacle() bool {
 	if h.lastFrame.Flags&control.FlagObstacle != 0 {
 		return true
@@ -568,7 +597,7 @@ func (h *hardware) obstacle() bool {
 		h.lastInputs.SonarMM < cfg.ObstacleDistThresholdMM
 }
 
-// clampInt16 saturates the yaw field for telemetry.
+// clampInt16 把 0.01° 的 yaw 饱和到 int16，防止遥测字段回绕。
 func clampInt16(v int32) int16 {
 	if v > 32767 {
 		return 32767
@@ -579,8 +608,8 @@ func clampInt16(v int32) int16 {
 	return int16(v)
 }
 
-// writeFrame encodes one protocol frame into a fixed stack buffer and writes
-// it. It never allocates.
+// writeFrame 把一帧编码进固定 [protocol.MaxFrame]byte 栈缓冲后写出，全程不
+// 分配内存；主循环是唯一调用者。
 func (h *hardware) writeFrame(f protocol.Frame) {
 	var buf [protocol.MaxFrame]byte
 	if n := protocol.Encode(f, buf[:]); n > 0 {
@@ -588,28 +617,31 @@ func (h *hardware) writeFrame(f protocol.Frame) {
 	}
 }
 
-// ServiceDisplay redraws the framebuffer every 250ms and flushes at most one
-// dirty page every 20ms. Both operations run on the main goroutine; after five
-// consecutive page failures the display is disabled so a missing panel cannot
-// keep costing I2C time.
+// ServiceDisplay 每 250ms 重绘整屏（8 行）并标脏，每 20ms 最多刷新一个脏页，
+// 从 displayPage 起轮询，保证各页公平推进。连续 5 次页刷新失败即永久关闭
+// 显示，避免缺失的面板持续占用 I2C 时间。
 func (h *hardware) ServiceDisplay(nowMs int64, st *control.State) {
+	// 面板缺失/已判死：显示路径完全退出。
 	if !h.displayOK {
 		return
 	}
 	b := h.display.Buffer()
 
 	if nowMs-h.lastDrawMs >= drawIntervalMs {
+		// 绘图只改显存；重绘后整屏标脏，下次刷新从第 0 页开始。
 		h.lastDrawMs = nowMs
 		Draw(b, st)
 		b.MarkAllDirty()
 		h.displayPage = 0
 	}
 
+	// 限制刷新频率：一页 I2C 约 3.3ms，20ms 一拍避免挤占控制。
 	if nowMs-h.lastFlushMs < flushIntervalMs {
 		return
 	}
 	h.lastFlushMs = nowMs
 
+	// 从上次位置找下一个脏页；只刷一页就返回，保持主循环节拍。
 	for i := 0; i < fb.Pages; i++ {
 		page := (h.displayPage + i) % fb.Pages
 		if !b.Dirty(page) {
@@ -617,11 +649,11 @@ func (h *hardware) ServiceDisplay(nowMs int64, st *control.State) {
 		}
 		h.displayPage = (page + 1) % fb.Pages
 		if h.display.FlushPage(page) {
-			h.displayFails = 0
+			h.displayFails = 0 // 任一页成功即认为总线恢复
 		} else if h.displayFails < 255 {
 			h.displayFails++
 			if h.displayFails >= 5 {
-				h.displayOK = false
+				h.displayOK = false // 连续失败：放弃显示，不再尝试 I2C
 			}
 		}
 		return

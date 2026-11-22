@@ -5,80 +5,83 @@ import (
 	"github.com/zombie-k/tinygo/firmware/internal/control"
 )
 
-// cfg is the AkeMan car tuning. It is a pure value: the control package never
-// guesses defaults, and every field below is fixed by the PCB V2 design.
+// cfg 是 AkeMan 的整车标定。它是一个纯值：control 包不猜默认值，下列字段
+// 由 PCB V2 设计与实车标定固定。
 //
-// AkeMan is the full chassis: Ackermann mixing with a steering servo, MPU6050
-// yaw, front IR sensors and a scanning sonar. It therefore supports Manual,
-// Tracker, Auto avoidance and host Link modes.
+// AkeMan 是完整底盘：阿克曼混控 + 转向舵机、MPU6050 yaw、前向 IR 与扫描
+// 声呐，因此开放 Manual、Tracker、Auto 避障与上位机 Link 四种模式。
+// 单位：速度/转向为百分比（[0,100] 或 [-100,100]），舵机脉宽 ns，距离 mm，
+// 角度 0.01°，时间 ms；PID 增益 ×1000。
 var cfg = control.Config{
-	DefaultMode:      control.ModeManual,
-	Chassis:          control.ChassisAckermann,
-	AllowAuto:        true,
+	DefaultMode:      control.ModeManual,       // 上电手动，操作员显式武装
+	Chassis:          control.ChassisAckermann, // 阿克曼：内轮按转向比例减速
+	AllowAuto:        true,                     // 有 IR/IMU，支持自动避障
 	AllowLink:        true,
 	HasSteeringServo: true,
 	HasIMU:           true,
 
-	MaxLevel:        90,
-	SteeringGainPct: 100,
+	MaxLevel:        90,  // 速度档上限 90%
+	SteeringGainPct: 100, // 手动 LX 到转向量的增益 100%
+	// 转向舵机机械行程标定：中位 1.5ms，两侧约 ±0.333ms；Trim +50µs 把
+	// 中位移到 1.55ms，不改变两端点。
 	Servo: control.ServoConfig{
 		MinPulseNs: 1_166_666,
 		MidPulseNs: 1_500_000,
 		MaxPulseNs: 1_833_333,
 		TrimNs:     50_000,
 	},
-	IRThrottleLimit: 30,
+	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
-	ObstacleDistThresholdMM:   350,
-	SonarValidWindowMs:        150,
-	ScanSettleMs:              250,
-	AvoidCooldownMs:           300,
-	AvoidPrefer45HysteresisMM: 100,
-	AvoidTurnMode:             control.AvoidTurnTank,
-	TankTurnSpeedPct:          50,
-	ArcTurnThrottlePct:        60,
-	Turn45TimeoutMs:           2500,
-	Turn90TimeoutMs:           3000,
-	Turn180TimeoutMs:          4000,
-	TurnToleranceCentiDeg:     500,
-	YawSign:                   1,
+	ObstacleDistThresholdMM:   350,                   // 声呐 <350mm 视为障碍；等于阈值仍可通行
+	SonarValidWindowMs:        150,                   // 回波超过 150ms 未更新即无效
+	ScanSettleMs:              250,                   // 扫描舵机到位后等待 250ms 再采样
+	AvoidCooldownMs:           300,                   // 转向结束后的冷却时间
+	AvoidPrefer45HysteresisMM: 100,                   // 45° 扇区落后不超过 100mm 时仍优先 90°
+	AvoidTurnMode:             control.AvoidTurnTank, // 坦克转向，不依赖转向舵机
+	TankTurnSpeedPct:          50,                    // 坦克转向轮速 ±50%
+	ArcTurnThrottlePct:        60,                    // 仅 Arc 转向模式使用；Tank 下不生效
+	Turn45TimeoutMs:           2500,                  // 无 yaw 判据时的 45° 转向时间兜底
+	Turn90TimeoutMs:           3000,                  // 90° 转向时间兜底
+	Turn180TimeoutMs:          4000,                  // 180° 转向时间兜底
+	TurnToleranceCentiDeg:     500,                   // 到达容差 5°，滤除 yaw 噪声
+	YawSign:                   1,                     // yaw 与转向方向对齐；0 会关闭 yaw 判据
 
-	TrackerKp:          300,
-	TrackerKi:          0,
-	TrackerKd:          800,
-	TrackerMaxIntegral: 100000,
-	TrackerLostLineMs:  200,
-	LostLinePolicy:     control.LostLineSearchThenStop,
-	LineOrder:          control.LineTracking1Leftmost,
+	TrackerKp:          300,                            // ×1000 = 0.3
+	TrackerKi:          0,                              // 循迹不使用积分
+	TrackerKd:          800,                            // ×1000 = 0.8
+	TrackerMaxIntegral: 100000,                         // 积分项限幅；Ki=0 时实际不生效
+	TrackerLostLineMs:  200,                            // 丢线搜索 200ms 后按策略停车
+	LostLinePolicy:     control.LostLineSearchThenStop, // 先沿最后方向搜索，超时停车
+	LineOrder:          control.LineTracking1Leftmost,  // Tracking1 在最左
 
-	StopOnLinkLoss: true,
-	LinkTimeoutMs:  500,
+	StopOnLinkLoss: true, // PS2 连续失败锁存时同时 disarm；Link 超时总是 disarm
+	LinkTimeoutMs:  500,  // Link 超过 500ms 无驾驶命令即判定失联
 }
 
-// pins is the AkeMan board layout: Tracking5 is on PC1, unlike the Arcade's
-// PC14. See firmware/internal/board.
+// pins 是 AkeMan 板级布局：Tracking5 在 PC1，不同于 Arcade 的 PC14。
+// 详见 firmware/internal/board。
 var pins = board.Akeman
 
 const (
-	// steeringServoChannel is the PCA9685 channel of the front-wheel steering
-	// servo; sonarServoChannel pans the HC-SR04.
+	// steeringServoChannel 是 PCA9685 上前轮转向舵机的通道；sonarServoChannel
+	// 是 HC-SR04 扫描舵机的通道。
 	steeringServoChannel uint8 = 0
 	sonarServoChannel    uint8 = 1
 
-	// firmwareVersion is shown on the last OLED line.
+	// firmwareVersion 显示在 OLED 最后一行。
 	firmwareVersion = "v2.0"
 
-	// Loop cadences, all derived from the single 10ms control tick.
-	ps2ReadTicks      uint32 = 5  // 50ms: ReadGamepadFast
-	irReadTicks       uint32 = 5  // 50ms: direct GPIO polling
-	sonarTriggerTicks uint32 = 5  // 50ms: Take previous echo, Trigger next
-	mpuUpdateTicks    uint32 = 2  // 20ms: MPU6050 sample/integration
-	encoderReadTicks  uint32 = 10 // 100ms: quadrature deltas -> counts/s
+	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
+	ps2ReadTicks      uint32 = 5  // 50ms：PS2 快读
+	irReadTicks       uint32 = 5  // 50ms：IR 直接轮询 GPIO
+	sonarTriggerTicks uint32 = 5  // 50ms：Take 上次回波，Trigger 下次
+	mpuUpdateTicks    uint32 = 2  // 20ms：MPU6050 采样与 yaw 积分
+	encoderReadTicks  uint32 = 10 // 100ms：正交增量 → counts/s
 
-	ps2ReconfigIntervalMs int64 = 1000 // retry a missing receiver at most 1/s
-	ps2FailLimit          uint8 = 3    // consecutive bad packets = receiver gone
-	telemetryIntervalMs   int64 = 100
-	drawIntervalMs        int64 = 250
-	flushIntervalMs       int64 = 20
-	mpuCalibrateDelayMs   int64 = 2000 // keep-still prompt before calibration
+	ps2ReconfigIntervalMs int64 = 1000 // 缺失接收机最多每秒重握手一次
+	ps2FailLimit          uint8 = 3    // 连续 3 个坏包 = 接收机掉线
+	telemetryIntervalMs   int64 = 100  // 遥测事件周期
+	drawIntervalMs        int64 = 250  // 整屏重绘周期
+	flushIntervalMs       int64 = 20   // 单页刷新最小间隔
+	mpuCalibrateDelayMs   int64 = 2000 // 校准前的静止提示时间
 )
