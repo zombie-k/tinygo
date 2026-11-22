@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/test/oled-dma/dev"
+	"github.com/zombie-k/tinygo/legacy/test/oled-dma/dev"
 	"machine"
 	"strconv"
 	"time"

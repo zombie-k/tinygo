@@ -3,7 +3,7 @@ package main
 import (
 	"github.com/zombie-k/tinygo/pkg/display"
 	"github.com/zombie-k/tinygo/pkg/dwt"
-	remote "github.com/zombie-k/tinygo/pkg/playstation"
+	remote "github.com/zombie-k/tinygo/legacy/pkg/playstation"
 	"github.com/zombie-k/tinygo/pkg/tool"
 	"machine"
 	"time"

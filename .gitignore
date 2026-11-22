@@ -1,1 +1,8 @@
 .idea/
+/cmd
+/uart
+/ioctl
+*.elf
+*.bin
+*.hex
+*.swp

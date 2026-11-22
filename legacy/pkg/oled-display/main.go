@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/pkg/oled-display/display"
-	"github.com/zombie-k/tinygo/pkg/oled-display/hardware"
+	"github.com/zombie-k/tinygo/legacy/pkg/oled-display/display"
+	"github.com/zombie-k/tinygo/legacy/pkg/oled-display/hardware"
 	"image/color"
 	"machine"
 	"strconv"

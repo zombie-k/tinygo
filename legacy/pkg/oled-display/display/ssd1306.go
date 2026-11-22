@@ -2,7 +2,7 @@ package display
 
 import (
 	"device/stm32"
-	"github.com/zombie-k/tinygo/pkg/oled-display/hardware"
+	"github.com/zombie-k/tinygo/legacy/pkg/oled-display/hardware"
 	"image/color"
 	"machine"
 	"runtime/volatile"

@@ -15,7 +15,7 @@ import (
 	"machine"
 	"time"
 
-	"github.com/zombie-k/tinygo/sensor/mpu6050dmp"
+	"github.com/zombie-k/tinygo/legacy/sensor/mpu6050dmp"
 )
 
 func main() {

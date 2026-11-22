@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/binary"
-	"github.com/zombie-k/tinygo/pkg/uart"
+	"github.com/zombie-k/tinygo/legacy/pkg/uart"
 	"log"
 	"os"
 	"os/signal"
