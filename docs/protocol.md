@@ -307,7 +307,7 @@ i8 turn：    -100（左）..100（右）
 
 - **仅在 Link 模式生效**；`ready=false` 时命令被接受并刷新 `lastLink`，但不产生运动。重新使能后，仅当最后一次命令距使能不超过 500ms 时才会继续执行，否则 Link 超时回 Manual 且不运动。非 Link 模式返回 `ResultNotReady`。
 - 被接受时保存为 `linkThrottle/linkTurn` 并刷新 `lastLink`；输出前再经 `LinkOutput` 限幅到 -100..100。
-- 控制周期 20ms：油门/转向 → 混控（akeman `AckermannMix`，arcade `ArcadeMix`）→ 设置速度环目标；L298N PWM 由 50ms 速度环写出。
+- 控制周期 20ms：油门/转向 → 混控（akeman `AckermannMix`，arcade `ArcadeMix`）→ 设置速度环目标；TB6612 PWM 由 50ms 速度环写出。
 
 ### 5.9 Chassis.SetWheel（0x01/0x02）
 

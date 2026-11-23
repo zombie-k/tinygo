@@ -22,7 +22,7 @@ import "github.com/zombie-k/tinygo/pkg/pid"
     ├─ 斜率限制：|PWM - prevPWM| ≤ SlewLimit
     ├─ 死区补偿：|PWM| < MinPWM 时抬到 ±MinPWM
     ├─ 堵转检测：|PWM| ≥ StallPWM 且 |actual| 很小，连续 StallCycles 次 → 锁定
-    └─ 写 L298N
+    └─ 写 TB6612
 --------------------------------------------------------------------------------
 关键公式：
   setpointL = targetL × MaxPulsesL / 100
