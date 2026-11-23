@@ -5,7 +5,7 @@ Arcade（差速/街机转向）整车固件设计说明
 
 一、硬件拓扑
   MCU：STM32F103C8T6（Blue Pill，72MHz），TinyGo target=bluepill。
-  动力：L298N 双 H 桥。TIM4 CH3/CH4 输出 100Hz PWM（PB8/PB9），
+  动力：TB6612FNG 双 H 桥。TIM4 CH3/CH4 输出 20kHz PWM（PB8/PB9），
         左右轮独立调速，靠左右差速转向（没有前轮转向舵机）。
   云台：PCA9685 通道 1 驱动超声波云台；其余通道留作扩展。所有通道
         统一使用 0.5–2.5ms 通用脉宽范围（不存在 TurnServo 窄区间）。
@@ -16,7 +16,7 @@ Arcade（差速/街机转向）整车固件设计说明
   BadCmd，遥测 ir_mask/yaw 固定 0，SetMode(2) 返回 BadArg。
 
 二、引脚语义（对应下方 var 块）
-  PWMA/PWMB       PB8/PB9         TIM4 CH3/CH4，左/右电机 PWM，100Hz
+  PWMA/PWMB       PB8/PB9         TIM4 CH3/CH4，左/右电机 PWM，20kHz
   AIN1/AIN2       PB15/PB14       左电机方向（一高一低决定正反转）
   BIN1/BIN2       PB13/PB12       右电机方向
   EncLA/EncLB     PA6/PA7         左编码器 A/B（TIM3 CH1/CH2）
@@ -32,7 +32,7 @@ Arcade（差速/街机转向）整车固件设计说明
   1. 上电延时 1s：等待电源、手柄接收器与总线稳定。
   2. 关 JTAG、配置 UART/LED、尽早启用 DWT（超声、PS2 时序、10ms 节拍）。
   3. I2C 死锁恢复后配置 400kHz，初始化 PCA9685 与 OLED。
-  4. L298N 初始化后立刻 Stop()，确保上电不会因方向引脚悬空而窜车。
+  4. TB6612 初始化后立刻 Stop()，确保上电不会因方向引脚悬空而窜车。
   5. 编码器与速度控制器、超声波、循迹、PS2 握手（最多 6 次，失败仅提示）。
   6. 最后写入安全默认值：Manual、ready=false、云台回中、遥测 100ms。
   注意：本车没有 MPU，因此没有 akeman 的开机 2s 静止校准阶段。
@@ -56,17 +56,17 @@ import (
 	"encoding/binary"
 	"time"
 
+	"github.com/zombie-k/tinygo/drivers/gamepad"
+	"github.com/zombie-k/tinygo/drivers/motor"
+	"github.com/zombie-k/tinygo/drivers/oled"
+	"github.com/zombie-k/tinygo/drivers/sonar"
+	"github.com/zombie-k/tinygo/drivers/tracking"
 	"github.com/zombie-k/tinygo/pkg/car"
-	"github.com/zombie-k/tinygo/pkg/display"
 	"github.com/zombie-k/tinygo/pkg/dwt"
 	"github.com/zombie-k/tinygo/pkg/encoder"
 	"github.com/zombie-k/tinygo/pkg/pid"
 	"github.com/zombie-k/tinygo/pkg/protocol"
-	"github.com/zombie-k/tinygo/pkg/remote"
 	"github.com/zombie-k/tinygo/pkg/tool"
-	"github.com/zombie-k/tinygo/sensor/motor"
-	"github.com/zombie-k/tinygo/sensor/tracking"
-	"github.com/zombie-k/tinygo/sensor/ultrasonic"
 	"machine"
 	"tinygo.org/x/drivers/pca9685"
 )
@@ -78,7 +78,7 @@ var (
 	led  = machine.LED
 	i2c  = machine.I2C1
 
-	// L298N：PWMA/PWMB 为 TIM4 两路 PWM（100Hz）；AIN/BIN 为左右电机方向。
+	// TB6612：PWMA/PWMB 为 TIM4 两路 PWM（20kHz）；AIN/BIN 为左右电机方向。
 	PWMA = machine.PB8
 	PWMB = machine.PB9
 	AIN1 = machine.PB15
@@ -117,14 +117,15 @@ type app struct {
 	cfg Config
 
 	// 外设与算法对象（无 MPU/红外/避障，故比 akeman 少若干成员）。
-	driver     *motor.L298N
-	oled       *display.OLED
+	driver     motor.Driver
+	oled       oled.Screen
 	servos     pca9685.Dev
 	encL       *encoder.HardwareEncoder
 	encR       *encoder.HardwareEncoder
 	speed      *car.SpeedController
-	tracker    *tracking.Tracker
-	ps2        *remote.PlayStation
+	tracker    tracking.Sensor
+	sonar      sonar.Sensor
+	ps2        gamepad.Gamepad
 	trackerPID *pid.Controller
 	dwtOK      bool
 
@@ -218,11 +219,11 @@ func main() {
 		// 50ms 慢环：PS2 软件 SPI 会阻塞数毫秒；距离与手柄先于控制更新。
 		if tick%5 == 0 {
 			a.pollPS2()
-			if d := ultrasonic.GetDistance(); d >= 0 {
-				a.dist = d
+			if r := a.sonar.Read(); r.Valid {
+				a.dist = r.DistanceMM
 				a.lastDistTick = tick
 			}
-			ultrasonic.Trigger()
+			a.sonar.Trigger()
 		}
 		// 超过 150ms 无新距离视为无效，遥测编码为 0xFFFF。
 		if tick-a.lastDistTick > 15 {
@@ -232,7 +233,7 @@ func main() {
 		if tick%2 == 0 {
 			a.control(now)
 		}
-		// 50ms 速度环：读编码器、跑增量 PID、写 L298N。
+		// 50ms 速度环：读编码器、跑增量 PID、写 TB6612。
 		if tick%5 == 0 {
 			a.speedTick()
 		}
@@ -260,7 +261,7 @@ func (a *app) setup() {
 	a.dwtOK = dwt.Enable()
 
 	// 先解除 I2C 总线死锁（从机可能拉低 SDA），再配置 400kHz。
-	display.RecoverI2C(machine.PB6, machine.PB7)
+	oled.RecoverI2C(machine.PB6, machine.PB7)
 	time.Sleep(50 * time.Millisecond)
 	i2c.Configure(machine.I2CConfig{
 		Frequency: 400_000,
@@ -273,12 +274,23 @@ func (a *app) setup() {
 	a.servos.Configure(pca9685.PWMConfig{Period: a.cfg.PeriodNs})
 
 	// OLED 先显示初始化提示，便于现场判断卡在哪个阶段。
-	a.oled = display.NewOLED(i2c, 0x3C)
+	a.oled = oled.NewSSD1306(i2c, 0x3C)
 	a.oled.ShowLine(0, "System Init...")
 	a.oled.Display()
 
 	// 电机驱动初始化后立即 Stop，确保上电到首次控制之间不会窜车。
-	a.driver = motor.NewL298N(machine.TIM4, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
+	a.driver = motor.NewTB6612(motor.TB6612Config{
+		PWM:      machine.TIM4,
+		PWMA:     PWMA,
+		PWMB:     PWMB,
+		AIN1:     AIN1,
+		AIN2:     AIN2,
+		BIN1:     BIN1,
+		BIN2:     BIN2,
+		STBY:     a.cfg.STBY,
+		HasSTBY:  a.cfg.HasSTBY,
+		PeriodNs: a.cfg.MotorPeriodNs,
+	})
 	a.driver.Stop()
 
 	// 左轮 TIM3、右轮 TIM2 硬件正交编码器；速度控制器负责闭环与堵转保护。
@@ -287,16 +299,16 @@ func (a *app) setup() {
 	a.speed = car.NewSpeedController(a.cfg.Speed)
 
 	// 超声波注册后先触发一次，尽快得到首个有效距离。
-	ultrasonic.Register(trig, echo)
-	ultrasonic.Trigger()
+	a.sonar = sonar.NewHCSR04(trig, echo)
+	a.sonar.Trigger()
 
 	// 循迹与循迹 PID（系数内部放大 1000 倍），设置积分限幅防饱和。
-	a.tracker = tracking.NewTracker(tracking1, tracking2, tracking3, tracking4, tracking5)
+	a.tracker = tracking.NewDigital(tracking1, tracking2, tracking3, tracking4, tracking5)
 	a.trackerPID = pid.New(a.cfg.Tracker.PID.Kp, a.cfg.Tracker.PID.Ki, a.cfg.Tracker.PID.Kd)
 	a.trackerPID.SetMaxIntegral(a.cfg.Tracker.PID.MaxIntegral)
 
 	// PS2 握手失败只提示，不影响 UART/Link 控制。
-	a.ps2 = remote.NewPlayStation(clk, sel, cmd, dat)
+	a.ps2 = gamepad.NewPS2(clk, sel, cmd, dat)
 	a.initPS2()
 
 	// 安全默认状态：Manual、未使能、遥测 100ms、云台回中。
@@ -310,7 +322,7 @@ func (a *app) setup() {
 // 失败不阻止启动：UART/Link 仍可控制，只是 Manual 模式不可用。
 func (a *app) initPS2() {
 	for i := 0; i < 6; i++ {
-		if a.ps2.ConfigGamepad(false, true) == 0 {
+		if a.ps2.Config(false, true) {
 			return
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -341,7 +353,7 @@ StopOnLinkLoss（或当前是 Manual）立即撤销 ready，避免断线后车�
 Link 模式由 UART 保活，不因 PS2 掉线而退出。
 */
 func (a *app) pollPS2() {
-	if !a.ps2.ReadGamepad(false, 0) {
+	if !a.ps2.Read() {
 		a.conn = false
 		// 失联时清空摇杆缓存，避免重新使能后按旧值驱动。
 		a.stickX = 0
@@ -357,48 +369,48 @@ func (a *app) pollPS2() {
 	led.Low()
 
 	// 模式切换：Tracker 进入时复位 PID，防止旧积分/历史误差残留。
-	if a.ps2.ButtonPressed(remote.PSB_L1) {
+	if a.ps2.ButtonPressed(gamepad.BtnL1) {
 		a.mode = car.ModeManual
 	}
-	if a.ps2.ButtonPressed(remote.PSB_L2) {
+	if a.ps2.ButtonPressed(gamepad.BtnL2) {
 		a.mode = car.ModeTracker
 		a.trackerPID.Reset()
 	}
 	// START 是人工使能开关：切换 ready，由 DriveAllowed 统一门控输出。
-	if a.ps2.ButtonPressed(remote.PSB_START) {
+	if a.ps2.ButtonPressed(gamepad.BtnStart) {
 		a.ready = !a.ready
 	}
 	// SELECT 紧急停止：撤销使能并清理 Link 旧目标。
-	if a.ps2.ButtonPressed(remote.PSB_SELECT) {
+	if a.ps2.ButtonPressed(gamepad.BtnSelect) {
 		a.ready = false
 		a.throttle = 0
 		a.turn = 0
 		a.clearLink()
 	}
 	// 档位调节：level 只影响模式输出层的速度缩放，不是 PWM。
-	if a.ps2.ButtonPressed(remote.PSB_TRIANGLE) {
+	if a.ps2.ButtonPressed(gamepad.BtnTriangle) {
 		a.level += a.cfg.LevelStep
 		if a.level > a.cfg.MaxLevel {
 			a.level = a.cfg.MaxLevel
 		}
 	}
-	if a.ps2.ButtonPressed(remote.PSB_CROSS) {
+	if a.ps2.ButtonPressed(gamepad.BtnCross) {
 		a.level -= a.cfg.LevelStep
 		if a.level < 0 {
 			a.level = 0
 		}
 	}
-	if a.ps2.Button(remote.PSB_R1) || a.ps2.Button(remote.PSB_R2) {
+	if a.ps2.Button(gamepad.BtnR1) || a.ps2.Button(gamepad.BtnR2) {
 		a.level = 0
 	}
 
-	// GetStick 已做中位死区并归一化；RY 向上为负，取反使前进为正。
-	a.stickY = -a.ps2.GetStick(remote.PSS_RY)
-	a.stickX = a.ps2.GetStick(remote.PSS_LX)
+	// Stick 已做中位死区并归一化；RY 向上为负，取反使前进为正。
+	a.stickY = -a.ps2.Stick(gamepad.AxisRY)
+	a.stickX = a.ps2.Stick(gamepad.AxisLX)
 }
 
 /*
-speedTick 每 50ms 执行一次闭环速度更新，是唯一写 L298N PWM 的地方。
+speedTick 每 50ms 执行一次闭环速度更新，是唯一写 TB6612 PWM 的地方。
 
 流程：
  1. 未使能（ready=false）：目标/实际/输出全清零，直接停车；
@@ -406,7 +418,7 @@ speedTick 每 50ms 执行一次闭环速度更新，是唯一写 L298N PWM 的�
     交给 car.SpeedController.Update；
  3. SpeedController 内部做编码器符号修正、增量式 PID（系数放大 1000）、
     PWM 限幅、MinPWM 死区补偿、每周期 SlewLimit 斜坡与堵转检测；
- 4. 返回的 PWM 百分比写 L298N，并缓存 speedL/R 供遥测/OLED 读取；
+ 4. 返回的 PWM 百分比写 TB6612，并缓存 speedL/R 供遥测/OLED 读取；
  5. 堵转锁定（PWM≥StallPWM 但连续 StallCycles 周期脉冲过小）时撤销
     ready 并清零目标，必须人工重新使能。
 
@@ -476,7 +488,7 @@ func (a *app) control(now time.Time) {
 			ObstacleThrottleCap: a.cfg.ManualObstacleThrottleCap,
 		})
 	case car.ModeTracker:
-		a.trkErr = a.tracker.GetErrors()
+		a.trkErr = a.tracker.Read().Error
 		a.throttle, a.turn = car.TrackerOutput(a.trkErr, a.level, a.trackerPID, a.cfg.Tracker)
 	case car.ModeLink:
 		// Link 保活只由 SetMode(3)/SetDrive/SetWheel 续期；Ping/Status 不算。
@@ -560,7 +572,7 @@ func (a *app) currentTelemetry() protocol.Telemetry {
 	if a.mode == car.ModeLink {
 		flags |= protocol.FlagLink
 	}
-	trackerMask := a.tracker.GetMask()
+	trackerMask := a.tracker.Read().Mask
 	if trackerMask != 0 {
 		flags |= protocol.FlagLineActive
 	}
@@ -604,7 +616,7 @@ func (a *app) draw() {
 	a.oled.ShowLine(3, "Thr:"+tool.Itoa(int(a.throttle))+" Turn:"+tool.Itoa(int(a.turn)))
 	a.oled.ShowLine(4, "Lvl:"+tool.Itoa(int(a.level)))
 	a.oled.ShowLine(5, "Err:"+tool.Itoa(int(a.trkErr)))
-	a.oled.ShowLine(6, "T:"+a.tracker.GetPinState())
+	a.oled.ShowLine(6, "T:"+tracking.PinState(a.tracker.Read().Pins))
 	a.oled.Display()
 }
 
@@ -1026,7 +1038,7 @@ func (a *app) execute(p protocol.Packet, now time.Time) {
 		}
 		var pl [4]byte
 		binary.BigEndian.PutUint16(pl[0:2], uint16(int16(a.trkErr)))
-		binary.BigEndian.PutUint16(pl[2:4], a.tracker.GetMask())
+		binary.BigEndian.PutUint16(pl[2:4], a.tracker.Read().Mask)
 		a.sendResponse(p, protocol.ResultOK, pl[:])
 		return
 

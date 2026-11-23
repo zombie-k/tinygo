@@ -23,8 +23,9 @@ AkeMan 参数配置说明（编译期默认值；部分可被协议在运行时�
 import (
 	"time"
 
+	"github.com/zombie-k/tinygo/drivers/imu"
 	"github.com/zombie-k/tinygo/pkg/car"
-	"github.com/zombie-k/tinygo/sensor/mpu6050"
+	"machine"
 )
 
 // Config 是 akeman 的可调参数。
@@ -45,6 +46,9 @@ type Config struct {
 	MPUYawSign                int32             // 偏航符号：+1 右转为正，装反改 -1
 	Avoid                     car.AvoidConfig   // 自动避障状态机参数
 	Speed                     car.SpeedConfig   // 编码器闭环速度环参数
+	STBY                      machine.Pin       // TB6612 待机引脚（可选）
+	HasSTBY                   bool              // false=STBY 已硬件拉高
+	MotorPeriodNs             uint64            // TB6612 PWM 周期，默认 20kHz
 }
 
 var defaultConfig = Config{
@@ -88,9 +92,9 @@ var defaultConfig = Config{
 	// Link 保活：主机应 ≤200ms 发一次 SetDrive/SetWheel，500ms 留 2.5 倍余量；
 	// 超时立即回 Manual、撤销 ready 并停车。Ping/Status 不续期。
 	LinkTimeout:    500 * time.Millisecond,
-	StopOnLinkLoss: true,             // 手柄掉线即撤销 ready（Link 模式除外）
-	MPUYawAxis:     mpu6050.YawAxisY, // 垂直安装，绕 Y 轴积分
-	MPUYawSign:     1,                // 实车右转 yaw 增大；反向则改 -1
+	StopOnLinkLoss: true,         // 手柄掉线即撤销 ready（Link 模式除外）
+	MPUYawAxis:     imu.YawAxisY, // 垂直安装，绕 Y 轴积分
+	MPUYawSign:     1,            // 实车右转 yaw 增大；反向则改 -1
 	// 自动避障：距离阈值 350mm；扫描顺序为左90/左45/右45/右90
 	// （舵机角 180/135/45/0）。到位等 300ms 再测；150ms 无新样本按
 	// 999mm（视为通畅）处理，避免状态机卡死。
@@ -112,7 +116,7 @@ var defaultConfig = Config{
 		TurnMode:             car.TurnArc, // 通过性差时改 TurnTank
 	},
 	// 编码器速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲增量。
-	// 增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后写 L298N。
+	// 增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后写 TB6612。
 	Speed: car.SpeedConfig{
 		Enabled:         true,
 		MaxPulsesL:      370, // 必须实测：满速直行 50ms 的左轮脉冲数
@@ -128,4 +132,9 @@ var defaultConfig = Config{
 		StallCycles:     20, // 连续 20 周期（1s）脉冲<MaxPulses/10 判堵转
 		ControlPeriodMs: 50, // 文档用途；实际周期由调度器 tick%5 决定
 	},
+	// TB6612FNG：STBY 若已硬件上拉，HasSTBY=false；若接 GPIO，则填 STBY 并置 true。
+	// PeriodNs=50,000ns 即 20kHz，超出人耳听阈；L298N 旧默认 100Hz 已不再使用。
+	STBY:          machine.Pin(0),
+	HasSTBY:       false,
+	MotorPeriodNs: 50_000,
 }
