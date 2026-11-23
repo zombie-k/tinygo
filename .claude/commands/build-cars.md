@@ -31,14 +31,27 @@ go test -count=1 \
   ./host/internal/link
 ```
 
-基线：207 个 Go 测试。
+基线：207 个 Go 测试 + 33 个 Python 测试（desktop/bluetooth/gui）。
 
-## 上位机
+## 上位机 / 蓝牙
 
 ```bash
 go build ./host/ioctl ./host/pi4b ./host/gamepad
-python3 -m unittest discover -s host/gui -p 'test_*.py'   # 23 项
+python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py
+python3 host/desktop/main.py --self-test
+python3 host/bluetooth/btctl.py --self-test
+python3 -m unittest discover -s host/desktop -p 'test_*.py'
+python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
+python3 -m unittest discover -s host/gui -p 'test_*.py'
 ```
+
+## 外设示例（可选）
+
+```bash
+scripts/build-examples.sh   # 8 个示例构建到 /tmp
+```
+
+示例接线/判据见 `firmware/examples/README.md`；不参与两车生产固件。
 
 ## 烧录（SWD，一次一辆车）
 

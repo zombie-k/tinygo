@@ -51,7 +51,18 @@
 - 无硬件看门狗：主循环卡死只能复位。
 - 参数不持久化：所有主机调参重启回默认值。
 
-## 5. 不得声称的内容
+## 5. 上位机、蓝牙与示例
+
+- `host/desktop` 只通过协议自检/单元测试；尚未在真实 STM32 + HC-05 链路上
+  做长时间驾驶/调参验证。`host/gui` 是 legacy，不作为新功能依据。
+- `host/bluetooth/btctl.py` 的 AT 扫描/配置/rfcomm/Ping 尚未在真实 HC-05
+  上逐项验证；`configure` 会持久化模块参数，必须先 dry-run 再 `--apply`。
+- `firmware/examples` 的 8 个示例只通过 TinyGo 构建；OLED/PS2/电机/超声/
+  循迹/MPU/舵机/编码器的接线、方向、极性和机械端点仍需逐个实机确认。
+- 示例不是生产固件：不包含安全状态机、Link/权限、模式仲裁；不能替代
+  HW-01..HW-17 或 A1–A10。
+
+## 6. 不得声称的内容
 
 在 `verification.md` 的实车项（含 A6–A10）回填前，不得写：
 
@@ -62,7 +73,7 @@
 
 只能写“编译/单测通过”和“待实车验证”。
 
-## 6. 相关文档
+## 7. 相关文档
 
 - 实车清单与结果：[`verification.md`](verification.md)
 - 硬件接线与故障：[`hardware.md`](hardware.md)

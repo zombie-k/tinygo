@@ -14,7 +14,9 @@
   `pkg/protocol`、`pkg/textfmt`。禁止导入 `machine`、`time`、驱动或两车
   入口；时间以 `nowMs int64` 注入，必须可在 host `go test`。
 - 驱动：`firmware/internal/drivers/*` 只做电气读写，不导入两车入口。
-- `host/*` 只依赖 `pkg/*`，不导入 `firmware/*`。
+- `host/*` 只依赖 `pkg/*`，不导入 `firmware/*`；canonical 上位机是
+  `host/desktop`，`host/gui` 仅 legacy，蓝牙入口是 `host/bluetooth/btctl.py`。
+- `firmware/examples/*` 可导入 `firmware/internal/*`，但不参与两车生产构建。
 - 生产代码禁止导入 `legacy/`；`pkg/` 只允许 `protocol`/`textfmt`；旧 22
   字节协议已废弃。
 
@@ -107,7 +109,10 @@
 - 改纯包 → `go test` 对应包（含 `./firmware/internal/drivers/motor`、
   `./firmware/internal/drivers/oled` 与 `./host/internal/link`）；
   基线 207 个 Go 测试。改 host → `go build ./host/ioctl ./host/pi4b
-  ./host/gamepad` + Python 23 项测试。
+  ./host/gamepad` + `host/desktop/main.py --self-test` +
+  `host/bluetooth/btctl.py --self-test` + Python 33 项测试。
+- 改 `firmware/examples/*` → 至少构建该示例；全量用
+  `scripts/build-examples.sh`（8 个示例）。
 - 生产代码 `gofmt` 干净；改动后同步 canonical 文档。
 - **不得在没有实车证据时声称已调参/已验证**；实车结果只写入
   `docs/verification.md`。

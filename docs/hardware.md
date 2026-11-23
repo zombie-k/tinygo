@@ -377,4 +377,6 @@ goroutine 只解析字节并入 mailbox。
 - 外设构造/采样/执行器：`firmware/akeman/hardware.go`、`firmware/arcade/hardware.go`
 - 驱动：`firmware/internal/drivers/*`
 - 协议：[`protocol.md`](protocol.md)
+- 外设示例：[`../firmware/examples/README.md`](../firmware/examples/README.md)
+- 蓝牙工具：[`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md)
 - 验证：[`verification.md`](verification.md)

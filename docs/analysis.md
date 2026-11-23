@@ -20,7 +20,8 @@
 | 正式固件 | `firmware/akeman`、`firmware/arcade` | 唯一可烧录入口；两者都只装配硬件并跑 10ms 主循环 |
 | 内部实现 | `firmware/internal/{board,control,comm,drivers}` | 只能被 `firmware/` 导入；`control`/`comm` 为纯包 |
 | 共享纯包 | `pkg/protocol`、`pkg/textfmt` | 固件与上位机共用，可 host 测试 |
-| 上位机 | `host/{ioctl,pi4b,gui,gamepad,bluetooth}`、`host/internal/link` | 默认串口 `/dev/rfcomm0` 或 `/dev/serial0` |
+| 上位机 | `host/desktop`（canonical）、`host/{ioctl,pi4b,gamepad}`、`host/bluetooth/btctl.py`、legacy `host/gui` | 默认串口 `/dev/rfcomm0` 或 `/dev/serial0` |
+| 外设示例 | `firmware/examples/{oled,ps2,motor,sonar,tracking,mpu6050,servo,encoder}` | 单外设实机冒烟/标定，不参与生产构建 |
 | 历史归档 | `legacy/**`（含旧 `pkg/*`、`sensor/*`）、`docs/archive/**` | 冻结快照，不参与正式构建，不保证可编译；生产禁止导入 |
 
 迁移前的旧固件入口目录（历史）只出现在归档与旧提交中。当前构建命令：
@@ -58,7 +59,8 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 依赖方向（简化）：
 
 ```
-host/* ──> pkg/protocol, pkg/textfmt
+host/desktop, host/bluetooth, host/ioctl, host/pi4b, host/gamepad ──> pkg/textfmt
+host/desktop, host/bluetooth link-test ──> pkg/protocol (Python mirror)
 firmware/akeman, arcade ──> firmware/internal/* ──> machine / drivers
                               │
                               ├─ control (pure)
@@ -275,8 +277,12 @@ go test -count=1 ./firmware/internal/control ./firmware/internal/comm \
 go build ./host/ioctl ./host/pi4b ./host/gamepad
 # exit 0
 
+python3 host/desktop/main.py --self-test
+python3 host/bluetooth/btctl.py --self-test
+python3 -m unittest discover -s host/desktop -p 'test_*.py'
+python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s host/gui -p 'test_*.py'
-# Ran 23 tests ... OK
+# 33 tests OK（desktop 6 + bluetooth 4 + gui 23）
 
 gofmt -l firmware pkg host
 # 无输出（旧包归档后已消除 pkg/oleddma 例外）

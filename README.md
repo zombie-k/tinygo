@@ -61,6 +61,11 @@ legacy/                    重写前旧 pkg/*、sensor/* 与实验代码（不�
   其他 I2C 事务（PCA9685/MPU6050）必须先 `hw.i2cBusy()` 并跳过本拍；
   每 250ms 重绘、50ms 最小刷新间隔；UI 热路径零堆分配。
 - 生产代码不得导入 `legacy/`；`pkg/` 只保留 `protocol` 与 `textfmt`。
+- 上位机 canonical：`host/desktop`（Tkinter，含 `--self-test`）；`host/gui`
+  为 legacy 参考；`host/bluetooth/btctl.py` 统一 HC-05 扫描/AT 配置/绑定/
+  Ping 测试。
+- 外设示例：`firmware/examples/{oled,ps2,motor,sonar,tracking,mpu6050,servo,encoder}`，
+  可单独 `tinygo flash`，用于接线与方向/极性标定。
 
 ## 构建 / 烧录
 
@@ -88,11 +93,20 @@ go test -count=1 \
   ./firmware/internal/drivers/ps2/buttons ./host/internal/link
 
 go build ./host/ioctl ./host/pi4b ./host/gamepad
+python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py
+python3 host/desktop/main.py --self-test
+python3 host/bluetooth/btctl.py --self-test
+python3 -m unittest discover -s host/desktop -p 'test_*.py'
+python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s host/gui -p 'test_*.py'
+
+# 全部外设示例（可选，单独产物到 /tmp）
+scripts/build-examples.sh
 ```
 
 两车固件都必须通过 `tinygo build`；纯包/驱动包必须通过 host `go test`。
-当前基线：**207 个 Go 测试 + 23 个 Python 测试**全部通过。
+当前基线：**207 个 Go 测试 + 33 个 Python 测试**全部通过；8 个示例
+`tinygo build` 通过。
 
 ## 资源上限
 
@@ -121,13 +135,26 @@ zoneinfo/格式化运行时）。新增功能前仍先评估 Flash/RAM 预算。
 | [`docs/hardware.md`](docs/hardware.md) | 两车引脚、I2C/UART、电机/传感器、供电 |
 | [`docs/verification.md`](docs/verification.md) | 编译/测试记录、实车清单（未执行） |
 | [`docs/known-limitations.md`](docs/known-limitations.md) | 未标定参数、待实车项与已知风险 |
+| [`firmware/examples/README.md`](firmware/examples/README.md) | OLED/PS2/电机/超声/循迹/MPU/舵机/编码器实机示例 |
+| [`host/desktop/README.md`](host/desktop/README.md) | canonical Tkinter 上位机 |
+| [`host/bluetooth/Configuration.md`](host/bluetooth/Configuration.md) | HC-05 扫描/AT 配置/rfcomm/链路测试 |
 | [`firmware/akeman/README.md`](firmware/akeman/README.md) | AkeMan 循环/按键/硬件映射 |
 | [`firmware/arcade/README.md`](firmware/arcade/README.md) | Arcade 循环/按键/硬件映射 |
-| [`host/README.md`](host/README.md) | `ioctl`/`pi4b`/GUI/gamepad 使用说明 |
+| [`host/README.md`](host/README.md) | desktop/ioctl/pi4b/蓝牙/gamepad 使用说明 |
 | `docs/superpowers/` | 设计/计划过程（历史输入，不要求回填） |
 | `docs/archive/` | 重写前文档快照（只供追溯） |
 
 ## 快速上手（上位机 Link）
+
+完整 GUI：
+
+```bash
+python3 -m pip install -r host/desktop/requirements.txt
+python3 host/bluetooth/btctl.py bind --mac <HC-05 MAC> --apply
+python3 host/desktop/main.py --port /dev/rfcomm0
+```
+
+命令行单步：
 
 ```bash
 go build -o /tmp/ioctl ./host/ioctl

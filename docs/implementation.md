@@ -1,7 +1,7 @@
 # 实现说明（AkeMan / Arcade）
 
 - 日期：2026-11-23
-- 适用代码：`firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`
+- 适用代码：`firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`
 - 状态：与当前工作树核对；**未实车验证**（见 [`verification.md`](verification.md)）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
@@ -42,7 +42,10 @@
 | `host/ioctl` | 单条命令 CLI：发一帧 REQ，打印结果码/载荷 | 只用 `pkg/protocol`；默认 `/dev/rfcomm0` |
 | `host/pi4b` | 树莓派交互控制台 | 同一帧格式；默认 `/dev/serial0` |
 | `host/internal/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用的传输层；不能导入 `firmware/*` |
-| `host/gui` | Python 帧编解码 + PID/UI（Link+Arm 一键、单独 Arm、结果码显示） | `protocol.py` 与 Go 协议逐字节一致；Link+Arm 背靠背发 `SetMode(Link)`+`SetReady(1)`；`simulator.py` 为历史旧帧 |
+| `host/desktop` | canonical Tkinter 上位机：连接/驾驶/调参/舵机/日志/CSV/曲线；`--self-test` | 显式 Link+Armed、150ms 续期、NOT_ARMED/离开 Link 自动退出；协议常量与固件一致 |
+| `host/bluetooth` | `btctl.py`：串口/AT 扫描/配置/rfcomm/Ping；`legacy/` 旧脚本 | 配置/绑定默认 dry-run，`--apply` 才写；`link-test` 只发 Ping |
+| `firmware/examples` | 8 个单外设实机示例（OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器） | 不是生产入口；单独 `tinygo flash`，不参与两车构建 |
+| `host/gui` | legacy Tk 调参界面 | 保留参考，不再新增功能 |
 | `host/gamepad` | 蓝牙手柄，20Hz 发 `Chassis.SetDrive` | 只在 Link + armed 时能驱动 |
 | `legacy/` | 历史快照（含旧 `pkg/*`、`sensor/*` 与实验入口） | **生产固件不导入**；不得当作权威实现；不保证可编译 |
 
@@ -999,7 +1002,9 @@ speedpid` 变更后重做 HW-13..HW-16。未标定前不得声称速度稳定。
    `ApplyAction` 加 case；注意 action 在驱动帧之后执行，且两车能力不同
    （Arcade 无转向舵机/IMU）。
 5. 上位机：`host/internal/link` 加 builder + `ParseCommand`/`Usage`；
-   `host/gui/protocol.py` 如需 GUI 同步加常量；`host/README.md` 更新。
+   `host/desktop/protocol.py` 与 `app.py` 同步常量/界面；`host/gui`（legacy）
+   如不再维护可只做语法检查；`host/README.md` 更新。协议改动用
+   `host/desktop/main.py --self-test` 与单元测试锁定编号/载荷。
 6. 测试：`comm` 覆盖权限/长度/边界；`pkg/protocol` 覆盖往返；host 编译。
 7. 文档：更新 `protocol.md` 命令表/权限矩阵与本文调用链。
 8. 约束：每拍最多 4 帧/4 应答/4 动作（`maxBatch`）；不要在控制路径

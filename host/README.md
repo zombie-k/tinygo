@@ -8,13 +8,13 @@
 
 | 路径 | 用途 | 默认串口 |
 |------|------|----------|
+| `desktop/` | **canonical Tkinter 上位机**：连接/驾驶/调参/舵机/日志/CSV/曲线，带 `--self-test` | `/dev/rfcomm0` |
 | `ioctl/` | 单条命令 CLI：发一帧 REQ，打印响应结果码/载荷 | `/dev/rfcomm0` |
 | `pi4b/` | 树莓派交互控制台，同一帧格式 | `/dev/serial0` |
-| `gui/protocol.py` | Python 版帧编解码 + 遥测解析（`crc8` / `encode_frame` / `decode_frame` / `Telemetry`） | — |
-| `gui/ui.py`、`gui/pid.py` | Tk 调参 GUI：Link+Arm 一键/单独 Arm/STOP、循迹 PID + 编码器速度环调参、结果码显示，经 `protocol.py` 收发 | `/dev/rfcomm0` |
+| `bluetooth/btctl.py` | **canonical 蓝牙工具**：串口/AT 扫描/配置/rfcomm 绑定/协议 Ping | `/dev/rfcomm0` |
+| `gui/` | **legacy** Tk GUI（`ui.py`/`pid.py`/`protocol.py`）；新功能只改 `desktop/` | `/dev/rfcomm0` |
 | `gui/simulator.py` | 历史 9 字节 PS2 模拟器演示（旧帧，不兼容当前协议；仅存档） | — |
 | `gamepad/` | 手柄（Switch/Xbox）经蓝牙驱动小车，20 Hz 发 `Chassis.SetDrive` | `/dev/rfcomm0` |
-| `bluetooth/` | HC-05 配置脚本与 `rfcomm bind` 辅助（纯脚本，协议无关） | — |
 
 ## 协议要点
 
@@ -34,6 +34,12 @@ AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
 - 速度环命令：`Chassis.SetSpeedPID(0x05)`（3×i16，×1000）、
   `SetClosedLoop(0x06)`（0/1）、`SetMaxPulses(0x07)`（2×u16，>0）；
   权限与 `SetPID` 相同（未武装或 Link）。
+- **命令编号务必与固件一致**：`System.SetReady=0x11`、
+  `System.SetTelemetry=0x12`；`Steering.SetAngle` 载荷只有 1 字节角度
+  （固定 ch0，无通道字节），`SetPulse` 为 u16 µs，`Center` 无载荷。
+- `System.Status` 成功响应为 5 字节 `[result, mode, armed, level, flags]`；
+  `Sonar.Read`/`Tracker.Read`/`IMU.ReadYaw` 只回结果码，实时值看
+  100ms 遥测（encL/encR 为 counts/s）。
 - **Link 心跳只由** `Chassis.SetDrive/SetWheel`（格式正确即刷新，**含被权限
   拒绝的帧**）、`System.SetMode(Link)`、`System.SetReady(true)` 刷新；
   `Ping/Status/SetTelemetry` 与调参帧只应答，**不保活**。超时同样作用于
@@ -77,6 +83,24 @@ go build -o /tmp/ioctl ./host/ioctl
 - `servo-pulse <ch> <us>`：仅 `ch 0`（`Steering.SetPulse`），**线上单位是微秒
   (µs)**；固件内部再换算成 ns。
 
+## host/desktop（canonical 上位机）
+
+```bash
+python3 -m pip install -r host/desktop/requirements.txt
+python3 host/desktop/main.py --port /dev/rfcomm0
+python3 host/desktop/main.py --list-ports
+python3 host/desktop/main.py --self-test
+python3 -m unittest discover -s host/desktop -p 'test_*.py'
+```
+
+功能：连接/状态、油门/转向/左右轮、Level、显式 UART Link 驾驶（150ms
+续期）、Manual/Tracker/Auto/Link、Armed、急停、循迹 PID、速度环 PID、
+闭环开关、`MaxPulses`、遥测开关、转向/声呐舵机、日志/CSV、速度/距离/偏航
+曲线。协议细节见 [`desktop/README.md`](desktop/README.md)。
+
+安全：UART 驾驶必须显式进入 Link + Armed；收到 `NOT_ARMED`、遥测离开
+Link、断线或急停时自动退出并停车；调参只影响当前开机周期。
+
 ## host/pi4b
 
 ```bash
@@ -90,29 +114,18 @@ go build -o /tmp/pi4b ./host/pi4b
 `sonar`、`status`、`ping`），另有 `help` 与 `q`/`quit`/`exit`。每条命令后
 会把刚到达的遥测事件打印成一行；没有持续后台接收。
 
-## host/gui
+## host/gui（legacy）
+
+`host/gui` 保留为历史 Tk 调参界面，不再新增功能；新功能使用
+`host/desktop`。它仍可通过 `python3 host/gui/ui.py` 运行，协议常量与
+Go 端一致，并提供 Link+Arm 一键/单独 Arm/STOP 与结果码显示。
 
 ```bash
-pip install pyserial matplotlib   # GUI 运行依赖；测试不需要
 python3 host/gui/ui.py            # 或 python3 host/gui/pid.py
 python3 -m unittest discover -s host/gui -p 'test_*.py'
 ```
 
-`protocol.py` 与 Go 端逐字节一致；`test_protocol.py`（23 项）断言 golden
-帧、CRC8 金标向量、遥测往返与速度环载荷。`ui.py`/`pid.py` 已删除旧的
-22 字节自定义帧，遥测经 `Decoder` + `Telemetry` 解析，命令包括
-`Chassis.SetPID/SetWheel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、
-`System.Stop`、`Steering.SetAngle`、`Sonar.SetServoAngle`。GUI 的
-“Encoder Speed Loop” 区可调速度环 PID、闭/开环与左右 `MaxPulses`。
 `simulator.py` 是历史 9 字节 PS2 演示帧，仅存档参考，不兼容当前协议。
-
-`ui.py`/`pid.py` 顶部提供 **Link+Arm** 一键按钮：一次点击背靠背发送
-`System.SetMode(MODE_LINK)` 与 `System.SetReady(1)`，避免 disarmed Link 的
-`LinkTimeoutMs`（默认 500ms）超时窗口；单独的 **Arm** 按钮用于 Stop 后重新
-武装（Link 保持）。STOP（`System.Stop`）任何状态都可用，并会停车 disarm。
-响应帧首字节的结果码显示在连接栏的 `Result:` 标签上（只展示最新一条，不做
-请求/响应匹配，也不需要等待响应）。PID/舵机等调参命令在 disarm **或 Link**
-时被接受，被拒绝时同样通过结果码可见（权限表见下）。
 
 ## host/gamepad
 
@@ -129,15 +142,32 @@ go run ./host/gamepad -port /dev/rfcomm0
 
 手柄退出时发送 `System.Stop`；若蓝牙掉线，固件 500ms Link 超时也会停车。
 
-## 蓝牙串口
-
-HC-05 配置见 `bluetooth/Configuration.md`。绑定串口：
+## host/bluetooth（canonical 蓝牙工具）
 
 ```bash
-sudo ./host/bluetooth/rfcomm0.sh   # rfcomm release/bind 0 <MAC> 1
+python3 host/bluetooth/btctl.py --help
+python3 host/bluetooth/btctl.py doctor
+python3 host/bluetooth/btctl.py ports
+python3 host/bluetooth/btctl.py at-scan --port /dev/ttyUSB0
+python3 host/bluetooth/btctl.py at-console --port /dev/ttyUSB0 --baud 38400
+python3 host/bluetooth/btctl.py configure --port /dev/ttyUSB0
+python3 host/bluetooth/btctl.py configure --port /dev/ttyUSB0 --apply
+python3 host/bluetooth/btctl.py bind --mac AA:BB:CC:DD:EE:FF          # dry-run
+python3 host/bluetooth/btctl.py bind --mac AA:BB:CC:DD:EE:FF --apply  # sudo rfcomm
+python3 host/bluetooth/btctl.py unbind --device 0 --apply
+python3 host/bluetooth/btctl.py link-test --port /dev/rfcomm0
+python3 host/bluetooth/btctl.py --self-test
 ```
 
-之后 `ioctl` / GUI / 手柄默认使用 `/dev/rfcomm0`；树莓派 GPIO UART 用
+- `configure` 会持久化模块参数，默认 dry-run，`--apply` 才写；
+  `bind/unbind` 默认只打印命令，`--apply` 才执行 `sudo`。
+- 旧脚本已归档到 `host/bluetooth/legacy/`，不要再引用。
+- 详细接线/AT 模式/常见问题见
+  [`bluetooth/Configuration.md`](bluetooth/Configuration.md)。
+- `link-test` 发送 `System.Ping`，验证 HC-05 SPP + STM32 UART1 + 协议应答；
+  不驱动电机。驾驶仍需 `host/desktop` 显式 Link+Armed。
+
+之后 `ioctl` / desktop / 手柄默认使用 `/dev/rfcomm0`；树莓派 GPIO UART 用
 `/dev/serial0`（`pi4b` 默认）。
 
 ## 命令权限（固件执行，host 只负责展示结果码）

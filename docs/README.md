@@ -1,7 +1,7 @@
 # 文档索引（唯一真相）
 
 > **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。** 2026-11-23 已同步 TB6612FNG、编码器闭环与 OLED 整帧 DMA；实车验证状态以 `verification.md` 为准。
-> 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
+> 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/archive/` 是历史快照；两者只用于追溯，**不得作为修改代码的依据**。
 
 ## Canonical 文档
@@ -15,6 +15,9 @@
 | [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/DMA 互斥、TB6612/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
 | [`verification.md`](verification.md) | ✅ 当前（未实车验证） | 编译/测试命令、资源表（含堆估算）、单元测试摘要、实车清单 + TB6612/速度环/DMA 检查（待填）、回归模板 |
 | [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环风险与关闭条件 |
+| [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器实机示例 |
+| [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
+| [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |
 
 状态含义：✅ 已创建并与当前代码核对。`verification.md` 中的实车项仍全部
 为“未执行”，在回填之前不得视为通过。

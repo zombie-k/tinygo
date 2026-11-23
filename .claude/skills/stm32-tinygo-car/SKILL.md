@@ -11,7 +11,8 @@ description: Use when working on the STM32F103C8T6 TinyGo car firmware (firmware
 - 改动控制/安全/循迹/避障/Link、协议、驱动、OLED、调参或相关文档。
 - 需要构建、烧录、尺寸/测试检查，或排查实车问题。
 
-不适用：`legacy/`、`host/gui/simulator.py` 等历史代码的维护（只归档，不续命）。
+不适用：`legacy/`、`host/gui`（legacy）与 `host/bluetooth/legacy/` 的维护
+（只归档，不续命；新功能用 `host/desktop`、`host/bluetooth/btctl.py`）。
 
 ## 入口文件
 
@@ -27,6 +28,9 @@ description: Use when working on the STM32F103C8T6 TinyGo car firmware (firmware
 | `firmware/internal/drivers/motor` | TB6612FNG（20kHz、STBY 可选、Stop/Brake）+ 纯 `Normalize/Direction/Duty` |
 | `firmware/internal/drivers/oled` | SSD1306 整帧 DMA（DMA1_Channel6/I2C1_TX）+ 阻塞回退 |
 | `pkg/protocol` | 帧/CRC/命令/遥测/mailbox（固件与 host 共用） |
+| `host/desktop` | canonical Tkinter 上位机：驾驶/调参/日志/CSV/曲线/`--self-test` |
+| `host/bluetooth/btctl.py` | HC-05 串口/AT 扫描/配置/rfcomm/Ping 链路测试 |
+| `firmware/examples/*` | OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器实机示例 |
 
 ## 构建 / 烧录 / 测试
 
@@ -46,7 +50,15 @@ go test -count=1 \
 
 # 上位机
 go build ./host/ioctl ./host/pi4b ./host/gamepad
+python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py
+python3 host/desktop/main.py --self-test
+python3 host/bluetooth/btctl.py --self-test
+python3 -m unittest discover -s host/desktop -p 'test_*.py'
+python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s host/gui -p 'test_*.py'
+
+# 外设示例（单外设实机）
+scripts/build-examples.sh
 
 # 烧录（SWD，一次一辆车）
 tinygo flash -target=bluepill ./firmware/akeman
@@ -56,12 +68,14 @@ tinygo flash -target=bluepill ./firmware/arcade
 预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 37,368/4,316（余量
 25,632），Arcade 33,864/4,316（余量 29,136）。`-size short` 不计 TinyGo
 堆上的 OLED `Device`（约 2.1KB），实际 RAM 估算约 6.4KB。两车均用
-`Sleep` 10ms 网格。测试基线 207 Go + 23 Python。
+`Sleep` 10ms 网格。测试基线 207 Go + 33 Python；8 个外设示例通过
+`scripts/build-examples.sh` 构建。
 
 ## 架构地图
 
 ```
-host/* -> pkg/protocol, pkg/textfmt
+host/desktop, host/bluetooth, host/ioctl, host/pi4b, host/gamepad -> pkg/*
+firmware/examples/* -> firmware/internal/drivers/*, board
 firmware/{akeman,arcade} -> firmware/internal/*
   ├─ board   (machine)     引脚真相（含 TB6612 STBY）、DisableJTAG
   ├─ control (纯)          模式/安全/混控/PID/循迹/避障/Link/速度环
@@ -122,6 +136,8 @@ firmware/{akeman,arcade} -> firmware/internal/*
 | 电机不转 | TB6612 `STBY` 是否为高（`HasSTBY` 配置）；PWM 20kHz/通道；电池；先 `closedloop 0` 排除速度环 |
 | 闭环速度不稳/堵转锁存 | 先标定 `MaxPulses` 与 `EncoderSign`；检查 `StallPWM/StallCycles` 与机械阻力；OLED 显示 `CL:`/`Stall` |
 | 显示刷新慢或 I2C 卡 | DMA 在途时是否漏查 `hw.i2cBusy()`；看 `Busy()` 超时回退；3.3V/上拉/线长 |
+| 蓝牙 AT 无响应 | `btctl.py doctor`；TX/RX 交叉、KEY 拉高并重新上电、慢闪、38400/行结束符 |
+| 蓝牙 SPP 无响应 | `btctl.py bind --mac ... --apply`；`link-test --port /dev/rfcomm0`；STM32 115200/Ping |
 | Arcade 构建接近 Flash 上限 | 余量 29,136B；仍用 `-size short`；精简字符串/抽象 |
 | Link 一冲一停（旧版） | 固件已锁存最后驱动；只有 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新保活（`LinkTimeoutMs` 默认 500ms），Ping/Status/调参不保活 |
 | 上电即 panic（编码器/电机） | 编码器引脚与定时器不匹配，或 PWM Configure/Channel 失败；查 `board` 与接线 |
@@ -139,5 +155,7 @@ firmware/{akeman,arcade} -> firmware/internal/*
 
 `docs/README.md`（索引）、`docs/analysis.md`、`docs/requirements.md`、
 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、
-`docs/verification.md`、`docs/known-limitations.md`。参数默认值未实车验证；
-没有实车证据不得声称已调好。
+`docs/verification.md`、`docs/known-limitations.md`；上位机/蓝牙见
+`host/desktop/README.md`、`host/bluetooth/Configuration.md`；外设示例见
+`firmware/examples/README.md`。参数默认值未实车验证；没有实车证据不得
+声称已调好。

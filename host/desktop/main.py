@@ -1,0 +1,104 @@
+"""上位机入口。
+
+用法：
+  python3 host/desktop/main.py
+  python3 host/desktop/main.py --port /dev/rfcomm0 --baud 115200
+  python3 host/desktop/main.py --list-ports
+  python3 host/desktop/main.py --self-test
+
+`--self-test` 只验证协议编解码，不打开 Tk 窗口，适合在无显示器环境做回归。
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+
+import protocol as proto
+
+
+def self_test() -> int:
+    """协议自检：CRC、金帧、分片、坏帧重同步、遥测往返。返回 0=通过。"""
+    checks: list[tuple[str, bool]] = []
+
+    checks.append(("CRC8('123456789')==0xF4", proto.crc8(b"123456789") == 0xF4))
+
+    ping = proto.encode_request(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, 0x2A)
+    checks.append(("ping golden", ping.hex(" ").upper() == "AA 55 01 01 00 01 2A 00 0C ED"))
+
+    parser = proto.Parser()
+    parsed = []
+    for b in ping:
+        parsed.extend(parser.feed(bytes([b])))
+    checks.append(("parser single", len(parsed) == 1 and parsed[0]["cmd"] == proto.CMD_SYSTEM_PING))
+
+    parser = proto.Parser()
+    first = ping[:5]
+    second = ping[5:]
+    packets = parser.feed(first) + parser.feed(second)
+    checks.append(("parser split", len(packets) == 1 and packets[0]["seq"] == 0x2A))
+
+    payload = proto.encode_telemetry_payload(
+        3, proto.FLAG_ARMED | proto.FLAG_LINK, 42, -7, 1234, 0x0003, 0x0011, -9000, 12, -8
+    )
+    t = proto.decode_telemetry(payload)
+    checks.append((
+        "telemetry roundtrip",
+        t is not None
+        and t["mode"] == 3
+        and t["throttle"] == 42
+        and t["turn"] == -7
+        and t["distance"] == 1234
+        and t["yaw"] == -9000
+        and t["speed_l"] == 12
+        and t["speed_r"] == -8,
+    ))
+
+    bad = bytearray(ping)
+    bad[-2] ^= 0xFF  # 破坏 CRC
+    parser = proto.Parser()
+    bad_packets = parser.feed(bytes(bad))
+    good_packets = parser.feed(ping)
+    checks.append(("resync after bad CRC", len(bad_packets) == 0 and len(good_packets) == 1))
+
+    checks.append(("SetReady/SetTelemetry numbers",
+                   proto.CMD_SYSTEM_SET_READY == 0x11 and proto.CMD_SYSTEM_SET_TELEMETRY == 0x12))
+    checks.append(("result 6 is UNSUPPORTED", proto.RESULT_NAMES[6] == "UNSUPPORTED"))
+    steer = proto.encode_request(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, 1, bytes([90]))
+    parser = proto.Parser()
+    sframes = parser.feed(steer)
+    checks.append(("steering angle one-byte payload",
+                   len(sframes) == 1 and sframes[0]["payload"] == bytes([90])))
+
+    ok = True
+    for name, passed in checks:
+        print(f"[{'PASS' if passed else 'FAIL'}] {name}")
+        ok = ok and passed
+    print("SELF-TEST", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="TinyGo STM32 双车上位机")
+    parser.add_argument("--port", default="", help="串口，如 /dev/rfcomm0 或 COM3")
+    parser.add_argument("--baud", type=int, default=115200, help="波特率，默认 115200")
+    parser.add_argument("--list-ports", action="store_true", help="列出串口后退出")
+    parser.add_argument("--self-test", action="store_true", help="运行协议自检后退出")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return self_test()
+
+    if args.list_ports:
+        from client import SerialClient
+        for port in SerialClient.list_ports():
+            print(port)
+        return 0
+
+    # 只有真正启动 GUI 时才导入 Tk/matplotlib，避免 --self-test 在无显示器环境失败。
+    from app import run_gui
+    run_gui(args.port, args.baud)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

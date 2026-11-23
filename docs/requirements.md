@@ -19,14 +19,14 @@
 - 两辆 PCB V2 小车固件：AkeMan（完整车）与 Arcade（简易车）。
 - 固件内部分层：`firmware/internal/{board,control,comm,drivers}`。
 - 固件与上位机共享协议：`pkg/protocol`、`pkg/textfmt`。
-- 上位机工具：`host/ioctl`、`host/pi4b`、`host/gui`、`host/gamepad`、`host/bluetooth`。
+- 上位机工具：`host/desktop`（canonical）、`host/ioctl`、`host/pi4b`、`host/gamepad`、`host/bluetooth/btctl.py`；`host/gui` 为 legacy。
+- 外设示例：`firmware/examples/*`（OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器），不参与生产构建。
 - 安全、模式、避障、Link、显示、遥测、配置、构建与验证需求。
 - 文档与提示词交付：`docs/*.md`、`CLAUDE.md`、`.claude/`（后者见 Task 20）。
 
 **不包含：**
 
 - 硬件改板、换 MCU、增加无线协议栈、增加 RTOS、文件系统、动态内存分配。
-- 编码器闭环速度 PID（编码器只做显示/遥测；接口保留）。
 - 旧 `pkg/ioctrl` 22 字节协议的向后兼容。
 - 实车参数标定结果本身（参数默认值在本文，实车结果写入 `verification.md`）。
 - `host/gui/simulator.py` 的旧帧迁移（标注为历史参考）。
@@ -407,6 +407,17 @@
 | FR-CFG-08 | 采样周期为编译期常量（PS2 5 ticks；AkeMan IR 5、MPU 2；编码器 5；遥测 100ms；重绘 250ms；整帧刷新 50ms）；不得运行时漂移 | `config.go`；代码审查 |
 | FR-CFG-09 | `MaxLevel=90` 是硬上限；任何按键/主机 level 都不得超过；`SteeringGainPct=100` 默认 | `TestLevelClampAndAction`；`stepLevel` |
 
+### 6.12 FR-HOST：上位机、蓝牙与示例
+
+| ID | 需求 | 验证 |
+|----|------|------|
+| FR-HOST-01 | canonical 上位机为 `host/desktop`；协议常量必须与固件一致：`SetReady=0x11`、`SetTelemetry=0x12`、Steering 单字节、Status 5B、遥测 counts/s；`--self-test` 覆盖金帧与命令编号 | `desktop/test_protocol.py`、`main.py --self-test` |
+| FR-HOST-02 | UART 驾驶必须显式 Link+Armed，每 150ms 续期；收到 `NOT_ARMED`、遥测离开 Link、断线或急停时自动退出并发送 Stop | `app.py` 代码审查；实车链路待验证 |
+| FR-HOST-03 | 调参/舵机/遥测开关只影响当前开机周期；日志/CSV/曲线不写 Flash；不覆盖 PS2 优先权 | `app.py`；实车待验证 |
+| FR-HOST-04 | 蓝牙工具 `host/bluetooth/btctl.py` 提供 ports/doctor/at-scan/at-console/configure/bind/unbind/link-test；配置/绑定默认 dry-run，`--apply` 才写；link-test 只发 Ping | `test_btctl.py`、`btctl.py --self-test`；真实 HC-05 待验证 |
+| FR-HOST-05 | `firmware/examples` 至少提供 OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器 8 个可 `tinygo flash` 的示例，且不参与两车生产构建 | `scripts/build-examples.sh`；实机逐项待验证 |
+| FR-HOST-06 | Python 测试覆盖 desktop/bluetooth/gui 的协议映射、舵机载荷与 rfcomm 计划；`host/gui` 标记 legacy | `unittest` 33 项 |
+
 ## 7. 非功能需求（NFR）
 
 ### 7.1 NFR-TIM：时序与实时性
@@ -459,7 +470,7 @@
 |----|------|------|
 | NFR-TEST-01 | 纯包测试命令通过：`go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt` | 2026-11-23 通过 |
 | NFR-TEST-02 | 驱动/传输测试通过：`motor`（方向/Duty）、`oled`（整帧/回退/预算）、`oled/fb`、`servo`、`mpu6050`、`ps2/buttons`、`host/internal/link`（帧队列/速度环 CLI） | 2026-11-23 通过 |
-| NFR-TEST-03 | 两车 TinyGo 构建通过；host `go build ./host/ioctl ./host/pi4b ./host/gamepad` 通过；Go 测试 207 项、Python protocol 23 项通过 | 2026-11-23 通过 |
+| NFR-TEST-03 | 两车 TinyGo 构建通过；host `go build ./host/ioctl ./host/pi4b ./host/gamepad` 通过；Go 测试 207 项、Python 33 项（desktop/bluetooth/gui）通过；8 个外设示例构建通过 | 2026-11-23 通过 |
 | NFR-TEST-04 | 协议 golden、CRC、遥测布局、坏帧重同步、mailbox 并发必须有测试 | `pkg/protocol/*_test.go` |
 | NFR-TEST-05 | 安全/模式/循迹/避障/权限必须有 host 测试；新增行为先写失败测试 | 测试列表见 §11 |
 | NFR-TEST-06 | 实车清单逐项记录通过/失败/现象/后续；未通过项不得删除 | `verification.md`；当前未实车 |
@@ -667,7 +678,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 |----|----------|------|
 | AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23：37,368/4,316、33,864/4,316（另 OLED 堆约 2.1KB） |
 | AC-02 | `go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt ./firmware/internal/drivers/motor ...` 全通过；驱动/传输测试（含 `motor`、`oled`、`host/internal/link`）通过 | ✅ 2026-11-23（207 项 Go 测试） |
-| AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；Python protocol 测试通过 | ✅ 2026-11-23（23 tests） |
+| AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；`host/desktop`/`btctl` 自检通过；Python 33 项测试通过 | ✅ 2026-11-23（33 tests） |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
 | AC-05 | 所有**电机**写入经 `hw.ApplyDrive` 门（舵机定位另经 `ApplyAction`，不产生运动）；PS2 失联、Tracker、Auto、坦克转向、SELECT 场景均停车 | ✅ host 测试；实车待验证 |
 | AC-06 | `-1` 速度、负 Itoa、IR 回高、循迹丢线方向、声呐 `-1` 覆盖均有代码修复或测试 | ✅ 代码/测试；IR 旧包已移出主路径 |
@@ -683,6 +694,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | AC-16 | 连续运行 10 分钟无复位/I2C 挂死/PS2 不恢复 | ⏳ 实车 |
 | AC-17 | `gofmt -l firmware pkg host` 无任何输出 | ✅ 2026-11-22 Task 21（无旧包例外） |
 | AC-18 | `docs/README.md` 索引完整，新文档标为唯一真相；归档 README 有“历史/不再维护”横幅 | ✅ 本次交付 |
+| AC-19 | 8 个外设示例均通过 `tinygo build -target=bluepill`；示例 README 给出接线/判据/安全警示 | ✅ 2026-11-23 构建；实机待验证 |
 
 ## 11. 追溯矩阵
 
@@ -714,12 +726,14 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（37,368/33,864，bss 4,316）；`TestDeviceSizeBudget`、`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate` |
 | NFR-REL-01..07 | `safety.go`、`ServiceDisplay`、`ReadGamepadFast`、`Decoder` | 测试；实车 |
 | NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt`；2026-11-22 Task 21 |
-| NFR-TEST-01..06 | 测试命令；`verification.md` | 2026-11-23 结果（207 Go + 23 Python）；实车待验证 |
+| FR-HOST-01..06 | `host/desktop`、`host/bluetooth/btctl.py`、`firmware/examples` | desktop/btctl 自检、Python 33 项、8 示例构建 |
+| NFR-TEST-01..06 | 测试命令；`verification.md` | 2026-11-23 结果（207 Go + 33 Python）；实车待验证 |
 
 ## 12. 变更记录
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
+| 1.7 | 2026-11-23 | 上位机/工具/示例同步：新增 canonical `host/desktop`（按本仓库协议修正 SetReady/SetTelemetry 编号、Steering 单字节、Status 5B、遥测 counts/s）、`host/bluetooth/btctl.py`（AT 扫描/配置/rfcomm/Ping，默认 dry-run）、`firmware/examples` 8 个单外设实机示例；Python 测试 33 项，示例全部 TinyGo 构建通过 |
 | 1.6 | 2026-11-23 | 能力迁移：电机 TB6612FNG（20kHz、STBY 可选、Stop/Brake）；编码器闭环速度环（50ms、前馈+增量 PID、斜率/死区/堵转，`FailsafeStall`）；OLED 水平寻址整帧 DMA（DMA1_Channel6/I2C1_TX、超时 abort、阻塞回退、共享 I2C 互斥）。新增 FR-COMM-14 与速度环配置/时序/验收；最终尺寸 AkeMan 37,368/4,316、Arcade 33,864/4,316（另 OLED 堆约 2.1KB）；测试 207 Go + 23 Python |
 | 1.5 | 2026-11-23 | 文档终审（历史，资源数字已被 1.6 取代）：当时尺寸 AkeMan 34,936/4,316（余量 28,064）、Arcade 31,144/4,316（余量 31,856）；`prevArmed/prevMode` 在 `comm.HandleBatch` 前捕获，同拍 host `SetMode/SetReady` 与 PS2 状态变化也丢弃动作批；Stop 赢过整批；`FailsafeModeChange` 仅控制 API/测试非法模式（>3）可达；GUI Link 按钮为 Link+Arm 一键 |
 | 1.4 | 2026-11-23 | **历史，资源数字已被 1.5 取代**：当时终审同步，尺寸 AkeMan 34,776/4,316（余量 28,224）、Arcade 31,240/4,316（余量 31,760）；新增 FR-COMM-13 stop-wins（同批 host Stop 丢弃全部动作，重复 Stop/SELECT 跳过动作批，`SuppressStart` 抑制同拍 START）；Arcade `ActionSonarAngle` 持久覆盖 + 写缓存；Arcade UI 线误差标签 `Trk:`；host Status flags bit4 渲染 `imu_cap`（能力）而遥测保留 `imu`（健康）；GUI Link+Arm 一键同发 `SetMode(Link)`+`SetReady(1)`；测试 183 Go + 18 Python |

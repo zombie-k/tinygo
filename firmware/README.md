@@ -7,6 +7,8 @@
 - `firmware/internal/comm` — 协议请求 → 应答/动作（含速度环 0x05–0x07）。
 - `firmware/internal/drivers` — TB6612 motor / tracking / encoder / dwt / ps2 / ultrasonic / mpu6050 / OLED DMA / servo。
 - `pkg/protocol` — UART 帧编解码、遥测、mailbox；`pkg/textfmt` — 无依赖整数格式化。
+- `firmware/examples/*` — 8 个可单独 `tinygo flash` 的单外设示例（见
+  [`examples/README.md`](examples/README.md)），不参与两车生产构建。
 
 ## 构建 / 烧录
 

@@ -26,7 +26,8 @@ Flash / 20KB RAM），TinyGo 0.44.0 / `-target=bluepill`。
 | `firmware/internal/comm` | 协议命令 → 状态/应答/动作、权限（含速度环 0x05–0x07） | **纯包**：只依赖 `control`、`pkg/protocol` |
 | `firmware/internal/drivers/*` | motor(TB6612)/tracking/ultrasonic/mpu6050/encoder/ps2/oled(DMA)/servo/dwt | 只做电气读写，不导入两车入口 |
 | `pkg/protocol`、`pkg/textfmt` | 帧/CRC/命令/遥测/mailbox；格式化 | 纯包，固件与 host 共用，可 `go test` |
-| `host/*` | `ioctl`、`pi4b`、`gui`、`gamepad`、`bluetooth` | 只依赖 `pkg/*`，不导入 `firmware/*` |
+| `host/*` | `desktop`（canonical GUI）、`ioctl`、`pi4b`、`gamepad`、`bluetooth/btctl.py`、legacy `gui` | 只依赖 `pkg/*`，不导入 `firmware/*` |
+| `firmware/examples/*` | 单外设实机示例（OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器） | 只用于接线/标定/冒烟，不是生产入口 |
 | `legacy/` | 历史快照（含旧 `pkg/*`、`sensor/*`） | **生产禁止导入**，不得当权威实现；不保证可编译 |
 
 依赖方向：`host -> pkg/*`；`firmware/{cars} -> firmware/internal/* -> machine`。
@@ -40,7 +41,7 @@ Flash / 20KB RAM），TinyGo 0.44.0 / `-target=bluepill`。
 tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 
-# 纯包 host 测试（207 个 Go 测试；Python 23 个）
+# 纯包 host 测试（207 个 Go 测试；Python 33 个）
 go test -count=1 \
   ./firmware/internal/control \
   ./firmware/internal/comm \
@@ -56,7 +57,15 @@ go test -count=1 \
 
 # 上位机
 go build ./host/ioctl ./host/pi4b ./host/gamepad
+python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py
+python3 host/desktop/main.py --self-test
+python3 host/bluetooth/btctl.py --self-test
+python3 -m unittest discover -s host/desktop -p 'test_*.py'
+python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s host/gui -p 'test_*.py'
+
+# 外设示例（可选，全部构建到 /tmp）
+scripts/build-examples.sh
 
 # 烧录（SWD，一次一辆车）
 tinygo flash -target=bluepill ./firmware/akeman
@@ -97,7 +106,9 @@ tinygo flash -target=bluepill ./firmware/arcade
 6. **引脚只信 `firmware/internal/board`**：Tracking5 AkeMan=PC1、
    Arcade=PC14；不要未核对就改。
 7. **禁止导入** `legacy/` 到生产路径；`pkg/` 只允许 `protocol`/`textfmt`；
-   旧 22 字节协议已废弃。
+   旧 22 字节协议已废弃。`host/desktop` 是唯一 canonical 上位机，
+   `host/gui` 仅 legacy；`host/bluetooth/btctl.py` 是唯一蓝牙入口。
+   `firmware/examples` 不参与两车生产构建。
 8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 37,368B
    （`-size short`；bss 4,316B），Arcade 33,864B（bss 4,316B）。TinyGo 把
    `newHardware`/OLED `Device` 放堆上，`-size short` 不计 OLED 的约 2.1KB
@@ -147,6 +158,9 @@ tinygo flash -target=bluepill ./firmware/arcade
 | `docs/hardware.md` | 引脚/I2C/UART/电机/传感器/供电 |
 | `docs/verification.md` | 编译/测试/资源/实车清单（未实车验证） |
 | `docs/known-limitations.md` | 待实车验证、未标定参数与已知风险总表 |
+| `firmware/examples/README.md` | 单外设实机示例与接线判据 |
+| `host/desktop/README.md` | canonical 上位机协议/操作说明 |
+| `host/bluetooth/Configuration.md` | HC-05 AT 配置、绑定与链路测试 |
 
 Claude Code 规则与技能：`.claude/rules/stm32-firmware.md`、
 `.claude/commands/build-cars.md`、`.claude/skills/stm32-tinygo-car/SKILL.md`。

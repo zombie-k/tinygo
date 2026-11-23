@@ -38,11 +38,13 @@
   `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` 线上 µs 夹到标定范围。
   速度环命令 `SetSpeedPID(0x05)/SetClosedLoop(0x06)/SetMaxPulses(0x07)`
   两车都支持，权限为 PermTune。
-- 测试基线：207 个 Go 测试 + 23 个 Python 协议测试。
-- Host GUI（`gui/ui.py`、`gui/pid.py`）提供 Link+Arm 一键（同发
-  `SetMode(Link)`+`SetReady(1)`）、单独 Arm、结果码显示与速度环调参
-  （Speed PID/Closed loop/MaxPulses）；`simulator.py` 是历史旧帧，不兼容
-  当前协议。
+- 测试基线：207 个 Go 测试 + 33 个 Python 测试（desktop/bluetooth/gui）；
+  8 个外设示例通过 `scripts/build-examples.sh` 构建。
+- Host：canonical GUI 是 `host/desktop`（连接/驾驶/调参/日志/CSV/曲线/
+  `--self-test`）；`host/gui` 为 legacy；`host/bluetooth/btctl.py` 统一
+  HC-05 扫描/AT 配置/rfcomm/Ping 测试。`simulator.py` 是历史旧帧。
+- 外设示例：`firmware/examples/{oled,ps2,motor,sonar,tracking,mpu6050,
+  servo,encoder}`，可单独 `tinygo flash`；不是生产入口。
 
 ## 文档
 
@@ -52,6 +54,8 @@
 - 实现/调参/排障：`docs/implementation.md`
 - 协议：`docs/protocol.md`
 - 硬件/引脚：`docs/hardware.md`
+- 外设示例：`firmware/examples/README.md`
+- 上位机/蓝牙：`host/desktop/README.md`、`host/bluetooth/Configuration.md`
 - 验证（当前未实车验证）：`docs/verification.md`
 - 已知限制/未标定项：`docs/known-limitations.md`
 

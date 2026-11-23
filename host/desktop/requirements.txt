@@ -1,0 +1,3 @@
+# 上位机依赖（tkinter 由 Python 系统包提供，不在 pip 中）
+pyserial>=3.5
+matplotlib>=3.5

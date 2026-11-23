@@ -61,10 +61,15 @@ go test -count=1 \
 
 ```bash
 go build ./host/ioctl ./host/pi4b ./host/gamepad
+python3 host/desktop/main.py --self-test
+python3 host/bluetooth/btctl.py --self-test
+python3 -m unittest discover -s host/desktop -p 'test_*.py'
+python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s host/gui -p 'test_*.py'
 ```
 
-当前结果：`go build` exit 0；Python `Ran 23 tests ... OK`；`scripts/test.sh`
+当前结果：`go build` exit 0；desktop/bluetooth 自检 PASS；Python
+`Ran 33 tests ... OK`（desktop 6 + bluetooth 4 + gui 23）；`scripts/test.sh`
 整体 exit 0。
 
 ### 2.4 格式与静态检查
@@ -86,13 +91,14 @@ Task 21 + 审计修复最终结果（2026-11-23）：
 
 ```bash
 scripts/build-cars.sh     # 两车构建 + -size short
-scripts/test.sh           # gofmt + 纯包/驱动测试（含 oled 设备、host/internal/link）+ host 构建 + Python 测试
+scripts/build-examples.sh # 8 个外设示例构建 + -size short
+scripts/test.sh           # gofmt + Go/Python 测试 + desktop/btctl 自检
 scripts/flash-akeman.sh   # 烧录 AkeMan（实车）
 scripts/flash-arcade.sh   # 烧录 Arcade（实车）
 ```
 
-四个脚本均 `chmod +x`，内部 `cd` 到仓库根目录；`test.sh` 不构建两车（由
-`build-cars.sh` 负责）。最终目录验收：
+五个脚本均 `chmod +x`，内部 `cd` 到仓库根目录；`test.sh` 不构建两车/示例
+（分别由 `build-cars.sh`、`build-examples.sh` 负责）。最终目录验收：
 
 ```bash
 find . -maxdepth 1 -type d -not -name '.git' -not -name '.' | sort
@@ -133,6 +139,23 @@ tinygo flash -target=bluepill ./firmware/arcade
   OI-10 已关闭。
 - 未在实车测量栈深度/中断嵌套的最坏情况。
 
+### 3.1 外设示例（仅编译，未实机）
+
+`scripts/build-examples.sh` 的 8 个示例均通过 `tinygo build -size short`：
+
+| 示例 | Flash | RAM |
+|------|------:|----:|
+| `oled` | 11,104 | 3,480 |
+| `ps2` | 9,976 | 3,492 |
+| `motor` | 11,504 | 4,084 |
+| `sonar` | 9,048 | 3,604 |
+| `tracking` | 8,368 | 3,444 |
+| `mpu6050` | 12,968 | 3,560 |
+| `servo` | 10,672 | 3,488 |
+| `encoder` | 8,532 | 3,444 |
+
+这些数字只证明示例可构建，不证明外设/接线/方向已在实车通过。
+
 ## 4. 单元测试覆盖摘要
 
 本次实际运行（2026-11-23）：
@@ -150,8 +173,10 @@ tinygo flash -target=bluepill ./firmware/arcade
 | `firmware/internal/drivers/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw 重置时间基线 |
 | `firmware/internal/drivers/ps2/buttons` | 4 | ok | 按键边沿、首次包基线、无幻影按键、低有效 |
 | `host/internal/link` | 8 | ok | 多帧入队、Request 跳过非匹配、pending 优先、队列上限、超时；速度环 CLI 载荷/边界；Status bit4 |
-| **合计** | **207** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
-| `host/gui/test_protocol.py` | 23（Python） | ok | Python 端 golden/CRC/帧/遥测往返；速度环载荷 |
+| `host/desktop/test_protocol.py` | 6（Python） | ok | SetReady/SetTelemetry 编号、Steering 单字节载荷、遥测/flags、重同步 |
+| `host/bluetooth/test_btctl.py` | 4（Python） | ok | MAC 校验、rfcomm 计划、desktop 协议路径 |
+| `host/gui/test_protocol.py` | 23（Python） | ok | legacy GUI 的 golden/CRC/帧/遥测往返 |
+| **合计** | **207 Go + 33 Python** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
 
 未覆盖/仅代码审查：
 
@@ -167,11 +192,13 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 两车 `tinygo build` | ✅ 通过 | 2026-11-23，尺寸见 §3 |
 | Host 单元测试 | ✅ 通过 | 11 包 207 个 Go 测试 |
 | Host CLI 构建 | ✅ 通过 | `ioctl`/`pi4b`/`gamepad` |
-| Python 协议测试 | ✅ 通过 | 23 tests |
+| 桌面/蓝牙自检 | ✅ 通过 | `desktop/main.py --self-test`、`btctl.py --self-test` |
+| 外设示例构建 | ✅ 通过 | 8 个示例，尺寸见 §3.1；**未实机** |
+| Python 协议/工具测试 | ✅ 通过 | 33 tests（desktop 6 + bluetooth 4 + gui 23） |
 | 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg host` 无输出（旧包例外已消除） |
 | 生产不导入旧包/legacy | ✅ 通过 | 三条 grep 无输出（旧 `pkg`/`sensor`、`legacy`） |
 | 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
-| 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
+| 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,build-examples,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
 | 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
 | 资源预算 | ✅ 通过 | Flash 37,368/33,864；bss 4,316/4,316；OLED 堆约 2.1KB |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
