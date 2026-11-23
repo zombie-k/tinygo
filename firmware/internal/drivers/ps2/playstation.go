@@ -66,13 +66,14 @@ const (
 	PS_R2        = 20
 )
 
-// DS2_* 是 0x45 类型查询报告的手柄类型。注意 GetControllerType 的映射与
-// 这些常量存在出入（见该函数注释），此处保留协议原始编码。
+// DS2_* 是 0x45 类型查询报告的手柄类型原始编码。GetControllerType 直接
+// 复用这些常量生成名称，两者不会再出现两套映射。
 const (
-	DS2_Unknown    = 0x00
-	DS2_DualShock  = 0x01
-	DS2_GuitarHero = 0x02
-	DS2_DualShock2 = 0x03
+	DS2_Unknown         = 0x00
+	DS2_DualShock       = 0x01
+	DS2_GuitarHero      = 0x02
+	DS2_DualShock2      = 0x03
+	DS2_DualShockLegacy = 0x0C // 旧固件/第三方接收器回报的 DualShock 编码
 )
 
 // commandRead 等是手柄命令字。
@@ -344,17 +345,19 @@ func (p *PlayStation) GetStick(button byte) int16 {
 }
 
 // GetControllerType 返回最近一次配置握手检测到的手柄类型名称。
-// 映射以本函数的 switch 为准：0x03 DualShock2、0x01 GuitarHero、0x0C
-// DualShock，其余 Unknown。注意这与上方 DS2_* 常量并不一致（常量把 0x01
-// 定义为 DualShock），调用方不要混用两套编码。
+// 映射与 DS2_* 原始编码一致：0x03 DualShock2、0x01 DualShock、0x02
+// GuitarHero、0x0C 旧固件的 DualShock，其余 Unknown。仅用于日志显示，
+// 不改变协议流程。
 func (p *PlayStation) GetControllerType() string {
 	switch p.controllerType {
-	case 0x03:
+	case DS2_DualShock2:
 		return "DualShock2"
-	case 0x01:
-		return "GuitarHero"
-	case 0x0C:
+	case DS2_DualShock:
 		return "DualShock"
+	case DS2_GuitarHero:
+		return "GuitarHero"
+	case DS2_DualShockLegacy:
+		return "DualShock (legacy 0x0C)"
 	default:
 		return "Unknown"
 	}

@@ -5,10 +5,12 @@
 // 采样帧；内部单位 µg 和 µ°/s，yaw 累加器 1e-6°，对外 0.01°。
 // 校准：Calibrate 取 256 次静止样本均值作零偏；积分时用 1.5 °/s 死区。
 // 边界：首次 Update 只读不积分；失败读清零轴值、保留 yaw；Healthy 表示最近
-// 一次读或校准是否成功；int64 累加避免旧版 int32 几圈就溢出。
+// 一次读或校准是否成功；int64 累加避免旧版 int32 几圈就溢出，对外输出则夹
+// 到 int32 范围而不是回绕。
 package mpu6050
 
 import (
+	"math"
 	"time"
 
 	"tinygo.org/x/drivers"
@@ -50,6 +52,10 @@ type Dev struct {
 	// 运行不会像旧版 int32 那样转几圈就溢出。
 	yawAccumulator int64
 	lastTime       time.Time
+
+	// reg 是寄存器读的 1 字节命令缓冲，复用以避免每次采样都新建切片产生
+	// 堆分配；I²C 事务是同步的，返回后即可再次改写。
+	reg [1]byte
 
 	gyroDeadzone int32 // 单位 µ°/s；0 表示关闭死区
 
@@ -95,7 +101,9 @@ type sample struct {
 func (d *Dev) readSample() (sample, error) {
 	var s sample
 	var buf [14]byte // accel X/Y/Z、温度、gyro X/Y/Z
-	if err := d.bus.Tx(d.address, []byte{regAccelXout}, buf[:]); err != nil {
+	// 复用 Dev 里的 1 字节缓冲，避免每个采样点都分配一个 []byte{...}。
+	d.reg[0] = regAccelXout
+	if err := d.bus.Tx(d.address, d.reg[:], buf[:]); err != nil {
 		d.healthy = false
 		return s, err
 	}
@@ -229,24 +237,39 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 		rotZ / 1_000_000
 }
 
+// clampInt32 把 int64 夹到 int32 范围。直接窄化转换会按补码回绕成反号，
+// 这里改成饱和截断，长时间积分超界后输出保持在 math.MinInt32..MaxInt32
+// 边界值而不是跳变。
+func clampInt32(v int64) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(v)
+}
+
 // yawDegrees 返回积分的整度 yaw。
-// 累加器是 int64，但先除 1e6 再转 int32：累计约 ±2.147e9° 才会溢出，远超
-// 正常行驶范围，但仍建议长时间运行时定期 ResetYaw。
+// 累加器是 int64，先除 1e6 再夹到 int32：超出 ±2147483647° 时饱和输出，
+// 不会回绕成反号；正常行驶远达不到该范围。
 func (d *Dev) yawDegrees() int32 {
-	return int32(d.yawAccumulator / 1_000_000)
+	return clampInt32(d.yawAccumulator / 1_000_000)
 }
 
 // GetYawCentiDeg 返回 0.01° 为单位的 yaw（9000 = 90.00°），与避障控制器
-// 使用的单位一致。累加器先除 1e4 再转 int32：累计约 ±2.147e7° 才溢出，
-// 同样建议长时间运行时定期 ResetYaw。
+// 使用的单位一致。累加器先除 1e4 再夹到 int32：超出 int32 范围时饱和输出，
+// 不会回绕成反号。
 func (d *Dev) GetYawCentiDeg() int32 {
-	return int32(d.yawAccumulator / 10_000)
+	return clampInt32(d.yawAccumulator / 10_000)
 }
 
-// ResetYaw 清零积分得到的 yaw。注意它不改 lastTime：下一次 Update 仍按
-// 上次采样到当时的间隔积分（单步上限 2 s）。
+// ResetYaw 清零积分得到的 yaw，并把积分基线重置为当前时刻：下一次 Update
+// 只从重置之后开始积分，不会把重置前残留的时间间隔（单步上限 2 s）乘到
+// 新的 yaw 上。
 func (d *Dev) ResetYaw() {
 	d.yawAccumulator = 0
+	d.lastTime = time.Now()
 }
 
 // Healthy 报告最近一次传感器读取或 Calibrate 是否成功。

@@ -4,13 +4,14 @@
 // 时序：Trigger 先发 2 µs 低电平，再发 10 µs 高电平；模块随后把 Echo 拉高，
 // 高电平宽度就是声波往返时间。上升沿记录起始周期，下降沿用周期差得到脉宽。
 // 单位：内部用 CPU cycles 和 ns，对外的距离单位是 mm。
-// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃；Take 以原子
-// 交换尽力消费一次，swap 与读宽度之间到达的新回波可能造成重复或丢失；
-// DWT 未启用时不安装 Echo 中断，Trigger 空转。
+// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃；Take 在关中断
+// 临界区内完成“检查标志 → 读脉宽 → 清标志”，Echo ISR 无法插入，因此每次
+// 测量恰好被消费一次，不会重复也不会被覆盖；DWT 未启用时不安装 Echo 中断，
+// Trigger 空转。
 package ultrasonic
 
 import (
-	"sync/atomic"
+	"runtime/interrupt"
 
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
 	"machine"
@@ -25,6 +26,8 @@ var (
 	startCycle uint32 // Echo 上升沿的 cycle 计数
 	lastPulse  uint32 // 最近一次完整 Echo 脉宽的 cycle 数
 	hasNewData uint32 // 1 表示 lastPulse 有未被消费的测量
+	// lastPulse/hasNewData 只由 ISR 写、由 Take 在关中断临界区内读写，
+	// 两边不会真正并发，所以用普通变量即可，无需 atomic。
 )
 
 // Register 配置 Trig/Echo 引脚并使能 Echo 中断。
@@ -43,7 +46,8 @@ func Register(_trigger, _echo machine.Pin) {
 }
 
 // echoISP 测量 Echo 脉宽：上升沿保存起始周期，下降沿发布宽度。
-// 该函数在中断上下文运行，只做寄存器读取和原子写，不做打印或浮点。
+// 该函数在中断上下文运行，只做寄存器读取和普通变量写，不做打印或浮点；
+// Take 侧在关中断临界区内读取，所以这里无需原子操作。
 func echoISP(pin machine.Pin) {
 	now := dwt.Get()
 	if pin.Get() {
@@ -56,9 +60,9 @@ func echoISP(pin machine.Pin) {
 		diff := now - startCycle
 		// 小于 500 cycles 的脉冲是噪声；无符号减法同时正确处理 CYCCNT 回绕。
 		if diff > 500 {
-			// 先写宽度再置标志：Take 先清标志再读宽度，保证两者配对。
-			atomic.StoreUint32(&lastPulse, diff)
-			atomic.StoreUint32(&hasNewData, 1)
+			// 先写宽度再置标志，保持“标志有效时宽度已就绪”的书写顺序。
+			lastPulse = diff
+			hasNewData = 1
 		}
 		startCycle = 0
 	}
@@ -81,15 +85,22 @@ func Trigger() {
 	trigger.Low()
 }
 
-// Take 返回最新距离（mm）以及是否有新测量。消费是尽力而为的一次性语义：
-// 先用原子交换清标志再读脉宽，两个并发调用者最多只有一个能拿到数据；若新
-// 回波恰好落在 swap 与 load 之间，可能重复返回同一测量或丢失一次测量。
+// Take 返回最新距离（mm）以及是否有新测量。
+// 消费是恰好一次语义：关中断后完成“检查 hasNewData → 复制 lastPulse →
+// 清 hasNewData”，Echo ISR 不能在这三步之间插入，因此不会把同一次测量返回
+// 两遍，也不会丢掉已发布的数据；随后按本次副本换算距离。关中断时间只有几条
+// 指令，不会影响 Echo 双沿捕获。
 func Take() (mm int32, ok bool) {
-	if atomic.SwapUint32(&hasNewData, 0) != 1 {
+	state := interrupt.Disable()
+	pulseCycles := lastPulse
+	have := hasNewData != 0
+	hasNewData = 0
+	interrupt.Restore(state)
+
+	if !have {
 		return 0, false
 	}
 
-	pulseCycles := atomic.LoadUint32(&lastPulse)
 	pulseNs := dwt.CyclesToNanos(pulseCycles)
 
 	// 声速约 343 m/s = 343000 mm/s = 0.000343 mm/ns。

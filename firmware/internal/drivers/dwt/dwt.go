@@ -21,11 +21,11 @@ const (
 	demCr     = 0xE000EDFC // 调试异常与监视控制（TRCENA 在 bit 24）
 	dwtCtrl   = 0xE0001000 // DWT 控制（CYCCNTENA 在 bit 0）
 	dwtCycCnt = 0xE0001004 // DWT 周期计数
-	// 说明：DWT 的锁访问寄存器 (DWT_LAR) 正确地址是 0xE0001FB0；这里的
-	// 0xE000FB00 是继承自旧代码的解锁尝试，落在调试保留地址区。STM32F103
-	// 的 Cortex-M3 上 DWT 默认并未锁定，这次写入通常没有效果，也不影响
-	// CYCCNT 计数；保留它只是为了不改动已在硬件上验证过的启动序列。
-	dwtLar = 0xE000FB00
+	// DWT 锁访问寄存器 (DWT_LAR)。Cortex-M3 通常没有实现该寄存器、也不
+	// 要求解锁（STM32F103 上 DWT 默认未锁定），所以这次写入只是沿用旧启动
+	// 序列的兼容性解锁尝试，不改变任何计数行为；保留它是为了不动已在硬件
+	// 上验证过的冷启动顺序。
+	dwtLar = 0xE0001FB0
 )
 
 var (
@@ -53,7 +53,8 @@ func Enable() bool {
 	demcr.Set(demcr.Get() | (1 << 24))
 	memoryBarrier()
 
-	// 沿用旧代码的解锁尝试；地址并非标准 DWT_LAR，F103 上通常无副作用。
+	// 对 DWT_LAR 的兼容性解锁尝试：M3 通常不需要也不实现 LAR，写入后
+	// CYCCNT 行为不变。
 	writeRegister(uintptr(dwtLar), 0xC5ACCE55)
 
 	// 把计数器状态机拉回已知状态：关、清零、再开。

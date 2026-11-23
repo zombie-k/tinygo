@@ -109,6 +109,43 @@ func TestUpdateFailureClearsHealthyAndZeroesAxes(t *testing.T) {
 	}
 }
 
+// TestResetYawClearsAccumulatorAndTimeBase 验证 ResetYaw 同时清零累加器并把
+// 积分基线 lastTime 刷新到当前时刻：重置后立刻 Update 不会把重置前残留的
+// 时间间隔乘到新的 yaw 上。
+func TestResetYawClearsAccumulatorAndTimeBase(t *testing.T) {
+	bus := &fakeI2C{}
+	// gyro Z = +1000 LSB ≈ 7.6 °/s，高于 1.5 °/s 死区，保证会积分。
+	setRaw(&bus.data, 12, 1000)
+	d, err := New(bus)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	d.Update() // 建立积分基线
+	time.Sleep(20 * time.Millisecond)
+	d.Update() // 按 ~20 ms 的间隔积分出非零 yaw
+	if d.yawAccumulator == 0 {
+		t.Fatal("expected non-zero accumulator before ResetYaw")
+	}
+
+	before := time.Now()
+	d.ResetYaw()
+	if d.yawAccumulator != 0 {
+		t.Fatalf("ResetYaw left accumulator = %d, want 0", d.yawAccumulator)
+	}
+	// lastTime 必须被刷新到 ResetYaw 调用期间，而不是保留旧采样时刻。
+	if d.lastTime.IsZero() || d.lastTime.Before(before) {
+		t.Fatalf("ResetYaw did not refresh lastTime: %v (before %v)", d.lastTime, before)
+	}
+
+	// 若 lastTime 未刷新，这次 Update 会把 ~20 ms 的旧间隔积分成约 15
+	// centideg；刷新后 dt 应为 0（或至多几毫秒的调度延迟，远小于 10）。
+	d.Update()
+	if got := d.GetYawCentiDeg(); got >= 10 {
+		t.Fatalf("Update after ResetYaw integrated the reset gap: %d centideg", got)
+	}
+}
+
 // TestNewReturnsConfigureError 验证配置写失败时 New 返回错误并返回 nil 设备，
 // 调用方可以据此选择无 IMU 运行。
 func TestNewReturnsConfigureError(t *testing.T) {

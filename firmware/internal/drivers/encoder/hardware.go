@@ -5,7 +5,9 @@
 // 解码：SMCR=0x0003 选择编码器模式 3，在 A、B 的上升沿和下降沿都计数，
 // 即 4 倍频；16 位计数器（ARR=0xFFFF）会自然回绕。
 // 单位：counts（4 倍频后的边沿数）。Get 返回本次增量，GetTotal 返回累计值。
-// 边界：仅支持定时器 1–4，其他编号返回 nil；直接写寄存器，只适用于 F103。
+// 边界：仅支持定时器 1–4，其他编号返回 nil；每个定时器的 CH1/CH2 固定在
+// 硬件引脚上，传入别的引脚会在构造时 panic（静默读到 0 计数更难排查）。
+// 直接写寄存器，只适用于 F103。
 package encoder
 
 import (
@@ -43,33 +45,48 @@ type HardwareEncoder struct {
 	total     int32 // 累计增量；长时间会话可能溢出回绕
 }
 
-// NewHardwareEncoder 把定时器（1–4）配置成 4 倍频正交解码器，pinA 接
-// 定时器 CH1、pinB 接 CH2。不支持的定时器编号返回 nil。
+// NewHardwareEncoder 把定时器（1–4）配置成 4 倍频正交解码器。
 //
-// 注意：pinA/pinB 只被配置为上拉输入；定时器实际采样的是该定时器固定的
-// 复用引脚，调用方必须传入与所选定时器通道对应的引脚。
+// 定时器的 CH1/CH2 固定在硬件复用引脚上：TIM1=PA8/PA9、TIM2=PA0/PA1、
+// TIM3=PA6/PA7、TIM4=PB6/PB7。pinA/pinB 必须就是这对引脚；顺序可以交换，
+// 交换只改变计数方向（正交解码的符号）。引脚不匹配会 panic，因为定时器
+// 只会静默计 0，运行期很难发现；不支持的定时器编号返回 nil。
 func NewHardwareEncoder(timer int, pinA, pinB machine.Pin) *HardwareEncoder {
-	pinA.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
-	pinB.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
-
-	var base uintptr
+	var (
+		base     uintptr
+		rccReg   uintptr
+		clockBit uint32
+		ch1, ch2 machine.Pin
+		expect   string // 仅用于 panic 信息
+	)
 	switch timer {
 	case 1:
 		// TIM1 是高级定时器，挂在 APB2。
-		base = tim1Base
-		enableClock(rccApb2EnR, 1<<11) // TIM1EN
+		base, rccReg, clockBit = tim1Base, rccApb2EnR, 1<<11 // TIM1EN
+		ch1, ch2, expect = machine.PA8, machine.PA9, "TIM1 expects CH1=PA8, CH2=PA9"
 	case 2:
-		base = tim2Base
-		enableClock(rccApb1EnR, 1<<0) // TIM2EN
+		base, rccReg, clockBit = tim2Base, rccApb1EnR, 1<<0 // TIM2EN
+		ch1, ch2, expect = machine.PA0, machine.PA1, "TIM2 expects CH1=PA0, CH2=PA1"
 	case 3:
-		base = tim3Base
-		enableClock(rccApb1EnR, 1<<1) // TIM3EN
+		base, rccReg, clockBit = tim3Base, rccApb1EnR, 1<<1 // TIM3EN
+		ch1, ch2, expect = machine.PA6, machine.PA7, "TIM3 expects CH1=PA6, CH2=PA7"
 	case 4:
-		base = tim4Base
-		enableClock(rccApb1EnR, 1<<2) // TIM4EN
+		base, rccReg, clockBit = tim4Base, rccApb1EnR, 1<<2 // TIM4EN
+		ch1, ch2, expect = machine.PB6, machine.PB7, "TIM4 expects CH1=PB6, CH2=PB7"
 	default:
 		return nil
 	}
+
+	// 先校验引脚再做任何配置：接到非复用引脚时定时器不会产生计数，
+	// 启动期直接 panic 比运行期读到恒 0 更容易定位。
+	if !((pinA == ch1 && pinB == ch2) || (pinA == ch2 && pinB == ch1)) {
+		panic("encoder: " + expect)
+	}
+
+	// 引脚配为上拉输入；定时器输入走复用输入通路，无需额外 AF 配置。
+	pinA.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
+	pinB.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
+	enableClock(rccReg, clockBit)
 
 	// 先把定时器停掉并复位计数，ARR 设为满量程，让回绕间隔尽可能长。
 	*reg16(base, timCR1) = 0
@@ -104,6 +121,8 @@ func (e *HardwareEncoder) Get() int32 {
 }
 
 // GetTotal 返回自构造以来累计的带符号计数（4 倍频边沿数）。
+// 累计值是 int32，约 ±2.1e9 个边沿后按补码回绕；长时间运行的上层代码
+// 必须按环绕处理（或定期用差值归零），不能假设它永不溢出。
 func (e *HardwareEncoder) GetTotal() int32 {
 	return e.total
 }

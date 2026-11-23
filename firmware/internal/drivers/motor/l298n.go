@@ -4,8 +4,9 @@
 // 推挽方向脚；构造时四路方向脚先拉低并把 PWM 定为 100 Hz。
 // 单位：速度是百分比 -100..100，负数表示反转，0 表示两方向脚低电平（滑行，
 // 不是刹车）。边界：超出范围会夹到 ±100；-1 是合法的低速反转，不是哨兵值。
-// 安全：调用方必须保证该定时器与六个引脚未被其他外设占用；PWM 的 top 值在
-// 构造时缓存，运行期不再查询。
+// 安全：PWM 配置或通道查询失败会在构造时 panic（接错引脚不能静默驱动错误
+// 通道）；调用方仍须保证该定时器与六个引脚未被其他外设占用。PWM 的 top 值
+// 在构造时缓存，运行期不再查询。
 package motor
 
 import "machine"
@@ -34,17 +35,27 @@ type L298N struct {
 
 // NewL298N 配置方向脚和 PWM 定时器，并把所有输出置为低电平（电机滑行）。
 // enA、enB 必须是 pwmDevice 支持 PWM 的引脚；四个方向脚为普通推挽输出。
+// PWM 配置或通道查询失败会 panic：引脚接错/不属于该定时器时继续运行只会
+// 静默驱动错误通道，启动期直接失败更容易定位。
 func NewL298N(pwmDevice machine.TIM, enA, enB, in1, in2, in3, in4 machine.Pin) *L298N {
 	for _, p := range [...]machine.Pin{in1, in2, in3, in4, enA, enB} {
 		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
 		p.Low()
 	}
 
-	pwmDevice.Configure(machine.PWMConfig{Period: Period100Hz})
-	// Channel 的错误被忽略：调用方需保证 enA/enB 属于该定时器且支持 PWM，
-	// 否则返回的通道号不可用。
-	chA, _ := pwmDevice.Channel(enA)
-	chB, _ := pwmDevice.Channel(enB)
+	if err := pwmDevice.Configure(machine.PWMConfig{Period: Period100Hz}); err != nil {
+		panic("motor: PWM configure failed for EN pins " + pinName(enA) + "/" + pinName(enB) + ": " + err.Error())
+	}
+	// 通道号必须来自 enA/enB 本身：失败时 Channel 返回 0，若忽略错误就会
+	// 用通道 0 驱动一个无关引脚。
+	chA, err := pwmDevice.Channel(enA)
+	if err != nil {
+		panic("motor: EN A pin " + pinName(enA) + " has no PWM channel: " + err.Error())
+	}
+	chB, err := pwmDevice.Channel(enB)
+	if err != nil {
+		panic("motor: EN B pin " + pinName(enB) + " has no PWM channel: " + err.Error())
+	}
 
 	return &L298N{
 		in1: in1,
@@ -58,6 +69,17 @@ func NewL298N(pwmDevice machine.TIM, enA, enB, in1, in2, in3, in4 machine.Pin) *
 		// 成比较值，运行期不会再改变。
 		top: pwmDevice.Top(),
 	}
+}
+
+// pinName 把 STM32 的 machine.Pin 编码（端口序号*16 + 引脚号）格式化成
+// PA8/PB12 这类短名，仅用于启动期 panic 信息；避免为一句报错引入 fmt。
+func pinName(p machine.Pin) string {
+	port := byte('A' + int(p)/16)
+	n := int(p) % 16
+	if n < 10 {
+		return string([]byte{'P', port, byte('0' + n)})
+	}
+	return string([]byte{'P', port, '1', byte('0' + n - 10)})
 }
 
 // SetSpeed 同时设置左右轮速度，单位百分比；超出 [-100, 100] 的值会被夹取。
