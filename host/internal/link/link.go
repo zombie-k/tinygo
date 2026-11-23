@@ -42,14 +42,20 @@ var ErrTimeout = errors.New("no response from car (timeout)")
 // 截止时间，短片读让超时判断与 Ctrl-C 都能及时响应。
 const readSlice = 20 * time.Millisecond
 
-// Conn 是一条到小车的串口连接：持有增量解码器和一个 8 位请求序号。
-// 读侧（Request 或 Poll）应由单个 goroutine 使用；Send 可与读并行。
+// maxPending 是待取帧队列上限。一次串口读取可能解出多帧（遥测、其他请求
+// 的响应），读侧只消费其中一帧时其余帧暂存于此；队列满时丢弃最旧的帧，
+// 保证长时间只读遥测也不会让内存无限增长。
+const maxPending = 32
+
+// Conn 是一条到小车的串口连接：持有增量解码器、一个 8 位请求序号和待取
+// 帧队列。读侧（Request 或 Poll）应由单个 goroutine 使用；Send 可与读并行。
 type Conn struct {
 	port    serial.Port
 	dec     protocol.Decoder
 	seq     uint8
 	timeout time.Duration
 	buf     [64]byte
+	pending []protocol.Frame
 }
 
 // Open 打开串口并把单次读超时设为 readSlice；timeout 只约束 Request 等待
@@ -97,10 +103,15 @@ func (c *Conn) Send(f protocol.Frame) error {
 	return nil
 }
 
-// Request 发送 f，并等待 Dev、Cmd、Seq 全部回显匹配的 TypeRsp 帧；期间到达
-// 的遥测/障碍事件帧和其他请求的响应一律跳过。超过 c.timeout 仍未匹配则
-// 返回 ErrTimeout。
+// Request 发送 f，并等待 Dev、Cmd、Seq 全部回显匹配的 TypeRsp 帧。先查待取
+// 队列——之前某次读取解出的响应可能已经命中，此时直接返回且不再发帧；未命中
+// 才发送并读串口。一次读取中解出的全部帧都会处理：匹配帧立即返回，其余帧
+// （遥测/障碍事件、其他请求的响应）压入待取队列，供后续 Poll/Request 取用，
+// 不会因为提前返回而丢失。超过 c.timeout 仍未匹配则返回 ErrTimeout。
 func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
+	if fr, ok := c.takeMatching(f); ok {
+		return fr, nil
+	}
 	if err := c.Send(f); err != nil {
 		return protocol.Frame{}, err
 	}
@@ -112,9 +123,13 @@ func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
 		}
 		for i := 0; i < n; i++ {
 			fr, ok := c.dec.Feed(c.buf[i])
-			if ok && fr.Type == protocol.TypeRsp && fr.Dev == f.Dev && fr.Cmd == f.Cmd && fr.Seq == f.Seq {
+			if !ok {
+				continue
+			}
+			if fr.Type == protocol.TypeRsp && fr.Dev == f.Dev && fr.Cmd == f.Cmd && fr.Seq == f.Seq {
 				return fr, nil
 			}
+			c.queueFrame(fr)
 		}
 		if !time.Now().Before(deadline) {
 			return protocol.Frame{}, ErrTimeout
@@ -122,9 +137,14 @@ func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
 	}
 }
 
-// Poll 在 wait 窗口内等待任意一帧；窗口到期仍无帧时返回 ok=false。
-// pi4b 用它打印顺带到达的遥测，gamepad 用它排空响应、避免串口缓冲堆积。
+// Poll 在 wait 窗口内等待任意一帧；待取队列非空时立即返回队首帧，不读串口。
+// 否则读一次串口，把解出的全部帧入队并返回第一帧，其余帧留给后续调用。
+// 窗口到期仍无帧时返回 ok=false。pi4b 用它打印顺带到达的遥测，gamepad 用
+// 它排空响应、避免串口缓冲堆积。
 func (c *Conn) Poll(wait time.Duration) (protocol.Frame, bool, error) {
+	if fr, ok := c.takePending(); ok {
+		return fr, true, nil
+	}
 	deadline := time.Now().Add(wait)
 	for {
 		n, err := c.port.Read(c.buf[:])
@@ -133,13 +153,50 @@ func (c *Conn) Poll(wait time.Duration) (protocol.Frame, bool, error) {
 		}
 		for i := 0; i < n; i++ {
 			if fr, ok := c.dec.Feed(c.buf[i]); ok {
-				return fr, true, nil
+				c.queueFrame(fr)
 			}
+		}
+		if fr, ok := c.takePending(); ok {
+			return fr, true, nil
 		}
 		if !time.Now().Before(deadline) {
 			return protocol.Frame{}, false, nil
 		}
 	}
+}
+
+// queueFrame 把解码出的帧追加到待取队列尾部；队列已满时丢弃最旧一帧
+// （drop-oldest），保持内存有界。读侧单 goroutine 使用，无需加锁。
+func (c *Conn) queueFrame(f protocol.Frame) {
+	if len(c.pending) >= maxPending {
+		copy(c.pending, c.pending[1:])
+		c.pending = c.pending[:maxPending-1]
+	}
+	c.pending = append(c.pending, f)
+}
+
+// takePending 按先进先出弹出队首帧；队列为空时 ok=false。
+func (c *Conn) takePending() (protocol.Frame, bool) {
+	if len(c.pending) == 0 {
+		return protocol.Frame{}, false
+	}
+	f := c.pending[0]
+	copy(c.pending, c.pending[1:])
+	c.pending = c.pending[:len(c.pending)-1]
+	return f, true
+}
+
+// takeMatching 在待取队列中查找 TypeRsp + Dev + Cmd + Seq 四项全部匹配的
+// 响应并移除；未匹配的帧保持原有相对顺序留在队列中。
+func (c *Conn) takeMatching(req protocol.Frame) (protocol.Frame, bool) {
+	for i, f := range c.pending {
+		if f.Type == protocol.TypeRsp && f.Dev == req.Dev && f.Cmd == req.Cmd && f.Seq == req.Seq {
+			copy(c.pending[i:], c.pending[i+1:])
+			c.pending = c.pending[:len(c.pending)-1]
+			return f, true
+		}
+	}
+	return protocol.Frame{}, false
 }
 
 // 以下帧构造函数；载荷布局全部镜像固件 firmware/internal/comm 的约定。

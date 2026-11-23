@@ -1,0 +1,184 @@
+package link
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zombie-k/tinygo/pkg/protocol"
+	"go.bug.st/serial"
+)
+
+// fakePort 是测试用 serial.Port：Read 依次返回预置字节块，块耗尽后按真实
+// 串口读超时的语义返回 (0, nil)；Write 只计数，便于断言是否真的发过帧。
+type fakePort struct {
+	mu     sync.Mutex
+	chunks [][]byte
+	reads  int
+	writes int
+}
+
+func (p *fakePort) SetMode(*serial.Mode) error { return nil }
+
+func (p *fakePort) Read(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reads++
+	if len(p.chunks) == 0 {
+		return 0, nil
+	}
+	chunk := p.chunks[0]
+	p.chunks = p.chunks[1:]
+	return copy(b, chunk), nil
+}
+
+func (p *fakePort) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.writes++
+	return len(b), nil
+}
+
+func (p *fakePort) Drain() error             { return nil }
+func (p *fakePort) ResetInputBuffer() error  { return nil }
+func (p *fakePort) ResetOutputBuffer() error { return nil }
+func (p *fakePort) SetDTR(bool) error        { return nil }
+func (p *fakePort) SetRTS(bool) error        { return nil }
+func (p *fakePort) SetReadTimeout(time.Duration) error {
+	return nil
+}
+func (p *fakePort) GetModemStatusBits() (*serial.ModemStatusBits, error) {
+	return &serial.ModemStatusBits{}, nil
+}
+func (p *fakePort) Close() error              { return nil }
+func (p *fakePort) Break(time.Duration) error { return nil }
+
+// frameBytes 把一帧编码成字节切片，供 fakePort 的读取块使用。
+func frameBytes(t *testing.T, f protocol.Frame) []byte {
+	t.Helper()
+	buf := make([]byte, protocol.MaxFrame)
+	n := protocol.Encode(f, buf)
+	if n == 0 {
+		t.Fatal("frame encode failed")
+	}
+	return buf[:n]
+}
+
+// concat 按顺序拼接多个字节切片。
+func concat(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+// telemetryFrame 构造一个 16 字节载荷的遥测事件帧，便于和非匹配帧区分。
+func telemetryFrame(seq uint8) protocol.Frame {
+	return protocol.NewFrame(protocol.TypeEvt, protocol.DevSystem, protocol.CmdEvtTelemetry, seq, make([]byte, 16))
+}
+
+// TestPollQueuesFramesFromSingleRead 验证一次 Read 到达两帧时，第一次 Poll
+// 返回第一帧、其余帧入队，第二次 Poll 直接从队列返回且不再读串口。
+func TestPollQueuesFramesFromSingleRead(t *testing.T) {
+	tel := telemetryFrame(1)
+	rsp := protocol.NewFrame(protocol.TypeRsp, protocol.DevSystem, protocol.CmdSystemPing, 2, []byte{protocol.ResultOK})
+	port := &fakePort{chunks: [][]byte{concat(frameBytes(t, tel), frameBytes(t, rsp))}}
+	c := &Conn{port: port, timeout: time.Second}
+
+	first, ok, err := c.Poll(time.Second)
+	if err != nil || !ok {
+		t.Fatalf("first Poll: ok=%v err=%v", ok, err)
+	}
+	if first.Cmd != protocol.CmdEvtTelemetry || first.Seq != 1 {
+		t.Fatalf("first Poll got cmd=%#x seq=%d, want telemetry seq=1", first.Cmd, first.Seq)
+	}
+
+	second, ok, err := c.Poll(time.Second)
+	if err != nil || !ok {
+		t.Fatalf("second Poll: ok=%v err=%v", ok, err)
+	}
+	if second.Cmd != protocol.CmdSystemPing || second.Seq != 2 {
+		t.Fatalf("second Poll got cmd=%#x seq=%d, want ping rsp seq=2", second.Cmd, second.Seq)
+	}
+
+	// 第二帧来自待取队列，不应再触达串口。
+	if port.reads != 1 {
+		t.Fatalf("port reads = %d, want 1", port.reads)
+	}
+}
+
+// TestRequestQueuesNonMatchingFrames 验证 Request 在同一次读取里先解出遥测、
+// 再解出匹配响应时立即返回响应，并把遥测压入队列供下一次 Poll 取用。
+func TestRequestQueuesNonMatchingFrames(t *testing.T) {
+	tel := telemetryFrame(3)
+	req := StatusFrame(7)
+	rsp := protocol.NewFrame(protocol.TypeRsp, protocol.DevSystem, protocol.CmdSystemStatus, 7,
+		[]byte{protocol.ResultOK, ModeLink, 1, 50, 0})
+	port := &fakePort{chunks: [][]byte{concat(frameBytes(t, tel), frameBytes(t, rsp))}}
+	c := &Conn{port: port, timeout: time.Second}
+
+	got, err := c.Request(req)
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	if got.Cmd != protocol.CmdSystemStatus || got.Seq != 7 || got.Payload[0] != protocol.ResultOK {
+		t.Fatalf("Request got cmd=%#x seq=%d payload=%v", got.Cmd, got.Seq, got.Payload[:got.Len])
+	}
+
+	queued, ok, err := c.Poll(time.Second)
+	if err != nil || !ok {
+		t.Fatalf("Poll after Request: ok=%v err=%v", ok, err)
+	}
+	if queued.Cmd != protocol.CmdEvtTelemetry || queued.Seq != 3 {
+		t.Fatalf("queued frame got cmd=%#x seq=%d, want telemetry seq=3", queued.Cmd, queued.Seq)
+	}
+	if port.writes != 1 {
+		t.Fatalf("port writes = %d, want 1", port.writes)
+	}
+}
+
+// TestRequestTakesPendingResponseBeforeSending 验证待取队列里已有匹配响应时，
+// Request 直接返回该响应，不再写信令帧、也不读串口。
+func TestRequestTakesPendingResponseBeforeSending(t *testing.T) {
+	port := &fakePort{}
+	c := &Conn{port: port, timeout: time.Second}
+	c.queueFrame(protocol.NewFrame(protocol.TypeRsp, protocol.DevSystem,
+		protocol.CmdSystemStatus, 9, []byte{protocol.ResultOK}))
+
+	got, err := c.Request(StatusFrame(9))
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	if got.Cmd != protocol.CmdSystemStatus || got.Seq != 9 {
+		t.Fatalf("got cmd=%#x seq=%d, want status rsp seq=9", got.Cmd, got.Seq)
+	}
+	if port.writes != 0 || port.reads != 0 {
+		t.Fatalf("port writes=%d reads=%d, want both 0", port.writes, port.reads)
+	}
+}
+
+// TestPendingQueueDropsOldest 验证队列上限 maxPending：超出后丢弃最旧帧。
+func TestPendingQueueDropsOldest(t *testing.T) {
+	c := &Conn{}
+	for i := 0; i < maxPending+4; i++ {
+		c.queueFrame(protocol.NewFrame(protocol.TypeEvt, protocol.DevSystem,
+			protocol.CmdEvtTelemetry, uint8(i), nil))
+	}
+	if len(c.pending) != maxPending {
+		t.Fatalf("pending len = %d, want %d", len(c.pending), maxPending)
+	}
+	if c.pending[0].Seq != 4 || c.pending[maxPending-1].Seq != uint8(maxPending+3) {
+		t.Fatalf("pending range = %d..%d, want 4..%d",
+			c.pending[0].Seq, c.pending[maxPending-1].Seq, maxPending+3)
+	}
+}
+
+// TestRequestTimesOut 验证未收到匹配响应时仍按 c.timeout 返回 ErrTimeout，
+// 队列改动没有放宽超时语义。
+func TestRequestTimesOut(t *testing.T) {
+	c := &Conn{port: &fakePort{}, timeout: 20 * time.Millisecond}
+	if _, err := c.Request(StatusFrame(1)); err != ErrTimeout {
+		t.Fatalf("Request err = %v, want ErrTimeout", err)
+	}
+}

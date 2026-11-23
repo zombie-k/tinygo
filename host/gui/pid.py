@@ -5,12 +5,13 @@
     UI 线程 send_packet 编码请求（seq 自增，不等待响应）
       → 后台 read_loop 读串口字节
       → Decoder 增量拆帧
-      → handle_frame 只挑 System.Telemetry 事件
-      → parse_telemetry / root.after 刷新标签与波形
+      → handle_frame 处理 TypeRsp 结果码与 System.Telemetry 事件
+      → root.after 刷新结果标签/遥测标签与波形
 
-权限前提（固件裁决）：SetPID/SetAngle 在未武装或 Link 时受理；SetWheel 仅
-Link+armed 受理；System.Stop 永远受理；DISARM 发 System.SetReady(0)，任何
-状态都接受。本 GUI 没有进入 Link/arm 的按钮，驱动前需先用 host/ioctl。
+权限前提（固件裁决）：驱动（SetWheel）需先点 Link 再点 Arm，顺序固定
+Link → Arm；SetPID/SetAngle 在未武装或 Link 时受理；System.Stop 永远受理；
+DISARM 发 System.SetReady(0)，任何状态都接受。响应首字节的结果码显示在
+连接栏 Result 标签，只展示最新一条，不等待/匹配响应。
 """
 
 import tkinter as tk
@@ -66,8 +67,9 @@ class PIDTunerApp:
         self.setup_ui()
 
     def setup_ui(self):
-        """搭建连接栏、PID 滑杆、速度控制、遥测标签和底部波形图。"""
-        # 1. 顶部：串口连接
+        """搭建连接栏（含 Link/Arm 与结果码）、PID 滑杆、速度控制、遥测标签
+        和底部波形图。"""
+        # 1. 顶部：串口连接与系统级控制
         frame_conn = ttk.LabelFrame(self.root, text="Connection")
         frame_conn.pack(side=tk.TOP, fill=tk.X, padx=5, pady=5)
 
@@ -85,6 +87,14 @@ class PIDTunerApp:
         self.btn_connect.pack(side=tk.LEFT, padx=5)
 
         ttk.Button(frame_conn, text="Refresh Ports", command=self.refresh_ports).pack(side=tk.LEFT, padx=5)
+
+        # 系统级控制：先 Link 再 Arm；STOP/DISARM（下方速度控制区）始终可用。
+        ttk.Button(frame_conn, text="Link", command=self.enter_link).pack(side=tk.LEFT, padx=5)
+        ttk.Button(frame_conn, text="Arm", command=self.arm).pack(side=tk.LEFT, padx=5)
+
+        # 最新一条响应的结果码（由 handle_frame 更新）。
+        self.lbl_result = ttk.Label(frame_conn, text="Result: --")
+        self.lbl_result.pack(side=tk.LEFT, padx=10)
 
         # 2. 中部左侧：PID 调节
         frame_mid = tk.Frame(self.root)
@@ -231,6 +241,22 @@ class PIDTunerApp:
         self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID, payload)
         print(f"Sent PID: P={kp} I={ki} D={kd}")
 
+    def enter_link(self):
+        """进入 Link 模式：System.SetMode 载荷为单个模式字节 MODE_LINK。
+
+        驱动前必须先 Link 再 Arm；STOP/DISARM 始终可用。
+        """
+        self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE,
+                         bytes([proto.MODE_LINK]))
+
+    def arm(self):
+        """武装：System.SetReady(1)，仅 Link 模式内被固件受理。
+
+        顺序为 Link → Arm；未进入 Link 时固件返回 NOT_ARMED，结果码显示在
+        连接栏。STOP/DISARM 随时可解除武装。
+        """
+        self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, b"\x01")
+
     def on_speed_change(self, val):
         """速度滑杆回调：左右轮同速，以 int8×2 发 Chassis.SetWheel。
 
@@ -279,12 +305,31 @@ class PIDTunerApp:
                 break
 
     def handle_frame(self, frame):
-        """只处理 System.Telemetry 事件；请求响应和其他事件一律忽略。"""
+        """处理响应结果码与 System.Telemetry 事件，其他事件忽略。
+
+        TypeRsp 的 payload[0] 是结果码，映射成名称后显示在 Result 标签；
+        不匹配请求、不等待响应，只展示最新一条。遥测照旧刷新标签/波形。
+        """
+        if frame.type == proto.TYPE_RSP:
+            if frame.payload:
+                code = frame.payload[0]
+                text = "Result: " + proto.RESULT_NAMES.get(
+                    code, f"UNKNOWN({code})")
+            else:
+                text = "Result: (empty)"
+            # 收包线程不能直接改 Tk 控件，用 after(0) 投递到主线程。
+            self.root.after(0, self.update_result_label, text)
+            return
+
         if frame.type == proto.TYPE_EVT and frame.dev == proto.DEV_SYSTEM \
                 and frame.cmd == proto.CMD_EVT_TELEMETRY:
             tel = proto.decode_telemetry(frame)
             if tel is not None:
                 self.parse_telemetry(tel)
+
+    def update_result_label(self, text):
+        """在主线程刷新 Result 标签（由 root.after 调度）。"""
+        self.lbl_result.config(text=text)
 
     def parse_telemetry(self, tel):
         """把 16 字节遥测映射到界面与波形。

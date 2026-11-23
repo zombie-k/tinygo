@@ -11,8 +11,8 @@
 | `ioctl/` | 单条命令 CLI：发一帧 REQ，打印响应结果码/载荷 | `/dev/rfcomm0` |
 | `pi4b/` | 树莓派交互控制台，同一帧格式 | `/dev/serial0` |
 | `gui/protocol.py` | Python 版帧编解码 + 遥测解析（`crc8` / `encode_frame` / `decode_frame` / `Telemetry`） | — |
-| `gui/ui.py`、`gui/pid.py` | Tk PID 调参 GUI，已改用 `protocol.py` 收遥测/发命令 | `/dev/rfcomm0` |
-| `gui/simulator.py` | 旧 PS2 模拟器演示（旧帧，未迁移；不兼容新固件） | — |
+| `gui/ui.py`、`gui/pid.py` | Tk PID 调参 GUI：Link/Arm/STOP 控制、结果码显示，经 `protocol.py` 收发 | `/dev/rfcomm0` |
+| `gui/simulator.py` | 历史 9 字节 PS2 模拟器演示（旧帧，不兼容当前协议；仅存档） | — |
 | `gamepad/` | 手柄（Switch/Xbox）经蓝牙驱动小车，20 Hz 发 `Chassis.SetDrive` | `/dev/rfcomm0` |
 | `bluetooth/` | HC-05 配置脚本与 `rfcomm bind` 辅助（纯脚本，协议无关） | — |
 
@@ -81,9 +81,14 @@ python3 -m unittest discover -s host/gui -p 'test_*.py'
 CRC8 金标向量和遥测往返。`ui.py`/`pid.py` 已删除旧的 22 字节自定义帧，
 遥测经 `Decoder` + `Telemetry` 解析，命令改为 `Chassis.SetPID/SetWheel`、
 `System.Stop`、`Steering.SetAngle`、`Sonar.SetServoAngle`。
-`simulator.py` 仍是旧 9 字节 PS2 演示帧，只作历史参考，不兼容新固件。
-GUI 没有 Link/arm 按钮：驱动命令只在 Link 且 armed 时被接受，PID/舵机等
-调参命令在 disarm **或 Link** 时被接受（结果码见固件权限表）。
+`simulator.py` 是历史 9 字节 PS2 演示帧，仅存档参考，不兼容当前协议。
+
+`ui.py`/`pid.py` 顶部提供 **Link**（`System.SetMode(MODE_LINK)`）和 **Arm**
+（`System.SetReady(1)`）按钮，驱动前必须按 **Link → Arm** 顺序操作；STOP
+（`System.Stop`）任何状态都可用，并会停车 disarm。响应帧首字节的结果码显示
+在连接栏的 `Result:` 标签上（只展示最新一条，不做请求/响应匹配，也不需要
+等待响应）。PID/舵机等调参命令在 disarm **或 Link** 时被接受，被拒绝时同样
+通过结果码可见（权限表见下）。
 
 ## host/gamepad
 
