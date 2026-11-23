@@ -3,7 +3,8 @@
 // 时序：全部工作跑在单一 10ms 主循环里；唯一额外的 goroutine 只把 UART 字节
 // 解码成协议帧，I2C/UART 写都发生在主循环。
 // 单位：控制量 [-100,100]，声呐距离 mm，时间 ms。
-// 安全边界：电机输出经 Armed && !Failsafe 门控；未武装/失锁时声呐舵机回中。
+// 安全边界：电机输出经 Armed && !Failsafe 门控；未武装/失锁时声呐舵机回中；
+// 上位机声呐覆盖只在允许调参时生效，且 Stop/SELECT 总是清除覆盖。
 package main
 
 import (
@@ -117,10 +118,18 @@ func main() {
 		prevArmed, prevMode := st.Armed, st.Mode
 		frame := control.Update(&st, in, cfg, nowMs)
 
-		// 4) 执行器：先写驾驶帧，再执行本批延迟动作，让上位机声呐命令覆盖
-		//    本拍的安全回中。若本拍刚 disarm 或切换模式（SELECT、模式键、
-		//    Link 超时），整批动作丢弃：它们是在状态迁移前被接受的，执行会在
-		//    安全回中之后再次转动舵机。
+		// 4) 执行器：先处理操作员的停车意图，再写驾驶帧，最后执行本批延迟
+		//    动作，让上位机声呐命令覆盖本拍的安全回中。
+		//
+		//    上位机 Stop 与 PS2 SELECT 总是让主机声呐覆盖失效，包括车辆已处于
+		//    FailsafeDisarmed 时的重复 Stop/重复 SELECT：操作员按停车就是要求
+		//    回到安全姿态，不能因为本拍没有状态迁移而保留之前调过的舵机角度。
+		//    若本拍刚 disarm 或切换模式（SELECT、模式键、Link 超时），整批
+		//    动作丢弃：它们是在状态迁移前被接受的，执行会在安全回中之后再次
+		//    转动舵机。
+		if batch.Stop || frame.Flags&control.FlagStopped != 0 {
+			hw.clearHostOverrides()
+		}
 		hw.ApplyDrive(&st, frame)
 		if !(prevArmed && !st.Armed) && st.Mode == prevMode {
 			for i := 0; i < batch.ActionN; i++ {

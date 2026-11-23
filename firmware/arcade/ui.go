@@ -73,10 +73,10 @@ func Draw(b *fb.Buffer, st *control.State) {
 	line = appendLine(line, in.Line)
 	b.ShowLineBytes(3, line)
 
-	// 标签沿用历史名 PIDerr，实际显示的是循迹器最近一次线误差 LastError
-	// （不是 PID 内部误差）；A 表示本拍是否看到线。
+	// Trk 显示循迹器最近一次线误差 LastError（不是 PID 内部误差）；
+	// A 表示本拍是否看到线。
 	line = buf[:0]
-	line = append(line, "PIDerr:"...)
+	line = append(line, "Trk:"...)
 	line = textfmt.AppendItoa(line, int(st.Line.LastError))
 	line = append(line, " A:"...)
 	line = appendBit(line, st.Line.Active)
@@ -89,7 +89,7 @@ func Draw(b *fb.Buffer, st *control.State) {
 	line = textfmt.AppendItoa(line, int(encR))
 	b.ShowLineBytes(5, line)
 
-	// PS2 位显示“已握手且最近快读有效”，FS 位是 failsafe 锁存。
+	// PS2 位显示接收机“已握手”（连续 3 个坏包才清除），FS 位是 failsafe 锁存。
 	line = buf[:0]
 	line = append(line, "PS2:"...)
 	line = appendBit(line, ps2Present)

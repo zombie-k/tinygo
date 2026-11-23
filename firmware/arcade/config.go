@@ -63,6 +63,7 @@ const (
 	encoderReadTicks  uint32 = 10 // 100ms：正交增量 → counts/s
 
 	ps2ReconfigIntervalMs int64 = 1000 // 缺失接收机最多每秒重握手一次
+	ps2FailLimit          uint8 = 3    // 连续 3 个坏包 = 接收机掉线，才允许慢恢复
 	telemetryIntervalMs   int64 = 100  // 遥测事件周期
 	drawIntervalMs        int64 = 250  // 整屏重绘周期
 	flushIntervalMs       int64 = 20   // 单页刷新最小间隔

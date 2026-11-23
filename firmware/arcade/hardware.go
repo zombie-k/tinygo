@@ -3,7 +3,8 @@
 // 总线：I2C1 400kHz，OLED(0x3C)、PCA9685(0x40) 共享；所有 I2C/UART 写都在
 // 主循环 goroutine，接收 goroutine 只解码协议帧。
 // 时序：ReadInputs 按 tick 分频采样；ApplyDrive 是唯一电机驱动写入点。
-// 安全：电机受 Armed && !Failsafe 门控；未武装时声呐舵机保持中位。
+// 安全：电机受 Armed && !Failsafe 门控；未调参时声呐舵机保持安全中位，
+// 上位机覆盖只在允许调参（未武装或 Link）时生效。
 
 package main
 
@@ -32,7 +33,9 @@ type hardware struct {
 	led  machine.Pin
 
 	ps2           *ps2.PlayStation
-	ps2Present    bool   // 握手成功且最近一次快读有效；false 时允许慢恢复
+	ps2Present    bool   // 接收机已完成握手；只有 false 时才允许重新握手
+	ps2OK         bool   // 最近一次快读有效；作为 PS2Input.Present 上报
+	ps2FailCount  uint8  // 连续坏包数；封顶 ps2FailLimit
 	ps2Buttons    uint16 // 最近有效包的按键电平；非读取拍沿用
 	ps2Pressed    uint16 // 仅读取拍生成的按下边沿
 	ps2LX, ps2LY  int16
@@ -51,6 +54,21 @@ type hardware struct {
 	pca     pca9685.Dev
 	servo   *servo.Controller
 	tracker *tracking.Tracker
+
+	// 声呐舵机写缓存：值未变化时跳过共享 I2C 上的重复事务。
+	lastSonarAngle int16
+	sonarAngleSet  bool
+
+	// 上位机声呐覆盖：在允许调参（!Armed 或 Link）期间跨拍保持，避免显式
+	// 位置命令被下一拍驾驶帧/安全回中抹掉。
+	hostSonarAngle  int16
+	hostSonarActive bool
+
+	// 上一拍安全状态：用于在“失去调参权限”的瞬间清除上面的覆盖，且只清一次。
+	lastMode     control.Mode
+	lastArmed    bool
+	lastFailsafe bool
+	lastReason   control.FailsafeReason
 
 	display      *oled.Device
 	displayOK    bool
@@ -113,8 +131,9 @@ func newHardware() *hardware {
 	h.pca = pca9685.New(machine.I2C1, 0x40)
 	h.pca.Configure(pca9685.PWMConfig{Period: servo.PeriodNs})
 	h.servo = servo.New(&h.pca)
-	// 只有声呐舵机（通道 1）；上电先回正前方 90°。
-	h.servo.SetAngle(sonarServoChannel, 90)
+	// 只有声呐舵机（通道 1）；上电先回正前方 90°，同时预热写缓存，
+	// 首拍不会重复写相同角度。
+	h.setSonarAngle(90)
 
 	// OLED 在 0x3C；Init 失败只关闭显示，控制循环继续运行。
 	h.display = oled.New(machine.I2C1, 0x3C)
@@ -146,7 +165,11 @@ func (h *hardware) servicePS2Recovery(nowMs int64, armed bool) {
 	}
 	h.lastPS2Config = nowMs
 	if h.ps2.Reconfigure() == 0 {
+		// 握手成功：立即恢复在线标志，失败计数清零；ps2OK 也置真，下一拍
+		// 快读之前手柄输入即可用。
 		h.ps2Present = true
+		h.ps2OK = true
+		h.ps2FailCount = 0
 	}
 }
 
@@ -198,11 +221,11 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.IRRight = false
 	in.IMUOK = false
 
-	// Present 反映“已握手且最近快读成功”；Attempted 只在真正尝试读取的拍
-	// 为真，避免非采样拍推进安全层的失败计数。
+	// Present 用最近一次快读结果（而非“已握手”），让安全层把坏包当作掉线；
+	// Attempted 只在真正尝试读取的拍为真，避免非采样拍推进失败计数。
 	in.PS2 = control.PS2Input{
 		Attempted: tick%ps2ReadTicks == 0,
-		Present:   h.ps2Present,
+		Present:   h.ps2OK,
 		LX:        h.ps2LX,
 		LY:        h.ps2LY,
 		RX:        h.ps2RX,
@@ -217,16 +240,26 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 }
 
 // readPS2 恰好执行一次快读。按键边沿掩码在这里消费，所以 Pressed 只覆盖
-// 读取拍。Arcade 把“已握手”和“最近快读有效”合并为一个 ps2Present：任一
-// 坏包都会清 false，但安全层仍需连续 3 次尝试才锁存 PS2Lost，慢恢复又限制为
-// 每秒一次，因此不会形成重握手风暴。
+// 读取拍。读失败会立即清 ps2OK（安全层累计 3 次尝试后锁存 PS2Lost），但本地
+// “已握手”标志要连续 3 个坏包才清除，避免单帧丢失在未武装时引发反复重握手。
 func (h *hardware) readPS2() {
 	if !h.ps2.ReadGamepadFast() {
 		// 坏包不更新按键，避免噪声包凭空制造按键。
-		h.ps2Present = false
+		h.ps2OK = false
+		// 计数封顶，避免长期掉线后 uint8 回绕。
+		if h.ps2FailCount < ps2FailLimit {
+			h.ps2FailCount++
+		}
+		// 连续 3 个坏包（≈150ms）才允许慢路径重新握手。
+		if h.ps2FailCount >= ps2FailLimit {
+			h.ps2Present = false
+		}
 		return
 	}
+	// 好包同时证明接收机在线，清零失败计数。
+	h.ps2OK = true
 	h.ps2Present = true
+	h.ps2FailCount = 0
 
 	// 用固定掩码表重建当前按键与边沿集合，未支持的位保持 0。
 	h.ps2Buttons = 0
@@ -289,8 +322,11 @@ func countsPerSec(delta int32) int16 {
 }
 
 // ApplyDrive 是唯一电机驱动写入点。电机只在 Armed && !Failsafe 时输出，否则
-// 滑行停车；声呐舵机按控制帧定位（未武装时 control.ApplySafety 会把角度
-// 固定为 90°）。Arcade 没有转向舵机，因此没有主机舵机覆盖。
+// 滑行停车；control.ApplySafety 已把未武装/故障时的声呐角固定为 90°，因此
+// 舵机在所有状态下都有安全目标。Arcade 没有转向舵机，只有声呐一路覆盖。
+//
+// 上位机声呐覆盖只在“允许调参”时压过控制帧；车辆在 Link 之外被武装、急停
+// 或切换模式时，覆盖在迁移瞬间清除，之后由控制/安全帧接管。
 func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 	h.lastFrame = f
 
@@ -301,25 +337,62 @@ func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 		h.motor.Stop()
 	}
 
-	// SonarAngle=-1 表示 Link 下“保持不动”；其余情况直接写角度。
-	// 注意这里不做变化缓存，每拍都可能产生一次 PCA9685 I2C 事务。
-	if f.SonarAngle >= 0 {
-		h.servo.SetAngle(sonarServoChannel, int(f.SonarAngle))
+	// 覆盖失效的三个时机：模式切换、Link 之外重新武装、进入急停
+	// （FailsafeDisarmed）。只在迁移瞬间清除；之后未武装/Link 中写入的主机
+	// 角度可以继续保持。
+	if st.Mode != h.lastMode ||
+		(st.Armed && !h.lastArmed && st.Mode != control.ModeLink) ||
+		(st.Failsafe && (!h.lastFailsafe || h.lastReason != control.FailsafeDisarmed) &&
+			st.Reason == control.FailsafeDisarmed) {
+		h.clearHostOverrides()
 	}
+	h.lastMode = st.Mode
+	h.lastArmed = st.Armed
+	h.lastFailsafe = st.Failsafe
+	h.lastReason = st.Reason
+
+	// 未武装或 Link 模式允许上位机调舵机（control.PermTune）。
+	hostTune := control.HostAllows(st, control.PermTune)
+
+	// SonarAngle=-1 表示 Link 下“保持不动”；有覆盖时让主机角度优先。
+	sonar := f.SonarAngle
+	if hostTune && h.hostSonarActive {
+		sonar = h.hostSonarAngle
+	}
+	if sonar >= 0 {
+		h.setSonarAngle(sonar)
+	}
+}
+
+// clearHostOverrides 把声呐舵机交还控制帧；保留最近写入缓存，下一拍若目标
+// 相同仍然跳过 I2C。
+func (h *hardware) clearHostOverrides() {
+	h.hostSonarActive = false
+}
+
+// setSonarAngle 仅在角度变化时写通道 1。PCA9685 与 OLED 共享 I2C，控制帧
+// 大多数拍给出的目标相同，缓存能避免约 100 次/秒的重复总线事务。
+func (h *hardware) setSonarAngle(angle int16) {
+	if h.sonarAngleSet && angle == h.lastSonarAngle {
+		return
+	}
+	h.servo.SetAngle(sonarServoChannel, int(angle))
+	h.lastSonarAngle = angle
+	h.sonarAngleSet = true
 }
 
 // ApplyAction 执行一条延迟通信动作。动作在本拍 ApplyDrive 之后执行，因此
 // 上位机声呐命令能压过本拍的安全回中。
 //
-// 注意 Arcade 没有显式的持久覆盖：未武装或非 Link 模式下，控制帧每拍都带
-// 声呐角（Manual/Tracker 角度或安全回中 90°），下一拍 ApplyDrive 会重写；
-// 只有 Link 已武装时 frame 为 -1（保持不动），单条 Sonar.SetServo 才会一直
-// 保持到退出 Link。ActionSteering*/ActionResetYaw 在本车型上没有对应硬件
-// （comm 仍可能已返回成功），在此为 no-op；ActionSetLevel/ActionSetPID 已由
-// comm 直接改 State。
+// Arcade 只有声呐舵机：ActionSonarAngle 记录持久覆盖并立即写入，之后未武装
+// 或 Link 期间由 ApplyDrive 继续使用同一角度，不会被控制帧/安全回中抹掉。
+// ActionSteering*/ActionResetYaw 没有对应硬件（comm 已按 cfg 拒绝这些命令），
+// 在这里保持 no-op；ActionSetLevel/ActionSetPID 已由 comm 直接改 State。
 func (h *hardware) ApplyAction(a comm.Action) {
 	if a.Kind == comm.ActionSonarAngle {
-		h.servo.SetAngle(sonarServoChannel, int(a.A))
+		h.hostSonarAngle = int16(a.A)
+		h.hostSonarActive = true
+		h.setSonarAngle(h.hostSonarAngle)
 	}
 }
 
