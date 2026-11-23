@@ -5,9 +5,8 @@ package control
 
 // TrackerTurn 将循迹误差转为转向命令 [-100,100]。
 // PID 输出按 ×1000 约定计算后除以 1000；转向权限随速度增长（level*2），
-// 但被限制在 [30,100]，最后把输出夹到 ±maxTurn。
-// cfg 目前不参与计算，保留该参数以便两种车型共用统一调用签名。
-func TrackerTurn(err int32, level int16, pid *PID, cfg Config) int16 {
+// 但被限制在 [30,100]，最后把输出夹到 ±maxTurn。两车算法一致，无需 cfg。
+func TrackerTurn(err int32, level int16, pid *PID) int16 {
 	raw := pid.ComputeError(err) / 1000
 
 	maxTurn := int32(level) * 2

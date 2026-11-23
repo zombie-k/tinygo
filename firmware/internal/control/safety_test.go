@@ -378,3 +378,112 @@ func TestApplySafety(t *testing.T) {
 		t.Fatalf("failsafe got %+v", got)
 	}
 }
+
+// 验证 LinkTimeoutMs<=0 时使用默认 500ms 超时，而不是关闭超时判定。
+func TestLinkTimeoutZeroUsesDefault(t *testing.T) {
+	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true} // LinkTimeoutMs=0
+	st := NewState(cfg)
+	SetMode(&st, cfg, ModeLink, 1000)
+	st.Armed = true
+
+	in := Inputs{}
+	UpdateSafety(&st, in, cfg, 1400) // 距 LinkStartMs 400ms
+	if st.Mode != ModeLink || !st.Armed || st.Failsafe {
+		t.Fatalf("premature timeout: mode=%d state=%+v", st.Mode, st.Safety)
+	}
+
+	UpdateSafety(&st, in, cfg, 1600) // 距 LinkStartMs 600ms
+	if st.Mode != ModeManual || st.Armed || !st.Failsafe || st.Reason != FailsafeLinkLost {
+		t.Fatalf("default timeout missed: mode=%d state=%+v", st.Mode, st.Safety)
+	}
+}
+
+// 验证进入 Link 只清除 PS2Lost；Disarmed/LinkLost/Protocol 等锁存必须保留，
+// 且进入 Link 仍保持 disarm（武装只能由 SetReady(true) 完成）。
+func TestSetModeLinkEntryKeepsOtherFailsafes(t *testing.T) {
+	cfg := Config{MaxLevel: 90, AllowLink: true}
+	for _, reason := range []FailsafeReason{FailsafeDisarmed, FailsafeLinkLost, FailsafeProtocol} {
+		st := NewState(cfg)
+		st.Failsafe = true
+		st.Reason = reason
+		SetMode(&st, cfg, ModeLink, 100)
+		if st.Mode != ModeLink {
+			t.Fatalf("reason %d: mode=%d, want Link", reason, st.Mode)
+		}
+		if st.Armed {
+			t.Fatalf("reason %d: entering Link must stay disarmed", reason)
+		}
+		if !st.Failsafe || st.Reason != reason {
+			t.Fatalf("reason %d: latch cleared on Link entry: %+v", reason, st.Safety)
+		}
+	}
+
+	// PS2Lost 是进入 Link 唯一会清除的锁存。
+	st := NewState(cfg)
+	st.Failsafe = true
+	st.Reason = FailsafePS2Lost
+	SetMode(&st, cfg, ModeLink, 100)
+	if st.Mode != ModeLink {
+		t.Fatalf("mode=%d, want Link", st.Mode)
+	}
+	if st.Failsafe || st.Reason != FailsafeNone {
+		t.Fatalf("PS2Lost not cleared: %+v", st.Safety)
+	}
+}
+
+// 验证非法模式（>ModeLink）回退 Manual 并锁存 FailsafeModeChange；
+// 合法但车型不支持的模式只回退，不额外锁存。
+func TestSetModeInvalidModeLatchesFailsafe(t *testing.T) {
+	cfg := Config{MaxLevel: 90}
+
+	st := NewState(cfg)
+	st.Mode = ModeTracker
+	st.Armed = true
+	SetMode(&st, cfg, Mode(99), 100)
+	if st.Mode != ModeManual || st.Armed {
+		t.Fatalf("invalid mode=%d armed=%v", st.Mode, st.Armed)
+	}
+	if !st.Failsafe || st.Reason != FailsafeModeChange {
+		t.Fatalf("invalid mode did not latch: %+v", st.Safety)
+	}
+
+	// AllowAuto=false 的 Auto 属合法模式，回退不应产生新的锁存。
+	st = NewState(cfg)
+	SetMode(&st, cfg, ModeAuto, 100)
+	if st.Mode != ModeManual {
+		t.Fatalf("disallowed auto mode=%d", st.Mode)
+	}
+	if st.Failsafe || st.Reason != FailsafeNone {
+		t.Fatalf("supported fallback latched: %+v", st.Safety)
+	}
+}
+
+// 验证 Link 模式只用 PS2 在线位刷新 PS2OK（状态/遥测活性），PS2 丢失
+// 不触发 failsafe、不累计失败次数、也不影响武装。
+func TestLinkTracksPS2WithoutFailsafe(t *testing.T) {
+	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
+	st := NewState(cfg)
+	st.PS2EverConnected = true
+	SetMode(&st, cfg, ModeLink, 0)
+	st.Armed = true
+
+	good := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
+	UpdateSafety(&st, good, cfg, 100)
+	if !st.PS2OK {
+		t.Fatal("Link PS2OK not set on a present PS2")
+	}
+
+	bad := Inputs{PS2: PS2Input{Attempted: true, Present: false}}
+	for i := 1; i <= 4; i++ {
+		UpdateSafety(&st, bad, cfg, int64(100+i*10))
+	}
+	if st.Mode != ModeLink || !st.Armed || st.Failsafe {
+		t.Fatalf("PS2 loss in Link must not trigger failsafe: mode=%d state=%+v", st.Mode, st.Safety)
+	}
+	if st.PS2OK {
+		t.Fatal("Link PS2OK not cleared when PS2 is absent")
+	}
+	if st.PS2FailCount != 0 {
+		t.Fatalf("PS2 failures counted in Link: %d", st.PS2FailCount)
+	}
+}

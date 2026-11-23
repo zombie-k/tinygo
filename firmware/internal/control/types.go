@@ -77,7 +77,7 @@ const (
 	FailsafePS2Lost
 	// FailsafeLinkLost Link 模式下上位机超时。
 	FailsafeLinkLost
-	// FailsafeModeChange 模式切换导致 disarm（预留给上层显示；control 当前不设置）。
+	// FailsafeModeChange SetMode 收到越界模式号（>ModeLink）并回退 Manual 时锁存。
 	FailsafeModeChange
 	// FailsafeProtocol 上位机协议错误（预留给 comm 层；control 当前不设置）。
 	FailsafeProtocol
@@ -132,11 +132,11 @@ type Config struct {
 	LineOrder          LineOrder
 
 	StopOnLinkLoss bool  // PS2 掉线锁存时是否额外 disarm；Link 超时总是 disarm
-	LinkTimeoutMs  int64 // Link 无格式正确驾驶帧的超时（ms）
+	LinkTimeoutMs  int64 // Link 无格式正确驾驶帧的超时（ms）；<=0 时使用默认 500ms
 }
 
 // Safety 是锁存式安全门。Armed 表示操作员意图；Failsafe 锁存一个停车原因。
-// START/SetReady(true) 清除全部锁存并武装；进入 Link 清除锁存但不武装；
+// START/SetReady(true) 清除全部锁存并武装；进入 Link 只清除 PS2Lost 但不武装；
 // PS2 恢复只清除 PS2Lost，且不会自动重新武装。
 type Safety struct {
 	Armed    bool           // 操作员已武装
@@ -201,6 +201,9 @@ const (
 	FlagObstacle
 	// FlagModeChanged 本 tick 发生了模式切换。
 	FlagModeChanged
+	// FlagStopped 本 tick 的 SELECT 触发了 Stop；重复 SELECT（已 disarm）仍置位，
+	// 应用层据此在每个 SELECT tick 清除主机舵机覆盖。
+	FlagStopped
 )
 
 // DriveFrame 是一个控制 tick 的硬件无关输出。

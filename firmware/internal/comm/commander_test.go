@@ -7,8 +7,28 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// cfg 是共享测试配置：速度档上限 90%，允许进入 Link。
-func cfg() control.Config { return control.Config{MaxLevel: 90, AllowLink: true} }
+// cfg 是共享测试配置：速度档上限 90%，允许进入 Link，并声明 AkeMan 形态的
+// 转向舵机（行程 500..2500µs）与 IMU，使执行器命令能通过能力检查。
+func cfg() control.Config {
+	return control.Config{
+		MaxLevel: 90, AllowLink: true,
+		HasSteeringServo: true, HasIMU: true,
+		Servo: control.ServoConfig{
+			MinPulseNs: 500_000,
+			MidPulseNs: 1_500_000,
+			MaxPulseNs: 2_500_000,
+		},
+	}
+}
+
+// bareCfg 是 Arcade 形态配置：没有转向舵机与 IMU，用于能力检查测试。
+func bareCfg() control.Config {
+	c := cfg()
+	c.HasSteeringServo = false
+	c.HasIMU = false
+	c.Servo = control.ServoConfig{}
+	return c
+}
 
 // req 构造一个带可选载荷的请求帧（TypeReq）。
 func req(dev, cmd, seq uint8, payload ...byte) protocol.Frame {
@@ -496,7 +516,7 @@ func TestBadPayloadLengthsAndValues(t *testing.T) {
 }
 
 // 验证 Status 响应 5 字节布局：[OK, mode, armed, level, flags]；
-// Link+已武装时期望 flags = bit0|bit6。
+// Link+已武装时期望 flags = bit0(armed)|bit4(IMU 能力)|bit6(Link)，bit3 为 0。
 func TestStatusReply(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -516,7 +536,7 @@ func TestStatusReply(t *testing.T) {
 	if f.Len != 5 {
 		t.Fatalf("status Len = %d, want 5", f.Len)
 	}
-	want := [4]byte{byte(control.ModeLink), 1, 30, 1<<0 | 1<<6}
+	want := [4]byte{byte(control.ModeLink), 1, 30, 1<<0 | 1<<4 | 1<<6}
 	for i := range want {
 		if f.Payload[1+i] != want[i] {
 			t.Fatalf("status byte %d = 0x%02X, want 0x%02X", i+1, f.Payload[1+i], want[i])
@@ -950,5 +970,182 @@ func TestHandleBatchDoesNotAllocate(t *testing.T) {
 		_ = b
 	}); n != 0 {
 		t.Fatalf("HandleBatch allocated %v times per run", n)
+	}
+}
+
+// 验证没有转向舵机的车型（Arcade）上，三条转向执行器命令都返回
+// ResultUnsupported 且不产生动作；车型能力检查优先于武装状态。
+func TestSteeringUnsupportedWithoutServo(t *testing.T) {
+	c := bareCfg()
+	st := control.NewState(c)
+	h := NewHandler()
+	frames := []protocol.Frame{
+		req(protocol.DevSteering, protocol.CmdSteeringAngle, 1, 45),
+		req(protocol.DevSteering, protocol.CmdSteeringPulse, 2, 0x05, 0xDC),
+		req(protocol.DevSteering, protocol.CmdSteeringCenter, 3),
+	}
+	b := h.HandleBatch(frames, &st, c, 0)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.ResultUnsupported)
+	}
+	if b.ActionN != 0 {
+		t.Fatalf("unsupported steering emitted %d actions", b.ActionN)
+	}
+
+	// 即使已武装，无舵机车型仍应报 Unsupported（而非 Busy 或 OK）。
+	st.Armed = true
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSteering, protocol.CmdSteeringAngle, 4, 45),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultUnsupported)
+	if b.ActionN != 0 {
+		t.Fatalf("armed unsupported steering emitted %d actions", b.ActionN)
+	}
+}
+
+// 验证没有 IMU 的车型上 IMU.ResetYaw 返回 ResultUnsupported 且不产生动作；
+// 只读的 ReadYaw 仍然允许。
+func TestIMUResetUnsupportedWithoutIMU(t *testing.T) {
+	c := bareCfg()
+	st := control.NewState(c)
+	h := NewHandler()
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevIMU, protocol.CmdIMUResetYaw, 1),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultUnsupported)
+	if b.ActionN != 0 {
+		t.Fatalf("unsupported yaw reset emitted %d actions", b.ActionN)
+	}
+
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevIMU, protocol.CmdIMUReadYaw, 2),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+}
+
+// 验证 SetPID 的增益范围 [0,10000]（×1000）：越界返回 BadParam、状态与
+// 动作均不变；边界 0 与 10000 被接受。
+func TestPIDGainRangeValidation(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	orig := st.PID
+	h := NewHandler()
+
+	bad := [][6]byte{
+		{0xFF, 0xFF, 0, 2, 0, 3}, // Kp = -1
+		{0, 1, 0x27, 0x11, 0, 3}, // Ki = 10001
+		{0, 1, 0, 2, 0xFF, 0xFF}, // Kd = -1
+	}
+	for i, p := range bad {
+		b := h.HandleBatch([]protocol.Frame{
+			req(protocol.DevChassis, protocol.CmdChassisSetPID, byte(i+1), p[:]...),
+		}, &st, c, 0)
+		wantResult(t, b, 0, protocol.ResultBadParam)
+		if b.ActionN != 0 {
+			t.Fatalf("case %d: rejected PID emitted %d actions", i, b.ActionN)
+		}
+		if st.PID != orig {
+			t.Fatalf("case %d: PID changed to %+v", i, st.PID)
+		}
+	}
+
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetPID, 4, 0, 0, 0x27, 0x10, 0, 0),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+	if st.PID.Kp != 0 || st.PID.Ki != 10000 || st.PID.Kd != 0 {
+		t.Fatalf("boundary PID = %+v", st.PID)
+	}
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionSetPID, A: 0, B: 10000, C: 0}) {
+		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
+	}
+}
+
+// 验证 Steering.SetPulse 把线上 µs 夹到 cfg.Servo 端点对应的 µs 范围：
+// 3000µs→2500µs 上限、100µs→500µs 下限，Action.A 始终为 ns。
+func TestSteeringPulseClampsToServoRange(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	b := NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DevSteering, protocol.CmdSteeringPulse, 1, 0x0B, 0xB8), // 3000µs，超上限
+		req(protocol.DevSteering, protocol.CmdSteeringPulse, 2, 0x00, 0x64), // 100µs，低于下限
+		req(protocol.DevSteering, protocol.CmdSteeringPulse, 3, 0x09, 0xC4), // 2500µs，恰为上限
+	}, &st, c, 0)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.ResultOK)
+	}
+	want := []Action{
+		{Kind: ActionSteeringPulse, A: 2_500_000},
+		{Kind: ActionSteeringPulse, A: 500_000},
+		{Kind: ActionSteeringPulse, A: 2_500_000},
+	}
+	if b.ActionN != len(want) {
+		t.Fatalf("ActionN = %d, want %d", b.ActionN, len(want))
+	}
+	for i := range want {
+		if b.Actions[i] != want[i] {
+			t.Fatalf("action %d = %+v, want %+v", i, b.Actions[i], want[i])
+		}
+	}
+}
+
+// 验证 Batch.Stop 只在 System.Stop/Chassis.Stop 被接受时置位；车辆已处于
+// FailsafeDisarmed 时重复 Stop 仍置位，普通命令不置位。
+func TestBatchStopFlag(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	h := NewHandler()
+
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemPing, 1),
+	}, &st, c, 0)
+	if b.Stop {
+		t.Fatal("ping batch must not set Stop")
+	}
+
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemStop, 2),
+	}, &st, c, 10)
+	wantResult(t, b, 0, protocol.ResultOK)
+	if !b.Stop {
+		t.Fatal("System.Stop must set Batch.Stop")
+	}
+
+	// 已锁存 Disarmed 的车辆重复 Stop：仍要置位，应用层据此清除主机覆盖。
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisStop, 3),
+	}, &st, c, 20)
+	wantResult(t, b, 0, protocol.ResultOK)
+	if !b.Stop {
+		t.Fatal("repeated Chassis.Stop must set Batch.Stop")
+	}
+	if !st.Failsafe || st.Reason != control.FailsafeDisarmed {
+		t.Fatalf("stop latch lost: %+v", st.Safety)
+	}
+}
+
+// 验证 Status flags 的 bit4 反映 cfg.HasIMU 能力、bit3 保持 0。
+func TestStatusIMUBit(t *testing.T) {
+	withIMU := cfg()
+	st := control.NewState(withIMU)
+	b := NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemStatus, 1),
+	}, &st, withIMU, 0)
+	f := wantResult(t, b, 0, protocol.ResultOK)
+	if f.Payload[4]&(1<<4) == 0 {
+		t.Fatalf("HasIMU config must set bit4: %08b", f.Payload[4])
+	}
+	if f.Payload[4]&(1<<3) != 0 {
+		t.Fatalf("bit3 must stay 0: %08b", f.Payload[4])
+	}
+
+	noIMU := bareCfg()
+	st = control.NewState(noIMU)
+	b = NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemStatus, 2),
+	}, &st, noIMU, 0)
+	f = wantResult(t, b, 0, protocol.ResultOK)
+	if f.Payload[4]&(1<<4) != 0 {
+		t.Fatalf("no-IMU config must keep bit4 0: %08b", f.Payload[4])
 	}
 }

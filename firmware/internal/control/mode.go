@@ -32,15 +32,22 @@ const levelStep int16 = 10
 // Update 是纯控制器每个 10ms tick 的唯一入口。nowMs 是权威时间戳
 // （Inputs.NowMs 仅为只携带快照的调用方保留）。
 //
-// 顺序刻意固定：先跑安全状态机，再处理 PS2 按键/模式/速度档，然后由当前
-// 模式产生一帧，最后必须经过 ApplySafety。任何模式都无法绕过这道门控。
+// 顺序刻意固定：先跑安全状态机，再刷新循迹在线位与处理 PS2 按键/模式/
+// 速度档，然后由当前模式产生一帧，最后必须经过 ApplySafety。任何模式都
+// 无法绕过这道门控。SELECT 触发的 Stop 会在返回帧上置 FlagStopped。
 func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	prevMode := st.Mode
 	UpdateSafety(st, in, cfg, nowMs)
 
+	// Line.Active 是只读状态位，与模式无关：每 tick 都按 Line 输入刷新，
+	// 使 Manual/Auto/Link 的状态与遥测也能看到实时见线情况。Tracker 模式
+	// 随后由 UpdateLine 用同一输入再次更新，结果一致。
+	st.Line.Active = lineSensorActive(in.Line)
+
+	stopped := false
 	// 接收机不存在时，其按钮状态没有意义，不能据此切换模式或武装。
 	if in.PS2.Present {
-		handleButtons(st, in, cfg, nowMs)
+		stopped = handleButtons(st, in, cfg, nowMs)
 	}
 
 	var f DriveFrame
@@ -63,13 +70,19 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	if st.Mode != prevMode {
 		f.Flags |= FlagModeChanged
 	}
+	if stopped {
+		// SELECT 电平触发：即使车辆早已 disarm，每个 SELECT tick 也置位，
+		// 应用层据此清除主机舵机覆盖。
+		f.Flags |= FlagStopped
+	}
 	return ApplySafety(st, f)
 }
 
 // handleButtons 应用一帧 PS2 按钮。SELECT 是电平触发且优先级最高：它是
-// 急停，在 Link 下还会退出 Link。其余按键都通过 Pressed 边沿触发，长按
-// 只生效一次（Pressed 必须是单 tick 脉冲，见 PS2Input）。
-func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) {
+// 急停，在 Link 下还会退出 Link，并返回 true 让 Update 在帧上置 FlagStopped。
+// 其余按键都通过 Pressed 边沿触发，长按只生效一次（Pressed 必须是单 tick
+// 脉冲，见 PS2Input）。
+func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool) {
 	if in.PS2.Buttons&BtnSelect != 0 {
 		Stop(st, nowMs)
 		if st.Mode == ModeLink {
@@ -77,7 +90,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) {
 			// 之后操作员必须用 START 重新武装。
 			SetMode(st, cfg, ModeManual, nowMs)
 		}
-		return
+		return true
 	}
 
 	if st.Mode == ModeLink {
@@ -126,6 +139,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) {
 	case in.PS2.Pressed&(BtnR1|BtnR2) != 0:
 		st.Level = 0
 	}
+	return false
 }
 
 // updateTracker 执行一个循迹 tick。看到线时按操作员速度档行驶；丢线搜索
@@ -157,7 +171,7 @@ func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		throttle = st.Level / 2
 	}
 
-	turn := TrackerTurn(err, st.Level, &st.PID, cfg)
+	turn := TrackerTurn(err, st.Level, &st.PID)
 	f.Throttle = Clamp100(int32(throttle))
 	f.Turn = turn
 	f.Steering = turn

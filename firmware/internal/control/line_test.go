@@ -37,8 +37,7 @@ func TestLostLineKeepsLastSign(t *testing.T) {
 // 验证线在左（负误差）时转向为负，即朝左修正。
 func TestTrackerTurnSign(t *testing.T) {
 	p := NewPID(300, 0, 0, 100000)
-	cfg := Config{TrackerKp: 300, TrackerKd: 0}
-	if got := TrackerTurn(-200, 50, &p, cfg); got >= 0 {
+	if got := TrackerTurn(-200, 50, &p); got >= 0 {
 		t.Fatalf("line-left turn=%d", got)
 	}
 }
@@ -106,25 +105,23 @@ func TestUpdateLineTracksLostTimeAndRecovery(t *testing.T) {
 
 // 验证转向上限 = clamp(level*2,30,100)：低速保底 30、高速封顶 100。
 func TestTrackerTurnClampsToLevelRange(t *testing.T) {
-	cfg := Config{}
-
 	p := NewPID(300, 0, 0, 100000)
-	if got := TrackerTurn(200, 50, &p, cfg); got != 60 {
+	if got := TrackerTurn(200, 50, &p); got != 60 {
 		t.Fatalf("level 50 turn=%d", got)
 	}
 
 	p.Reset()
-	if got := TrackerTurn(200, 10, &p, cfg); got != 30 {
+	if got := TrackerTurn(200, 10, &p); got != 30 {
 		t.Fatalf("level 10 turn=%d", got)
 	}
 
 	p.Reset()
-	if got := TrackerTurn(-200, 90, &p, cfg); got != -60 {
+	if got := TrackerTurn(-200, 90, &p); got != -60 {
 		t.Fatalf("level 90 turn=%d", got)
 	}
 
 	high := NewPID(2000, 0, 0, 100000)
-	if got := TrackerTurn(200, 90, &high, cfg); got != 100 {
+	if got := TrackerTurn(200, 90, &high); got != 100 {
 		t.Fatalf("saturated turn=%d", got)
 	}
 }

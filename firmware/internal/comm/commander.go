@@ -4,8 +4,9 @@
 // Mailbox → HandleBatch → 响应回 UART，Batch.Host 每 tick 交给 control.Update。
 // 单位：PID ×1000；速度档 0..100；舵机角 0..180 度；转向脉宽线上 µs、Action 内 ns。
 // 并发：Handler 仅限控制循环单 goroutine；Batch 固定 4 槽、零堆分配。
-// 安全：权限表见 HandleBatch；Stop 永远受理并清本批驾驶/动作；Link 锁存并重放
-// 最后驾驶，Stop/模式/武装切换/离开 Link 时清除。
+// 安全：权限表见 HandleBatch；Stop 永远受理并清本批驾驶/动作，Batch.Stop
+// 向应用层上报本批发生过 Stop；Link 锁存并重放最后驾驶，Stop/模式/武装切换/
+// 离开 Link 时清除。执行器命令还会检查车型能力（HasSteeringServo/HasIMU）。
 package comm
 
 import (
@@ -32,7 +33,7 @@ const (
 //	ActionSetLevel       A = 速度档百分比（已按 cfg.MaxLevel 夹紧）
 //	ActionSetPID         A = Kp，B = Ki，C = Kd（增益 ×1000）
 //	ActionSteeringAngle  A = 角度（度），0..180
-//	ActionSteeringPulse  A = 脉宽（ns），由线上微秒载荷 ×1000 得到
+//	ActionSteeringPulse  A = 脉宽（ns），线上 µs 先按 cfg.Servo 端点夹紧再 ×1000
 //	ActionSteeringCenter 无参数
 //	ActionSonarAngle     A = 角度（度），0..180
 //	ActionResetYaw       无参数
@@ -54,8 +55,15 @@ type Reply struct {
 // 最多从 Mailbox 取这么多帧，所以固定数组不会溢出，多余帧留到下一 tick。
 const maxBatch = 4
 
-// Batch 是一次 HandleBatch 调用的结果：至多 4 个响应槽、4 个动作槽，以及
-// 本 tick 的主机输入快照。
+// PID 增益允许范围（×1000，即 0..10）。负增益或过大增益可能破坏控制稳定，
+// 因此 SetPID 越界时直接拒绝，不做夹紧或静默修改。
+const (
+	minPIDGain int32 = 0
+	maxPIDGain int32 = 10000
+)
+
+// Batch 是一次 HandleBatch 调用的结果：至多 4 个响应槽、4 个动作槽、本 tick
+// 的主机输入快照，以及本批是否发生过被接受的 Stop。
 //
 // Host 必须每 tick 传给 control.Update，即使本批没有帧。LastDriveMs 始终是
 // 最近一次格式正确的驾驶帧时间戳（包括被权限拒绝的帧）；Link 且已武装时，
@@ -69,7 +77,11 @@ type Batch struct {
 	ReplyN  int
 	Actions [maxBatch]Action
 	ActionN int
-	Host    control.HostInput
+	// Stop 在本批包含被接受的 System.Stop 或 Chassis.Stop 时为 true，包括
+	// 车辆已处于 FailsafeDisarmed 的重复 Stop。应用层据此清除主机舵机覆盖：
+	// 重复 Stop 本身是幂等的，但仍是操作员意图，覆盖必须失效。
+	Stop bool
+	Host control.HostInput
 }
 
 // latchedDrive 是最后一条被接受的驾驶命令，在车辆保持 Link+已武装时逐批
@@ -106,12 +118,19 @@ func NewHandler() *Handler {
 //	                            永远接受
 //	SetReady(true)              仅 Link；武装并清除 LinkLost/Failsafe 锁存
 //	Drive/Wheel                 仅 Link 且已武装
-//	SetPID/SetLevel/Steering/Sonar.SetServo/IMU.ResetYaw
-//	                            仅未武装或 Link（control.PermTune）
+//	SetPID                      另要求每个增益在 [0,10000]（×1000），否则 BadParam
+//	SetLevel                    仅未武装或 Link（control.PermTune），按 MaxLevel 夹紧
+//	Steering.Angle/Pulse/Center 仅未武装或 Link，且要求 cfg.HasSteeringServo
+//	Sonar.SetServo              仅未武装或 Link
+//	IMU.ResetYaw                仅未武装或 Link，且要求 cfg.HasIMU
+//	                            以上执行器/调参命令统一用 control.PermTune 判定
 //	SetMode(0/1/2)              仅未武装且不在 Link；在 Link 中接受但总是 disarm
 //	SetMode(Link)               需要 cfg.AllowLink
 //	SetMode(Auto)               需要 cfg.AllowAuto
 //	System.Reset                未实现（ResultUnsupported）
+//
+// 车型能力检查先于武装/权限检查：无转向舵机或无 IMU 的车型（Arcade）上，
+// 对应命令总是 ResultUnsupported，而不是“OK 但无动作”。
 //
 // 结果码：成功 ResultOK；载荷长度/取值错误 ResultBadParam；未知 DEV/CMD
 // ResultUnknownCmd；状态不允许调参 ResultBusy；Link 中但未武装 ResultNotArmed；
@@ -189,7 +208,7 @@ func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg co
 	case protocol.DevChassis:
 		h.chassis(b, f, st, cfg, nowMs)
 	case protocol.DevSteering:
-		h.steering(b, f, st)
+		h.steering(b, f, st, cfg)
 	case protocol.DevSonar:
 		h.sonar(b, f, st)
 	case protocol.DevTracker:
@@ -199,7 +218,7 @@ func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg co
 		}
 		b.reply(f, protocol.ResultOK)
 	case protocol.DevIMU:
-		h.imu(b, f, st)
+		h.imu(b, f, st, cfg)
 	default:
 		b.reply(f, protocol.ResultUnknownCmd)
 	}
@@ -211,8 +230,10 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 	case protocol.CmdSystemStop:
 		// 急停：永远受理。在 Link 中保持链路并重启宽限计时，让主机可以再次
 		// SetReady(true)。本批此前已接受的驾驶与延迟动作全部丢弃：本 tick
-		// 内停车必须是最终语义。
+		// 内停车必须是最终语义。Batch.Stop 让应用层即使在本车已 disarm 时
+		// 也能清除主机覆盖。
 		control.Stop(st, nowMs)
+		b.Stop = true
 		b.clearHostDrive()
 		b.clearActions()
 		h.clearLatchedDrive()
@@ -220,7 +241,7 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 	case protocol.CmdSystemPing:
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSystemStatus:
-		b.status(f, st)
+		b.status(f, st, cfg)
 	case protocol.CmdSystemSetMode:
 		h.setMode(b, f, st, cfg, nowMs)
 	case protocol.CmdSystemSetReady:
@@ -336,10 +357,11 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 //	[3] level 速度档
 //	[4] flags
 //
-// flags 复用遥测位定义中仅凭 State 就能回答的部分：bit0 armed、bit1 PS2 正常、
-// bit2 避障进行中、bit5 循迹见线、bit6 Link、bit7 failsafe。bit3（障碍）与
-// bit4（IMU）依赖实时输入，这里保持 0，由遥测事件携带。
-func (b *Batch) status(req protocol.Frame, st *control.State) {
+// flags 复用遥测位定义中 State 与配置能回答的部分：bit0 armed、bit1 PS2 正常、
+// bit2 避障进行中、bit4 IMU 能力（cfg.HasIMU）、bit5 循迹见线、bit6 Link、
+// bit7 failsafe。bit3（障碍）依赖实时输入，Status 响应不携带，保持 0，
+// 由遥测事件提供。
+func (b *Batch) status(req protocol.Frame, st *control.State, cfg control.Config) {
 	var p [5]byte
 	p[0] = protocol.ResultOK
 	p[1] = byte(st.Mode)
@@ -347,12 +369,12 @@ func (b *Batch) status(req protocol.Frame, st *control.State) {
 		p[2] = 1
 	}
 	p[3] = byte(st.Level)
-	p[4] = statusFlags(st)
+	p[4] = statusFlags(st, cfg)
 	b.addReply(protocol.NewFrame(protocol.TypeRsp, req.Dev, req.Cmd, req.Seq, p[:]))
 }
 
-// statusFlags 把 State 映射为 8 位状态标志（位定义见 status）。
-func statusFlags(st *control.State) uint8 {
+// statusFlags 把 State 与车型能力映射为 8 位状态标志（位定义见 status）。
+func statusFlags(st *control.State, cfg control.Config) uint8 {
 	var flags uint8
 	if st.Armed {
 		flags |= 1 << 0
@@ -362,6 +384,9 @@ func statusFlags(st *control.State) uint8 {
 	}
 	if st.Avoid.Phase != control.AvoidIdle {
 		flags |= 1 << 2
+	}
+	if cfg.HasIMU {
+		flags |= 1 << 4
 	}
 	if st.Line.Active {
 		flags |= 1 << 5
@@ -379,8 +404,9 @@ func statusFlags(st *control.State) uint8 {
 func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Cmd {
 	case protocol.CmdChassisStop:
-		// 底盘停车与 System.Stop 是同一条安全急停路径。
+		// 底盘停车与 System.Stop 是同一条安全急停路径，同样置 Batch.Stop。
 		control.Stop(st, nowMs)
+		b.Stop = true
 		b.clearHostDrive()
 		b.clearActions()
 		h.clearLatchedDrive()
@@ -451,6 +477,14 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		kp := int32(be16(f.Payload[0:2]))
 		ki := int32(be16(f.Payload[2:4]))
 		kd := int32(be16(f.Payload[4:6]))
+		// 增益范围 [minPIDGain,maxPIDGain]；越界报告参数错误，PID 与动作
+		// 均保持不变。
+		if kp < minPIDGain || kp > maxPIDGain ||
+			ki < minPIDGain || ki > maxPIDGain ||
+			kd < minPIDGain || kd > maxPIDGain {
+			b.reply(f, protocol.ResultBadParam)
+			return
+		}
 		control.SetPID(&st.PID, kp, ki, kd)
 		b.addAction(Action{Kind: ActionSetPID, A: kp, B: ki, C: kd})
 		b.reply(f, protocol.ResultOK)
@@ -480,15 +514,20 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 	}
 }
 
-// steering 处理 DevSteering 命令。这些命令会驱动执行器，因此遵守调参权限：
-// 仅在未武装或 Link 中允许。
-func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State) {
+// steering 处理 DevSteering 命令。车型能力检查最优先：没有转向舵机的底盘
+// （Arcade）上明确返回 ResultUnsupported，避免“OK 但无动作”的假成功。其余
+// 命令会驱动执行器，因此遵守调参权限：仅在未武装或 Link 中允许。
+func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State, cfg control.Config) {
 	switch f.Cmd {
 	case protocol.CmdSteeringAngle:
 		// 角度单位：度，合法范围 0..180；越界报参数错误而不是夹紧，便于上位机
 		// 发现标定错误。
 		if f.Len < 1 {
 			b.reply(f, protocol.ResultBadParam)
+			return
+		}
+		if !cfg.HasSteeringServo {
+			b.reply(f, protocol.ResultUnsupported)
 			return
 		}
 		if !control.HostAllows(st, control.PermTune) {
@@ -508,17 +547,35 @@ func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State) {
 			b.reply(f, protocol.ResultBadParam)
 			return
 		}
+		if !cfg.HasSteeringServo {
+			b.reply(f, protocol.ResultUnsupported)
+			return
+		}
 		if !control.HostAllows(st, control.PermTune) {
 			b.reply(f, protocol.ResultBusy)
 			return
 		}
-		pulse := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])
+		pulse := int32(uint16(f.Payload[0])<<8 | uint16(f.Payload[1]))
+		// 把线上 µs 夹到 cfg.Servo 标定端点（ns/1000 取整数 µs），避免
+		// 明显越界值进入动作队列；下游舵机驱动也依赖同一标定。
+		minUS := cfg.Servo.MinPulseNs / 1000
+		maxUS := cfg.Servo.MaxPulseNs / 1000
+		if pulse < minUS {
+			pulse = minUS
+		}
+		if pulse > maxUS {
+			pulse = maxUS
+		}
 		// 线上是微秒，Action 统一用纳秒：应用层可把 A 直接交给基于 ns 的
 		// 舵机脉宽写入接口（µs × 1000 = ns）。
-		b.addAction(Action{Kind: ActionSteeringPulse, A: int32(pulse) * 1000})
+		b.addAction(Action{Kind: ActionSteeringPulse, A: pulse * 1000})
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdSteeringCenter:
-		// 回中无载荷；同样属于执行器动作，需要调参权限。
+		// 回中无载荷；没有舵机就无从回中，直接报不支持。
+		if !cfg.HasSteeringServo {
+			b.reply(f, protocol.ResultUnsupported)
+			return
+		}
 		if !control.HostAllows(st, control.PermTune) {
 			b.reply(f, protocol.ResultBusy)
 			return
@@ -558,12 +615,17 @@ func (h *Handler) sonar(b *Batch, f protocol.Frame, st *control.State) {
 	}
 }
 
-// imu 处理 DevIMU 命令。读 yaw 永远允许；复位 yaw 属于调参动作。
-func (h *Handler) imu(b *Batch, f protocol.Frame, st *control.State) {
+// imu 处理 DevIMU 命令。读 yaw 永远允许；复位 yaw 属于调参动作，且要求
+// 车型确实有 IMU（cfg.HasIMU），否则明确报告不支持。
+func (h *Handler) imu(b *Batch, f protocol.Frame, st *control.State, cfg control.Config) {
 	switch f.Cmd {
 	case protocol.CmdIMUReadYaw:
 		b.reply(f, protocol.ResultOK)
 	case protocol.CmdIMUResetYaw:
+		if !cfg.HasIMU {
+			b.reply(f, protocol.ResultUnsupported)
+			return
+		}
 		// 复位 yaw 会改变控制基准，与调参同级：仅未武装或 Link 允许。
 		if !control.HostAllows(st, control.PermTune) {
 			b.reply(f, protocol.ResultBusy)

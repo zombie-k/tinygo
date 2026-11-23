@@ -549,3 +549,74 @@ func TestUnknownModeFallsBackToManual(t *testing.T) {
 		t.Fatalf("frame mode=%d flags=%08b", f.Mode, f.Flags)
 	}
 }
+
+// 验证 SELECT 触发 Stop 的 tick 会置 FlagStopped（经 ApplySafety 保留），
+// 重复 SELECT（车辆已 disarm）仍置位；无 SELECT 的 tick 不置位。
+func TestSelectSetsStoppedFlag(t *testing.T) {
+	cfg := Config{MaxLevel: 90}
+	st := NewState(cfg)
+	st.Armed = true
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Buttons: BtnSelect}}
+
+	f := Update(&st, in, cfg, 0)
+	if f.Flags&FlagStopped == 0 {
+		t.Fatalf("SELECT tick missing FlagStopped: %08b", f.Flags)
+	}
+	if st.Armed || !st.Failsafe || st.Reason != FailsafeDisarmed {
+		t.Fatalf("SELECT must latch Disarmed: %+v", st.Safety)
+	}
+
+	// 已 disarm 时再次 SELECT：Stop 幂等，但标志仍要置位，应用层据此
+	// 在每个 SELECT tick 清除主机舵机覆盖。
+	f = Update(&st, in, cfg, 10)
+	if f.Flags&FlagStopped == 0 {
+		t.Fatalf("repeated SELECT missing FlagStopped: %08b", f.Flags)
+	}
+
+	in.PS2.Buttons = 0
+	f = Update(&st, in, cfg, 20)
+	if f.Flags&FlagStopped != 0 {
+		t.Fatalf("non-SELECT tick has FlagStopped: %08b", f.Flags)
+	}
+}
+
+// 验证 State.Line.Active 每个 tick 都按 Line 输入刷新，而不是仅循迹模式：
+// Manual/Auto/Tracker/Link 下看到线为 true、全白为 false。
+func TestLineActiveTracksInputInAllModes(t *testing.T) {
+	cases := []struct {
+		name string
+		mode Mode
+	}{
+		{"manual", ModeManual},
+		{"tracker", ModeTracker},
+		{"auto", ModeAuto},
+		{"link", ModeLink},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := Config{
+				MaxLevel: 90, AllowAuto: true, AllowLink: true,
+				LinkTimeoutMs: 500, Chassis: ChassisAckermann,
+			}
+			st := NewState(cfg)
+			st.Mode = c.mode
+			st.LinkStartMs = 0
+			st.Armed = true
+			in := Inputs{
+				PS2:  PS2Input{Attempted: true, Present: true},
+				Line: [5]bool{false, false, true, false, false},
+			}
+
+			Update(&st, in, cfg, 0)
+			if !st.Line.Active {
+				t.Fatalf("line present but Active=false in mode %d", c.mode)
+			}
+
+			in.Line = [5]bool{}
+			Update(&st, in, cfg, 10)
+			if st.Line.Active {
+				t.Fatalf("no line but Active=true in mode %d", c.mode)
+			}
+		})
+	}
+}

@@ -11,6 +11,17 @@ var lineWeights = [5]int32{-200, -100, 0, 100, 200}
 // lostLineError 是丢线后继续搜索时的误差幅值，方向沿用上次有效误差的符号。
 const lostLineError int32 = 300
 
+// lineSensorActive 报告五路采样中是否有任一路看到线。用于与模式无关地
+// 刷新 LineState.Active（状态/遥测的在线位）。
+func lineSensorActive(pins [5]bool) bool {
+	for _, on := range pins {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
 // LineError 把五路采样转换成循迹误差。pins[i] 为 true 表示第 i 路看到线
 // （低有效取反在应用层采样时完成），因此这里不做任何取反。多路同时有效时
 // 取权重平均；同时返回有效路数，便于区分“线在中间”（err 0, active 1）与
