@@ -733,6 +733,7 @@ func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 // TestStopClearsEarlierActions 是安全顺序回归：应用层先 ApplyDrive（未武装
 // 时舵机回中）再 ApplyAction，所以同批中排在 Stop 之前的动作必须丢弃，
 // 否则会在安全回中之后再次转动舵机（AkeMan 上还会重新锁存主机覆盖）。
+// 与 TestActionAfterStopDiscarded 一起覆盖 stop-wins 的两个方向。
 func TestStopClearsEarlierActions(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -746,9 +747,9 @@ func TestStopClearsEarlierActions(t *testing.T) {
 	}
 }
 
-// TestActionAfterStopSurvives 保证未武装调试仍可用：Stop 之后到达的舵机
-// 命令合法且必须执行。
-func TestActionAfterStopSurvives(t *testing.T) {
+// TestActionAfterStopDiscarded 固化 stop-wins 契约：Stop 之后的帧虽被接受
+// （各命令本身合法），但它们追加的动作也必须被丢弃，整批不得执行任何动作。
+func TestActionAfterStopDiscarded(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DevSystem, protocol.CmdSystemStop, 1),
@@ -756,8 +757,17 @@ func TestActionAfterStopSurvives(t *testing.T) {
 	}, &st, cfg(), 0)
 	wantResult(t, b, 0, protocol.ResultOK)
 	wantResult(t, b, 1, protocol.ResultOK)
+	if b.ActionN != 0 {
+		t.Fatalf("post-stop action survived: %+v", b.Actions[:b.ActionN])
+	}
+
+	// 对照：不含 Stop 的批次仍正常产生动作。
+	b = NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DevSteering, protocol.CmdSteeringAngle, 3, 45),
+	}, &st, cfg(), 10)
+	wantResult(t, b, 0, protocol.ResultOK)
 	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionSteeringAngle, A: 45}) {
-		t.Fatalf("post-stop action missing: %+v", b.Actions[:b.ActionN])
+		t.Fatalf("non-stop batch action missing: %+v", b.Actions[:b.ActionN])
 	}
 }
 

@@ -413,6 +413,26 @@ func TestStartClearsFailsafeAndArms(t *testing.T) {
 	}
 }
 
+// 验证 SuppressStart：同一 tick 已受理上位机 Stop 时，非 Link 的 START 不得
+// 重新武装，且必须保留 FailsafeDisarmed 锁存。
+func TestSuppressStartKeepsDisarmed(t *testing.T) {
+	cfg := Config{MaxLevel: 90}
+	st := NewState(cfg)
+	st.Failsafe = true
+	st.Reason = FailsafeDisarmed
+	in := Inputs{
+		PS2:           PS2Input{Attempted: true, Present: true, Pressed: BtnStart},
+		SuppressStart: true,
+	}
+	Update(&st, in, cfg, 0)
+	if st.Armed {
+		t.Fatal("suppressed START must not arm")
+	}
+	if !st.Failsafe || st.Reason != FailsafeDisarmed {
+		t.Fatalf("Disarmed latch lost: %+v", st.Safety)
+	}
+}
+
 // 验证已武装时 START 反向切换为解除武装。
 func TestStartTogglesOff(t *testing.T) {
 	cfg := Config{MaxLevel: 90}

@@ -81,7 +81,8 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 // handleButtons 应用一帧 PS2 按钮。SELECT 是电平触发且优先级最高：它是
 // 急停，在 Link 下还会退出 Link，并返回 true 让 Update 在帧上置 FlagStopped。
 // 其余按键都通过 Pressed 边沿触发，长按只生效一次（Pressed 必须是单 tick
-// 脉冲，见 PS2Input）。
+// 脉冲，见 PS2Input）。in.SuppressStart 时非 Link 路径的 START 被忽略，
+// 使同一 tick 的上位机 Stop 保持最终。
 func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool) {
 	if in.PS2.Buttons&BtnSelect != 0 {
 		Stop(st, nowMs)
@@ -108,7 +109,10 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		return
 	}
 
-	if in.PS2.Pressed&BtnStart != 0 {
+	// 同一 tick 已受理上位机 Stop（应用层置 SuppressStart）时，START 不得
+	// 重新武装：停车赢过本拍。模式键/速度档不受影响（模式键本身会 disarm，
+	// 速度档在未武装时无害）；Link 已在上方忽略 START。
+	if in.PS2.Pressed&BtnStart != 0 && !in.SuppressStart {
 		if st.Armed {
 			st.Armed = false
 		} else {

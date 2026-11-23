@@ -175,18 +175,21 @@ type HostInput struct {
 
 // Inputs 是一个 10ms 控制 tick 的完整、硬件无关快照。
 type Inputs struct {
-	NowMs       int64 // 快照时间戳；Update 使用显式 nowMs 参数，此字段供仅携带快照的调用方
-	PS2         PS2Input
-	IRLeft      bool      // 左前 IR 见障碍
-	IRRight     bool      // 右前 IR 见障碍
-	Line        [5]bool   // 五路循迹，true=压线（低有效取反由应用层采样时完成）
-	SonarMM     int32     // 声呐距离（mm）
-	SonarValid  bool      // 声呐读数是否在有效窗口内
-	YawCentiDeg int32     // 偏航角（0.01°）
-	IMUOK       bool      // IMU 数据是否有效
-	EncLeft     int32     // 左编码器计数
-	EncRight    int32     // 右编码器计数
-	Host        HostInput // Link 命令
+	NowMs int64 // 快照时间戳；Update 使用显式 nowMs 参数，此字段供仅携带快照的调用方
+	// SuppressStart 由应用层置位：本拍同一批命令含被接受的 Host Stop 时，
+	// 本 tick 的 START 不得重新武装，保证停车是该拍最终语义。
+	SuppressStart bool
+	PS2           PS2Input
+	IRLeft        bool      // 左前 IR 见障碍
+	IRRight       bool      // 右前 IR 见障碍
+	Line          [5]bool   // 五路循迹，true=压线（低有效取反由应用层采样时完成）
+	SonarMM       int32     // 声呐距离（mm）
+	SonarValid    bool      // 声呐读数是否在有效窗口内
+	YawCentiDeg   int32     // 偏航角（0.01°）
+	IMUOK         bool      // IMU 数据是否有效
+	EncLeft       int32     // 左编码器计数
+	EncRight      int32     // 右编码器计数
+	Host          HostInput // Link 命令
 }
 
 // FrameFlags 为 DriveFrame 附加显示/遥测信息。

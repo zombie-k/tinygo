@@ -4,9 +4,10 @@
 // Mailbox → HandleBatch → 响应回 UART，Batch.Host 每 tick 交给 control.Update。
 // 单位：PID ×1000；速度档 0..100；舵机角 0..180 度；转向脉宽线上 µs、Action 内 ns。
 // 并发：Handler 仅限控制循环单 goroutine；Batch 固定 4 槽、零堆分配。
-// 安全：权限表见 HandleBatch；Stop 永远受理并清本批驾驶/动作，Batch.Stop
-// 向应用层上报本批发生过 Stop；Link 锁存并重放最后驾驶，Stop/模式/武装切换/
-// 离开 Link 时清除。执行器命令还会检查车型能力（HasSteeringServo/HasIMU）。
+// 安全：权限表见 HandleBatch；Stop 永远受理并赢过整批（清本批驾驶/动作，
+// 包括 Stop 之后帧追加的动作），Batch.Stop 向应用层上报本批发生过 Stop；
+// Link 锁存并重放最后驾驶，Stop/模式/武装切换/离开 Link 时清除。执行器命令
+// 还会检查车型能力（HasSteeringServo/HasIMU）。
 package comm
 
 import (
@@ -78,8 +79,10 @@ type Batch struct {
 	Actions [maxBatch]Action
 	ActionN int
 	// Stop 在本批包含被接受的 System.Stop 或 Chassis.Stop 时为 true，包括
-	// 车辆已处于 FailsafeDisarmed 的重复 Stop。应用层据此清除主机舵机覆盖：
-	// 重复 Stop 本身是幂等的，但仍是操作员意图，覆盖必须失效。
+	// 车辆已处于 FailsafeDisarmed 的重复 Stop。Stop 赢过整批：HandleBatch
+	// 返回前会清空 Actions/ActionN，包括 Stop 之后帧产生的动作。应用层据此
+	// 清除主机舵机覆盖（重复 Stop 仍属操作员意图），并让同一 tick 的 START
+	// 不重新武装。
 	Stop bool
 	Host control.HostInput
 }
@@ -161,6 +164,12 @@ func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg co
 	}
 	b.Host.LastDriveMs = h.lastDriveMs
 	h.replayLatchedDrive(&b, st)
+	if b.Stop {
+		// stop-wins：Stop 赢过整批。单帧处理时已清空此前的动作，这里再统一
+		// 清一次，把 Stop 之后到达帧追加的动作也一并作废，避免它们在应用层
+		// 安全回中之后执行。
+		b.clearActions()
+	}
 	return b
 }
 
@@ -229,9 +238,10 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 	switch f.Cmd {
 	case protocol.CmdSystemStop:
 		// 急停：永远受理。在 Link 中保持链路并重启宽限计时，让主机可以再次
-		// SetReady(true)。本批此前已接受的驾驶与延迟动作全部丢弃：本 tick
-		// 内停车必须是最终语义。Batch.Stop 让应用层即使在本车已 disarm 时
-		// 也能清除主机覆盖。
+		// SetReady(true)。Stop 赢过整批：此前已接受的驾驶与延迟动作在这里
+		// 丢弃，Stop 之后帧追加的动作由 HandleBatch 末尾统一丢弃，本 tick 内
+		// 停车必须是最终语义。Batch.Stop 让应用层即使在本车已 disarm 时也能
+		// 清除主机覆盖，并抑制同拍 START 重新武装。
 		control.Stop(st, nowMs)
 		b.Stop = true
 		b.clearHostDrive()
@@ -675,11 +685,11 @@ func (b *Batch) clearHostDrive() {
 	b.Host.Left, b.Host.Right = 0, 0
 }
 
-// clearActions 丢弃本批此前排队的全部动作。Stop 与模式/武装切换会调用它，
-// 因为应用层在 ApplyDrive 之后才执行动作：若不清空，[SteeringAngle, Stop]
-// 会在安全回中之后再次转动舵机（AkeMan 上还会重新锁存主机覆盖），尽管本批
-// 最终已解除武装。切换之后收到的动作照常追加，所以 [Stop, SteeringAngle]
-// 仍支持未武装状态下的舵机调试。
+// clearActions 丢弃本批已排队的全部动作。模式/武装切换会立即调用它，因为
+// 应用层在 ApplyDrive 之后才执行动作：若不清空，[SteeringAngle, SetReady]
+// 会在武装后再次转动舵机。Stop 还在 HandleBatch 处理完所有帧后对整个批次
+// 调用一次（stop-wins），因此 Stop 之后到达帧追加的动作同样被丢弃，
+// [Stop, SteeringAngle] 不会在安全回中之后再次转动舵机。
 func (b *Batch) clearActions() {
 	b.ActionN = 0
 }

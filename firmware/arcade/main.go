@@ -111,6 +111,8 @@ func main() {
 		}
 		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
 		in.Host = batch.Host
+		// 上位机 Stop 是本拍最终语义：同拍 START 不得重新武装。
+		in.SuppressStart = batch.Stop
 
 		// 3) 控制：先记下本拍开始时的武装/模式。Update 内部固定先跑安全
 		//    状态机，再处理 PS2 按键/模式，因此 SELECT、模式键或 Link 超时
@@ -124,16 +126,18 @@ func main() {
 		//    上位机 Stop 与 PS2 SELECT 总是让主机声呐覆盖失效，包括车辆已处于
 		//    FailsafeDisarmed 时的重复 Stop/重复 SELECT：操作员按停车就是要求
 		//    回到安全姿态，不能因为本拍没有状态迁移而保留之前调过的舵机角度。
-		//    若本拍刚 disarm 或切换模式（SELECT、模式键、Link 超时），整批
+		//    只要本拍武装状态或模式发生变化（任一方向：SELECT/模式键/Link
+		//    超时导致的 disarm，START/SetReady 导致的 arm，模式切换），整批
 		//    动作丢弃：它们是在状态迁移前被接受的，执行会在安全回中之后再次
-		//    转动舵机。重复 Stop/SELECT（无状态迁移）同样丢弃本批动作：停车
-		//    意图优先于同拍早先接受的调参动作。
+		//    转动舵机，或在刚武装的车上留下潜在的主机覆盖；未武装时接受的
+		//    调参动作尤其不能在同拍 START 之后执行。重复 Stop/SELECT（无
+		//    状态迁移）同样丢弃本批动作：停车意图优先于同拍接受的调参动作。
 		stopped := batch.Stop || frame.Flags&control.FlagStopped != 0
 		if stopped {
 			hw.clearHostOverrides()
 		}
 		hw.ApplyDrive(&st, frame)
-		if !stopped && !(prevArmed && !st.Armed) && st.Mode == prevMode {
+		if !stopped && st.Armed == prevArmed && st.Mode == prevMode {
 			for i := 0; i < batch.ActionN; i++ {
 				hw.ApplyAction(batch.Actions[i])
 			}
