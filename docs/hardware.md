@@ -36,7 +36,7 @@ OI-01）；当前固件不会驱动它。
 |------|------|
 | MCU | STM32F103C8T6，Cortex-M3，TinyGo `bluepill` 目标 |
 | 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
-| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 37,368B/4,316B、Arcade 33,864B/4,316B（`-size short`，另 OLED 堆约 2.1KB；详见 [`verification.md`](verification.md)） |
+| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 37,736B/4,316B、Arcade 34,216B/4,316B（`-size short`，另 OLED 堆约 2.1KB；详见 [`verification.md`](verification.md)） |
 | SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
 | JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
 | 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
@@ -108,13 +108,15 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 
 ### 4.1 OLED（SSD1306 128×64，0x3C）
 
+- 上电初始化前先 `oled.RecoverI2C(PB6, PB7)` 发 9 个时钟 + STOP，解除上一次
+  传输中途复位导致的 SDA 死锁。
 - 初始化：显示关闭、**水平寻址**（`0x20 0x00`）、列 0..127（`0x21`）、
   页 0..7（`0x22`）、时钟、multiplex 64、偏移 0、起始行 0、电荷泵、段重映射、
   COM 扫描、对比度、预充电、VCOMH、显示 RAM、正常极性、开显示。
 - 整帧刷屏：`0x40` 控制字节 + 1024 字节显存，水平寻址会自动从页 0 走到
   页 7；400kHz 下约 23ms。DMA1_Channel6 从内存搬到 I2C1_DR，启动后立即
   返回；`Busy()` 轮询 TC 并等 BTF 后发 STOP。
-- DMA 不可用/启动失败/连续 100 次 `Busy()` 未完成时，abort DMA 并回退
+- DMA 不可用/启动失败/启动后 **100ms 墙钟**仍未完成时，abort DMA 并回退
   阻塞 `machine.I2C.Tx`（同样 1025B）。250ms 全屏重绘，50ms 最小刷新
   间隔；DMA 忙时丢帧；连续 5 次发送失败关闭显示。
 - **总线互斥**：DMA 在途时 PCA9685 的 `SetPulse/SetAngle` 与 MPU6050
@@ -340,6 +342,7 @@ goroutine 只解析字节并入 mailbox。
 |------|------|----------|-----------|
 | I2C 死锁/挂死 | OLED 冻结、舵机不响应、主环卡住 | SDA/SCL 被拉低；器件未供电；上拉缺失；线太长/干扰；DMA 在途时其他事务未拦截 | 断电重启；查 3.3V/共地/上拉；缩短线；确认所有 I2C 访问先查 `hw.i2cBusy()`；必要时降 100kHz |
 | OLED 不亮 | 屏幕全黑 | 0x3C 地址错、接线、初始化失败；连续 5 次整帧发送失败后固件关闭显示 | 查 PB6/PB7、上拉；重启；确认 `displayOK`；必要时换屏 |
+| 重烧后 OLED Init 失败 | 串口 `Init failed`，卡在 LED 提示 | 上一帧传输中途复位，OLED 仍拉住 SDA | 固件已在 Configure 前 `RecoverI2C`（9 时钟）；仍失败则断电或查上拉/共地 |
 | OLED 刷新慢 | 帧率低但控制正常 | DMA 初始化失败回退阻塞（23ms/帧）；I2C 总线被拉死 | 看启动/`Busy()` 超时；查 DMA1_Channel6 冲突与 I2C1 配置 |
 | PS2 掉线 | 行驶中突然停车、`PS2Lost` | 3 次坏包（约 150ms）锁存 failsafe；供电/振动/接收器模式 | 查 3.3V/接线/晶振；重新按 START；检查 `StopOnLinkLoss` 配置 |
 | PS2 无法识别 | 上电一直 DISARMED、按键无效 | 未进入模拟模式/接线错/接收器损坏 | 看启动日志；disarm 下等待每秒重连；换接收器；确认 DAT 上拉 |
@@ -353,7 +356,7 @@ goroutine 只解析字节并入 mailbox。
 | 闭环速度不稳/堵转 | 加速后停车、OLED `Stall` | `MaxPulses`/`EncoderSign` 未标定；轮子被架起/顶死；PID 过大 | 先 `closedloop 0` 开环验证；实测 maxpulses；减小 Kp；检查机械阻力 |
 | 编码器无计数 | UI Enc 恒 0 | 定时器/引脚/上拉；首个 50ms 样本被丢弃 | 手转轮看计数；查 PA6/PA7/PA1/PA0；首 50ms 为 0 正常；闭环会因此堵转锁存 |
 | Link 一冲一停（旧版） | 旧实现驱动不连续 | 最后驱动已锁存 | 保持最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，Ping/Status/调参不保活 |
-| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 25,632B、Arcade 29,136B |
+| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 25,264B、Arcade 28,784B |
 | 上电 panic（编码器/电机） | 启动即停 | 编码器引脚不属于定时器；TB6612 PWM Configure/Channel 失败 | 对照 `board.go` 修正接线/引脚；构造期 panic 是刻意校验 |
 
 ## 15. 接线检查清单（实车前）

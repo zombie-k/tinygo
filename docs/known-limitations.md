@@ -6,7 +6,7 @@
 
 ## 1. 状态声明
 
-- 固件：AkeMan 37,368B Flash / bss 4,316B；Arcade 33,864B / 4,316B；
+- 固件：AkeMan 37,736B Flash / bss 4,316B；Arcade 34,216B / 4,316B；
   OLED `Device` 另有约 2.1KB 在 TinyGo 堆上（实际 RAM 估算约 6.4KB）。
 - 测试：207 个 Go 测试 + 23 个 Python 协议测试通过。
 - 实车：**0 项**通过。所有方向、PID、舵机 trim、`YawSign`、`LineOrder`、
@@ -35,7 +35,8 @@
 | 编码器闭环 | `MaxPulses`/PID 未标定 → 振荡或堵转锁存 | 默认开启；可 `closedloop 0`；堵转撤销武装 | 未标定前不得载人/高速；先架起车轮 |
 | 编码器方向 | `EncoderSign` 错 → 正反馈 | 可运行时 `speedpid`/重编译修正 | 首次闭环前必须手推确认 |
 | 堵转锁存 | 误判导致中途停车 | `FailsafeStall` 锁存，需重新 arm；目标清零复位控制器 | 排查机械/编码器后再 arm；可调大 `StallCycles` |
-| OLED 整帧 DMA | 与 PCA9685/MPU 抢 I2C；DMA 异常卡住 | `Busy()` 超时 abort、阻塞回退、所有 I2C 访问先查 `hw.i2cBusy()` | 实车 I2C 异常时 `SetDMA(false)` 或改回页级路径 |
+| OLED 整帧 DMA | 与 PCA9685/MPU 抢 I2C；DMA 异常卡住 | 上电 `RecoverI2C` 9 时钟；启动 100ms 超时 abort、阻塞回退、所有 I2C 访问先查 `hw.i2cBusy()` | 实车 I2C 异常时 `SetDMA(false)` 或改回页级路径 |
+| 重烧后 OLED Init 失败 | 上一帧中途复位，OLED 拉住 SDA | 两车/示例在 I2C Configure 前 `RecoverI2C`；示例重试一次 | 仍失败查 0x3C/PB6/PB7/上拉/共地 |
 | DMA 帧率 | 400kHz 下约 23ms/帧，20Hz 理论值受丢帧限制 | 250ms 重绘 + 50ms 最小间隔；忙则丢帧 | 显示不是控制路径；必要时降低重绘频率 |
 | 堆内存 | `-size short` 不统计 OLED `Device` | `TestDeviceSizeBudget` ≤2100B；实际估算约 6.4KB | 新增堆对象前重新估算 RAM |
 | 闭环遥测语义 | `encL/encR` 是 50ms counts/s，不是累计 | 文档/协议已注明 | 上位机不得把它当累计里程 |

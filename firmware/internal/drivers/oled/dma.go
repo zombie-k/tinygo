@@ -5,6 +5,7 @@ package oled
 import (
 	"device/stm32"
 	"machine"
+	"time"
 	"unsafe"
 )
 
@@ -12,8 +13,8 @@ import (
 //
 // 时序（DMA 路径）：
 //
-//	CPU: START → SB → 地址 → ADDR → DR=0x40
-//	DMA: stage[1:] 1024 字节 → I2C1_DR（并自动产生 ACK/移位）
+//	CPU: START → SB → 地址 → ADDR
+//	DMA: stage[0:] 1025 字节 → I2C1_DR（首个字节 0x40，随后 1024 像素）
 //	CPU: 轮询 DMA_ISR.TCIF6 → 等 I2C_SR1.BTF → STOP → 清 busy
 //
 // 为什么不用 DMA 中断：TinyGo 运行时/其它外设在 IRQ 共享上更复杂；主循环
@@ -67,16 +68,17 @@ func (d *Device) startDMA() bool {
 	ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 	stm32.DMA1.IFCR.Set(stm32.DMA_IFCR_CGIF6)
 
-	// 跳过第 0 个控制字节，由 CPU 先写入 DR；DMA 从 stage[1] 搬剩余 1024 字节。
-	ch.MAR.Set(uint32(uintptr(unsafe.Pointer(&d.stage[1]))))
-	ch.NDTR.Set(uint32(frameLen - 1))
+	// 整帧都由 DMA 发送：stage[0]=0x40 数据控制字节，随后 1024 字节显存。
+	// 不再由 CPU 先写 DR，避免 DMAEN 与 TXE 的时序竞争导致丢请求。
+	ch.MAR.Set(uint32(uintptr(unsafe.Pointer(&d.stage[0]))))
+	ch.NDTR.Set(uint32(frameLen))
 	ch.CR.Set(stm32.DMA_CH_CR_DIR |
 		stm32.DMA_CH_CR_MINC |
 		(2 << stm32.DMA_CH_CR_PL_Pos))
 	stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 
 	d.busy = true
-	d.busyPolls = 0
+	d.busyStart = time.Now().UnixNano()
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_START)
 	if !waitSR1(stm32.I2C_SR1_SB) {
 		d.abortDMA()
@@ -89,8 +91,7 @@ func (d *Device) startDMA() bool {
 	}
 	_ = stm32.I2C1.SR2.Get() // 读 SR2 清除 ADDR
 
-	// 第一个字节 0x40 由 CPU 发送，之后 DMA 接力。
-	stm32.I2C1.DR.Set(uint32(d.stage[0]))
+	// 先开通道再开 I2C DMAEN；TXE 请求到达时 DMA 已就绪。
 	ch.CR.SetBits(stm32.DMA_CH_CR_EN)
 	stm32.I2C1.CR2.SetBits(stm32.I2C_CR2_DMAEN)
 	return true
@@ -119,7 +120,7 @@ func (d *Device) pollDMA() bool {
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
 	stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 	d.busy = false
-	d.busyPolls = 0
+	d.busyStart = 0
 	return true
 }
 
@@ -131,7 +132,7 @@ func (d *Device) abortDMA() {
 	stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
 	d.busy = false
-	d.busyPolls = 0
+	d.busyStart = 0
 	d.dmaOK = false
 }
 

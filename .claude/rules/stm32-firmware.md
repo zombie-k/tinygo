@@ -63,8 +63,10 @@
 
 - 生产 OLED 为 SSD1306 **整帧非阻塞 DMA**：水平寻址（`0x20 0x00`、
   列 0..127、页 0..7），每帧 `0x40 + 1024B`；DMA1_Channel6 → I2C1_TX。
+- 上电 I2C1 Configure 前先调用 `oled.RecoverI2C(PB6, PB7)`（9 时钟 + STOP），
+  解除上一次传输中途复位造成的从机 SDA 死锁。
   每 250ms 重绘，最多每 50ms 启动一帧；DMA 忙时 Flush 丢帧。
-- DMA 不可用/启动失败/超时（`Busy()` 连续 100 次未完成）时回退阻塞
+- DMA 不可用/启动失败/启动超过 100ms 未完成时回退阻塞
   I2C 整帧（约 23ms @400kHz）；连续 5 次发送失败关闭显示。
 - **总线互斥**：`Device.Busy()==true` 时禁止任何其他 I2C 事务；PCA9685
   写（`setSteering/setSonarAngle`）与 MPU6050 采样必须先查
@@ -95,8 +97,8 @@
 ## 资源上限
 
 - Flash ≤63,000B、RAM ≤12,288B；热路径禁止堆分配（固定数组）。
-- 最终实测：AkeMan 37,368B（bss 4,316B，余量 25,632B），Arcade 33,864B
-  （bss 4,316B，余量 29,136B）。`-size short` 不计 TinyGo 堆上的 OLED
+- 最终实测：AkeMan 37,736B（bss 4,316B，余量 25,264B），Arcade 34,216B
+  （bss 4,316B，余量 28,784B）。`-size short` 不计 TinyGo 堆上的 OLED
   `Device`（约 2.1KB）；实际 RAM 估算约 6.4KB。两车均用 `Sleep` 固定
   10ms 网格；新增字符串/抽象/日志前仍先评估。
 - 两车构建必须用 `-size short` 对比预算；OLED 结构大小由

@@ -97,6 +97,6 @@ A7–A9（旧称 HW-13..HW-16）。第一次闭环必须架起车轮或保持 `c
 | `StopOnLinkLoss` | true | PS2 失联是否 disarm |
 | `LinkTimeoutMs` | 500 | Link 无驱动超时；配置 ≤0 仍回退 500ms，不会关闭 |
 
-调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 37,368B、Arcade
-33,864B（预算 63,000B，余量分别 25,632B/29,136B；bss 均 4,316B，另计
+调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 37,736B、Arcade
+34,216B（预算 63,000B，余量分别 25,264B/28,784B；bss 均 4,316B，另计
 OLED 堆约 2.1KB），新增参数/字符串前仍先评估。

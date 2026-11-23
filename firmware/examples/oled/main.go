@@ -38,30 +38,49 @@ func main() {
 	demo.WriteLine("[oled] boot")
 
 	// PCB V2 的 I2C1：OLED/PCA9685/MPU6050 共用；400kHz 是公共上限。
+	// 先做 9 时钟恢复：上次传输中途复位时 OLED 可能拉住 SDA，导致 Init 失败。
+	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
-		SCL:       board.Akeman.I2CSCL,
-		SDA:       board.Akeman.I2CSDA,
+		SCL:       pins.I2CSCL,
+		SDA:       pins.I2CSDA,
 	})
 	time.Sleep(50 * time.Millisecond)
 
 	dev := oled.New(machine.I2C1, 0x3C)
 	if err := dev.Init(); err != nil {
-		demo.WriteLine("[oled] Init failed; check 0x3C / PB6 / PB7 / pull-ups")
-		// 没有屏幕时保持 LED 慢闪，避免示例直接停住却毫无提示。
-		for {
-			pins.LED.Set(!pins.LED.Get())
-			time.Sleep(500 * time.Millisecond)
+		demo.WriteLine("[oled] Init failed; recover bus and retry")
+		// 重新烧录后常见：从机停在上一帧中途，SDA 被拉低。先 GPIO 恢复，
+		// 再重配 I2C；重试一次仍失败才进入 LED 提示循环。
+		oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
+		machine.I2C1.Configure(machine.I2CConfig{
+			Frequency: 400_000,
+			SCL:       pins.I2CSCL,
+			SDA:       pins.I2CSDA,
+		})
+		dev = oled.New(machine.I2C1, 0x3C)
+		if err = dev.Init(); err != nil {
+			demo.WriteLine("[oled] Init still failed; check 0x3C/PB6/PB7/pull-ups")
+			for {
+				pins.LED.Set(!pins.LED.Get())
+				time.Sleep(500 * time.Millisecond)
+			}
 		}
 	}
 	demo.WriteLine("[oled] Init ok")
+	if dev.DMAReady() {
+		demo.WriteLine("[oled] DMA ready")
+	} else {
+		demo.WriteLine("[oled] DMA unavailable; blocking I2C")
+	}
 
 	var tick int
 	var line [32]byte
+	dmaReady := dev.DMAReady()
 	for {
 		b := dev.Buffer()
 		b.Clear()
-		b.ShowLine(0, "OLED demo")
+		b.ShowLine(0, "OLED demo1")
 		b.ShowLine(1, "SSD1306 128x64")
 		b.ShowLine(2, "I2C1 PB6/PB7")
 		b.ShowLine(3, "full-frame DMA")
@@ -77,6 +96,11 @@ func main() {
 		if !dev.Flush() {
 			// DMA 仍在途/总线异常：本帧丢弃，下一轮重试；不要 Wait()。
 			demo.WriteLine("[oled] Flush busy/drop")
+			b.ShowLine(7, "[oled] Flush busy/drop")
+		}
+		if dmaReady && !dev.DMAReady() {
+			demo.WriteLine("[oled] DMA fell back to blocking I2C")
+			dmaReady = false
 		}
 		tick++
 		demo.SleepMS(250)

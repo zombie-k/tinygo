@@ -27,6 +27,8 @@
 package oled
 
 import (
+	"time"
+
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled/fb"
 )
 
@@ -88,14 +90,14 @@ type Device struct {
 	useDMA    bool  // 调用方是否允许 DMA（SetDMA）
 	dmaOK     bool  // 硬件 DMA 是否初始化成功
 	busy      bool  // 当前有 DMA 在途
-	busyPolls uint8 // Busy() 连续看到未完成的次数，用于超时兜底
+	busyStart int64 // 本帧 DMA 启动时刻（UnixNano），用于时间超时
 	dma       *dmaState
 }
 
-// dmaWaitPolls 是 Busy() 允许连续看到“DMA 未完成”的次数。主循环每 10ms
-// 至少调用一次 Busy()，100 次约 1 秒；超过即 abort 并回退阻塞，绝不因
-// 硬件异常永久卡住 I2C。
-const dmaWaitPolls = 100
+// dmaTimeoutNanos 是一次整帧 DMA 的墙钟上限。1025B@400kHz 约 23ms；
+// 100ms 足够覆盖启动/总线抖动。超过即 abort 并回退阻塞 I2C，避免
+// 依赖 Busy() 被调用的频率（Wait() 紧循环时计数器方案会误杀正常传输）。
+const dmaTimeoutNanos int64 = 100_000_000
 
 // New 包装 I²C 总线和 7 位地址（通常 0x3C）。它只建对象并准备控制字节，
 // 不做 I/O；上电初始化要调用 Init。
@@ -150,17 +152,19 @@ func (d *Device) Busy() bool {
 	}
 	if d.pollDMA() {
 		d.busy = false
-		d.busyPolls = 0
+		d.busyStart = 0
 		return false
 	}
-	d.busyPolls++
-	if d.busyPolls >= dmaWaitPolls {
+	if d.busyStart != 0 && time.Now().UnixNano()-d.busyStart > dmaTimeoutNanos {
 		d.abortDMA() // 超时：关通道、STOP、回退阻塞
-		d.busyPolls = 0
 		return false
 	}
 	return true
 }
+
+// DMAReady 报告当前是否启用 DMA 且硬件后端初始化成功。Init 之后可据此
+// 在串口/UI 显示实际刷屏路径；DMA 启动超时后会自动置 false 并回退阻塞。
+func (d *Device) DMAReady() bool { return d.useDMA && d.dmaOK }
 
 // Flush 把当前显存作为一整帧发送。
 //

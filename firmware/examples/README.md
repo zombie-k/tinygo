@@ -55,7 +55,8 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 - 屏幕亮起并显示 `OLED demo`/`frame counter`；计数每 250ms 增加。
 - 若全黑：查 0x3C、PB6/PB7 上拉、共地、3.3V；串口会打印
-  `Init failed`。
+  `Init failed`。重新烧录后 Init 失败通常是上一帧中途复位导致 OLED 拉住
+  SDA；示例会先执行 9 时钟 `oled.RecoverI2C` 并重试一次。
 - 若刷新明显变慢：DMA 初始化失败会回退阻塞（约 23ms/帧），查
   I2C1/DMA1_Channel6；正常路径不应阻塞。
 

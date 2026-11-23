@@ -65,8 +65,8 @@ tinygo flash -target=bluepill ./firmware/akeman
 tinygo flash -target=bluepill ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 37,368/4,316（余量
-25,632），Arcade 33,864/4,316（余量 29,136）。`-size short` 不计 TinyGo
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 37,736/4,316（余量
+25,264），Arcade 34,216/4,316（余量 28,784）。`-size short` 不计 TinyGo
 堆上的 OLED `Device`（约 2.1KB），实际 RAM 估算约 6.4KB。两车均用
 `Sleep` 10ms 网格。测试基线 207 Go + 33 Python；8 个外设示例通过
 `scripts/build-examples.sh` 构建。
@@ -114,7 +114,8 @@ firmware/{akeman,arcade} -> firmware/internal/*
    Status bit4=`HasIMU` 能力（host 显示 `imu_cap`；遥测 bit4 才是 IMU 健康
    `imu`），bit3 恒 0。
 8. OLED 整帧 DMA：水平寻址 `0x40+1024B`，DMA1_Channel6/I2C1_TX；
-   250ms 重绘、50ms 最小刷新间隔、DMA 忙丢帧；不可用/超时回退阻塞；
+   上电先 `oled.RecoverI2C(PB6/PB7)` 做 9 时钟总线恢复；250ms 重绘、
+   50ms 最小刷新间隔、DMA 忙丢帧；启动 100ms 未完成/不可用时回退阻塞；
    5 次失败关闭。DMA 在途时其他 I2C 事务必须先查 `hw.i2cBusy()` 并跳过。
 9. 驱动硬性：编码器定时器/引脚不匹配启动 panic；**TB6612** 默认 20kHz、
    STBY 高有效（`HasSTBY=false` 硬件上拉）、Stop=滑行/Brake=短路、PWM
@@ -138,7 +139,7 @@ firmware/{akeman,arcade} -> firmware/internal/*
 | 显示刷新慢或 I2C 卡 | DMA 在途时是否漏查 `hw.i2cBusy()`；看 `Busy()` 超时回退；3.3V/上拉/线长 |
 | 蓝牙 AT 无响应 | `btctl.py doctor`；TX/RX 交叉、KEY 拉高并重新上电、慢闪、38400/行结束符 |
 | 蓝牙 SPP 无响应 | `btctl.py bind --mac ... --apply`；`link-test --port /dev/rfcomm0`；STM32 115200/Ping |
-| Arcade 构建接近 Flash 上限 | 余量 29,136B；仍用 `-size short`；精简字符串/抽象 |
+| Arcade 构建接近 Flash 上限 | 余量 28,784B；仍用 `-size short`；精简字符串/抽象 |
 | Link 一冲一停（旧版） | 固件已锁存最后驱动；只有 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新保活（`LinkTimeoutMs` 默认 500ms），Ping/Status/调参不保活 |
 | 上电即 panic（编码器/电机） | 编码器引脚与定时器不匹配，或 PWM Configure/Channel 失败；查 `board` 与接线 |
 | Tracking1/2/3 恒 0 | 未调用 `board.DisableJTAG()`（PA15/PB3/PB4） |

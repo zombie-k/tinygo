@@ -83,8 +83,8 @@ firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
 
 | 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 实际 RAM 估算 |
 |------|-------------------:|----------------:|-----------:|--------------:|
-| AkeMan | **37,368** | **4,316** | 25,632 | ≈6.4KB |
-| Arcade | **33,864** | **4,316** | 29,136 | ≈6.4KB |
+| AkeMan | **37,736** | **4,316** | 25,264 | ≈6.4KB |
+| Arcade | **34,216** | **4,316** | 28,784 | ≈6.4KB |
 
 说明：TinyGo 把 `newHardware` 与 OLED `Device` 放在堆上，`-size short` 的
 data+bss 不包含 OLED 的约 2.1KB（1024B 显存 + 1025B 发送缓冲 + 状态）。
@@ -153,7 +153,7 @@ for {
 为什么不用 `time.Ticker`：TinyGo 的 ticker 通道发送 `time.Time`，会把
 zoneinfo/时间格式化等运行时拉进 Flash；在本目标上评估约多占 **33KB**。
 Arcade 曾因此逼近 63KB 上限（余量不足 100B，OI-10）；改用固定网格并加入
-TB6612/速度环/DMA 后为 33,864B（余量 29,136B）。固定网格的语义与
+TB6612/速度环/DMA 后为 34,216B（余量 28,784B）。固定网格的语义与
 “通道容量 1 的 ticker”一致：落后不超过一拍就立即执行；落后超过一拍就
 跳过错过的节拍，绝不连续补跑。
 
@@ -752,6 +752,8 @@ turn=0: pulse = center
 
 `firmware/internal/drivers/oled`、`oled/fb`
 
+- 上电前 `oled.RecoverI2C(PB6, PB7)` 用 9 个 SCL 时钟 + STOP 解除从机
+  SDA 死锁；两车 `newHardware` 在 I2C1 Configure 前调用。
 - 显存 1024B：8 页 ×128B，字节索引 `page*128+x`，bit `y&7`。
 - `fb.Buffer` 有每页 dirty 标记；`Draw` 只写 framebuffer，不碰 I2C。每行在
   复用的 64B 栈缓冲中用 `append` + `textfmt.AppendItoa` 组装，再经
@@ -759,8 +761,9 @@ turn=0: pulse = center
 - 初始化切**水平寻址**（`0x20 0x00`）、列 0..127、页 0..7；整帧发送
   `0x40 + 1024B`，控制器自动跨页。
 - `Flush()` 把显存拷进 `stage` 后启动 DMA1_Channel6 → I2C1_TX，立即返回；
-  `Busy()` 轮询 TC、等 BTF、发 STOP。DMA 不可用/启动失败/连续 100 次
-  `Busy()` 未完成时 abort 并回退阻塞 `Tx`（约 23ms）。
+  整帧（含 0x40）都由 DMA 发送，避免 CPU 先写 DR 与 DMAEN 的时序竞争。
+  `Busy()` 轮询 TC、等 BTF、发 STOP；DMA 不可用/启动失败/启动超过 100ms
+  墙钟未完成时 abort 并回退阻塞 `Tx`（约 23ms）。
 - DMA 忙时新的 Flush 丢帧；成功（含 DMA 已启动）清全部 dirty。连续 5 次
   发送失败 → `displayOK=false`，主环继续。
 - 每 250ms 重绘；`flushIntervalMs=50` 为整帧最小间隔。`FlushPage` 保留为
@@ -958,7 +961,7 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
 | Link 驱动一冲一停（旧版） | 旧实现驱动不跨拍锁存 | 主机发送频率 | 现已锁存最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；若仍一冲一停，查主机是否在发 `stop` 或反复切模式 |
 | 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配，或车型无该能力 | [`protocol.md`](protocol.md) 权限矩阵 | 先 disarm 或进入 Link；驱动必须 Link + armed；Arcade 的 `Steering.*`/`IMU.ResetYaw` 恒 `UNSUPPORTED` |
 | 随机复位/重启 | 电机/舵机堵转导致电源跌落 | 电池电压、5V/3.3V 纹波、共地 | 分开供电、加去耦/大电容；避免堵转 |
-| Arcade 编译接近 Flash | 余量 29,136B（AkeMan 25,632B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
+| Arcade 编译接近 Flash | 余量 28,784B（AkeMan 25,264B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
 | 上电 panic（编码器/电机） | 编码器引脚与 TIM 不匹配，或 PWM Configure/Channel 失败 | 查 `firmware/internal/board` 与接线；编码器只接受固定复用脚 | 修正引脚/定时器或接线；不要绕过构造校验 |
 | 超声 `Take()` 重复/丢事件 | ISR 与主环竞态 | 确认使用关中断临界区版本 | 当前实现 `interrupt.Disable()` 内单次消费（exactly-once） |
 | DWT 解锁无效 | M3 无 LAR | 启动日志 DWT 状态 | `DWT_LAR=0xE0001FB0` 在 M3 通常被忽略；失败只降级 PS2/超声时序 |
@@ -1018,8 +1021,8 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
   值 + 有效窗”的模式，避免单次无效覆盖。
 - 安全相关传感器（IR/超声）必须进入 `obstacleDetected`/避障触发；**电机**
   仍只经 `ApplyDrive`，主机舵机定位只经 `ApplyAction`。
-- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 25,632B、Arcade
-  29,136B）和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
+- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 25,264B、Arcade
+  28,784B）和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
 - 速度环相关传感器（编码器）必须每 50ms 只消费一次；不要让 UI/遥测重复
   `Get()`，也不要在中断里做 PID。
 

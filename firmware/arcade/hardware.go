@@ -131,6 +131,8 @@ func newHardware() *hardware {
 	h.ps2 = ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
 
 	// 共享 I2C1：400kHz 是 OLED/PCA9685 的公共上限。
+	// 先做 9 时钟总线恢复：上次 OLED 传输中途复位时从机可能仍拉住 SDA。
+	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,

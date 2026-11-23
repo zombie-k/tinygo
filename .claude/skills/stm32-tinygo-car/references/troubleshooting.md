@@ -18,7 +18,8 @@
 - 处理：断电重启；查 3.3V/共地/4.7k 上拉；缩短线；必要时把 I2C 降到
   100kHz（改 `hardware.go` 的 `Frequency` 并重新构建）。OLED 整帧 DMA
   约 23ms；DMA 在途时所有其他 I2C 事务必须被 `hw.i2cBusy()` 跳过。若
-  `Busy()` 连续 100 次未完成会 abort 并回退阻塞，检查 DMA/总线是否被拉死。
+  启动后 100ms 仍未完成会 abort 并回退阻塞；重新烧录后若 Init 失败，先看
+  `oled.RecoverI2C` 是否已在上电时执行，检查 SDA/SCL 上拉与共地。
 
 ## OLED 不亮 / 花屏
 
@@ -49,8 +50,8 @@
 
 ## Arcade Flash 余量
 
-- 现状：Arcade 33,864B / 63,000B，余量 29,136B（AkeMan 37,368B，余量
-  25,632B）。两车 bss 均 4,316B；OLED `Device` 约 2.1KB 在堆上，实际
+- 现状：Arcade 34,216B / 63,000B，余量 28,784B（AkeMan 37,736B，余量
+  25,264B）。两车 bss 均 4,316B；OLED `Device` 约 2.1KB 在堆上，实际
   RAM 估算约 6.4KB。两车都用固定 `time.Sleep` 10ms 网格。
 - 每次构建仍用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
 

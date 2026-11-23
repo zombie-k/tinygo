@@ -9,8 +9,8 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 37,368/4,316（Flash
-余量 25,632）；Arcade 33,864/4,316（余量 29,136）。`-size short` 不计
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 37,736/4,316（Flash
+余量 25,264）；Arcade 34,216/4,316（余量 28,784）。`-size short` 不计
 TinyGo 堆上的 OLED `Device`（约 2.1KB）；实际 RAM 估算约 6.4KB。两车均用
 `Sleep` 10ms 网格（OI-10 已关闭）。
 

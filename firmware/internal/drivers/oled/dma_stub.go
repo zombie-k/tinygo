@@ -20,5 +20,5 @@ func (d *Device) pollDMA() bool { return true }
 // abortDMA 在主机上只需清除在途标志。
 func (d *Device) abortDMA() {
 	d.busy = false
-	d.busyPolls = 0
+	d.busyStart = 0
 }
