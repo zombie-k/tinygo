@@ -129,7 +129,7 @@ tinygo flash -target=bluepill ./firmware/arcade
     单次消费；PS2 手柄类型按 `DS2_*` 原始值映射；DWT 解锁写
     `0xE0001FB0`（M3 通常忽略，失败只降级）。
 11. **编码器闭环**：50ms 周期，`MaxPulsesL/R` 默认 370（JBG520 估算）**必须
-    实车标定**；`EncoderSign`/PID/量程改动后重做 HW-13..HW-16。编码器增量
+    实车标定**；`EncoderSign`/PID/量程改动后重做 A7–A9（旧称 HW-13..HW-16）。编码器增量
     每 50ms 只读一次，速度环与遥测共用；不得在遥测路径再调 `Get()`。
     闭环默认开启；首次烧录必须架起车轮或先 `closedloop 0`。
 12. **不声称已调参/已验证**：PID、trim、`YawSign`、`LineOrder`、阈值、

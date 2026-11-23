@@ -857,7 +857,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 
 流程：架起车轮 → `closedloop 0` 验证方向/PWM → 开环满速实测脉冲数 →
 `maxpulses` → `speedpid` → `closedloop 1`。任何 `EncoderSign/MaxPulses/
-speedpid` 变更后重做 HW-13..HW-16。未标定前不得声称速度稳定。
+speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得声称速度稳定。
 
 ### 11.3 PID（Tracker）
 
