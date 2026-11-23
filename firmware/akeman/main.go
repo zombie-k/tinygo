@@ -112,15 +112,18 @@ func main() {
 			frames[n] = f
 			n++
 		}
+		// 记下“本拍开始”的武装/模式，必须在 comm 处理之前：上位机 SetMode/
+		// SetReady 与 PS2 SELECT/START/模式键都算状态迁移，同批动作若在迁移
+		// 前被接受，就不能在迁移后执行。
+		prevArmed, prevMode := st.Armed, st.Mode
+
 		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
 		in.Host = batch.Host
 		// 上位机 Stop 是本拍最终语义：同拍 START 不得重新武装。
 		in.SuppressStart = batch.Stop
 
-		// 3) 控制：先记下本拍开始时的武装/模式。Update 内部固定先跑安全
-		//    状态机，再处理 PS2 按键/模式，因此 SELECT、模式键或 Link 超时
-		//    可能在同一拍内 disarm/切模式，后面要用它判断动作是否还能执行。
-		prevArmed, prevMode := st.Armed, st.Mode
+		// 3) 控制：先跑安全状态机，再处理 PS2 按键/模式；SELECT、模式键或
+		//    Link 超时可能在同一拍内 disarm/切模式。
 		frame := control.Update(&st, in, cfg, nowMs)
 
 		// 4) 执行器：先处理操作员的停车意图，再写驾驶帧，最后执行本批延迟
