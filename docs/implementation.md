@@ -1,6 +1,6 @@
 # 实现说明
 
-- 日期：2026-11-22
+- 日期：2026-11-22（2026-11-23 驱动层重写：TB6612 + OLED DMA）
 - 适用固件：`app/stm32/akeman`、`app/stm32/arcade`
 - 目标硬件：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
 - 验证口径：编译与纯逻辑单元测试已执行；**实车行为待验证**，见 `docs/verification.md` 与 `docs/known-limitations.md`。
@@ -37,14 +37,14 @@
 | `pkg/pid/pid.go` | 整数 PID（放大 1000 倍）、积分限幅、Reset | 两车 |
 | `pkg/tool/tool.go` | 支持负数的 `Itoa`、`BoolStr` | 两车 |
 | `pkg/tool/utils.go` | `DisableJTAG()`（释放 PA15/PB3/PB4） | 两车 |
-| `pkg/display/oled.go` | SSD1306 封装、I2C 总线恢复 | 两车 |
+| `drivers/oled/{screen,ssd1306,dma}.go` | `Screen` 接口、SSD1306、双缓冲 + DMA 刷新、I2C 总线恢复 | 两车 |
 | `pkg/device/sensor_hub.go` | 数字量中断掩码、测量值原子存储 | akeman |
-| `pkg/remote/playstation.go` | PS2 软件 SPI、按键/摇杆解析 | 两车 |
-| `pkg/encoder/hardware.go` | TIM2/TIM3 硬件正交编码器 | 两车 |
-| `sensor/motor/l298n.go` | L298N PWM/方向驱动 | 两车 |
-| `sensor/tracking/track.go` | 5 路循迹误差与掩码 | 两车 |
-| `sensor/ultrasonic/hcsr04.go` | HC-SR04 中断计时与距离换算 | 两车 |
-| `sensor/mpu6050/*.go` | MPU6050 驱动、零偏校准、偏航积分 | akeman |
+| `drivers/gamepad/{gamepad,decode,ps2}.go` | `Gamepad` 接口、纯解码、PS2 软件 SPI | 两车 |
+| `pkg/encoder/hardware.go` | TIM2/TIM3 硬件正交编码器（仍为 `pkg/encoder`） | 两车 |
+| `drivers/motor/{driver,logic,tb6612}.go` | `Driver` 接口、纯 `Normalize`/`Duty`、TB6612FNG | 两车 |
+| `drivers/tracking/{sensor,calc,digital}.go` | `Sensor`/`Reading`、纯 `Compute`、5 路数字实现 | 两车 |
+| `drivers/sonar/{sensor,distance,hcsr04}.go` | `Sensor`/`Reading`、纯距离换算、HC-SR04 中断计时 | 两车 |
+| `drivers/imu/{sensor,yaw,mpu6050}.go` | `Sensor`/`Sample`、纯 `YawIntegrator`、MPU6050 驱动与校准 | akeman |
 | `host/link/link.go` | Go 串口客户端与帧队列 | 上位机 |
 | `host/ioctrl/cmd.go` | Go CLI | 上位机 |
 | `host/desktop/protocol.py` | Python 协议库（唯一实现；旧 `host/gui` 复用） | 上位机（规范） |
@@ -52,12 +52,14 @@
 | `host/desktop/app.py` | Tkinter 界面：连接/驾驶/调参/舵机/传感器/监视/曲线 | 上位机（规范） |
 | `host/desktop/main.py` | 入口与 `--self-test`、`--list-ports`、`--port`、`--baud` | 上位机（规范） |
 | `host/gui/ui.py`、`pid.py`、`simulator.py` | 旧版 GUI、PID 调参、虚拟手柄（legacy，复用 `../desktop/protocol.py`） | 上位机（参考） |
+| `archive/sensor/motor/l298n.go`、`archive/sensor/tracking/track.go`、`archive/sensor/ultrasonic/hcsr04.go`、`archive/sensor/mpu6050/*` | 旧驱动实现（L298N、循迹、超声波、MPU6050），已被 `drivers/*` 取代 | 不进入固件 |
+| `archive/pkg/remote/playstation.go`、`archive/pkg/display/oled.go` | 旧 PS2 与 OLED 驱动，已被 `drivers/gamepad`、`drivers/oled` 取代 | 不进入固件 |
 | `archive/` | 旧工程、实验目录、旧上位机与旧二进制（保留原相对路径，独立 `archive/go.mod`） | 不进入固件 |
 | `archive/host/pi4b`、`archive/host/gamepad`、`archive/pkg/ioctrl` | 旧协议遗留工具，**与当前固件不兼容** | 不进入固件 |
 
-`pkg/car` 与 `pkg/protocol` 不导入 `machine`，可在电脑上直接 `go test`。控制/协议路径使用定长数组与值类型，不做堆分配。
+`pkg/car`、`pkg/protocol` 与 `drivers/*` 的纯逻辑文件（无 `//go:build tinygo`）不导入 `machine`，可在电脑上直接 `go test`。控制/协议路径使用定长数组与值类型，不做堆分配。活跃代码不再导入 `sensor/*`、`pkg/remote`、`pkg/display`。
 
-> `archive/` 仅作历史参考，不保证可编译；根目录 `go test ./pkg/...`、`go build ./app/...` 不会进入该目录。原混合包中的未使用文件已全部移入 `archive/`，活跃包只保留入口实际使用的文件；完整清单见 `archive/README.md` 与 `docs/known-limitations.md`。
+> `archive/` 仅作历史参考，不保证可编译；根目录 `go test ./pkg/...`、`go test ./drivers/...`、`go build ./app/...` 不会进入该目录。原混合包与旧驱动文件已移入 `archive/`，活跃包只保留入口实际使用的文件；完整清单见 `archive/README.md` 与 `docs/known-limitations.md`。
 
 ---
 
@@ -67,7 +69,7 @@
 
 ### 2.1 公共步骤（两车）
 
-> 下表是逻辑步骤，不是严格行号顺序：akeman 在 MPU 校准后先初始化 L298N/编码器，再初始化 PCA9685/OLED；arcade 先 PCA9685/OLED，再 L298N/编码器。确切顺序以各自 `setup()` 为准。
+> 下表是逻辑步骤，不是严格行号顺序：akeman 在 MPU 校准后先初始化 TB6612/编码器，再初始化 PCA9685/OLED；arcade 先 PCA9685/OLED，再 TB6612/编码器。确切顺序以各自 `setup()` 为准。
 
 | 顺序 | 代码 | 目的 |
 |---:|---|---|
@@ -75,17 +77,17 @@
 | 2 | `uart.Configure(115200)` | 上位机通信 |
 | 3 | `led.Configure(output); led.High()` | 运行/失联指示 |
 | 4 | `dwt.Enable()` | 微秒延时、超声波计时、PS2 时序；两车还用于 10ms 主节拍 |
-| 5 | `display.RecoverI2C(PB6, PB7)` | 9 个时钟脉冲 + STOP，解除从机拉死 |
+| 5 | `oled.RecoverI2C(PB6, PB7)` | 9 个时钟脉冲 + STOP，解除从机拉死 |
 | 6 | `time.Sleep(50ms)` | 总线恢复后稳定 |
 | 7 | `i2c.Configure(400_000, PB6, PB7)` | OLED/PCA9685/MPU 共用总线 |
 | 8 | `pca9685.New(i2c, 0x40)` + `Configure(Period=20ms)` | 50Hz 舵机输出 |
-| 9 | `display.NewOLED(i2c, 0x3C)` + `ShowLine(0,"System Init...")` | 显示启动提示 |
-| 10 | `motor.NewL298N(TIM4, PB8, PB9, PB15, PB14, PB13, PB12)` + `Stop()` | 电机 PWM 100Hz，立即停机 |
-| 11 | `encoder.NewHardwareEncoder(3, PA6, PA7)`、`(2, PA1, PA0)` | 左右编码器 |
-| 12 | `ultrasonic.Register(PB10, PB11)` + `Trigger()` | 启动一次测距 |
-| 13 | `tracking.NewTracker(PA15, PB3, PB4, PB5, <第 5 路>)` | 5 路循迹 |
+| 9 | `oled.NewSSD1306(i2c, 0x3C)` + `ShowLine(0,"System Init...")` | 显示启动提示（双缓冲；`Flush` 启动 DMA 后立即返回，忙时后续帧可能丢弃） |
+| 10 | `motor.NewTB6612(motor.TB6612Config{PWM: TIM4, ...})` + `Stop()` | 电机 PWM 默认 20kHz，立即滑行停机 |
+| 11 | `encoder.NewHardwareEncoder(3, PA6, PA7)`、`(2, PA1, PA0)` | 左右编码器（仍为 `pkg/encoder`） |
+| 12 | `sonar.NewHCSR04(PB10, PB11)` + `Trigger()` | 启动一次测距 |
+| 13 | `tracking.NewDigital(PA15, PB3, PB4, PB5, <第 5 路>)` | 5 路循迹 |
 | 14 | `pid.New(300, 0, 800)` + `SetMaxIntegral(100000)` | 循迹 PID |
-| 15 | `remote.NewPlayStation(PA5, PA4, PA3, PA2)` + `initPS2()` | 手柄握手（6 次 × 500ms） |
+| 15 | `gamepad.NewPS2(PA5, PA4, PA3, PA2)` + `initPS2()` | 手柄握手（6 次 × 500ms） |
 | 16 | `mode = Manual`、`ready = false` | 上电安全状态 |
 | 17 | `uartCmd = make(chan protocol.Packet, 4)` | UART 命令通道 |
 | 18 | `telemetryDiv = 10` | 默认 100ms 遥测 |
@@ -112,7 +114,7 @@
 
 - 不创建 MPU、红外、`SensorHub`、`Avoider`；
 - 与 akeman 一样检查 `dwt.Enable()` 返回值：失败进入 `failSafe("DWT FAIL")`；主循环同样由 `dwt.NewTicker(10_000)` 驱动并带停摆检测；
-- PCA9685 与 OLED 在 L298N/编码器之前初始化；
+- PCA9685 与 OLED 在 TB6612/编码器之前初始化；
 - 只初始化超声波舵机 90°，无前轮转向通道。
 
 ### 2.4 启动时序（文字）
@@ -123,8 +125,8 @@
   | DisableJTAG → UART/LED → DWT
   | I2C 恢复 → 50ms → I2C 400kHz
   | [akeman] 200ms → MPU 创建 → 提示 → 2s 静止 → 校准
-  | PCA9685 → OLED "System Init..."
-  | L298N 停机 → 编码器
+  | PCA9685 → OLED "System Init..."（双缓冲）
+  | TB6612 停机 → 编码器
   | 超声波注册/触发 → 循迹 → PID
   | PS2 握手（最多 6 次 × 500ms；失败显示 No PS2）
   | mode=Manual, ready=false
@@ -145,7 +147,7 @@
 |---:|---|---|---|
 | 10ms | 每 tick | 取一次 `time.Now()`；`handleUART` | 同左 |
 | 20ms | `tick%2` | `updateIMU()`、`control(now)`（只更新速度目标/舵机） | `control(now)`（只更新速度目标） |
-| 50ms | `tick%5` | `pollPS2()`；读取超声波新样本；`ultrasonic.Trigger()`；`speedTick()` | 同左（无 IMU/红外） |
+| 50ms | `tick%5` | `pollPS2()`；读取超声波新样本；`sonar.Trigger()`；`speedTick()` | 同左（无 IMU/红外） |
 | >150ms 无新距离 | `tick-lastDistTick>15` | `dist = -1`（无效） | 同左 |
 | 100ms（默认） | `tick%telemetryDiv` | `sendTelemetry()` | 同左 |
 | 250ms | `tick%25` | `draw()` OLED 整屏刷新 | 同左 |
@@ -153,7 +155,7 @@
 
 > **实时性**：tick 只用于分频；Link 超时和避障 `NowMs` 使用真实时间 `now`（`time.Now`），避免节拍抖动导致截止时间漂移。`NowMs = now - a.start` 在 akeman 的 `controlAuto` 中计算。
 >
-> **输出路径**：20ms `control()` 只计算油门/转向、写舵机并调用 `speed.SetTarget(left,right)`；L298N PWM 只在 50ms `speedTick()` 中写出。同一 tick 同时满足 `tick%2` 与 `tick%5`（即每 100ms 的 10ms 倍数）时，`control()` 先执行、`speedTick()` 后执行，因此新目标会立即参与该周期速度环。
+> **输出路径**：20ms `control()` 只计算油门/转向、写舵机并调用 `speed.SetTarget(left,right)`；TB6612 PWM 只在 50ms `speedTick()` 中写出。同一 tick 同时满足 `tick%2` 与 `tick%5`（即每 100ms 的 10ms 倍数）时，`control()` 先执行、`speedTick()` 后执行，因此新目标会立即参与该周期速度环。
 
 ### 3.2 为什么不用多个 Ticker
 
@@ -165,7 +167,7 @@
 最终方案：
 
 - **两车**：`dwt.NewTicker(10_000)`（参数单位为微秒，即 10ms）驱动主循环，未到期时睡 1ms 轮询；`dwt.Enable()` 失败或 tick 停摆时进入失效保护。
-- 迁移 DWT 时 akeman Flash 从 62,804 降到 37,356；加入编码器闭环后为 39,420。arcade 迁移 DWT 后从 58,000 降到 34,092，`time.NewTicker` 已从 `app/stm32` 完全移除。
+- 迁移 DWT 时 akeman Flash 从 62,804 降到 37,356；加入编码器闭环后为 39,420；驱动层重写（TB6612 + OLED DMA + 接口）后为 43,580。arcade 迁移 DWT 后从 58,000 降到 34,092，驱动层重写后为 37,212，`time.NewTicker` 已从 `app/stm32` 完全移除。
 - 两车任务划分保持一致；新增 50ms 速度环任务见 3.1 与 3.5。
 
 ### 3.3 DWT 失效保护（两车）
@@ -194,7 +196,7 @@
 | HC-SR04 Echo | GPIO 中断 | 上升沿记录 DWT 周期，下降沿算宽度并原子发布 |
 | 红外 PC15/PB1 | GPIO 中断（akeman） | 原子更新 `SensorHub` 掩码 |
 | TIM2/TIM3 | 硬件外设 | 正交计数，`Get()` 返回自上次读取以来的增量 |
-| 速度环 | 主循环内 50ms 任务（非独立 goroutine） | 每个周期读一次左右编码器，运行闭环，写 L298N；遥测只读缓存 |
+| 速度环 | 主循环内 50ms 任务（非独立 goroutine） | 每个周期读一次左右编码器，运行闭环，写 TB6612；遥测只读缓存 |
 
 ### 3.5 编码器闭环速度控制
 
@@ -204,7 +206,7 @@
 |---|---|
 | `pkg/car/speed.go` | `SpeedConfig`、`SpeedController`；纯逻辑，可在主机侧单测 |
 | `app/stm32/{akeman,arcade}/config.go` | `Speed` 默认参数（两车相同） |
-| `app/stm32/{akeman,arcade}/main.go` | `speedTick()`：50ms 读编码器、更新闭环、写 L298N；`control()` 只设置目标 |
+| `app/stm32/{akeman,arcade}/main.go` | `speedTick()`：50ms 读编码器、更新闭环、写 TB6612；`control()` 只设置目标 |
 | `pkg/car/speed_test.go` | 7 项速度环单元测试 |
 
 #### 3.5.2 50ms 循环顺序
@@ -238,7 +240,7 @@ target（-100..100）
   → clamp(-100..100)
   → slew：每周期相对上一次 PWM 最多变化 SlewLimit
   → deadzone：非零但 |out| < MinPWM 时抬到 ±MinPWM
-  → L298N PWM 百分比
+  → TB6612 PWM 百分比
 ```
 
 - 增量 PID 使用 `pid.Controller.ComputeIncremental`；`SetPID` 后左右 PID 都 `Reset()`。
@@ -271,6 +273,84 @@ target（-100..100）
 - akeman OLED 第 7 行 `Spd L:<speedL> R:<speedR>` 与遥测同源。
 - 遥测值不是 mm/s；轮径/减速比变化后需重新标定 `MaxPulsesL/R`。
 
+### 3.6 驱动层（`drivers/`）
+
+#### 3.6.1 分层与接口
+
+驱动层位于仓库根目录 `drivers/`（不是 `pkg/drivers`）。每个包拆成三部分：
+
+1. **接口**：`motor.Driver`、`tracking.Sensor`、`sonar.Sensor`、`imu.Sensor`、`gamepad.Gamepad`、`oled.Screen`；两车 `app` 字段按接口持有，便于替换与主机侧测试。
+2. **纯逻辑**（无构建标签）：`motor.Normalize/Duty`、`tracking.Compute`、`sonar.PulseNanosToMM/Median3/ValidMM`、`imu.YawIntegrator`、`gamepad.Decode/StickPercent/Down/Pressed`、`oled.LineY/Fit`。这些文件不导入 `machine`，由 `go test ./drivers/...` 在主机侧覆盖（17 项）。
+3. **硬件实现**（`//go:build tinygo`）：`motor/tb6612.go`、`tracking/digital.go`、`sonar/hcsr04.go`、`imu/mpu6050.go`、`gamepad/ps2.go`、`oled/ssd1306.go`、`oled/dma.go`。主机 `go test` 不编译这些文件，因此不会拉起 TinyGo 的 `device/*` 依赖。
+
+| 接口 | 方法 | 两车使用 |
+|---|---|---|
+| `motor.Driver` | `SetSpeed(left,right int16)`、`Stop()`、`Brake()` | 速度环唯一写 PWM 的入口 |
+| `tracking.Sensor` | `Read() Reading` | 20ms `control` 读误差/掩码 |
+| `sonar.Sensor` | `Trigger()`、`Read() Reading` | 50ms 触发与读新样本 |
+| `imu.Sensor` | `Calibrate`、`SetYawAxis`、`Update() Sample`、`YawCentiDeg`、`ResetYaw`、`Healthy` | akeman 20ms 更新偏航 |
+| `gamepad.Gamepad` | `Read`/`Config`/`Connected`/`Button`/`ButtonPressed`/`Stick`/`Type` | 50ms `pollPS2` |
+| `oled.Screen` | `Clear`/`ClearLine`/`ShowText`/`ShowLine`/`Flush() bool`/`Display`/`Wait`/`Size` | 250ms `draw` |
+
+> 接口抽象会引入 itab/类型元数据；如果 Flash 异常增长，先用 `-size short` 对比并检查是否新增了 `time.Time`/`reflect` 依赖。`imu.MPU6050` 内部用 int64 `UnixNano` 计算 dt，避免 `time.Time` 字段进入接口反射/tzdata 链。
+
+#### 3.6.2 TB6612FNG（`drivers/motor`）
+
+真值表（每路 H 桥）：
+
+| IN1 | IN2 | PWM | 结果 |
+|---:|---:|---|---|
+| 1 | 0 | PWM | 正转 |
+| 0 | 1 | PWM | 反转 |
+| 0 | 0 | X | 滑行停止（coast） |
+| 1 | 1 | X | 短路刹车（brake） |
+
+- `TB6612Config`：`PWM`（TIM4）、`PWMA/PWMB`、`AIN1/AIN2/BIN1/BIN2`、可选 `STBY`+`HasSTBY`、`PeriodNs`（0 → 50,000ns = 20kHz）。
+- 默认 `HasSTBY=false`（模块 STBY 硬件拉高）；接 GPIO 时 `STBY` 配置为输出并拉高。初始化先拉低方向脚、配置 PWM，然后立即 `Stop()`，避免上电窜车。
+- `SetSpeed` 调 `Normalize` 得到方向/幅值，`Duty(mag, pwm.Top())` 换算比较值；`-100..100` 之外的输入先夹紧。`SetSpeedLeft/Right` 为单轮扩展。
+- `Stop()` = 四路方向低 + PWM 0（滑行）；`Brake()` = 四路方向高 + PWM 0（刹车）；`Standby()`/`Wake()` 在 `HasSTBY=true` 时控制 STBY。
+- PWM 20kHz 超出人耳听阈，较旧 L298N 的 100Hz 更安静；频率由 `config.go` 的 `MotorPeriodNs` 决定。
+
+#### 3.6.3 5 路循迹（`drivers/tracking`）
+
+- 下标 0..4 从左到右，权重 `+200/+100/0/-100/-200`；`Compute` 对所有压线路权重求和后除以压线路数（整数除法），并生成 `Mask`（bit0..bit4）与 `Active` 计数。
+- 全白：`Error=0, Mask=0, Active=0`；多路压线取平均（如最左+左中 = +150）。
+- `Digital` 将 5 个引脚配置为内部上拉，`Read` 取反（低电平=压线），再调用 `Compute`；`PinState` 生成 `" 1 0 0 1 0"` 供 OLED 显示。
+
+#### 3.6.4 HC-SR04（`drivers/sonar`）
+
+- `PulseNanosToMM(widthNs)`：`mm = widthNs × 1715 / 10,000,000`（343m/s 往返），使用 int64 中间量；4m 回波约 23.3ms，乘积约 4.0e10，超出 uint32。
+- `ValidMM`：`0 < mm ≤ 4000`；不设 20mm 下限，避免贴脸障碍被当作“无数据”。
+- `NewHCSR04` 配置 Trig 输出、Echo 下拉输入；DWT 可用时注册双边沿中断。ISR 上升沿记录 `dwt.Get()`，下降沿算差值（过滤 <500 周期的毛刺），原子发布脉宽与 `hasNewData`。
+- `Trigger` 输出约 2µs 低 + 10µs 高；`Read` 用 `atomic.Swap` 消费新样本，无新样本返回 `Reading{Valid:false}`；`Median3` 为可选的 3 样本中位数滤波工具。
+
+#### 3.6.5 MPU6050 与偏航积分（`drivers/imu`）
+
+- `YawIntegrator`：`accumulator += gyro(µ°/s) × sign × dt(ms) / 1000`；`YawCentiDeg = accumulator / 10000`。`dt ≤ 0` 忽略，`dt > MaxDtMs`（默认 2000ms）截断；`|gyro| < DeadzoneMicro` 置 0；`Sign` 取 ±1。
+- 推导：`gyro(µ°/s) × dt(ms) / 1e7 = 0.01°`；例如 1°/s 持续 1s → 100 centideg。
+- `MPU6050` 封装官方驱动：`Configure()` 失败时 `Healthy=false`；`Calibrate()` 采样 256 次求三轴零偏并清零偏航；`SetYawAxis` 选择 Y/Z 与符号；`Update()` 读取加速度/角速度，扣零偏后按轴积分，返回 mg、°/s 与偏航。
+- `lastNanos int64` 记录上次更新时间（`time.Now().UnixNano()`），避免 `time.Time` 结构体字段进入接口元数据。
+- app 的 `HasIMU` 仍是 `a.mpu != nil`（构造后恒真）；`Healthy()` 已提供但尚未用于避障门控，见已知限制。
+
+#### 3.6.6 PS2（`drivers/gamepad`）
+
+- 9 字节读包（0x42）：`[0]=0x01`、`[1]=ID`（高半字节必须 0x7）、`[2]=0x5A`、`[3..4]=按键`、`[5..8]=RX/RY/LX/LY`。
+- `Decode` 校验长度与 ID，`Buttons = byte4<<8 | byte3`（0=按下）；`Down` 取反判断，`Pressed` 检测上升沿。
+- `StickPercent` 将 0..255 映射为 -90..90：死区 118..138 输出 0，否则 `(raw-128)×90/128`。与旧固件 `GetStick` 的 ±90 语义一致。
+- `PS2` 用软件 SPI（CLK 20µs）；`Read` 失败重试 5 次并重配置，1.5s 未读自动重配；`Connected` 返回最近一次读取结果。
+
+#### 3.6.7 OLED 双缓冲与 DMA 刷新（`drivers/oled`）
+
+- 帧缓冲：2 × 1025 字节；`buf[0]=0x40`（数据控制字节），`buf[1..1024]` 为 8 页 × 128 列 GDDRAM。初始化命令一次性设置 `0x21 0 127`（列范围）与 `0x22 0 7`（页范围），之后每帧只发 `0x40 + 1024` 字节。
+- 绘制写入 **back** 缓冲；`Flush()` 交换 front/back，然后：
+  1. 若上一帧 `busy` 且 `pollDMA()` 未完成 → 直接返回 false（本帧丢弃，不阻塞）；
+  2. 否则启动 DMA：CPU 先发 `0x40`，DMA1_Channel6 从 `buf[1]` 搬运 1024 字节（`NDTR=frameLen-1`）到 `I2C1.DR`；
+  3. `Flush` 立即返回，`busy=true`；下一帧 `Flush` 或显式 `Wait()` 时 `pollDMA` 轮询 TCIF6、等待 BTF、发 STOP；
+  4. DMA 不可用/`SetDMA(false)`/启动失败 → `flushBlocking` 用 `machine.I2C.Tx` 发送整帧。
+- `Display()` 是 `Flush()` 的兼容别名（非阻塞）；`Wait()` 阻塞到当前传输结束；`SetDMA(false)` 先 `Wait` 再关闭 DMA。
+- I2C1 与 MPU6050/PCA9685 共用；DMA 只接管 TX 数据搬运。实车若出现 NACK/花屏，先 `SetDMA(false)` 回退阻塞模式并降低刷新频率。
+- `RecoverI2C` 也由本包提供（9 个时钟 + STOP），替代已归档的 `pkg/display`。
+
 ---
 
 ## 4. 控制数学
@@ -282,9 +362,9 @@ target（-100..100）
 ### 4.2 摇杆映射
 
 ```text
-stickY = -GetStick(RY)   // 前推为正
-stickX =  GetStick(LX)   // 右为正
-GetStick: 原始 0..255；118..138 为死区输出 0；
+stickY = -ps2.Stick(AxisRY)   // 前推为正
+stickX =  ps2.Stick(AxisLX)   // 右为正
+StickPercent: 原始 0..255；118..138 为死区输出 0；
           否则 (val-128)*90/128，约 -90..+90
 ```
 
@@ -357,16 +437,16 @@ PulseToTick(ns):       先夹到 [min,max]；
 
 ### 4.8 电机输出
 
-L298N 的 PWM 只由 50ms 速度环写出：`control()` 通过混控设置 `SpeedController` 的左/右目标，`speedTick()` 得到闭环输出的 PWM 百分比后调用 `driver.SetSpeed(pwmL, pwmR)`。开环（`closedloop 0`）时速度环直接把目标（经死区）当作 PWM。
+TB6612 的 PWM 只由 50ms 速度环写出：`control()` 通过混控设置 `SpeedController` 的左/右目标，`speedTick()` 得到闭环输出的 PWM 百分比后调用 `driver.SetSpeed(pwmL, pwmR)`。开环（`closedloop 0`）时速度环直接把目标（经死区）当作 PWM。
 
-`NormalizeMotorSpeed` 把 -100..100 拆成方向与幅值：
+`drivers/motor.Normalize` 把 -100..100 拆成方向与幅值，`Duty` 换算比较值：
 
-- `dir=1`：IN1 高、IN2 低；
-- `dir=-1`：IN1 低、IN2 高；
+- `dir=1`：IN1 高、IN2 低（正转）；
+- `dir=-1`：IN1 低、IN2 高（反转）；
 - `dir=0`：两脚低（滑行）；
 - 占空比 = `mag × TIM4.Top() / 100`。
 
-`-1` 不再被旧哨兵忽略，会输出反向 1%。
+`Stop()` 输出滑行（IN1=IN2=0，PWM=0），`Brake()` 输出短路刹车（IN1=IN2=1，PWM=0）；`-1` 不再被旧哨兵忽略，会输出反向 1%。`pkg/car/motion.go` 的 `NormalizeMotorSpeed` 仅保留给旧纯逻辑测试，活跃驱动使用 `drivers/motor`。
 
 ---
 
@@ -393,7 +473,7 @@ L298N 的 PWM 只由 50ms 速度环写出：`control()` 通过混控设置 `Spee
 | 三角 / 叉 | level +10 / -10，夹在 0..MaxLevel（90） |
 | R1 / R2 | level = 0 |
 
-只有 `ReadGamepad` 成功时才处理按键；失联时 `conn=false`、LED 高。非 Link 模式下若 `StopOnLinkLoss=true` 或当前是 Manual，则 `ready=false`（默认所有非 Link 模式失联停车）。
+只有 `ps2.Read()` 成功时才处理按键；失联时 `conn=false`、LED 高。非 Link 模式下若 `StopOnLinkLoss=true` 或当前是 Manual，则 `ready=false`（默认所有非 Link 模式失联停车）。
 
 ### 5.3 模式转换
 
@@ -421,7 +501,7 @@ L298N 的 PWM 只由 50ms 速度环写出：`control()` 通过混控设置 `Spee
 
 ### 5.5 Tracker
 
-1. `tracker.GetErrors()` 读 5 路；
+1. `tracker.Read()` 读 5 路（`Reading.Error/Mask/Pins`）；
 2. `TrackerOutput(err, level, trackerPID, cfg)`；
 3. 输出经本车混控后设置速度目标；
 4. 实际 PWM 由 50ms 速度环写出；
@@ -505,7 +585,7 @@ Stop → [左90°(180)] Scan → Settle 300ms → Measure(≤150ms)
 ### 6.5 偏航门控与时间兜底
 
 - `turnReached` 仅在 `UseYaw && HasIMU` 时按偏航增量判断；否则始终返回 false，由 `turnDurationMs()` 的 2.5/3/4s 兜底。
-- akeman 的 `HasIMU = a.mpu != nil`；由于 `mpu6050.New` 总是返回非 nil，即使硬件缺失也会被视为“有 IMU”（已知限制，见 `docs/requirements.md` Q-05）。无 IMU 时可把 `UseYaw` 置 false 使用纯时间兜底。
+- akeman 的 `HasIMU = a.mpu != nil`；由于 `imu.NewMPU6050` 总是返回非 nil（即使 `Configure()` 失败，只是 `Healthy=false`），硬件缺失仍会被视为“有 IMU”（已知限制，见 `docs/requirements.md` Q-05）。无 IMU 时可把 `UseYaw` 置 false 使用纯时间兜底。
 - Cooldown 300ms 内不重新检测障碍（固定行为），转向后可能短暂盲行。
 
 ---
@@ -570,7 +650,7 @@ execute(packet, now)
 
 ## 8. OLED 仪表盘
 
-每 250ms `Clear()` 后整屏刷新；字体 Proggy Tiny 8pt，行高 8px，第 `row` 行基线 `y=row*8+7`；每行约 21 个半角字符宽度，极端数值可能被裁剪。
+每 250ms 在主循环中 `Clear()` 并写后台缓冲，最后 `Flush()` 提交。`Flush` 优先用 DMA1_Channel6/I2C1_TX 非阻塞发送（双缓冲，忙时丢弃本帧）；DMA 不可用或 `SetDMA(false)` 时回退阻塞 I2C。字体 Proggy Tiny 8pt，行高 8px，第 `row` 行基线 `y=row*8+7`；每行约 21 个半角字符宽度，极端数值可能被裁剪。流程细节见 3.6.7。
 
 ### 8.1 akeman（8 行）
 
@@ -613,14 +693,14 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./app/stm32/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./app/stm32/arcade
 ```
 
-当前最终尺寸（2026-11-22 闭环 + arcade DWT + 归档后实测）：
+当前最终尺寸（2026-11-23 驱动层重写后实测）：
 
 ```text
-akeman: code 34916  data 4504  bss 2528 | flash 39420  ram 7032
-arcade: code 29596  data 4496  bss 2528 | flash 34092  ram 7024
+akeman: code 39092  data 4488  bss 2512 | flash 43580  ram 7000
+arcade: code 32732  data 4480  bss 2512 | flash 37212  ram 6992
 ```
 
-约束：akeman Flash ≤ 63,000、arcade ≤ 62,000；RAM ≤ 12,288。arcade 迁移 DWT 后余量约 27.9KB；新增功能仍应先测尺寸。
+约束：akeman Flash ≤ 63,000、arcade ≤ 62,000；RAM ≤ 12,288。驱动层重写相对上一版 akeman +4,160 Flash、arcade +3,120 Flash；接口与 DMA 代码有固定开销，新增功能仍应先测尺寸。
 
 ### 9.2 烧录
 
@@ -634,8 +714,8 @@ tinygo flash -target=bluepill ./app/stm32/arcade
 ### 9.3 测试
 
 ```bash
-go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link   # 56 项
-gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl
+go test ./drivers/... ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link   # 73 项
+gofmt -l drivers pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl
 python3 -m py_compile host/desktop/*.py host/gui/*.py  # host/gui 为 legacy，仅做语法检查
 python3 host/desktop/main.py --self-test   # 协议自检，无需显示器/硬件
 python3 host/desktop/main.py --list-ports  # 串口列表（无 pyserial 时回退 glob）
@@ -643,7 +723,7 @@ go build ./host/link
 go build -o ./ioctrl ./host/ioctrl   # 生成可执行文件；多包 go build 只做编译检查
 ```
 
-测试分布：`pkg/car` 31（含 `speed_test.go` 7 项）、`pkg/protocol` 17、`pkg/pid` 3、`pkg/tool` 2、`host/link` 3。
+测试分布：`drivers/motor` 2、`drivers/tracking` 2、`drivers/sonar` 3、`drivers/imu` 4、`drivers/gamepad` 4、`drivers/oled` 2（驱动层共 17）；`pkg/car` 31（含 `speed_test.go` 7 项）、`pkg/protocol` 17、`pkg/pid` 3、`pkg/tool` 2、`host/link` 3。合计 73 项。
 
 ### 9.4 串口与 CLI
 
@@ -1014,13 +1094,13 @@ for {
 	a.handleUART(now)
 	if tick%5 == 0 { // 50ms：PS2 + 超声波
 		a.pollPS2()
-		if d := ultrasonic.GetDistance(); d >= 0 {
-			a.dist = d
+		if r := a.sonar.Read(); r.Valid { // 只消费新回波
+			a.dist = r.DistanceMM
 			a.distSeq++
 			a.lastDistTick = tick
-			a.hub.UpdateMeasures(d, -1, -1, -1) // akeman
+			a.hub.UpdateMeasures(r.DistanceMM, -1, -1, -1) // akeman
 		}
-		ultrasonic.Trigger()
+		a.sonar.Trigger()
 	}
 	if tick-a.lastDistTick > 15 { // >150ms 无新样本：距离无效
 		a.dist = -1
@@ -1029,7 +1109,7 @@ for {
 		a.updateIMU()
 		a.control(now)
 	}
-	if tick%5 == 0 { // 50ms：读编码器、跑速度环、写 L298N
+	if tick%5 == 0 { // 50ms：读编码器、跑速度环、写 TB6612
 		a.speedTick()
 	}
 	if tick%a.telemetryDiv == 0 { // 默认 100ms
@@ -1077,7 +1157,7 @@ func (a *app) control(now time.Time) {
 }
 ```
 
-注意：`applyAckermann`/`ArcadeMix` 现在只调用 `a.speed.SetTarget(left, right)`，不再直接写 L298N；PWM 在 `speedTick()` 中产生。
+注意：`applyAckermann`/`ArcadeMix` 现在只调用 `a.speed.SetTarget(left, right)`，不再直接写 TB6612；PWM 在 `speedTick()` 中产生。
 
 ### 12.11 速度环核心（`pkg/car/speed.go`）
 

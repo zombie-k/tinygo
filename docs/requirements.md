@@ -1,6 +1,6 @@
 # STM32F103 双车固件需求规格
 
-- 日期：2026-11-22
+- 日期：2026-11-22（2026-11-23 补充驱动层重写、TB6612 与 OLED DMA）
 - 状态：重构后实现基线（可作为后续重新设计/复刻的输入）
 - 适用入口：`app/stm32/akeman`（阿克曼）、`app/stm32/arcade`（差速）
 - 目标硬件：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
@@ -33,6 +33,7 @@
 - RTOS、动态内存分配、文件系统、无线协议栈。
 - `test/`、`terminal/`、`stm32/`、`xiangqian5/`、`examples/` 等实验目录的维护；这些目录已整体归档到 `archive/`，不参与构建与测试。
 - `host/pi4b`、`host/gamepad` 的迁移（已归档到 `archive/host/`，标记为遗留工具）。
+- 旧驱动实现（`sensor/motor`、`sensor/tracking`、`sensor/ultrasonic`、`sensor/mpu6050`、`pkg/remote`、`pkg/display`）的维护；这些路径已归档到 `archive/`，活跃代码改用根目录 `drivers/*`（`drivers/motor`、`drivers/tracking`、`drivers/sonar`、`drivers/imu`、`drivers/gamepad`、`drivers/oled`）。
 
 ### 1.2 术语
 
@@ -88,13 +89,15 @@
 
 1. 两车各自独立编译、独立烧录，互不依赖构建标签或共享入口文件。
 2. 控制参数集中在各车 `config.go`；引脚表以各车 `main.go` 为准。
-3. `pkg/car` 与 `pkg/protocol` 不导入 `machine`，可在电脑上测试。
+3. `pkg/car`、`pkg/protocol` 与 `drivers/*` 的纯逻辑文件（无 `//go:build tinygo`）不导入 `machine`，可在电脑上测试。
 4. 控制与协议路径使用定长缓冲，不依赖堆分配；显示/日志允许少量临时字符串。
 5. 所有多字节协议字段使用大端序。
 6. 未经过实车验证的参数不得标记为“已调好”。
 7. 两车主循环均由 DWT 10ms 节拍驱动，并具备 DWT 失效保护。
 8. 编码器闭环速度环默认开启；`MaxPulsesL/R` 等默认值只是估算，必须实车标定。
-9. `archive/` 为独立 Go 模块，不参与当前固件构建与 `go test ./pkg/...`。
+9. `archive/` 为独立 Go 模块，不参与当前固件构建与 `go test ./pkg/...`/`go test ./drivers/...`。
+10. 驱动层统一放在仓库根目录 `drivers/`（不存在 `pkg/drivers`）；接口定义与纯逻辑可在主机测试，硬件实现用 `//go:build tinygo` 隔离。
+11. 接口抽象允许使用，但会增加运行时元数据；每次改动必须报告 `-size short`，Flash 增长异常时优先检查接口/反射依赖链。
 
 ---
 
@@ -103,11 +106,14 @@
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
 | HR-001 | P0 | MCU 为 STM32F103C8T6，72MHz，64KB Flash / 20KB RAM | `tinygo build -target=bluepill` 成功；尺寸报告不超过芯片容量 |
-| HR-002 | P0 | 电机驱动为 L298N 双路；TIM4 PWM 频率 100Hz；4 路方向引脚 | `sensor/motor/l298n.go` 周期常量为 100Hz；PB8/PB9 输出 PWM，PB15/PB14/PB13/PB12 输出方向 |
+| HR-002 | P0 | 电机驱动为 TB6612FNG 双 H 桥；TIM4 PWM 默认 20kHz；4 路方向引脚 | `drivers/motor/tb6612.go` 默认 `PeriodNs=50_000`（20kHz）；PB8/PB9 输出 PWM，PB15/PB14/PB13/PB12 输出方向 |
+| HR-013 | P0 | TB6612 总使能 STBY 高有效；默认按硬件上拉（`HasSTBY=false`），可选 GPIO 控制 | STBY 接 GPIO 时 `config.go` 配置 `STBY` 且 `HasSTBY=true`；拉低 STBY 电机停转；默认配置下电机可正常输出 |
+| HR-014 | P0 | TB6612 真值表：IN1=1/IN2=0 → 正转；0/1 → 反转；0/0 → 滑行；1/1 → 短路刹车 | `SetSpeed` 正向/反向/0 与 `Stop()`/`Brake()` 输出符合真值表；`-1` 输出反向 1% |
+| HR-015 | P1 | OLED 使用 DMA1_Channel6（I2C1_TX）双缓冲刷新，不可用时回退阻塞 I2C | 每帧 `0x40 + 1024` 字节；`Flush()` 非阻塞；DMA 忙时丢帧；回退路径能正常显示 |
 | HR-003 | P0 | PCA9685（I2C 0x40）输出 20ms 周期；前轮转向 1.166–1.833ms；超声波舵机 0.5–2.5ms | `config.go` 中 `Servo`/`TurnServo` 范围正确；示波器/舵机实测脉宽在范围内 |
 | HR-004 | P0 | 超声波 HC-SR04，Trig/Echo 分线，DWT 计时 | Echo 中断能产生距离；10–4000mm 范围内读数合理 |
 | HR-005 | P0 | 红外避障 2 路，上拉输入、低有效（仅 akeman） | 遮挡时 `SensorMask` 对应 bit0/bit1 置 1；移开后清零 |
-| HR-006 | P0 | 循迹 5 路，上拉输入、低有效 | 压线时 `GetMask` 对应 bit 置 1；`GetErrors` 权重为 200/100/0/-100/-200 |
+| HR-006 | P0 | 循迹 5 路，上拉输入、低有效 | 压线时 `Reading.Mask` 对应 bit 置 1；`Compute` 权重为 200/100/0/-100/-200 |
 | HR-007 | P0 | PS2 手柄软件 SPI：CLK/SEL/CMD/DAT | 上电握手成功；按键/摇杆读数稳定 |
 | HR-008 | P1 | IMU 为 MPU6050（I2C 0x68），仅 akeman；垂直安装使用 Y 轴 | `Calibrate()` 后静止偏航漂移可接受；右转偏航符号与配置一致 |
 | HR-009 | P1 | 显示为 SSD1306 128×64（I2C 0x3C），最多 8 行调试信息 | akeman 显示 8 行、arcade 显示 7 行；刷新周期 250ms |
@@ -121,8 +127,9 @@
 |---|---|---|---|
 | UART1 | PA9/PA10 | PA9/PA10 | 115200 |
 | LED | `machine.LED`（PC13） | 同左 | 常亮=运行/失联，灭=PS2 已连接 |
-| 电机 PWM | PB8/PB9（TIM4） | 同左 | 100Hz |
+| 电机 PWM | PB8/PB9（TIM4） | 同左 | TB6612，20kHz |
 | 电机方向 | PB15/PB14/PB13/PB12 | 同左 | AIN1/AIN2/BIN1/BIN2 |
+| 电机 STBY | 可选 GPIO | 同左 | 默认不占用（硬件拉高）；`HasSTBY=true` 时才配置 |
 | 左编码器 | PA6/PA7（TIM3） | 同左 | 4 倍频，闭环测速 |
 | 右编码器 | PA1/PA0（TIM2） | 同左 | 4 倍频，闭环测速 |
 | 超声波 | Trig PB10 / Echo PB11 | 同左 | DWT 中断计时 |
@@ -215,7 +222,7 @@
 
 | ID | 优先级 | 需求 | 验收标准 |
 |---|---|---|---|
-| UI-001 | P1 | OLED 每 250ms 整屏刷新，最多 8 行；每行按 21 个半角字符设计 | 刷新周期约 250ms；8 行内容稳定不闪烁 |
+| UI-001 | P1 | OLED 每 250ms 整屏刷新，最多 8 行；每行按 21 个半角字符设计；刷新走双缓冲 + DMA（不可用时回退阻塞 I2C） | 刷新周期约 250ms；8 行内容稳定不闪烁；`Flush()` 启动 DMA 后立即返回，主控制路径无阻塞 |
 | UI-002 | P1 | akeman 显示模式、连接、ready、距离、左右红外、油门、转向、偏航、level、循迹误差、避障状态、循迹电平、左右轮速 | 8 行字段齐全；负值能正确显示（Itoa 支持负数） |
 | UI-003 | P1 | arcade 显示模式、连接、ready、距离、油门、转向、level、循迹误差、循迹电平 | 7 行字段齐全；无未使用行 |
 
@@ -248,11 +255,11 @@
 
 | ID | 优先级 | 需求 | 验收标准 / 当前证据 |
 |---|---|---|---|
-| NFR-001 | P0 | akeman Flash ≤63,000 字节；arcade ≤62,000 字节 | 当前 39,420 / 34,092 字节（`-size short`） |
-| NFR-002 | P0 | RAM ≤12,288 字节 | 当前 7,032 / 7,024 字节 |
+| NFR-001 | P0 | akeman Flash ≤63,000 字节；arcade ≤62,000 字节 | 当前 43,580 / 37,212 字节（`-size short`，驱动层重写后） |
+| NFR-002 | P0 | RAM ≤12,288 字节 | 当前 7,000 / 6,992 字节 |
 | NFR-003 | P1 | 基础调度 10ms；控制 20ms；输入/声呐/速度环 50ms；遥测默认 100ms；OLED 250ms | 代码中 tick/分频与本节一致；速度环固定 50ms |
-| NFR-004 | P1 | I2C 400kHz；实车不稳定可回退 100kHz 并将 OLED 调到 500ms | 两车 I2C 配置 400_000；回退项写入配置说明 |
-| NFR-005 | P0 | 纯逻辑包可在电脑上 `go test`，不依赖 `machine` | `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link` 通过，共 56 项（car 31） |
+| NFR-004 | P1 | I2C 400kHz；实车不稳定可回退 100kHz 并将 OLED 调到 500ms；OLED 优先 DMA 刷新 | 两车 I2C 配置 400_000；DMA1_Channel6 可用时 `Flush` 非阻塞，不可用时回退阻塞发送 |
+| NFR-005 | P0 | 纯逻辑包可在电脑上 `go test`，不依赖 `machine` | `go test ./drivers/... ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link` 通过，共 73 项（drivers 17、car 31、protocol 17、pid 3、tool 2、link 3） |
 | NFR-006 | P0 | 协议在噪声/截断/错误 CRC 下能重同步 | `pkg/protocol` 重同步测试通过 |
 | NFR-007 | P0 | 两车可独立编译、独立烧录，互不依赖构建标签 | 两条 `tinygo build` 命令分别成功 |
 | NFR-008 | P1 | 文档可让新开发者完成构建、烧录、调试与参数调整 | README、`docs/verification.md` 已具备；实现/协议/硬件/限制见 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/known-limitations.md` |
@@ -273,6 +280,8 @@
 | IF-008 | P0 | `Chassis.SetSpeedPID(0x05)`：载荷 3×i16（Kp,Ki,Kd），非负原始系数 | 固件拒绝负值（`ResultBadArg`）；设置后速度环 PID 与积分状态复位 |
 | IF-009 | P0 | `Chassis.SetClosedLoop(0x06)`：载荷 u8，0=开环、非 0=闭环 | 设置后速度环锁定/堵转计数清零；默认闭环 |
 | IF-010 | P0 | `Chassis.SetMaxPulses(0x07)`：载荷 u16 左、u16 右（每 50ms 满速脉冲数） | 任一侧为 0 返回 `ResultBadArg`；设置后速度环状态复位 |
+| IF-012 | P0 | 电机驱动接口 `drivers/motor.Driver`：`SetSpeed(left,right)`、`Stop()`（滑行）、`Brake()`（短路刹车）；TB6612 构造接受 PWM/方向/STBY/周期 | 两车以 `motor.Driver` 持有驱动；`Stop`/`Brake` 输出符合真值表；`NewTB6612` 初始化后立即 `Stop()` |
+| IF-013 | P0 | OLED 接口 `drivers/oled.Screen`：`Clear`/`ClearLine`/`ShowText`/`ShowLine`/`Flush() bool`/`Display`/`Wait`/`Size`；`Flush` 非阻塞 | `Display` 等价 `Flush`；DMA 忙时 `Flush` 返回 false 并丢帧；`Wait` 阻塞到传输完成；`SetDMA(false)` 回退阻塞 I2C |
 
 > `host/pi4b` 与 `host/gamepad` 仍基于旧 `pkg/ioctrl`（22 字节/8 字节帧），**与当前固件不兼容**，已归档到 `archive/host/`；新控制请使用 `host/ioctrl` 或 `host/desktop`。`host/gui` 为旧版 GUI（legacy），仅作参考并复用 `host/desktop/protocol.py`。
 
@@ -443,6 +452,9 @@
 | `Avoid.SettleAfterTurnMs` | 300 | 无 | ms | 转向后停车时间 |
 | `Avoid.UseYaw` | true | 无 | bool | 是否用偏航结束转向 |
 | `Avoid.TurnMode` | TurnArc | 无 | 枚举 | Arc/Tank |
+| `STBY` | `machine.Pin(0)` | `machine.Pin(0)` | GPIO | TB6612 待机引脚；`HasSTBY=false` 时不使用 |
+| `HasSTBY` | false | false | bool | false=STBY 硬件拉高；true=由 `STBY` GPIO 控制 |
+| `MotorPeriodNs` | 50,000 | 50,000 | ns | TB6612 PWM 周期，20kHz |
 | `Speed.Enabled` | true | true | bool | 编码器闭环默认开启 |
 | `Speed.MaxPulsesL/R` | 370 / 370 | 370 / 370 | 脉冲/50ms | 满速脉冲，必须实车标定 |
 | `Speed.EncoderSignL/R` | 1 / 1 | 1 / 1 | ±1 | 编码器方向修正 |
@@ -466,13 +478,14 @@
 | PS2 失联 | 手动/自动停车，循迹继续行驶 | 默认所有非 Link 模式停车；手动始终停车；Link 500ms 超时 | 安全性提升，循迹可能被短暂掉线打断 | 实车拔手柄测试 |
 | ready 按键 | akeman START 切换；arcade START 只置 true、SELECT 置 false | 两车 START 切换、SELECT 强制停车 | 操作一致 | 实车按键测试 |
 | 协议 | 固件 22B `0x55 0xAA` XOR；pi4b 8B；GUI 旧模拟器 AA55...CC；两车舵机载荷宽度不同 | v1 `AA 55 ... CRC8 ED`，最大 42B；主机工具同步 | 三端互通，解析可重同步 | 协议单测 + CLI/GUI |
-| 调度 | 5 个 `time.Ticker`（100/50/50/10/100ms），OLED 100ms 全屏阻塞 | 两车均为单 10ms DWT 节拍 + 1ms 轮询 + 失效保护；OLED 250ms | 控制抖动降低；Flash 大降；`time.NewTicker` 已从两车移除 | 编译尺寸；实车长跑 |
-| 编码器 | 仅遥测，遥测周期读取原始增量 | 50ms 闭环速度环：目标轮速 → 前馈 + 增量 PID → 限幅/斜率/死区 → L298N；遥测读缓存；默认开启 | 轮速可跟随目标（待标定）；堵转保护 | `pkg/car` 速度环单测；HW-13..HW-16 |
+| 调度 | 5 个 `time.Ticker`（100/50/50/10/100ms），OLED 100ms 全屏阻塞 | 两车均为单 10ms DWT 节拍 + 1ms 轮询 + 失效保护；OLED 250ms + 双缓冲 DMA（不可用回退阻塞） | 控制抖动降低；Flash 大降；`time.NewTicker` 已从两车移除 | 编译尺寸；实车长跑 |
+| 编码器 | 仅遥测，遥测周期读取原始增量 | 50ms 闭环速度环：目标轮速 → 前馈 + 增量 PID → 限幅/斜率/死区 → TB6612；遥测读缓存；默认开启 | 轮速可跟随目标（待标定）；堵转保护 | `pkg/car` 速度环单测；HW-13..HW-16 |
 | 代码归档 | 实验目录、旧上位机、旧二进制散落仓库 | 统一移入 `archive/`（保留原路径、独立 `archive/go.mod`、不参与构建） | 活跃树更清晰；`go test ./pkg/...` 不误入 | HW-17 |
 | I2C/OLED | akeman 100kHz，100ms 刷新约 90ms 阻塞 | 400kHz，250ms 刷新 | 控制环更稳定 | 实车示波器/长跑 |
 | 超声波 | 预触发 + `isTriggered` 跨环耦合；`dist=-1` 被当作障碍 | 50ms 连续触发；150ms 无新样本判无效；只在 `0≤dist<350` 触发 | 减少误触发 | 实车无回波/近障碍测试 |
 | 上电安全 | arcade 默认 Tracker；两车 ready=false | 两车默认 Manual、ready=false | 上电不动作 | 实车上电 |
-| 底盘驱动 | L298N `-1` 被哨兵忽略 | `-1` 输出反向 1% | 极低速可控 | `TestNormalizeMotorSpeed` |
+| 底盘驱动 | L298N `-1` 被哨兵忽略；PWM 100Hz | `drivers/motor` 接口 + TB6612（`-1` 输出反向 1%，PWM 20kHz，Stop/Brake 分离） | 极低速可控、可闻啸叫降低、接口可替换 | `TestNormalize`/`TestDuty`；HW-18/HW-19 |
+| 驱动组织 | 驱动散落在 `sensor/*`、`pkg/remote`、`pkg/display` | 统一根目录 `drivers/{motor,tracking,sonar,imu,gamepad,oled}`，接口+纯逻辑+`//go:build tinygo` 实现；旧路径归档 | 可在主机测试、依赖清晰；Flash 需实测 | `go test ./drivers/...`（17 项）；AC-017 |
 | 负值显示 | `tool.Itoa` 对负数返回空串 | 支持负数 | OLED 调试信息完整 | `TestItoa` |
 
 ---
@@ -481,8 +494,8 @@
 
 | ID | 优先级 | 验收项 | 方法 | 通过条件 | 当前状态 |
 |---|---|---|---|---|---|
-| AC-001 | P0 | 两车独立编译与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman ≤63,000B、arcade ≤62,000B | 已通过（39,420 / 34,092） |
-| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl`（`archive/` 不在范围）、`go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`、`go build ./host/link`、`go build -o ./ioctrl ./host/ioctrl`、`python3 -m py_compile host/desktop/*.py host/gui/*.py`（`host/gui` 为 legacy）、`python3 host/desktop/main.py --self-test` | 变更目录无格式输出；测试 PASS；构建/语法检查/桌面协议自检通过 | 已通过（56 项；桌面 `--self-test` PASS；闭环/DWT/归档后复验） |
+| AC-001 | P0 | 两车独立编译与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman ≤63,000B、arcade ≤62,000B | 已通过（驱动层重写后 43,580 / 37,212） |
+| AC-002 | P0 | 电脑侧测试与格式 | `gofmt -l drivers pkg/car pkg/protocol pkg/pid pkg/tool app/stm32 host/link host/ioctrl`（`archive/` 不在范围）、`go test ./drivers/... ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`、`go build ./host/link`、`go build -o ./ioctrl ./host/ioctrl`、`python3 -m py_compile host/desktop/*.py host/gui/*.py`（`host/gui` 为 legacy）、`python3 host/desktop/main.py --self-test` | 变更目录无格式输出；测试 PASS；构建/语法检查/桌面协议自检通过 | 已通过（73 项；桌面 `--self-test` PASS；驱动层重写后复验） |
 | AC-003 | P0 | 上电与自检 | 实车上电；观察 OLED、UART、LED；拔手柄上电 | 1s 后初始化；PS2 失败有提示；akeman 有 MPU 校准提示；LED 状态正确 | 实车待验证 |
 | AC-004 | P0 | 手动模式 | 实车：摇杆、level、START/SELECT、红外（akeman） | 油门/转向方向正确；level 单次缩放；SELECT 立即停；红外限速 30 | 实车待验证 |
 | AC-005 | P0 | 循迹模式 | 实车：直道、左右弯、全白丢线 | 不脱线；PID 限幅有效；丢线直行；切模式无积分残留 | 实车待验证 |
@@ -491,12 +504,14 @@
 | AC-008 | P0 | 协议健壮性 | 单元测试 + CLI 端到端（有串口时） | 请求/响应/遥测互通；错误 CRC/尾字节后能重同步；越界参数被拒绝 | 单测已通过；端到端待执行 |
 | AC-009 | P1 | 遥测一致性 | `./ioctrl -p <port> monitor` 与 OLED 对比 | 100ms 周期；字段一致；距离无效为 0xFFFF | 实车待验证 |
 | AC-010 | P0 | 安全联锁 | 实车：不按 START、拔手柄、`SetMode(9)`、越界舵机命令 | 电机停/akeman 回中；失联停车；`SetMode(9)` 返回 BadArg 且模式不变；越界返回错误码 | 实车待验证 |
-| AC-011 | P1 | OLED 显示 | 实车观察 4 分钟 | 250ms 刷新；8/7 行字段完整；负值正常；无明显闪烁 | 实车待验证 |
+| AC-011 | P1 | OLED 显示 | 实车观察 4 分钟；对比 DMA 与阻塞模式 | 250ms 刷新；8/7 行字段完整；负值正常；无明显闪烁；DMA 忙时丢帧不撕裂 | 实车待验证 |
 | AC-012 | P1 | 回归与记录 | 连续运行 10 分钟；检查复位/I2C 死锁/PS2 掉线；记录配置变更 | 无异常复位；控制可用；配置变更与结果写入 `docs/verification.md` | 实车待验证 |
-| AC-013 | P0 | 闭环/DWT/归档后的两车构建与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman Flash 39,420 / RAM 7,032；arcade Flash 34,092 / RAM 7,024；均在约束内 | 已通过（2026-11-22 实测） |
-| AC-014 | P0 | 纯逻辑测试（含速度环） | `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link` | 56 项全部 PASS（pkg/car 31，含 7 项速度环测试） | 已通过（2026-11-22） |
+| AC-013 | P0 | 驱动层重写后的两车构建与尺寸 | 两条 `tinygo build -target=bluepill -size short` | 编译成功；akeman Flash 43,580 / RAM 7,000；arcade Flash 37,212 / RAM 6,992；均在约束内 | 已通过（2026-11-23 实测） |
+| AC-014 | P0 | 纯逻辑测试（含驱动层与速度环） | `go test ./drivers/... ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link` | 73 项全部 PASS（drivers 17、pkg/car 31、pkg/protocol 17、pkg/pid 3、pkg/tool 2、host/link 3） | 已通过（2026-11-23） |
 | AC-015 | P0 | 编码器闭环标定 | 架空车轮，开环确认方向，读 `SpeedL/SpeedR` 标定 `maxpulses`，再闭环调 `speedpid` | 两轮同向；20%/50%/80% 速度稳定无明显振荡；参数记录到 `docs/verification.md` | 实车待验证 |
-| AC-016 | P0 | 闭环与归档实车/隔离验证 | 执行 `docs/known-limitations.md` 的 HW-01..HW-17（含堵转、低速、方向、归档隔离） | 全部记录结果；未通过项登记，不声称“已通过” | 待实车/编译已验证 |
+| AC-016 | P0 | 闭环与归档实车/隔离验证 | 执行 `docs/known-limitations.md` 的 HW-01..HW-21（含堵转、低速、方向、TB6612、OLED DMA、归档隔离） | 全部记录结果；未通过项登记，不声称“已通过” | 待实车/编译已验证 |
+| AC-017 | P0 | 驱动层纯逻辑测试 | `go test ./drivers/...` | 17 项 PASS（motor 2、tracking 2、sonar 3、imu 4、gamepad 4、oled 2）；纯逻辑文件不依赖 `machine` | 已通过（2026-11-23） |
+| AC-018 | P0 | TB6612 STBY/刹车与 OLED DMA | 实车/示波器验证 STBY 拉低停转、Stop 滑行/Brake 刹车；OLED 对比 DMA 与阻塞 | STBY 行为正确；Stop/Brake 符合真值表；DMA 下 250ms 刷新稳定，阻塞回退可用 | 实车待验证 |
 
 ---
 
@@ -507,22 +522,22 @@
 | FR | 实现文件 / 函数 | 测试 | 验收 |
 |---|---|---|---|
 | BOOT-001 | `app/stm32/{akeman,arcade}/main.go:main/setup` | — | AC-003 |
-| BOOT-002 | `pkg/display/oled.go:RecoverI2C`；两车 `setup` | — | AC-003 |
-| BOOT-003 | `app/stm32/akeman/main.go:setup`；`sensor/mpu6050:Calibrate` | — | AC-003、AC-006 |
+| BOOT-002 | `drivers/oled/ssd1306.go:RecoverI2C`；两车 `setup` | — | AC-003 |
+| BOOT-003 | `app/stm32/akeman/main.go:setup`；`drivers/imu/mpu6050.go:Calibrate` | `drivers/imu/yaw_test.go`（积分器） | AC-003、AC-006 |
 | BOOT-004 | 两车 `initPS2` | — | AC-003 |
 | BOOT-005 | 两车 `app` 零值；`control` | — | AC-010 |
 | BOOT-006 | `app/stm32/akeman/main.go:main/failSafe/handleUARTFailSafe` | — | AC-010 |
 | MAN-001 | 两车 `pollPS2` | — | AC-004 |
-| MAN-002 | `pkg/remote/playstation.go:GetStick`；`pollPS2` | — | AC-004 |
+| MAN-002 | `drivers/gamepad/ps2.go:Stick`；`drivers/gamepad/decode.go:StickPercent`；`pollPS2` | `TestStickPercent`、`TestDecode` | AC-004 |
 | MAN-003 | 两车 `pollPS2` | — | AC-004 |
 | MAN-004 | `pkg/car/mode.go:ManualOutput` | `TestManualOutput` | AC-004 |
 | MAN-005 | `pkg/car/mode.go:ManualOutput`；akeman `irState` | `TestManualOutput` | AC-004 |
 | MAN-006 | 两车 `pollPS2` | — | AC-004、AC-010 |
 | TRK-001 | 两车 `pollPS2`；`execute(SetMode)` | — | AC-005 |
-| TRK-002 | `sensor/tracking/track.go:GetErrors/GetMask` | — | AC-005 |
+| TRK-002 | `drivers/tracking/calc.go:Compute` | `TestCompute` | AC-005 |
 | TRK-003 | `pkg/car/control.go:TrackerTurn` | `TestTrackerTurn` | AC-005 |
 | TRK-004 | `pkg/car/mode.go:TrackerOutput` | `TestTrackerOutput` | AC-005 |
-| TRK-005 | `sensor/tracking/track.go:GetErrors`；`TrackerOutput` | — | AC-005 |
+| TRK-005 | `drivers/tracking/calc.go:Compute`；`TrackerOutput` | `TestCompute` | AC-005 |
 | AUTO-001 | 两车 `pollPS2`；`execute(SetMode)` | — | AC-006 |
 | AUTO-002 | `pkg/car/avoid.go:Update(Idle)` | `TestAvoidIdleAndTrigger` | AC-006 |
 | AUTO-003 | `pkg/car/avoid.go:ScanServo/Settle/Measure`；akeman 主循环 50ms | `TestAvoidScanAndArcTurn`、`TestAvoidMeasureTimeout` | AC-006 |
@@ -546,7 +561,7 @@
 | UI-003 | `app/stm32/arcade/main.go:draw` | — | AC-011 |
 | SAFE-001 | 两车 `control(!ready)`；akeman `stop` | — | AC-010 |
 | SAFE-002 | 两车 `pollPS2`；`control` 入口 `car.DriveAllowed`；`control` Link 超时 | `TestDriveAllowed`、`TestLinkExpired` | AC-007、AC-010 |
-| SAFE-003 | `pkg/car/motion.go:Clamp100/NormalizeMotorSpeed/PulseToTick` | `TestClamp100`、`TestNormalizeMotorSpeed`、`TestPulseToTick` | AC-010 |
+| SAFE-003 | `pkg/car/motion.go:Clamp100/PulseToTick`；`drivers/motor/logic.go:Normalize/Duty`（活跃电机路径） | `TestClamp100`、`TestPulseToTick`、`TestNormalize`、`TestDuty` | AC-010、AC-017 |
 | SAFE-004 | 两车 `control(default)`（协议不可达，需注入测试）；`execute` 默认分支 | — | AC-010 |
 | SAFE-005 | `pkg/protocol/protocol.go:Parser` | `TestParserResync`、`TestParserBadCRC`、`TestParserBadTail`、`TestParserRejectsOversizeLenAndResyncs` | AC-008 |
 | SAFE-006 | `pkg/car/*`、`pkg/protocol/*`、两车 UART 通道与定长缓冲 | 代码审查；`go test` | AC-002 |
@@ -572,7 +587,7 @@
 | NFR-002 | 同上 RAM 列；AC-001 |
 | NFR-003 | 两车主循环代码；AC-009、AC-011 |
 | NFR-004 | 两车 `setup` 的 I2C 400kHz；AC-003、AC-011 |
-| NFR-005 | `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`；AC-002 |
+| NFR-005 | `go test ./drivers/... ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link`（73 项）；AC-002、AC-017 |
 | NFR-006 | `pkg/protocol` 重同步测试；AC-008 |
 | NFR-007 | 两条独立构建命令；AC-001 |
 | NFR-008 | README 与 `docs/verification.md` 已有；实现/协议/硬件/限制见 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、`docs/known-limitations.md`；AC-002、AC-012 |
@@ -584,6 +599,17 @@
 | `Chassis.SetSpeedPID(0x05)` | 两车 `execute` → `SpeedController.SetPID`；负值 BadArg | `speedpid <kp> <ki> <kd>` | `docs/protocol.md` 5.20 | AC-014、AC-015 |
 | `Chassis.SetClosedLoop(0x06)` | 两车 `execute` → `SpeedController.SetEnabled` | `closedloop <0\|1>` | `docs/protocol.md` 5.21 | AC-014、AC-015 |
 | `Chassis.SetMaxPulses(0x07)` | 两车 `execute` → `SpeedController.SetMaxPulses`；0 BadArg | `maxpulses <left> <right>` | `docs/protocol.md` 5.22 | AC-014、AC-015 |
+
+### 11.4 驱动层追溯
+
+| 需求 | 实现 | 测试 | 验收 |
+|---|---|---|---|
+| HR-002/013/014、IF-012 | `drivers/motor/driver.go`、`logic.go`、`tb6612.go`；两车 `main.go:setup` 构造 TB6612 | `TestNormalize`、`TestDuty` | AC-001、AC-017、AC-018 |
+| HR-006、TRK-002/005 | `drivers/tracking/{sensor,calc,digital}.go`；两车 `tracker` | `TestCompute`、`TestPinState` | AC-005、AC-017 |
+| HR-004、AUTO-002 | `drivers/sonar/{sensor,distance,hcsr04}.go`；两车 `sonar` | `TestPulseNanosToMM`、`TestMedian3`、`TestValidMM` | AC-006、AC-017 |
+| HR-008、AUTO-008 | `drivers/imu/{sensor,yaw,mpu6050}.go`；akeman `updateIMU` | `TestYawIntegrator`、`TestYawDeadzone`、`TestYawDtCap`、`TestYawReset` | AC-006、AC-017 |
+| HR-007、MAN-002/006 | `drivers/gamepad/{gamepad,decode,ps2}.go`；两车 `pollPS2` | `TestDecode`、`TestDecodeInvalid`、`TestStickPercent`、`TestPressed` | AC-004、AC-017 |
+| HR-015、UI-001、IF-013 | `drivers/oled/{screen,ssd1306,dma}.go`；两车 `draw` | `TestLineY`、`TestFit` | AC-011、AC-017、AC-018 |
 
 ---
 
@@ -602,13 +628,15 @@
 | Q-09 | PS2 按键采用 50ms 轮询 + 边沿检测，极短点按可能漏检 | 操作手感 | 提高轮询频率或改用中断 |
 | Q-10 | 配置只存在于 RAM，复位后恢复默认 | 调参结果不持久 | 可选 EEPROM/Flash 参数区，需评估写寿命 |
 | Q-11 | 协议无重传/认证；8 位 seq 回绕；UART 命令队列满时丢弃新包 | 高噪声/高负载下命令丢失 | 主机侧重试；评估增加确认/重传 |
-| Q-12 | arcade 迁移 DWT 后 Flash 余量约 27.9KB（34,092 / 62,000），不再紧张 | 新功能仍有空间，但需持续测尺寸 | 新功能先测 Flash/RAM；保持定长缓冲 |
+| Q-12 | 驱动层重写后 Flash 余量：akeman 19,420B（43,580 / 63,000）、arcade 24,788B（37,212 / 62,000） | 新功能仍有空间，但接口/反射依赖可能吞掉 Flash | 新功能先测 Flash/RAM；保持定长缓冲 |
 | Q-13 | 避障 Cooldown 300ms 内不再检测障碍 | 转向后可能短暂盲行 | 将 Cooldown 做成可配，或在 Cooldown 恢复距离检测 |
 | Q-14 | EVT Obstacle/ModeChanged/Error 已定义但未发送 | 主机只能轮询状态 | 后续按需实现主动事件 |
 | Q-15 | `StopOnLinkLoss=true` 时手柄短暂掉线会中断循迹 | 循迹连续性 | 按场景选择策略；可增加去抖/重连窗口 |
 | Q-16 | LED 6 次闪烁自检未实现 | 启动提示弱于需求原文 | 可选补自检，不影响控制 |
-| Q-17 | **所有实车项（AC-003..AC-016 / HW-01..HW-17）尚未执行** | 控制效果未知 | 按 `docs/verification.md` 与 `docs/known-limitations.md` 清单逐项验证并记录 |
-| Q-18 | 混合包遗留文件已全部移入 `archive/`（`sensor/motor/{motor,spec}.go`、`pkg/display/lcd.go`、`pkg/remote/{ir,keyboard}.go`、`pkg/encoder/{encoder,optical,software}.go`） | 已解决；活跃包只保留入口实际使用的文件 | 见 `archive/README.md` 与 `docs/known-limitations.md` |
+| Q-17 | **所有实车项（AC-003..AC-018 / HW-01..HW-21）尚未执行** | 控制效果、TB6612 STBY 与 OLED DMA 均未知 | 按 `docs/verification.md` 与 `docs/known-limitations.md` 清单逐项验证并记录 |
+| Q-18 | 旧驱动已全部移入 `archive/`：`archive/sensor/motor/l298n.go`、`archive/sensor/tracking/track.go`、`archive/sensor/ultrasonic/hcsr04.go`、`archive/sensor/mpu6050/*`、`archive/pkg/remote/playstation.go`、`archive/pkg/display/oled.go`；混合包遗留文件此前已归档 | 已解决；活跃代码只导入 `drivers/*`，不再导入 `sensor/*`、`pkg/remote`、`pkg/display` | 见 `archive/README.md` 与 `docs/known-limitations.md` |
+| Q-19 | TB6612 STBY 默认按硬件上拉；若模块 STBY 悬空/接 GPIO 而未配置，电机不转；20kHz 相比旧 100Hz 改变了电流纹波与可闻噪声 | 首次接线易误判为驱动故障 | 按 `docs/hardware.md` 4.1 检查 STBY；示波器确认 20kHz；见 HW-18/HW-19 |
+| Q-20 | OLED DMA 刷新仅在主机/编译层验证，尚未实车长跑；DMA 忙时新帧被丢弃 | 极端情况下可能掉帧 | 可 `SetDMA(false)` 回退阻塞 I2C；见 HW-20 |
 
 > 完整、可执行的限制与待实车清单以 `docs/known-limitations.md` 为准；本节仅保留需求层面的开放问题。
 
@@ -624,7 +652,7 @@
 |---|---|---|---|
 | FR-SPEED-001 | P0 | 速度环默认开启（`Speed.Enabled=true`）；可通过协议或 `config.go` 关闭 | 上电遥测 `SpeedL/SpeedR` 来自闭环；`closedloop 0` 后 PWM 直接跟随目标（开环 + 死区） |
 | FR-SPEED-002 | P0 | 目标为轮速百分比 -100..100；映射到脉冲设定值 `target × MaxPulses / 100` | 单元测试 `TestSpeedTargetMappingAndSlew`；100% 目标对应 `MaxPulses` |
-| FR-SPEED-003 | P0 | 速度环固定 50ms；20ms 控制周期只更新目标，L298N PWM 仅由速度环写出 | 主循环 `tick%5` 调用 `speedTick`；`control` 不直接写 L298N |
+| FR-SPEED-003 | P0 | 速度环固定 50ms；20ms 控制周期只更新目标，TB6612 PWM 仅由速度环写出 | 主循环 `tick%5` 调用 `speedTick`；`control` 不直接写 TB6612 |
 | FR-SPEED-004 | P0 | 输出 = 目标前馈 + 增量 PID；带斜率限制、电机死区和限幅 -100..100 | `SlewLimit=30`/周期；`MinPWM=5`；单元测试 `TestSpeedPIDConverges`、`TestSpeedOpenLoopAndDeadzone` |
 | FR-SPEED-005 | P0 | 堵转保护：PWM ≥ `StallPWM` 且实际脉冲 < `MaxPulses/10` 连续超过 `StallCycles` 时锁定、PWM 清零、`ready=false` | 目标 0 / `Reset` / 关闭闭环 / 重设 PID 或满速脉冲可清除锁定；单元测试 `TestSpeedStallLockAndReset` |
 | FR-SPEED-006 | P0 | `MaxPulsesL/R` 与 `EncoderSignL/R` 可配置；方向不一致时用符号修正 | `maxpulses` 命令可在线设置；单元测试 `TestSpeedDirectionSign`、`TestSpeedSetPIDAndMaxPulses` |
@@ -644,10 +672,10 @@
 
 | ID | 优先级 | 验收项 | 方法 | 通过条件 | 当前状态 |
 |---|---|---|---|---|---|
-| AC-013 | P0 | 两车构建与尺寸（闭环/DWT/归档后） | `tinygo build -target=bluepill -size short` | akeman 39,420 / 7,032；arcade 34,092 / 7,024 | 已通过 |
-| AC-014 | P0 | 纯逻辑测试（含速度环） | `go test ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link` | 56 项 PASS（pkg/car 31） | 已通过 |
+| AC-013 | P0 | 两车构建与尺寸（驱动层重写后） | `tinygo build -target=bluepill -size short` | akeman 43,580 / 7,000；arcade 37,212 / 6,992 | 已通过 |
+| AC-014 | P0 | 纯逻辑测试（含驱动层与速度环） | `go test ./drivers/... ./pkg/car ./pkg/protocol ./pkg/pid ./pkg/tool ./host/link` | 73 项 PASS（drivers 17、pkg/car 31） | 已通过 |
 | AC-015 | P0 | 闭环标定（方向、满速脉冲、PID） | 架空车轮 + `closedloop 0` + `speedpid`/`maxpulses` | 两轮同向；20/50/80% 稳定；参数记录 | 实车待验证 |
-| AC-016 | P0 | 硬件与归档验证 | 执行 HW-01..HW-17 | 全部有结果；未通过项登记 | 待实车/编译已验证 |
+| AC-016 | P0 | 硬件与归档验证 | 执行 HW-01..HW-21 | 全部有结果；未通过项登记 | 待实车/编译已验证 |
 
 ### 13.4 追溯
 

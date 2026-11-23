@@ -1,6 +1,6 @@
 # 硬件、接线与调试指南
 
-- 日期：2026-11-22
+- 日期：2026-11-22（2026-11-23 更新 TB6612 与 OLED DMA）
 - 适用固件：`app/stm32/akeman`（阿克曼）、`app/stm32/arcade`（差速）
 - 主控：STM32F103C8T6（Blue Pill，72MHz，64KB Flash / 20KB RAM）
 - 引脚表以 `app/stm32/akeman/main.go` 与 `app/stm32/arcade/main.go` 的变量定义为准；本文与代码一致。
@@ -14,7 +14,7 @@
 | 部件 | akeman | arcade | 接口 |
 |---|---|---|---|
 | 主控 STM32F103C8T6 | 1 | 1 | — |
-| L298N 双路电机驱动 | 1 | 1 | TIM4 PWM + 4 路方向 GPIO |
+| TB6612FNG 双路电机驱动 | 1 | 1 | TIM4 PWM（20kHz）+ 4 路方向 GPIO + STBY |
 | PCA9685 16 路舵机驱动 | 1 | 1 | I2C1 0x40 |
 | 前轮转向舵机 | 1（通道 0） | 无 | PCA9685 通道 0 |
 | 超声波云台舵机 | 1（通道 1） | 1（通道 1） | PCA9685 通道 1 |
@@ -27,7 +27,9 @@
 | 增量编码器 | 左/右各 1 | 左/右各 1 | TIM3 / TIM2 硬件正交 |
 | HC-05 蓝牙（可选） | 可选 | 可选 | UART1 透传 |
 
-电机驱动使用两路 L298N 通道：左轮 = ENA/PWMA + IN1/IN2，右轮 = ENB/PWMB + IN3/IN4（以代码中 `NewL298N(TIM4, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)` 的参数顺序对应）。
+电机驱动使用 TB6612FNG 的两路 H 桥：左轮 = PWMA + AIN1/AIN2，右轮 = PWMB + BIN1/BIN2；STBY 为整片使能（高有效）。代码在 `drivers/motor/tb6612.go`，构造参数见 `motor.TB6612Config`。
+
+> 旧驱动路径已归档且不参与构建：`archive/sensor/motor/l298n.go`、`archive/sensor/tracking/track.go`、`archive/sensor/ultrasonic/hcsr04.go`、`archive/sensor/mpu6050/*`、`archive/pkg/remote/playstation.go`、`archive/pkg/display/oled.go`。接线仍按本文，但代码路径以 `drivers/*` 为准。
 
 ---
 
@@ -40,12 +42,13 @@
 | 串口 TX | PA9 | UART1 TX | 115200 8N1 |
 | 串口 RX | PA10 | UART1 RX | 115200 8N1 |
 | LED | PC13（`machine.LED`） | 推挽输出 | 高=运行/失联，低=PS2 已连接 |
-| 电机 PWM 左 | PB8 | TIM4 CH3 | 100Hz |
-| 电机 PWM 右 | PB9 | TIM4 CH4 | 100Hz |
+| 电机 PWM 左 | PB8 | TIM4 CH3 | TB6612 PWMA，20kHz |
+| 电机 PWM 右 | PB9 | TIM4 CH4 | TB6612 PWMB，20kHz |
 | 左电机方向 1 | PB15（AIN1） | 推挽输出 | 高/低决定正反转 |
-| 左电机方向 2 | PB14（AIN2） | 推挽输出 | 与 AIN1 反相 |
+| 左电机方向 2 | PB14（AIN2） | 推挽输出 | 与 AIN1 组合：00 滑行 / 11 刹车 |
 | 右电机方向 1 | PB13（BIN1） | 推挽输出 | 高/低决定正反转 |
-| 右电机方向 2 | PB12（BIN2） | 推挽输出 | 与 BIN1 反相 |
+| 右电机方向 2 | PB12（BIN2） | 推挽输出 | 与 BIN1 组合：00 滑行 / 11 刹车 |
+| TB6612 STBY | 可选 GPIO | 推挽输出 | 高有效；默认不占用（硬件上拉），`HasSTBY=true` 时才配置 |
 | 超声波 Trig | PB10 | 推挽输出 | 约 10µs 高脉冲 |
 | 超声波 Echo | PB11 | 输入下拉 + 中断 | 回波高电平宽度即距离 |
 | PS2 CLK | PA5 | 推挽输出 | 软件 SPI 时钟 |
@@ -78,13 +81,14 @@
 
 | 资源 | 占用者 | 说明 |
 |---|---|---|
-| TIM4 | L298N PWM | 周期 10,000,000ns = 100Hz |
+| TIM4 | TB6612 PWM | 周期 50,000ns = 20kHz（`MotorPeriodNs`） |
 | TIM3 | 左编码器 | 编码器模式 3（4 倍频），ARR=0xFFFF |
 | TIM2 | 右编码器 | 编码器模式 3（4 倍频），ARR=0xFFFF |
 | GPIO 中断 | HC-SR04 Echo（PB11） | 上升沿记 DWT 周期，下降沿算宽度 |
 | GPIO 中断 | 红外 PC15/PB1（仅 akeman） | `SensorHub` 原子更新掩码 |
 | DWT | 微秒延时、超声波计时、PS2 时序、两车 10ms 主节拍 | 见第 9 节 |
 | I2C1 | OLED、PCA9685、MPU6050 | 400kHz |
+| DMA1_Channel6 | I2C1_TX（OLED 刷屏） | 仅 `drivers/oled` 使用，轮询 TCIF6，不占中断 |
 
 ---
 
@@ -95,8 +99,8 @@
 | 负载 | 电压 | 说明 |
 |---|---|---|
 | STM32F103C8T6 | 3.3V | Blue Pill 板载稳压，可由 5V 供电 |
-| L298N 逻辑 | 5V | 与主控共地 |
-| L298N 电机电源 | 电池电压（如 7.4–12V） | 按电机额定选择 |
+| TB6612 逻辑 VCC | 3.3V | 与主控共地；模块板载稳压者按模块说明 |
+| TB6612 电机电源 VM | 电池电压（如 7.4–12V，按模块上限） | 按电机额定选择；VM 与 VCC 分开滤波 |
 | PCA9685 | 5V（VCC）；舵机电源 V+ 单独 5–6V | 大电流舵机不要从主控 5V 取电 |
 | HC-SR04 | 5V | Echo 为 5V 电平，PB11 为 5V 容忍（FT）引脚；不确定时加电阻分压 |
 | 红外模块 | **3.3V** | 统一按 3.3V 逻辑设计；PC13–PC15 明确非 FT（非 5V 容忍），其余引脚按数据手册确认；5V 模块需确认电平/开漏（如开漏 + 3.3V 上拉或电平转换） |
@@ -108,7 +112,7 @@
 
 ### 3.2 共地
 
-- 主控、L298N、PCA9685、舵机电源、传感器、蓝牙模块**必须共地**。
+- 主控、TB6612、PCA9685、舵机电源、传感器、蓝牙模块**必须共地**。
 - 舵机/电机大电流回路与逻辑地建议单点汇合，避免电机启动时拉低逻辑地导致复位。
 - 上电前用万用表确认 5V/3.3V 无短路；首次上电先不接电机与舵机，确认 OLED 与串口正常。
 
@@ -121,6 +125,7 @@
 ### 3.4 OLED / MPU6050
 
 - OLED 与 MPU6050 共用 I2C1；地址分别为 0x3C 与 0x68，不冲突。
+- OLED 刷屏使用 I2C1_TX 的 DMA1_Channel6（内存→外设，地址递增，高优先级，不开 DMA 中断）；每帧 `0x40 + 1024` 字节，双缓冲。DMA 启动后 `Flush()` 立即返回，上一帧未完成时新帧丢弃；`SetDMA(false)` 可回退阻塞 I2C。
 - MPU6050 在 akeman 上垂直安装，左右转对应 Y 轴；若转向时偏航符号相反，把 `MPUYawSign` 改为 `-1`。
 - 上电后固件会等待 2s 让 MPU 静止，再采样 256 次校准陀螺零偏；**校准期间不要移动小车**。
 
@@ -128,22 +133,36 @@
 
 ## 4. 电机与编码器
 
-### 4.1 L298N 接线
+### 4.1 TB6612FNG 接线
 
 ```text
-STM32                     L298N
-PB8  (PWMA)  -----------> ENA
-PB9  (PWMB)  -----------> ENB
-PB15 (AIN1)  -----------> IN1
-PB14 (AIN2)  -----------> IN2
-PB13 (BIN1)  -----------> IN3
-PB12 (BIN2)  -----------> IN4
-GND          -----------> GND（与电池负极、主控地共地）
+STM32                       TB6612FNG
+PB8  (PWMA)  -------------> PWMA
+PB9  (PWMB)  -------------> PWMB
+PB15 (AIN1)  -------------> AIN1
+PB14 (AIN2)  -------------> AIN2
+PB13 (BIN1)  -------------> BIN1
+PB12 (BIN2)  -------------> BIN2
+可选 GPIO    -------------> STBY（高有效；默认不接，模块 STBY 上拉）
+GND          -------------> GND（与电池负极、主控地共地）
+电池 +       -------------> VM（电机电源）
+3.3V         -------------> VCC（逻辑电源，按模块说明）
 ```
 
-- PWM 频率 100Hz（`sensor/motor/l298n.go` 的 `Period100Hz`）。
-- 速度为 -100..100；`0` 时 IN1/IN2 均为低，电机滑行；负值反向。
-- `-1` 不再被旧代码的哨兵忽略，会输出反向 1% 占空比（`TestNormalizeMotorSpeed`）。
+真值表（每路 H 桥）：
+
+| IN1 | IN2 | PWM | 结果 |
+|---:|---:|---|---|
+| 1 | 0 | PWM | 正转 |
+| 0 | 1 | PWM | 反转 |
+| 0 | 0 | X | 滑行停止（coast） |
+| 1 | 1 | X | 短路刹车（brake） |
+
+- **STBY 必须为高**：STBY=0 时整片待机，所有输出关闭。默认 `HasSTBY=false`，假定模块 STBY 已硬件上拉；若模块 STBY 悬空或接到 GPIO，必须在 `config.go` 填 `STBY` 并置 `HasSTBY=true`，否则表现为“代码在跑但电机不转”。
+- PWM 频率默认 **20kHz**（`MotorPeriodNs=50_000`），超出人耳听阈；旧 L298N 的 100Hz 会带来可闻啸叫与更大电流纹波，已不再使用。可用示波器测 PB8/PB9 验证周期约 50µs。
+- 速度 -100..100；`0` 时 IN1/IN2 均为低（滑行）；负值反向。
+- `Stop()` 输出滑行（四路方向低、PWM=0）；`Brake()` 输出短路刹车（四路方向高、PWM=0）。固件上电初始化后立即 `Stop()`。
+- `-1` 不再被旧代码的哨兵忽略，会输出反向 1% 占空比（`drivers/motor` 的 `TestNormalize`/`TestDuty`）。
 
 ### 4.2 电机方向校正
 
@@ -151,11 +170,14 @@ GND          -----------> GND（与电池负极、主控地共地）
 
 1. 断电；
 2. 交换该电机的两根方向线（左轮交换 `AIN1/AIN2`，即 PB15/PB14；右轮交换 `BIN1/BIN2`，即 PB13/PB12）；
-3. 或在代码中交换 `NewL298N` 对应方向参数顺序（不推荐，容易与接线表不一致）。
+3. 或交换电机输出线（AO1/AO2 或 BO1/BO2）；
+4. 或在代码中交换 `NewTB6612` 对应方向参数顺序（不推荐，容易与接线表不一致）。
 
 如果直行时车辆跑偏，先确认左右电机型号与减速比一致，再检查机械装配。编码器闭环会按目标轮速分别调节左右 PWM，可补偿一部分电机差异，但不能修正机械不对中或轮胎差异；标定前不要依赖闭环纠偏。
 
 ### 4.3 编码器（闭环测速）
+
+> 编码器驱动仍为 `pkg/encoder/hardware.go`，本次驱动层重写未迁移；新驱动层只覆盖电机、循迹、超声波、IMU、手柄与 OLED。
 
 | 编码器 | 定时器 | A 相 | B 相 | 说明 |
 |---|---|---|---|---|
@@ -164,7 +186,7 @@ GND          -----------> GND（与电池负极、主控地共地）
 
 - 引脚配置为**上拉输入**，适合开漏输出的霍尔/光电编码器。
 - 定时器配置：`CCMR1=0xF1F1`（IC1F/IC2F 最大滤波，CC1S/CC2S=01），`SMCR=0x0003`（编码器模式 3，TI1/TI2 双边沿，4 倍频），`ARR=0xFFFF`，`CCER=0`（不反相）。
-- `Get()` 返回**自上次调用以来的 16 位有符号增量**。闭环启用后，主循环每 **50ms** 在 `speedTick()` 中读取一次，作为速度环的实际值，并用闭环输出写 L298N PWM。
+- `Get()` 返回**自上次调用以来的 16 位有符号增量**。闭环启用后，主循环每 **50ms** 在 `speedTick()` 中读取一次，作为速度环的实际值，并用闭环输出写 TB6612 PWM。
 - 遥测 `SpeedL/SpeedR` 来自速度环缓存（已乘 `EncoderSign`），遥测本身不再读取编码器；OLED 第 7 行与遥测同源。
 - 闭环默认开启；`MaxPulsesL/R=370` 只是 JBG520 的估算值，**必须实车标定**。
 - 编码器计数方向与车轮方向不一致时，可交换 A/B 相接线，或在 `config.go` 把对应 `EncoderSign` 改为 `-1`。当前 `EncoderSign` 只能改配置后重新编译，协议暂不提供在线设置。
@@ -316,7 +338,9 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 | MPU6050 | 0x68 | 仅 akeman |
 
 - 速度 400kHz（`setup()` 中 `Frequency: 400_000`）。
-- 启动顺序：`display.RecoverI2C(PB6, PB7)` → 9 个时钟脉冲 + STOP 解除从机死锁 → 50ms → `i2c.Configure`。
+- 启动顺序：`oled.RecoverI2C(PB6, PB7)` → 9 个时钟脉冲 + STOP 解除从机死锁 → 50ms → `i2c.Configure`。
+- OLED 刷屏优先走 DMA1_Channel6（I2C1_TX）：每帧 CPU 先发控制字节 `0x40`，DMA 搬运 1024 字节显存；`Flush()` 非阻塞，DMA 忙时新帧丢弃。DMA 不可用或调用 `SetDMA(false)` 时回退 `machine.I2C.Tx` 阻塞发送。
+- DMA 只接管 I2C1 的 TX 数据搬运，不改变 400kHz 时钟；若长线/干扰导致 NACK 或花屏，先回退阻塞模式，再降速到 100kHz。
 - 400kHz 对线长和上拉敏感：
   - 总线总长建议 < 30cm，使用 4.7kΩ 上拉（多数模块板载）；
   - 出现 NACK/OLED 花屏/启动卡住时，先把 `Frequency` 降到 `100_000`，并把 OLED 刷新周期从 250ms 调到 500ms（修改主循环 `tick%25` 为 `tick%50`）；
@@ -373,7 +397,9 @@ PCA9685 周期 20ms（50Hz），12 位分辨率 4096 tick。`PulseToTick` 把纳
 | 前轮往反方向打 | 舵机安装方向或 `TurnServo` 范围反向 | 机械翻转舵机臂；或对调 `TurnServo.MinPulseNs/MaxPulseNs`（见 5.4，`PulseToTick` 已支持反转范围） |
 | 直行跑偏 | 左右电机差异、机械不对中、轮胎；闭环未标定 | 先检查机械；按 4.4 标定 `maxpulses`/PID；闭环只能补偿部分电机差异 |
 | 前进/后退相反 | 电机线或方向线接反 | 交换 AIN1/AIN2 或 BIN1/BIN2 |
-| 一侧车轮不转 | L298N 通道/EN 跳线帽、PWM 引脚错、堵转锁定 | 测 PB8/PB9 有无 PWM；检查 ENA/ENB；`stop` 后重新使能 |
+| 一侧车轮不转 | TB6612 通道、PWM/方向引脚错、STBY 为低、堵转锁定 | 测 PB8/PB9 有无 20kHz PWM；测 STBY 是否为高；检查 AIN/BIN；`stop` 后重新使能 |
+| 两轮都不转但代码运行 | TB6612 STBY 悬空/接 GPIO 未配置 | 模块 STBY 上拉到 3.3V，或填 `config.go` 的 `STBY`+`HasSTBY=true`；测 STBY 电压 |
+| OLED 花屏/DMA 后无更新 | DMA 与其他 I2C 事务冲突或线长/上拉不足 | 先 `SetDMA(false)` 回退阻塞；再把 I2C 降 100kHz、缩短线、OLED 刷新改 500ms |
 | 编码器计数不变 | A/B 相接错、未上拉、TIM 引脚被占用 | 交换 A/B 看符号；确认 PA6/PA7、PA1/PA0；`monitor` 看 `SpeedL/SpeedR` |
 | 前进时 `SpeedL/SpeedR` 为负 | 编码器方向与车轮相反 | 交换 A/B 接线，或改 `EncoderSign` 后重新编译 |
 | 闭环速度振荡/跟不上 | `maxpulses` 不准、PID 过大/过小、`SlewLimit` 过小 | 先开环标定满速脉冲，再按 4.4 调 `speedpid` |
