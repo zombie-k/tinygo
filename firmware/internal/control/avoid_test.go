@@ -49,6 +49,16 @@ func TestAvoidTurnTimeFallback(t *testing.T) {
 	}
 }
 
+// 验证 yaw 跨过 ±180° 后仍按累计角差结束 90° 转向（不做最短角归一化）。
+func TestAvoidTurnContinuousYawBeyond180(t *testing.T) {
+	cfg := Config{AvoidTurnMode: AvoidTurnTank, TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300, TurnToleranceCentiDeg: 500, YawSign: 1}
+	st := AvoidState{Phase: AvoidTurn, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, PhaseStartMs: 0, StartYaw: 17000}
+	out := UpdateAvoid(&st, AvoidInput{NowMs: 100, Armed: true, YawCentiDeg: 26000, IMUOK: true, Config: cfg})
+	if st.Phase != AvoidCooldown || out.Left != 0 || out.Right != 0 {
+		t.Fatalf("phase=%d out=%+v", st.Phase, out)
+	}
+}
+
 // 验证 disarm 立即复位 FSM 并输出零运动。
 func TestAvoidDisarmStopsTurn(t *testing.T) {
 	st := AvoidState{Phase: AvoidTurn, PhaseStartMs: 0}

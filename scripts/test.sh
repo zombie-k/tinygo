@@ -25,10 +25,15 @@ go test -count=1 \
 # 3) 驱动中可主机测试的部分（纯算法/编解码，不碰硬件寄存器）。
 echo "== go test: host-testable drivers =="
 go test -count=1 \
+  ./firmware/internal/drivers/oled \
   ./firmware/internal/drivers/oled/fb \
   ./firmware/internal/drivers/servo \
   ./firmware/internal/drivers/mpu6050 \
   ./firmware/internal/drivers/ps2/buttons
+
+# 3b) 上位机共享串口/帧队列的单元测试（fake serial port）。
+echo "== go test: host link =="
+go test -count=1 ./host/internal/link
 
 # 4) 上位机 Go 工具编译检查（不运行、不需要串口）。
 echo "== go build: host =="
