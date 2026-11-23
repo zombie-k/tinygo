@@ -183,6 +183,18 @@ func (d *Device) Flush() bool {
 	d.stage[0] = controlData
 	copy(d.stage[1:], d.buf.Bytes())
 
+	// 每帧先用 0x00 控制字节重设列/页窗口，再发 0x40+1024B 数据。
+	// 只依赖 Init 一次设置窗口不够稳：STOP 后 SSD1306 的地址指针状态
+	// 取决于上一帧是否完整，重新设窗口可保证下一帧从 (0,0) 开始。
+	var window = [7]byte{
+		controlCommand,
+		0x21, 0x00, 0x7F, // 列 0..127
+		0x22, 0x00, 0x07, // 页 0..7
+	}
+	if err := d.i2c.Tx(uint16(d.addr), window[:], nil); err != nil {
+		return false
+	}
+
 	if d.useDMA && d.dmaOK && d.startDMA() {
 		d.clearDirty()
 		return true

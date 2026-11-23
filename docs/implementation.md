@@ -33,7 +33,7 @@
 | `firmware/internal/drivers/ultrasonic` | HC-SR04 触发、DWT 中断测宽、`Take()` 单次消费 | 中断只记录脉宽；主环消费一次，避免 `-1` 覆盖历史有效值 |
 | `firmware/internal/drivers/mpu6050` | MPU6050 读取、int64 偏航积分、`Healthy()` | 传感器可缺失；无零偏校准时不让控制层误信 yaw |
 | `firmware/internal/drivers/encoder` | TIM2/TIM3 四倍频编码器 | 硬件计数与“速度”语义分离；两车每 50ms 取一次增量，供闭环与 counts/s |
-| `firmware/internal/drivers/ps2` | PS2 快速读、慢速重配置、按键边沿、摇杆 ±90 | 快路径单次、不重试；慢路径只在 disarmed 调用，避免拖垮 10ms 环 |
+| `firmware/internal/drivers/ps2` | PS2 快速读、示例用 `ReadGamepad` 重试/重配、按键边沿、摇杆 ±90 | 快路径单次、不重试；`ReadGamepad` 只给启动自检/示例，不进控制热路径 |
 | `firmware/internal/drivers/oled` + `oled/fb` | SSD1306 整帧 DMA（DMA1_Channel6/I2C1_TX）+ 阻塞回退 + 纯 128×64 framebuffer/5×7 字体 | 显示与绘图解耦；DMA 在途时其他 I2C 事务必须先查 `Busy()` |
 | `firmware/internal/drivers/servo` | PCA9685 通道校验、脉宽→tick | 电气换算集中；通道越界直接忽略 |
 | `firmware/internal/drivers/dwt` | Cortex-M DWT 周期计数、冷启动修复 | PS2/超声都依赖 µs 级延时；DWT 失败只降级，不阻塞启动 |
@@ -83,13 +83,13 @@ firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
 
 | 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 实际 RAM 估算 |
 |------|-------------------:|----------------:|-----------:|--------------:|
-| AkeMan | **37,736** | **4,316** | 25,264 | ≈6.4KB |
-| Arcade | **34,216** | **4,316** | 28,784 | ≈6.4KB |
+| AkeMan | **37,940** | **4,312** | 25,060 | ≈6.4KB |
+| Arcade | **34,420** | **4,312** | 28,580 | ≈6.4KB |
 
 说明：TinyGo 把 `newHardware` 与 OLED `Device` 放在堆上，`-size short` 的
 data+bss 不包含 OLED 的约 2.1KB（1024B 显存 + 1025B 发送缓冲 + 状态）。
 `TestDeviceSizeBudget` 把 `unsafe.Sizeof(Device{})` 锁在 ≤2100B；两车实际
-RAM 估算 = 4,316 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.Sleep`
+RAM 估算 = 4,312 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.Sleep`
 10ms 网格；OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C
 抖动、栈深度与中断嵌套。
 
@@ -153,7 +153,7 @@ for {
 为什么不用 `time.Ticker`：TinyGo 的 ticker 通道发送 `time.Time`，会把
 zoneinfo/时间格式化等运行时拉进 Flash；在本目标上评估约多占 **33KB**。
 Arcade 曾因此逼近 63KB 上限（余量不足 100B，OI-10）；改用固定网格并加入
-TB6612/速度环/DMA 后为 34,216B（余量 28,784B）。固定网格的语义与
+TB6612/速度环/DMA 后为 34,420B（余量 28,580B）。固定网格的语义与
 “通道容量 1 的 ticker”一致：落后不超过一拍就立即执行；落后超过一拍就
 跳过错过的节拍，绝不连续补跑。
 
@@ -760,8 +760,8 @@ turn=0: pulse = center
   `ShowLineBytes` 写入；250ms 重绘零堆分配。
 - 初始化切**水平寻址**（`0x20 0x00`）、列 0..127、页 0..7；整帧发送
   `0x40 + 1024B`，控制器自动跨页。
-- `Flush()` 把显存拷进 `stage` 后启动 DMA1_Channel6 → I2C1_TX，立即返回；
-  整帧（含 0x40）都由 DMA 发送，避免 CPU 先写 DR 与 DMAEN 的时序竞争。
+- `Flush()` 先用 `0x00` 控制字节发 `0x21/0x22` 全屏窗口，再把
+  `stage`（含 0x40）交给 DMA1_Channel6 → I2C1_TX；整帧均由 DMA 发送。
   `Busy()` 轮询 TC、等 BTF、发 STOP；DMA 不可用/启动失败/启动超过 100ms
   墙钟未完成时 abort 并回退阻塞 `Tx`（约 23ms）。
 - DMA 忙时新的 Flush 丢帧；成功（含 DMA 已启动）清全部 dirty。连续 5 次
@@ -826,7 +826,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `comm/commander.go` `steering`/`imu` | 车型能力检查 | Arcade 的 `Steering.*`/`IMU.ResetYaw` 先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
 | `host/internal/link/link.go:41-48,140-196` | pending 帧队列（上限 32） | 同一次 Read 解出的多余帧供后续 Poll/Request；满时丢最旧，不无限增长 |
 | `drivers/motor/logic.go` `Direction/Duty` | TB6612 真值表/占空比 | `-1` 合法 1% 反转；越界 clamp；纯逻辑 host 测试 |
-| `drivers/ps2/playstation.go:192-230` `ReadGamepadFast` | 单次 0x42、无重试 | 50ms 快路径不拖垮 10ms 环；慢路径单独 reconfig |
+| `drivers/ps2/playstation.go` `ReadGamepadFast`/`ReadGamepad` | 单次 0x42 / 最多 5 次重试+重配 | 50ms 快路径不拖垮 10ms 环；示例/自检用稳健路径 |
 | `drivers/ultrasonic/hcsr04.go:79-90` `Take` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
 | `drivers/oled/device.go` `Flush`/`Busy` | 整帧 DMA 非阻塞刷新 | `0x40+1024B`；DMA1_Channel6/I2C1_TX；忙丢帧、超时回退阻塞；`FlushPage` 仅调试 |
 | `drivers/servo/servo.go:38-50` `pulseToTick` | 脉宽→PCA tick | 夹到 0.5–2.5ms；12 位 off tick |
@@ -961,7 +961,7 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
 | Link 驱动一冲一停（旧版） | 旧实现驱动不跨拍锁存 | 主机发送频率 | 现已锁存最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；若仍一冲一停，查主机是否在发 `stop` 或反复切模式 |
 | 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配，或车型无该能力 | [`protocol.md`](protocol.md) 权限矩阵 | 先 disarm 或进入 Link；驱动必须 Link + armed；Arcade 的 `Steering.*`/`IMU.ResetYaw` 恒 `UNSUPPORTED` |
 | 随机复位/重启 | 电机/舵机堵转导致电源跌落 | 电池电压、5V/3.3V 纹波、共地 | 分开供电、加去耦/大电容；避免堵转 |
-| Arcade 编译接近 Flash | 余量 28,784B（AkeMan 25,264B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
+| Arcade 编译接近 Flash | 余量 28,580B（AkeMan 25,060B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
 | 上电 panic（编码器/电机） | 编码器引脚与 TIM 不匹配，或 PWM Configure/Channel 失败 | 查 `firmware/internal/board` 与接线；编码器只接受固定复用脚 | 修正引脚/定时器或接线；不要绕过构造校验 |
 | 超声 `Take()` 重复/丢事件 | ISR 与主环竞态 | 确认使用关中断临界区版本 | 当前实现 `interrupt.Disable()` 内单次消费（exactly-once） |
 | DWT 解锁无效 | M3 无 LAR | 启动日志 DWT 状态 | `DWT_LAR=0xE0001FB0` 在 M3 通常被忽略；失败只降级 PS2/超声时序 |
@@ -1021,8 +1021,8 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
   值 + 有效窗”的模式，避免单次无效覆盖。
 - 安全相关传感器（IR/超声）必须进入 `obstacleDetected`/避障触发；**电机**
   仍只经 `ApplyDrive`，主机舵机定位只经 `ApplyAction`。
-- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 25,264B、Arcade
-  28,784B）和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
+- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 25,060B、Arcade
+  28,580B）和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
 - 速度环相关传感器（编码器）必须每 50ms 只消费一次；不要让 UI/遥测重复
   `Get()`，也不要在中断里做 PID。
 

@@ -437,7 +437,7 @@
 | ID | 需求 | 验证 |
 |----|------|------|
 | NFR-RES-01 | 两车 Flash ≤63,000B、RAM ≤12KB（12,288B） | `tinygo build -size short` |
-| NFR-RES-02 | 2026-11-23 TB6612/速度环/DMA 后实测：AkeMan 37,736/4,316（Flash 余量 25,264）；Arcade 34,216/4,316（余量 28,784）；`-size short` 不含 OLED 堆约 2.1KB，实际 RAM ≈6.4KB；两车均用 `Sleep` 网格 | `implementation.md` §1.3；构建日志 |
+| NFR-RES-02 | 2026-11-23 TB6612/速度环/DMA 后实测：AkeMan 37,940/4,312（Flash 余量 25,060）；Arcade 34,420/4,312（余量 28,580）；`-size short` 不含 OLED 堆约 2.1KB，实际 RAM ≈6.4KB；两车均用 `Sleep` 网格 | `implementation.md` §1.3；构建日志 |
 | NFR-RES-03 | 控制/协议/显示热路径禁止堆分配（`make/new/append` 扩容/字符串拼接）；固定数组 | `TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc`、`TestAppendItoaDoesNotAllocate`、`TestShowLineBytesNoAlloc` |
 | NFR-RES-04 | 遥测/协议/显示缓冲为固定大小；mailbox 8 帧；无动态内存 | 代码审查 |
 
@@ -676,7 +676,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | ID | 验收标准 | 状态 |
 |----|----------|------|
-| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23：37,736/4,316、34,216/4,316（另 OLED 堆约 2.1KB） |
+| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23：37,940/4,312、34,420/4,312（另 OLED 堆约 2.1KB） |
 | AC-02 | `go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt ./firmware/internal/drivers/motor ...` 全通过；驱动/传输测试（含 `motor`、`oled`、`host/internal/link`）通过 | ✅ 2026-11-23（207 项 Go 测试） |
 | AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；`host/desktop`/`btctl` 自检通过；Python 33 项测试通过 | ✅ 2026-11-23（33 tests） |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
@@ -723,7 +723,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | FR-TELE-01..05 | `pkg/protocol/telemetry.go`、`SendTelemetry` | `TestTelemetryGoldenLayout`、`TestTelemetryRoundTrip` |
 | FR-CFG-01..09 | `firmware/*/config.go`、`control/types.go` | 代码审查；`TestNewState`、`TestLevelButtons` |
 | NFR-TIM-01..07 | `main.go`、`config.go`、`hardware.go` | 代码审查；实车 10 分钟 |
-| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（37,736/34,216，bss 4,316）；`TestDeviceSizeBudget`、`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate` |
+| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（37,940/34,420，bss 4,312）；`TestDeviceSizeBudget`、`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate` |
 | NFR-REL-01..07 | `safety.go`、`ServiceDisplay`、`ReadGamepadFast`、`Decoder` | 测试；实车 |
 | NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt`；2026-11-22 Task 21 |
 | FR-HOST-01..06 | `host/desktop`、`host/bluetooth/btctl.py`、`firmware/examples` | desktop/btctl 自检、Python 33 项、8 示例构建 |
@@ -734,10 +734,10 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | 版本 | 日期 | 变更 |
 |------|------|------|
 | 1.7 | 2026-11-23 | 上位机/工具/示例同步：新增 canonical `host/desktop`（按本仓库协议修正 SetReady/SetTelemetry 编号、Steering 单字节、Status 5B、遥测 counts/s）、`host/bluetooth/btctl.py`（AT 扫描/配置/rfcomm/Ping，默认 dry-run）、`firmware/examples` 8 个单外设实机示例；Python 测试 33 项，示例全部 TinyGo 构建通过 |
-| 1.6 | 2026-11-23 | 能力迁移：电机 TB6612FNG（20kHz、STBY 可选、Stop/Brake）；编码器闭环速度环（50ms、前馈+增量 PID、斜率/死区/堵转，`FailsafeStall`）；OLED 水平寻址整帧 DMA（DMA1_Channel6/I2C1_TX、超时 abort、阻塞回退、共享 I2C 互斥）。新增 FR-COMM-14 与速度环配置/时序/验收；最终尺寸 AkeMan 37,736/4,316、Arcade 34,216/4,316（另 OLED 堆约 2.1KB）；测试 207 Go + 23 Python |
-| 1.5 | 2026-11-23 | 文档终审（历史，资源数字已被 1.6 取代）：当时尺寸 AkeMan 34,936/4,316（余量 28,064）、Arcade 31,144/4,316（余量 31,856）；`prevArmed/prevMode` 在 `comm.HandleBatch` 前捕获，同拍 host `SetMode/SetReady` 与 PS2 状态变化也丢弃动作批；Stop 赢过整批；`FailsafeModeChange` 仅控制 API/测试非法模式（>3）可达；GUI Link 按钮为 Link+Arm 一键 |
-| 1.4 | 2026-11-23 | **历史，资源数字已被 1.5 取代**：当时终审同步，尺寸 AkeMan 34,776/4,316（余量 28,224）、Arcade 31,240/4,316（余量 31,760）；新增 FR-COMM-13 stop-wins（同批 host Stop 丢弃全部动作，重复 Stop/SELECT 跳过动作批，`SuppressStart` 抑制同拍 START）；Arcade `ActionSonarAngle` 持久覆盖 + 写缓存；Arcade UI 线误差标签 `Trk:`；host Status flags bit4 渲染 `imu_cap`（能力）而遥测保留 `imu`（健康）；GUI Link+Arm 一键同发 `SetMode(Link)`+`SetReady(1)`；测试 183 Go + 18 Python |
-| 1.3 | 2026-11-23 | 审计修复同步（历史，资源数字已被 1.4 取代）：当时尺寸 AkeMan 35,080/4,316、Arcade 31,464/4,316；Arcade 改用 `Sleep` 10ms 网格（OI-10 关闭）；`LinkTimeoutMs<=0` 回退 500ms；进入 Link 只清 `PS2Lost`，`SetReady(true)` 清全部锁存；非法模式号（>3）锁存 `FailsafeModeChange`（OI-16 关闭，新增 OI-20 跟踪 `FailsafeProtocol` 预留）；Arcade `Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` µs 夹紧；Status bit4=`HasIMU`；Arcade 声呐缓存/覆盖持久化（OI-19 关闭）、PS2 三态（OI-13 关闭）；驱动加固；host 帧队列与 GUI Link/Arm；测试 181 Go + 18 Python |
+| 1.6 | 2026-11-23 | 能力迁移：电机 TB6612FNG（20kHz、STBY 可选、Stop/Brake）；编码器闭环速度环（50ms、前馈+增量 PID、斜率/死区/堵转，`FailsafeStall`）；OLED 水平寻址整帧 DMA（DMA1_Channel6/I2C1_TX、超时 abort、阻塞回退、共享 I2C 互斥）。新增 FR-COMM-14 与速度环配置/时序/验收；最终尺寸 AkeMan 37,940/4,312、Arcade 34,420/4,312（另 OLED 堆约 2.1KB）；测试 207 Go + 23 Python |
+| 1.5 | 2026-11-23 | 文档终审（历史，资源数字已被 1.6 取代）：当时尺寸 AkeMan 34,936/4,312（余量 28,064）、Arcade 31,144/4,312（余量 31,856）；`prevArmed/prevMode` 在 `comm.HandleBatch` 前捕获，同拍 host `SetMode/SetReady` 与 PS2 状态变化也丢弃动作批；Stop 赢过整批；`FailsafeModeChange` 仅控制 API/测试非法模式（>3）可达；GUI Link 按钮为 Link+Arm 一键 |
+| 1.4 | 2026-11-23 | **历史，资源数字已被 1.5 取代**：当时终审同步，尺寸 AkeMan 34,776/4,312（余量 28,224）、Arcade 31,240/4,312（余量 31,760）；新增 FR-COMM-13 stop-wins（同批 host Stop 丢弃全部动作，重复 Stop/SELECT 跳过动作批，`SuppressStart` 抑制同拍 START）；Arcade `ActionSonarAngle` 持久覆盖 + 写缓存；Arcade UI 线误差标签 `Trk:`；host Status flags bit4 渲染 `imu_cap`（能力）而遥测保留 `imu`（健康）；GUI Link+Arm 一键同发 `SetMode(Link)`+`SetReady(1)`；测试 183 Go + 18 Python |
+| 1.3 | 2026-11-23 | 审计修复同步（历史，资源数字已被 1.4 取代）：当时尺寸 AkeMan 35,080/4,312、Arcade 31,464/4,312；Arcade 改用 `Sleep` 10ms 网格（OI-10 关闭）；`LinkTimeoutMs<=0` 回退 500ms；进入 Link 只清 `PS2Lost`，`SetReady(true)` 清全部锁存；非法模式号（>3）锁存 `FailsafeModeChange`（OI-16 关闭，新增 OI-20 跟踪 `FailsafeProtocol` 预留）；Arcade `Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` µs 夹紧；Status bit4=`HasIMU`；Arcade 声呐缓存/覆盖持久化（OI-19 关闭）、PS2 三态（OI-13 关闭）；驱动加固；host 帧队列与 GUI Link/Arm；测试 181 Go + 18 Python |
 | 1.2 | 2026-11-22 | Task 21：旧 `pkg/*`、`sensor/*` 归档至 `legacy/`，`firmware/compilecheck` 删除（由两车构建替代）；AC-13/AC-17 闭环，OI-12 关闭；`pkg/` 仅剩 `protocol`、`textfmt`。终审修正：OLED 页分命令/数据两次事务（IF-I2C-02）、armed Link 最后驱动锁存（FR-LINK-08）、Stop/转换清动作、UI 热路径零分配、FR-SAFE-01 明确舵机定位例外、遥测 bit7 统一 failsafe；资源复测（旧基线，已被 1.3 取代） |
 | 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
 | 1.0 | 2026-11-22 | 首次建立当前实现需求基线（Task 18）：HR/IF/FR/NFR/AC/OI 编号、两车画像、状态机、配置默认值、追溯矩阵 |
@@ -757,7 +757,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-07 | Python GUI 是否必须同步 | CLI/pi4b 已同步；GUI 为可选 | 用户 | 交付范围 |
 | OI-08 | 电池/稳压/驱动丝印规格未记录 | 仓库无标称电压/容量 | 用户硬件资料 | 电源验证无法闭环 |
 | OI-09 | 实车 PID/trim/YawSign/LineOrder/阈值未标定 | 全部默认值 | 标定者 | 控制效果 |
-| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | **已解决（2026-11-23）**：Arcade 改用同款 `Sleep` 10ms 网格；当前 Flash 34,216B，余量 28,784B | 开发者 | 已关闭 |
+| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | **已解决（2026-11-23）**：Arcade 改用同款 `Sleep` 10ms 网格；当前 Flash 34,420B，余量 28,580B | 开发者 | 已关闭 |
 | OI-11 | 避障单角 >1s/整体 >10s 硬超时未实现 | 当前固定 250ms×4 角 | 开发者/用户 | 异常场景有界性 |
 | OI-12 | 旧 `pkg/`、`sensor/` 迁 `legacy/` | 已归档（2026-11-22 Task 21） | 开发者 | 已解决：根目录整洁/gofmt |
 | OI-13 | Arcade PS2 本地 presence 一次失败即拆 | **已解决（2026-11-23）**：拆为 `ps2Present`（握手）/`ps2OK`（最近读取）/失败计数，连续 3 次失败才拆并允许 ≤1 次/秒重连 | 开发者 | 已关闭 |

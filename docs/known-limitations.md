@@ -6,7 +6,7 @@
 
 ## 1. 状态声明
 
-- 固件：AkeMan 37,736B Flash / bss 4,316B；Arcade 34,216B / 4,316B；
+- 固件：AkeMan 37,940B Flash / bss 4,312B；Arcade 34,420B / 4,312B；
   OLED `Device` 另有约 2.1KB 在 TinyGo 堆上（实际 RAM 估算约 6.4KB）。
 - 测试：207 个 Go 测试 + 23 个 Python 协议测试通过。
 - 实车：**0 项**通过。所有方向、PID、舵机 trim、`YawSign`、`LineOrder`、

@@ -36,7 +36,7 @@ OI-01）；当前固件不会驱动它。
 |------|------|
 | MCU | STM32F103C8T6，Cortex-M3，TinyGo `bluepill` 目标 |
 | 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
-| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 37,736B/4,316B、Arcade 34,216B/4,316B（`-size short`，另 OLED 堆约 2.1KB；详见 [`verification.md`](verification.md)） |
+| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 37,940B/4,312B、Arcade 34,420B/4,312B（`-size short`，另 OLED 堆约 2.1KB；详见 [`verification.md`](verification.md)） |
 | SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
 | JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
 | 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
@@ -113,8 +113,8 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 - 初始化：显示关闭、**水平寻址**（`0x20 0x00`）、列 0..127（`0x21`）、
   页 0..7（`0x22`）、时钟、multiplex 64、偏移 0、起始行 0、电荷泵、段重映射、
   COM 扫描、对比度、预充电、VCOMH、显示 RAM、正常极性、开显示。
-- 整帧刷屏：`0x40` 控制字节 + 1024 字节显存，水平寻址会自动从页 0 走到
-  页 7；400kHz 下约 23ms。DMA1_Channel6 从内存搬到 I2C1_DR，启动后立即
+- 每帧先用 `0x00` 控制字节重发列 0..127/页 0..7 窗口，再发 `0x40` + 1024
+  字节显存；水平寻址自动从页 0 走到页 7；400kHz 下约 23ms。DMA1_Channel6 从内存搬到 I2C1_DR，启动后立即
   返回；`Busy()` 轮询 TC 并等 BTF 后发 STOP。
 - DMA 不可用/启动失败/启动后 **100ms 墙钟**仍未完成时，abort DMA 并回退
   阻塞 `machine.I2C.Tx`（同样 1025B）。250ms 全屏重绘，50ms 最小刷新
@@ -301,7 +301,9 @@ goroutine 只解析字节并入 mailbox。
 | DAT | PA2 | 接收器→MCU（MISO，上拉） |
 
 - 3.3V 供电/电平；四线软件 SPI（模式 3），依赖 DWT µs 延时。
-- 上电 `ConfigGamepad(false,false)` 进入模拟模式；失败不致命。
+- 生产上电 `ConfigGamepad(false,false)` 进入模拟模式；失败不致命。
+- 示例/自检可用 `ConfigGamepad(false,true)`（开震动映射，0x4D 包固定 5B）和
+  `ReadGamepad(motor1,motor2)`（最多 5 次重试 + 坏包重配）。
 - 主路径 `ReadGamepadFast` 每 50ms 一次，单次 0x42，不重试、不 reconfig；
   目标 ≤5ms。连续 3 次失败（约 150ms）→ `PS2Lost` failsafe；默认
   `StopOnLinkLoss=true` 同时 disarm。
@@ -356,7 +358,7 @@ goroutine 只解析字节并入 mailbox。
 | 闭环速度不稳/堵转 | 加速后停车、OLED `Stall` | `MaxPulses`/`EncoderSign` 未标定；轮子被架起/顶死；PID 过大 | 先 `closedloop 0` 开环验证；实测 maxpulses；减小 Kp；检查机械阻力 |
 | 编码器无计数 | UI Enc 恒 0 | 定时器/引脚/上拉；首个 50ms 样本被丢弃 | 手转轮看计数；查 PA6/PA7/PA1/PA0；首 50ms 为 0 正常；闭环会因此堵转锁存 |
 | Link 一冲一停（旧版） | 旧实现驱动不连续 | 最后驱动已锁存 | 保持最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，Ping/Status/调参不保活 |
-| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 25,264B、Arcade 28,784B |
+| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 25,060B、Arcade 28,580B |
 | 上电 panic（编码器/电机） | 启动即停 | 编码器引脚不属于定时器；TB6612 PWM Configure/Channel 失败 | 对照 `board.go` 修正接线/引脚；构造期 panic 是刻意校验 |
 
 ## 15. 接线检查清单（实车前）

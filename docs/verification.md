@@ -125,8 +125,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|---------:|------|
-| AkeMan | 35,940 | 1,796 | 2,520 | **37,736** | **4,316** | 25,264 | 7,972 | ✅ 通过 |
-| Arcade | 32,420 | 1,796 | 2,520 | **34,216** | **4,316** | 28,784 | 7,972 | ✅ 通过 |
+| AkeMan | 36,148 | 1,792 | 2,520 | **37,940** | **4,312** | 25,060 | 7,972 | ✅ 通过 |
+| Arcade | 32,628 | 1,792 | 2,520 | **34,420** | **4,312** | 28,580 | 7,972 | ✅ 通过 |
 
 说明：
 
@@ -145,8 +145,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 示例 | Flash | RAM |
 |------|------:|----:|
-| `oled` | 12,120 | 3,552 |
-| `ps2` | 9,976 | 3,492 |
+| `oled` | 12,216 | 3,552 |
+| `ps2` | 15,648 | 3,596 |
 | `motor` | 11,504 | 4,084 |
 | `sonar` | 9,048 | 3,604 |
 | `tracking` | 8,368 | 3,444 |
@@ -200,7 +200,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
 | 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,build-examples,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
 | 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
-| 资源预算 | ✅ 通过 | Flash 37,736/34,216；bss 4,316/4,316；OLED 堆约 2.1KB |
+| 资源预算 | ✅ 通过 | Flash 37,940/34,420；bss 4,312/4,312；OLED 堆约 2.1KB |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
 ## 6. 实车清单（设计 §13.3，14 项 + 新能力 10 项）
@@ -244,7 +244,7 @@ A1–A5 为审计修复引入的判据，A6–A10 为 TB6612/编码器闭环/OLE
 
 | # | 检查项 | 方法/判据 | 结果 |
 |--:|--------|-----------|------|
-| A1 | OLED 整帧 DMA | 初始化含水平寻址/列页范围；每帧 `0x40`+1024B，DMA 完成后 STOP；DMA 忙时不得有 PCA/MPU 事务；重烧后首帧 Init 成功（RecoverI2C） | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A1 | OLED 整帧 DMA | 初始化含水平寻址/列页范围；每帧先 `0x21/0x22` 窗口，再 `0x40`+1024B，DMA 完成后 STOP；DMA 忙时不得有 PCA/MPU 事务；重烧后首帧 Init 成功（RecoverI2C） | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A2 | DWT 解锁与计时 | 启动日志 `DWT enabled`；示波器测 Trig 10µs 与 Echo 回波；M3 未实现 `DWT_LAR=0xE0001FB0` 时写入被忽略属正常 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A3 | 编码器引脚校验 | 按 TIM3=PA6/PA7、TIM2=PA0/PA1 接线；交换 A/B 只改计数方向；接错应在构造期 panic 而不是恒 0 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A4 | PS2 控制器类型 | 0x45 查询类型字节按 `DS2_*` 显示；模拟/数字模式与按键一致；Arcade 连续 3 次坏包才拆本地 presence | ☐ 通过 ☐ 失败 ☐ 未执行 |
@@ -277,7 +277,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Arcade Flash 余量 | **已解决（2026-11-23）**：Arcade 34,216B、余量 28,784B；AkeMan 37,736B、余量 25,264B；仍每次 `-size short` 对照预算 | 仍每次 `-size short` 对照预算 |
+| Arcade Flash 余量 | **已解决（2026-11-23）**：Arcade 34,420B、余量 28,580B；AkeMan 37,940B、余量 25,060B；仍每次 `-size short` 对照预算 | 仍每次 `-size short` 对照预算 |
 | OLED DMA 与共享 I2C | DMA 在途时 PCA/MPU 事务可能冲突；DMA 异常可能拉死总线 | `Busy()` 超时 abort + 阻塞回退；所有 I2C 访问先查 `hw.i2cBusy()`；待实车 A1/A10 |
 | 编码器闭环未标定 | `MaxPulses/PID` 默认值可能振荡或误判堵转 | 首次 `closedloop 0`；实测 maxpulses；锁存 `FailsafeStall` 必须重新 arm |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |

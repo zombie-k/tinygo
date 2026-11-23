@@ -15,8 +15,8 @@
 
 ## 关键现状（2026-11-23 复审）
 
-- 最终尺寸：AkeMan 37,736B Flash（bss 4,316B）；Arcade 34,216B（bss
-  4,316B），预算 63,000B / 12,288B。OLED `Device` 在堆上（约 2.1KB），
+- 最终尺寸：AkeMan 37,940B Flash（bss 4,312B）；Arcade 34,420B（bss
+  4,312B），预算 63,000B / 12,288B。OLED `Device` 在堆上（约 2.1KB），
   `-size short` 不计；实际 RAM 估算约 6.4KB。两车均用 `Sleep` 固定 10ms 网格。
 - 执行器：TB6612FNG，默认 20kHz，STBY 可选 GPIO；`Stop` 滑行、`Brake`
   短路刹车。L298N 实现已归档到 `legacy/firmware/internal/drivers/motor/`。

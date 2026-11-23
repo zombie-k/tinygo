@@ -109,8 +109,8 @@ tinygo flash -target=bluepill ./firmware/arcade
    旧 22 字节协议已废弃。`host/desktop` 是唯一 canonical 上位机，
    `host/gui` 仅 legacy；`host/bluetooth/btctl.py` 是唯一蓝牙入口。
    `firmware/examples` 不参与两车生产构建。
-8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 37,736B
-   （`-size short`；bss 4,316B），Arcade 34,216B（bss 4,316B）。TinyGo 把
+8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 37,940B
+   （`-size short`；bss 4,312B），Arcade 34,420B（bss 4,312B）。TinyGo 把
    `newHardware`/OLED `Device` 放堆上，`-size short` 不计 OLED 的约 2.1KB
    显存+发送缓冲；按 `unsafe.Sizeof` 估算两车实际 RAM ≈6.4KB，仍低于
    12,288B。两车都用 `Sleep` 10ms 网格，OI-10 已关闭。仍不要为抽象/日志/

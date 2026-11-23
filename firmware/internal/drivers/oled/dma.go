@@ -75,25 +75,44 @@ func (d *Device) startDMA() bool {
 	ch.CR.Set(stm32.DMA_CH_CR_DIR |
 		stm32.DMA_CH_CR_MINC |
 		(2 << stm32.DMA_CH_CR_PL_Pos))
-	stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 
 	d.busy = true
 	d.busyStart = time.Now().UnixNano()
+	// 先把 DMAEN 打开：地址阶段结束后 TXE 一旦置位，DMA 请求不会丢。
+	stm32.I2C1.CR2.SetBits(stm32.I2C_CR2_DMAEN)
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_START)
 	if !waitSR1(stm32.I2C_SR1_SB) {
 		d.abortDMA()
 		return false
 	}
 	stm32.I2C1.DR.Set(uint32(d.addr << 1))
-	if !waitSR1(stm32.I2C_SR1_ADDR) {
+	// 等 ADDR 或 NACK；只等 ADDR 会在从机缺失时白等满超时。
+	addrOK := false
+	for i := 0; i < waitLimit; i++ {
+		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_AF) {
+			stm32.I2C1.SR1.ClearBits(stm32.I2C_SR1_AF)
+			d.abortDMA()
+			return false
+		}
+		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_ADDR) {
+			addrOK = true
+			break
+		}
+	}
+	if !addrOK {
 		d.abortDMA()
 		return false
 	}
-	_ = stm32.I2C1.SR2.Get() // 读 SR2 清除 ADDR
+	// ADDR 必须按 SR1→SR2 顺序读，单读 SR2 不会清标志；随后等 TXE。
+	_ = stm32.I2C1.SR1.Get()
+	_ = stm32.I2C1.SR2.Get()
+	if !waitSR1(stm32.I2C_SR1_TxE) {
+		d.abortDMA()
+		return false
+	}
 
-	// 先开通道再开 I2C DMAEN；TXE 请求到达时 DMA 已就绪。
+	// TXE 已置位，开通道后第一个 DMA 请求立即写入 0x40。
 	ch.CR.SetBits(stm32.DMA_CH_CR_EN)
-	stm32.I2C1.CR2.SetBits(stm32.I2C_CR2_DMAEN)
 	return true
 }
 

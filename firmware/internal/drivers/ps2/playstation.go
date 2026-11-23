@@ -102,12 +102,10 @@ var (
 	setBytesLarge = []byte{0x01, commandSetPressures, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00}
 	// exitConfig：0x43 退出配置模式，魔数 0x00 + 五个 0x5A。
 	exitConfig = []byte{0x01, commandConfig, 0x00, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
-	// enableRumble：0x4D 映射震动，0x01 启用，0xFF 为两路马达占位。
-	enableRumble = []byte{0x01, commandSetupRumble, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF}
+	// enableRumble：Arduino-PS2X 的 0x4D 包固定 5 字节；多发字节会干扰配置。
+	enableRumble = []byte{0x01, commandSetupRumble, 0x00, 0x00, 0x01}
 	// typeRead：0x45 查询类型，0x5A 为协议规定的填充字节。
 	typeRead = []byte{0x01, commandQueryType, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
-	// readCommand：9 字节读包模板，只有前两字节有命令，其余补 0 时钟。
-	readCommand = [9]byte{0x01, commandRead}
 	// pressureDummy：压力模式下再发 12 个 0 字节，把手柄的附加数据时钟出来。
 	pressureDummy = [12]byte{}
 )
@@ -193,12 +191,9 @@ func (p *PlayStation) sendCommand(cmd []byte) {
 	dwt.DelayUs(p.readDelayMs * 1000)
 }
 
-// ReadGamepadFast 读取一个 0x42 包并报告是否有效。
-//
-// 只尝试一次：不重试、不调用 Reconfigure。读包失败时保留上一次按键状态，
-// 避免噪声包凭空制造按键；需要恢复掉线手柄时，应由慢路径（例如上锁时）调用
-// Reconfigure。首个有效包到达之前，Button/ButtonPressed 都不会报告按下。
-func (p *PlayStation) ReadGamepadFast() bool {
+// readPacket 发送并读取一个 0x42 包，同时应用可选的震动电机参数。
+// 只尝试一次；有效包更新按钮与 lastReadCycle，坏包保留旧按键状态。
+func (p *PlayStation) readPacket(motor1 bool, motor2 byte) bool {
 	now := dwt.Get()
 	elapsedUs := dwt.CyclesToMicros(now - p.lastReadCycle)
 
@@ -207,13 +202,24 @@ func (p *PlayStation) ReadGamepadFast() bool {
 		dwt.DelayUs(p.readDelayMs*1000 - elapsedUs)
 	}
 
+	// 与 PS2X 一致：读包命令放栈上，前两字节固定，后面是电机/填充。
+	var dword [9]byte
+	dword[0] = 0x01
+	dword[1] = commandRead
+	if motor1 {
+		dword[3] = 0xFF
+	}
+	if motor2 != 0 {
+		dword[4] = byte(0x40 + (uint32(motor2)*0xBF)/255)
+	}
+
 	p.cmd.High()
 	p.clk.High()
 	p.att.Low()
 	dwt.DelayUs(ctrlByteDelay)
 
 	for i := 0; i < 9; i++ {
-		p.ps2data[i] = p.gamepadShiftinout(readCommand[i])
+		p.ps2data[i] = p.gamepadShiftinout(dword[i])
 	}
 
 	// 压力模式的回复在 9 字节头之后还有 12 字节。
@@ -240,6 +246,42 @@ func (p *PlayStation) ReadGamepadFast() bool {
 	return true
 }
 
+// ReadGamepadFast 读取一个 0x42 包并报告是否有效。
+//
+// 只尝试一次：不重试、不调用 Reconfigure。读包失败时保留上一次按键状态，
+// 避免噪声包凭空制造按键；需要恢复掉线手柄时，应由慢路径（例如上锁时）调用
+// Reconfigure。首个有效包到达之前，Button/ButtonPressed 都不会报告按下。
+func (p *PlayStation) ReadGamepadFast() bool {
+	return p.readPacket(false, 0)
+}
+
+// ReadGamepad 读取手柄，坏包最多重试 5 次；每次失败后发送一套
+// enter/setMode/exit 配置并加大包间隔。它比 ReadGamepadFast 慢，适合
+// 启动自检或示例程序，不应放进 10ms/50ms 控制热路径。
+func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
+	for retry := 0; retry < 5; retry++ {
+		if p.readPacket(motor1, motor2) {
+			return true
+		}
+		p.reconfigureGamepad()
+		dwt.DelayUs(p.readDelayMs * 1000)
+	}
+	return false
+}
+
+// reconfigureGamepad 发送不含类型查询的配置序列，用于坏包后的快速恢复。
+func (p *PlayStation) reconfigureGamepad() {
+	p.sendCommand(enterConfig)
+	p.sendCommand(setMode)
+	if p.enRumble {
+		p.sendCommand(enableRumble)
+	}
+	if p.enPressures {
+		p.sendCommand(setBytesLarge)
+	}
+	p.sendCommand(exitConfig)
+}
+
 // ConfigGamepad 执行初始握手并把手柄切到模拟模式。
 // 返回 0 成功、1 无手柄应答、2 配置失败。pressures/rumble 选择是否额外发送
 // 压力上报与震动映射配置包。
@@ -260,9 +302,10 @@ func (p *PlayStation) configure() int {
 	p.cmd.High()
 	p.clk.High()
 
-	// 先读两包探测手柄是否存在、当前处于什么模式。
-	p.ReadGamepadFast()
-	p.ReadGamepadFast()
+	// 先读两包探测手柄是否存在、当前处于什么模式。用带重试的 ReadGamepad
+	// 与实机验证过的 PS2X 配置路径一致；无手柄时这里会较快返回 1。
+	p.ReadGamepad(false, 0)
+	p.ReadGamepad(false, 0)
 
 	// 0x42 不是正式模式值，但探测阶段可能读到，予以容忍。
 	if p.ps2data[1] != ModeDigital && p.ps2data[1] != 0x42 &&
@@ -296,8 +339,7 @@ func (p *PlayStation) configure() int {
 		}
 		p.sendCommand(exitConfig)
 
-		p.ReadGamepadFast()
-		if p.ps2data[1]&0xF0 == 0x70 {
+		if p.ReadGamepad(false, 0) {
 			return 0 // 配置成功，手柄已进入模拟/压力模式
 		}
 		if y == 10 {

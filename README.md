@@ -114,8 +114,8 @@ scripts/build-examples.sh
 
 | 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 说明 |
 |------|-------------------:|----------------:|-----------:|------|
-| AkeMan | **37,736B** | **4,316B** | 25,264B | 完整功能 |
-| Arcade | **34,216B** | **4,316B** | 28,784B | 简易车 |
+| AkeMan | **37,940B** | **4,312B** | 25,060B | 完整功能 |
+| Arcade | **34,420B** | **4,312B** | 28,580B | 简易车 |
 
 说明：`-size short` 的 RAM 只统计 data+bss；`newHardware` 与 OLED `Device`
 在 TinyGo 堆上（`Device` 约 2.1KB，含 1024B 显存 + 1025B 发送缓冲），

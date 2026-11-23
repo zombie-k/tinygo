@@ -50,8 +50,8 @@
 
 ## Arcade Flash 余量
 
-- 现状：Arcade 34,216B / 63,000B，余量 28,784B（AkeMan 37,736B，余量
-  25,264B）。两车 bss 均 4,316B；OLED `Device` 约 2.1KB 在堆上，实际
+- 现状：Arcade 34,420B / 63,000B，余量 28,580B（AkeMan 37,940B，余量
+  25,060B）。两车 bss 均 4,312B；OLED `Device` 约 2.1KB 在堆上，实际
   RAM 估算约 6.4KB。两车都用固定 `time.Sleep` 10ms 网格。
 - 每次构建仍用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
 

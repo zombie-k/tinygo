@@ -181,9 +181,9 @@ func TestInit(t *testing.T) {
 	}
 }
 
-// TestFlushFullFrame 锁定整帧线上格式：主机无 DMA 时 Flush 阻塞发送
-// [0x40, 1024 字节显存]，像素位置与 page*128+x、bit=y&7 一致；成功后
-// 所有页 dirty 清零。
+// TestFlushFullFrame 锁定整帧线上格式：Flush 先发 0x00 列/页窗口命令，
+// 再阻塞发送 [0x40, 1024 字节显存]；像素位置与 page*128+x、bit=y&7 一致，
+// 成功后所有页 dirty 清零。
 func TestFlushFullFrame(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
@@ -192,10 +192,14 @@ func TestFlushFullFrame(t *testing.T) {
 	if !d.Flush() {
 		t.Fatal("Flush reported failure")
 	}
-	if len(f.calls) != 1 {
-		t.Fatalf("Tx calls = %d, want 1", len(f.calls))
+	if len(f.calls) != 2 {
+		t.Fatalf("Tx calls = %d, want 2", len(f.calls))
 	}
-	data := f.calls[0]
+	wantWindow := []byte{0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x07}
+	if !bytes.Equal(f.calls[0], wantWindow) {
+		t.Fatalf("window = % X, want % X", f.calls[0], wantWindow)
+	}
+	data := f.calls[1]
 	if len(data) != 1+1024 {
 		t.Fatalf("frame len = %d, want 1025", len(data))
 	}
@@ -224,16 +228,19 @@ func TestFlushBlockingFailureRetries(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
 	d.Buffer().Clear()
-	f.failAt = 0
+	f.failAt = 0 // 窗口命令失败，不应继续发数据帧
 	if d.Flush() {
 		t.Fatal("Flush must report the I2C error")
+	}
+	if len(f.calls) != 1 {
+		t.Fatalf("Tx calls after window failure = %d, want 1", len(f.calls))
 	}
 	f.failAt = -1
 	if !d.Flush() {
 		t.Fatal("retry failed")
 	}
-	if len(f.calls) != 2 {
-		t.Fatalf("Tx calls = %d, want 2", len(f.calls))
+	if len(f.calls) != 3 { // 失败的窗口 + 重试的窗口 + 数据帧
+		t.Fatalf("Tx calls = %d, want 3", len(f.calls))
 	}
 }
 

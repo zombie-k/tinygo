@@ -14,7 +14,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | 目录 | 外设 | 接线/要点 | 输出 |
 |------|------|-----------|------|
 | `oled` | SSD1306 128×64 | I2C1 PB6/PB7，0x3C，400kHz | 8 行文本 + 帧计数，DMA 刷屏 |
-| `ps2` | PS2 手柄接收器 | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉 | 按键位 + LX/LY/RX/RY |
+| `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612FNG | PB8/PB9 20kHz，方向 PB15..PB12，STBY 默认上拉 | 正转/滑行/反转/刹车循环 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
 | `tracking` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |

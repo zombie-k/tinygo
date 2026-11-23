@@ -28,8 +28,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 固件 | Flash | RAM（bss） | Flash 余量 |
 |------|------:|-----------:|-----------:|
-| AkeMan | 37,736B | 4,316B | 25,264B |
-| Arcade | 34,216B | 4,316B | 28,784B |
+| AkeMan | 37,940B | 4,312B | 25,060B |
+| Arcade | 34,420B | 4,312B | 28,580B |
 
 `-size short` 不计 TinyGo 堆上的 OLED `Device`（约 2.1KB）；实际 RAM 估算
 约 6.4KB。

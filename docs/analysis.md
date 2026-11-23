@@ -190,7 +190,7 @@ UART RX goroutine ──> Mailbox ──> comm.HandleBatch ──> HostInput / R
 | P2-13 | `ioctrl.Serialize()` 每次分配 22 字节；AkeMan UI 每 100ms 构造遥测又丢弃；`strconv`/`println` 占 Flash | 设计 §1.2(13)；旧 `legacy/pkg/ioctrl/proto.go:36-56` | **已修复**：`protocol.Encode` 写调用方固定数组、不分配（`pkg/protocol/frame.go:70-91`）；mailbox 固定 8 槽；遥测直接编码写 UART；生产固件不导入 `fmt`/`strconv`（host 工具允许），格式化用 `textfmt`。复审补充：`ui.Draw` 每行在 64B 栈缓冲中用 `append` + `textfmt.AppendItoa` 组装，经 `fb.ShowLineBytes` 写入（无 `Itoa` 字符串分配）；`TestAppendItoaDoesNotAllocate`、`TestShowLineBytesNoAlloc` 守护。 |
 | P2-14 | `TurnPulseFromStick` 的 `+50_000ns` 偏置与 `MidPulseNs` 中心不一致：`turn=0` 输出 1.55ms，`stopDrive` 输出 1.5ms | 旧 `legacy/pkg/servoctrl/servo.go:75-84`；设计 §1.2(14) | **已修复**：`TurnPulseNs` 以 `MidPulseNs+TrimNs` 为锚点，两端固定到 `MinPulseNs`/`MaxPulseNs`（`firmware/internal/control/math.go:73-94`）；`turn=0` 与停车使用同一中位 1.55ms（AkeMan trim=50µs）。测试：`TestTurnPulseNs`。 |
 | P2-15 | 编码器 `Get()` 返回增量却被 UI 标成 Speed；`GetTotal()` 永远 0 | 旧 `legacy/pkg/encoder/hardware.go:100-109` | **已修复**：`Get()` 注释为 delta，`GetTotal()` 累加；两车每 **50ms** 把增量同时交给速度环并换算 counts/s（×20）饱和 int16；遥测读缓存，不重复 `Get()`。 |
-| P2-16 | **已解决**：Arcade 原用 `time.NewTicker` + `range ticker.C`，把 zoneinfo/格式化运行时拉入 Flash（2026-11-22 复审逼近 63KB 上限，余量不足 100B） | `firmware/arcade/main.go`；AkeMan 同款 `Sleep` 网格 | **已修复（2026-11-23）**：Arcade 改为同款 `Sleep` 网格；当时终审 31,144B，能力迁移后当前 34,216B（余量 28,784B）；OI-10 关闭。 |
+| P2-16 | **已解决**：Arcade 原用 `time.NewTicker` + `range ticker.C`，把 zoneinfo/格式化运行时拉入 Flash（2026-11-22 复审逼近 63KB 上限，余量不足 100B） | `firmware/arcade/main.go`；AkeMan 同款 `Sleep` 网格 | **已修复（2026-11-23）**：Arcade 改为同款 `Sleep` 网格；当时终审 31,144B，能力迁移后当前 34,420B（余量 28,580B）；OI-10 关闭。 |
 | P2-17 | **已解决**：Arcade 的 PS2 本地 presence 原在一次坏包后即置 false，AkeMan 连续 3 次才拆 | `arcade/hardware.go` 的 `ps2Present`/`ps2OK`/`ps2FailCount`；`servicePS2Recovery` | **已修复（2026-11-23）**：拆分握手/最近读取/失败计数，连续 3 次失败才拆本地 presence；OI-13 关闭。 |
 | P2-18 | **迁移期状态（已解决）**：旧 `pkg/`、`sensor/` 曾在根目录，`gofmt -l` 报 `pkg/oleddma/abort_stm32f103.go` | `find pkg sensor`；`gofmt -l` 输出 | **已修复（Task 21）**：旧包整体迁入 `legacy/pkg`、`legacy/sensor` 并改 import；`gofmt -l firmware pkg host` 现无输出。 |
 | P2-19 | **设计偏差**：设计 §8.6 的“单角扫描 >1s 强制下一角、整体 >10s 放弃回 Idle”未实现；当前靠固定 `ScanSettleMs=250ms` × 4 角 + turn 超时保证有界 | `firmware/internal/control/avoid.go:104-135`（每角只有 settle 窗口）、`:273-293`（turn 超时） | **保留并记录**：当前 FSM 不会无限扫描（每角固定 250ms），但缺少设计中的硬超时兜底。开放问题 OI-11。 |
@@ -240,15 +240,15 @@ tinygo build -target=bluepill -size short -o /tmp/arcade-doc.elf ./firmware/arca
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | 设计基线（重写前） |
 |------|-----:|-----:|----:|-------------------:|----------------:|-------------------:|
-| AkeMan | 35,940 | 1,796 | 2,520 | **37,736** | **4,316** | 57,752 / 6,208 |
-| Arcade | 32,420 | 1,796 | 2,520 | **34,216** | **4,316** | 58,200 / 8,920 |
+| AkeMan | 36,148 | 1,792 | 2,520 | **37,940** | **4,312** | 57,752 / 6,208 |
+| Arcade | 32,628 | 1,792 | 2,520 | **34,420** | **4,312** | 58,200 / 8,920 |
 
 预算：Flash ≤ 63,000、RAM ≤ 12KB（12,288 字节）。当前余量：
 
 | 固件 | Flash 余量 | RAM 余量（bss） | 实际 RAM 估算 |
 |------|-----------:|----------------:|--------------:|
-| AkeMan | 25,264 | 7,972 | ≈6.4KB |
-| Arcade | 28,784 | 7,972 | ≈6.4KB |
+| AkeMan | 25,060 | 7,972 | ≈6.4KB |
+| Arcade | 28,580 | 7,972 | ≈6.4KB |
 
 说明：
 
@@ -309,7 +309,7 @@ gofmt -l firmware pkg host
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 实车参数未调 | 控制效果差、转向/循迹方向可能相反 | 参数集中在 `config.go`；`LineOrder`/`YawSign`/`SteeringTrimNs` 可配；实车清单逐项记录，不声称已调好 |
-| Arcade Flash 余量 | 已解决（2026-11-23） | Arcade 34,216B、余量 28,784B；AkeMan 37,736B、余量 25,264B；OI-10 关闭 |
+| Arcade Flash 余量 | 已解决（2026-11-23） | Arcade 34,420B、余量 28,580B；AkeMan 37,940B、余量 25,060B；OI-10 关闭 |
 | I2C 400kHz 线长/上拉不稳 | OLED/PCA/MPU 异常、显示卡顿 | OLED DMA 有超时 abort/阻塞回退，其他 I2C 事务先查 `Busy()`；显示失败 5 次自动关闭；必要时降到 100kHz（需实车） |
 | PS2 150ms 判失联并 disarm | 操作不便；重新 START 才可行驶 | `StopOnLinkLoss` 可配；实车确认是否只停车保持 armed（OI-03） |
 | 避障扫描约 1.1–1.2s（100ms 停车 + 4×260ms 扫描） | 快速障碍反应慢 | `ScanSettleMs` 可调；当前无 1s/10s 硬超时（OI-11）；后续可改连续扫描 |

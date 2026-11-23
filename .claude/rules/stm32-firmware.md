@@ -97,8 +97,8 @@
 ## 资源上限
 
 - Flash ≤63,000B、RAM ≤12,288B；热路径禁止堆分配（固定数组）。
-- 最终实测：AkeMan 37,736B（bss 4,316B，余量 25,264B），Arcade 34,216B
-  （bss 4,316B，余量 28,784B）。`-size short` 不计 TinyGo 堆上的 OLED
+- 最终实测：AkeMan 37,940B（bss 4,312B，余量 25,060B），Arcade 34,420B
+  （bss 4,312B，余量 28,580B）。`-size short` 不计 TinyGo 堆上的 OLED
   `Device`（约 2.1KB）；实际 RAM 估算约 6.4KB。两车均用 `Sleep` 固定
   10ms 网格；新增字符串/抽象/日志前仍先评估。
 - 两车构建必须用 `-size short` 对比预算；OLED 结构大小由
