@@ -1,6 +1,6 @@
 # UART 协议（pkg/protocol v1）
 
-- 日期：2026-11-22
+- 日期：2026-11-23（审计修复后同步）
 - 适用：`firmware/akeman`、`firmware/arcade`、`host/ioctl`、`host/pi4b`、
   `host/gamepad`、`host/gui/protocol.py`
 - 实现：`pkg/protocol`（Go）、`host/gui/protocol.py`（Python 镜像）
@@ -94,7 +94,7 @@ AA 55 01 01 00 01 2A 00 0C ED
 
 | DEV | CMD | 名称 | 载荷 | 说明 |
 |-----|----:|------|------|------|
-| System | `0x00` | Stop | 无 | 急停：停车 + disarm；Link 中保持 Link 并重启 500ms grace |
+| System | `0x00` | Stop | 无 | 急停：停车 + disarm；Link 中保持 Link 并重启 `LinkTimeoutMs` grace |
 | System | `0x01` | Ping | 无 | 存活探测 |
 | System | `0x02` | GetStatus | 无 | 返回 `[result, mode, armed, level, flags]` |
 | System | `0x10` | SetMode | u8 `0..3` | Manual/Tracker/Auto/Link |
@@ -104,16 +104,16 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x00` | Stop | 无 | 同 System.Stop |
 | Chassis | `0x01` | SetDrive | i8 throttle, i8 turn | -100..100；Link + armed 才接受 |
 | Chassis | `0x02` | SetWheel | i8 left, i8 right | -100..100；Link + armed 才接受 |
-| Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 增益 ×1000；仅可调时接受 |
+| Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 增益 ×1000，每项须 `0..10000`，越界 `BAD_PARAM`；仅可调时接受 |
 | Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)`；仅可调时接受 |
-| Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位；Arcade 无转向舵机：接受并回 OK，但无执行器动作 |
-| Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件换算 ns 并夹到 `MinPulseNs..MaxPulseNs`；Arcade 无转向舵机：接受并回 OK，但无执行器动作 |
-| Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`；Arcade 无转向舵机：接受并回 OK，但无执行器动作 |
+| Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位；Arcade 无转向舵机：`UNSUPPORTED` |
+| Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件先把 µs 夹到 `MinPulseNs..MaxPulseNs` 再换算 ns；Arcade 无转向舵机：`UNSUPPORTED` |
+| Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`；Arcade 无转向舵机：`UNSUPPORTED` |
 | Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
 | Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | 声呐舵机 ch1 |
 | Tracker | `0x01` | Read | 无 | 只回结果码 |
 | IMU | `0x01` | ReadYaw | 无 | 只回结果码 |
-| IMU | `0x02` | ResetYaw | 无 | 仅 AkeMan、MPU 可信时生效；仅可调时接受 |
+| IMU | `0x02` | ResetYaw | 无 | 仅 AkeMan、MPU 可信时生效；Arcade 无 IMU：`UNSUPPORTED`；仅可调时接受 |
 
 **只读命令的数据返回限制**：`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw`
 当前应答载荷只有结果码 `OK`，不携带测量值；实时数据通过 `System.Telemetry`
@@ -153,10 +153,13 @@ Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
 - bit1 PS2 OK
 - bit2 avoiding（`Avoid.Phase != Idle`）
 - bit3 obstacle —— 状态层不填，恒 0（看遥测）
-- bit4 IMU —— 状态层不填，恒 0（看遥测）
+- bit4 IMU 能力 —— `cfg.HasIMU`（AkeMan=1，Arcade=0）
 - bit5 line active
 - bit6 Link
 - bit7 failsafe
+
+`Line.Active` 每 tick 按输入刷新（与模式无关）；Link 中 `PS2OK` 每 tick
+按最近一次 PS2 读取刷新。
 
 ## 4. 帧示例（CRC 已核对）
 
@@ -179,8 +182,9 @@ AA 55 01 01 02 02 07 02 05 DC B5 ED
 ```
 
 `0x05DC = 1500`（µs）。注意：**线上是微秒，不是纳秒**。固件
-`comm` 执行 `A = int32(pulse)*1000`，再夹到本车
-`MinPulseNs..MaxPulseNs`（AkeMan 为 1.166–1.833ms）。
+`comm` 先把 µs 夹到本车 `MinPulseNs/1000..MaxPulseNs/1000`（AkeMan
+1.166–1.833ms），再 `×1000` 转 ns 交给舵机动作。Arcade 无转向舵机时该
+命令返回 `UNSUPPORTED`。
 
 ### 4.4 Ping 响应（seq 0x2A）
 
@@ -263,8 +267,8 @@ Host                         Car
 ### 6.2 Link 会话（典型）
 
 ```
-ioctl mode link          -> OK；进入 Link，disarmed；清 PS2Lost/Failsafe
-ioctl arm 1              -> OK；armed（仅 Link）
+ioctl mode link          -> OK；进入 Link，disarmed；只清 PS2Lost（其他锁存保留）
+ioctl arm 1              -> OK；armed（仅 Link）；清全部锁存
 ioctl drive 40 10        -> OK；固件锁存该驱动并每拍回放
 （可选再发 drive 更新锁存；不发也保持最后速度）
 ioctl stop               -> OK；立即停车/disarm，清锁存；仍在 Link
@@ -276,15 +280,19 @@ ioctl mode manual        -> OK；退出 Link + disarm
   `UNSUPPORTED`，Link 未 arm 返回 `NOT_ARMED`。
 - **最后一条被接受的驱动命令锁存**：armed Link 期间固件每拍把最后
   `SetDrive`/`SetWheel` 回放给 `control.updateLink`，直到更新的驱动命令、
-  `Stop`、`SetReady`、模式切换/退出 Link 或 500ms `LinkTimeoutMs` 超时。
+  `Stop`、`SetReady`、模式切换/退出 Link 或 `LinkTimeoutMs` 超时。
   因此 20Hz 主机（如 gamepad 每 50ms 一帧）产生连续运动，不会一冲一停；
-  主机静默超过 500ms 仍会 LinkLost 停车。
+  主机静默超过 `LinkTimeoutMs`（默认 500ms；配置 ≤0 仍回退 500ms，永不
+  关闭）仍会 LinkLost 停车。
 - `System.SetReady(true)` 在非 Link 返回 `NOT_ARMED`；非 Link 请用手柄
   START arm。
 - `System.Stop`/`Chassis.Stop` 永远 `OK`；Link 中保持 Link 并重启 grace，
-  可再次 `SetReady(true)`。
-- 500ms 无有效驱动 → 停车、disarm、`Reason=LinkLost`、退回 Manual、
-  复位 PID/Line/Avoid。
+  可再次 `SetReady(true)`；主机 Stop（`Batch.Stop`）与 PS2 SELECT
+  （`FlagStopped`）都会清除主机舵机覆盖。
+- 超过 `LinkTimeoutMs` 无有效驱动 → 停车、disarm、`Reason=LinkLost`、
+  退回 Manual、复位 PID/Line/Avoid。
+- 进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm；
+  `SetReady(false)` 只清 `Armed`。
 - PS2 模式键（L1/L2/Square）退出 Link 并 disarm；PS2 SELECT 急停并退回
   Manual；Link 中 PS2 START 被忽略。
 - 退出 Link 一律 `Armed=false`；Link 不持久化到 Flash。
@@ -315,7 +323,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 | `System.SetMode(0/1/2)` | OK（只切模式，不 arm） | BUSY | OK（退出 Link + disarm） | OK（退出 Link + disarm） |
 | `System.SetMode(Link)` | OK（需 `AllowLink`；进入即 disarm） | OK（需 `AllowLink`；进入即 disarm） | OK（重置 grace） | OK（重置 grace + disarm） |
 | `System.SetMode(Auto)` | 需 `AllowAuto` | 需 `AllowAuto` + BUSY | 需 `AllowAuto` + 退出 Link | 需 `AllowAuto` + 退出 Link |
-| `Chassis.SetDrive/SetWheel` | UNSUPPORTED | UNSUPPORTED | NOT_ARMED | OK（500ms 超时） |
+| `Chassis.SetDrive/SetWheel` | UNSUPPORTED | UNSUPPORTED | NOT_ARMED | OK（超过 `LinkTimeoutMs` 超时） |
 | `System.Reset` | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |
 | 未知 DEV/CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD |
 | 长度/参数非法 | BAD_PARAM | BAD_PARAM | BAD_PARAM | BAD_PARAM |
@@ -326,8 +334,13 @@ ioctl mode manual        -> OK；退出 Link + disarm
   `UNSUPPORTED`，且**不退出 Link**；PS2 Square 在非 Link 被忽略，在 Link
   由 `control.SetMode` 回退 Manual。
 - `SetMode(Link)` 的 `AllowLink` 默认两车都为 true。
-- Arcade 无转向舵机：`Steering.SetAngle`/`Steering.SetPulse`/`Steering.Center`
-  接受并回 `OK`，但无执行器动作（与 `IMU.ResetYaw` 的按车能力说明一致）。
+- 车型能力检查先于权限/武装（长度合法时）：Arcade（`HasSteeringServo=false`）
+  的 `Steering.SetAngle`/`SetPulse`/`Center` 返回 `UNSUPPORTED`；
+  Arcade（`HasIMU=false`）的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不再回
+  `OK` 假成功。
+- `SetPID` 每个增益必须在 `0..10000`（×1000），越界 `BAD_PARAM` 且不改
+  PID；`SetPulse` 线上 µs 在 `comm` 夹到标定范围后才转 ns。
+- `GetStatus` flags bit4=`HasIMU`（AkeMan=1/Arcade=0），bit3 恒 0。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode`（PS2 按键/
   控制层兜底）会回退 Manual。
 - 非 Link armed 时 `SetPID/SetLevel/舵机` 返回 `BUSY`（不是“PS2 优先”，
@@ -373,7 +386,8 @@ GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
 
 `protocol.py` 是 Go 协议的逐字节镜像（CRC、帧、遥测）。`ui.py`/`pid.py`
 使用 `Chassis.SetPID/SetWheel`、`System.Stop`、`Steering.SetAngle`、
-`Sonar.SetServoAngle`。`simulator.py` 是旧 9 字节演示，不兼容新固件。
+`Sonar.SetServoAngle`，并提供 Link/Arm 按钮；响应结果码显示在连接栏。
+`simulator.py` 是旧 9 字节演示，不兼容新固件、仅存档。
 
 ## 9. 错误处理与重同步
 
@@ -391,7 +405,8 @@ GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
 ### 9.2 上位机侧
 
 - `Conn.Request` 发送后按 `DEV/CMD/SEQ` 匹配响应；遥测/事件和不相关响应
-  被跳过。
+  被放入 pending 队列，不丢弃。队列上限 32，满时丢最旧；`Poll`/`Request`
+  优先取 pending，再读串口。
 - 默认超时 1.5s；超时报告 `no response from car (timeout)`，退出码 3。
 - 坏 CRC/坏 Tail 的帧被解码器丢弃；host 会继续等待直到超时。
 - 没有重传协议；需要时由上层重新执行 CLI/命令。

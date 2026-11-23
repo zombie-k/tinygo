@@ -22,6 +22,13 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 串口均为 UART1 @ 115200。
 
+最终实测尺寸（预算 Flash 63,000B / RAM 12,288B）：
+
+| 固件 | Flash | RAM | Flash 余量 |
+|------|------:|----:|-----------:|
+| AkeMan | 35,080B | 4,316B | 27,920B |
+| Arcade | 31,464B | 4,316B | 31,536B |
+
 ## 两车差异
 
 | 项目 | AkeMan | Arcade |
@@ -40,8 +47,12 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 ## 共同行为
 
-- 单 10ms 主循环；PS2 50ms、超声 50ms、编码器 100ms、遥测 100ms；OLED
-  250ms 重绘、20ms 最多刷一页。
+- 单 10ms 主循环，两车都用 `time.Sleep` 截止时间网格；PS2 50ms、超声
+  50ms、编码器 100ms、遥测 100ms；OLED 250ms 重绘、20ms 最多刷一页。
 - 所有 I2C/UART 写都在主循环；UART RX goroutine 只解析并入 mailbox。
 - 上电未接 PS2 不算 failsafe，仅保持 disarmed；SELECT 始终急停，START 在
   非 Link 下 arm/disarm。
+- Link 超时 `LinkTimeoutMs` 默认 500ms，配置 ≤0 仍回退 500ms；进入 Link
+  只清 `PS2Lost`，`SetReady(true)` 清全部锁存并 arm。
+- Arcade 无转向舵机/IMU：`Steering.*` 与 `IMU.ResetYaw` 返回
+  `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` 线上 µs 夹到标定范围。

@@ -21,7 +21,7 @@ description: Use when working on the STM32F103C8T6 TinyGo car firmware (firmware
 | `firmware/akeman/config.go` | AkeMan `control.Config`、引脚、周期/通道常量 |
 | `firmware/akeman/hardware.go` | 外设构造、`ReadInputs`、`ApplyDrive`、`ApplyAction`、`SendTelemetry`、`ServiceDisplay` |
 | `firmware/akeman/ui.go` | 8 行 OLED，只写 framebuffer |
-| `firmware/arcade/{main,config,hardware,ui}.go` | Arcade 对应实现（无 MPU/IR/转向舵机，`time.Ticker` 主循环） |
+| `firmware/arcade/{main,config,hardware,ui}.go` | Arcade 对应实现（无 MPU/IR/转向舵机；同 AkeMan 的 `Sleep` 10ms 网格） |
 | `firmware/internal/control` | 纯控制核心（安全门、模式、混控、PID、循迹、避障、Link） |
 | `firmware/internal/comm` | 纯命令处理/权限/应答/动作 |
 | `pkg/protocol` | 帧/CRC/命令/遥测/mailbox（固件与 host 共用） |
@@ -37,8 +37,9 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 go test -count=1 \
   ./firmware/internal/control ./firmware/internal/comm \
   ./pkg/protocol ./pkg/textfmt \
-  ./firmware/internal/drivers/oled/fb ./firmware/internal/drivers/servo \
-  ./firmware/internal/drivers/mpu6050 ./firmware/internal/drivers/ps2/buttons
+  ./firmware/internal/drivers/oled ./firmware/internal/drivers/oled/fb \
+  ./firmware/internal/drivers/servo ./firmware/internal/drivers/mpu6050 \
+  ./firmware/internal/drivers/ps2/buttons ./host/internal/link
 
 # 上位机
 go build ./host/ioctl ./host/pi4b ./host/gamepad
@@ -49,7 +50,8 @@ tinygo flash -target=bluepill ./firmware/akeman
 tinygo flash -target=bluepill ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。Arcade 余量仅 64B（2026-11-22 复审）。
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 35,080/4,316（余量
+27,920），Arcade 31,464/4,316（余量 31,536）。两车均用 `Sleep` 10ms 网格。
 
 ## 架构地图
 
@@ -76,12 +78,22 @@ firmware/{akeman,arcade} -> firmware/internal/*
 2. 所有输出经 `control.ApplySafety` → `hw.ApplyDrive`；只有
    `Armed && !Failsafe` 才运动，否则电机 `Stop()`、转向中位、声呐 90°。
    模式/FSM/坦克转向不得直接写执行器。
-3. `PS2` 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 500ms 无驱动锁存
+3. `PS2` 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 无驱动超过
+   `LinkTimeoutMs`（默认 500ms；≤0 也回退 500ms，永不关闭）锁存
    `LinkLost` 并退回 Manual；SELECT/`Stop` 永远急停并锁存 `Disarmed`。
-4. 上电 disarmed、非 failsafe；无手柄不算 failsafe；恢复后不自动 arm。
-5. 主机被拒绝的命令不改变 `control.State`；只有 `control.SetMode` 回退。
-6. OLED 页级阻塞：250ms 重绘、20ms 最多 1 页、5 次失败关闭；禁止 DMA/
-   中断刷屏/总线仲裁；事务有界，运行时只在主循环。
+4. 进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm。非法模式号
+   （>3）回退 Manual 并锁存 `FailsafeModeChange`；`FailsafeProtocol` 预留。
+5. 上电 disarmed、非 failsafe；无手柄不算 failsafe；恢复后不自动 arm。
+6. 主机被拒绝的命令不改变 `control.State`；只有 `control.SetMode` 回退。
+7. 车型能力先于权限：Arcade 的 `Steering.*`/`IMU.ResetYaw` 返回
+   `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` 线上 µs 夹到标定范围；
+   Status bit4=`HasIMU`、bit3 恒 0。
+8. OLED 页级阻塞：250ms 重绘、20ms 最多 1 页、5 次失败关闭；禁止 DMA/
+   中断刷屏/总线仲裁；事务有界（每页命令 4B + 数据 129B 两次事务），
+   运行时只在主循环。
+9. 驱动硬性：编码器定时器/引脚不匹配启动 panic；L298N PWM
+   Configure/Channel 失败 panic；超声 `Take()` 关中断单次消费；PS2 类型
+   按 `DS2_*` 映射；DWT 解锁写 `0xE0001FB0`（M3 通常忽略）。
 
 ## 常见故障（速查）
 
@@ -92,8 +104,9 @@ firmware/{akeman,arcade} -> firmware/internal/*
 | OLED 全黑 | 0x3C、PB6/PB7、上拉；连续 5 次失败会关闭显示 |
 | 超声一直 `--`/`0xFFFF` | DWT 日志、Trig PB10/Echo PB11、5V、4m 外无回波 |
 | 舵机堵转/发热 | 机械端点/trim/连杆；断电；调 `TrimNs`，不要改 Min/Max 硬顶 |
-| Arcade 构建超 Flash | 余量 64B；`-size short`；精简字符串；下一次变更前改 `Sleep` 网格（OI-10） |
-| Link 一冲一停（旧版） | 固件已锁存最后驱动；主机只需发帧刷新保活（500ms 超时） |
+| Arcade 构建接近 Flash 上限 | 余量 31,536B；仍用 `-size short`；精简字符串/抽象 |
+| Link 一冲一停（旧版） | 固件已锁存最后驱动；主机只需发帧刷新保活（`LinkTimeoutMs` 默认 500ms） |
+| 上电即 panic（编码器/电机） | 编码器引脚与定时器不匹配，或 PWM Configure/Channel 失败；查 `board` 与接线 |
 | Tracking1/2/3 恒 0 | 未调用 `board.DisableJTAG()`（PA15/PB3/PB4） |
 | 循迹方向反 | 先改 `LineOrder`，不要改 PID 符号 |
 

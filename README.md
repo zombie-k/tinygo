@@ -20,7 +20,7 @@ TinyGo（`-target=bluepill`）构建。仓库同时保留分层重写前的实�
 | PS2 | 是（`firmware/internal/drivers/ps2`） | 是 |
 | 默认模式 | Manual | Tracker |
 | Tracking5 | **PC1** | **PC14** |
-| 主循环 | `time.Sleep` 固定 10ms 网格 | `time.NewTicker(10ms)`（OI-10） |
+| 主循环 | `time.Sleep` 固定 10ms 网格 | 同左（`time.Sleep` 固定 10ms 网格） |
 
 两车共享 `firmware/internal/control`（模式/安全/混控/PID/循迹/避障/Link）、
 `firmware/internal/comm`（协议命令 → 状态/应答/动作）与 `pkg/protocol`，
@@ -87,12 +87,13 @@ python3 -m unittest discover -s host/gui -p 'test_*.py'
 
 | 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 说明 |
 |------|-------------------:|----------------:|-----------:|------|
-| AkeMan | **34,168B** | **4,316B** | 28,832B | 完整功能 |
-| Arcade | **62,936B** | **6,060B** | **64B** | 余量极小（OI-10） |
+| AkeMan | **35,080B** | **4,316B** | 27,920B | 完整功能 |
+| Arcade | **31,464B** | **4,316B** | 31,536B | 简易车 |
 
-Arcade 使用 `time.Ticker`，其 `time.Time` 通道会拉入 zoneinfo/格式化运行
-时。**下一次功能变更前应先改成与 AkeMan 相同的固定 `Sleep` 网格**（OI-10）；
-不要为抽象/日志/字符串随意增加 Flash。
+两车都用 `time.Sleep` 截止时间网格对齐 10ms 节拍（不用 `time.Ticker`，避免
+`time.Time` 通道拉入 zoneinfo/格式化运行时）；Arcade 已与 AkeMan 一致，
+OI-10 关闭。Flash 余量已恢复充足，但仍不要为抽象/日志/字符串随意增加
+Flash。
 
 ## 文档索引
 
@@ -122,6 +123,10 @@ go build -o /tmp/ioctl ./host/ioctl
 ```
 
 驱动只在 Link + armed 时接受；固件锁存最后一条被接受的驱动，直到更新的
-驱动、`Stop`、`SetReady`、模式切换/退出 Link 或 500ms 超时。舵机调参
-（`Steering.*`/`Sonar.SetServoAngle`）在 disarm 或 Link 时允许，但不会让
-车辆运动。SELECT / `Stop` 永远急停。
+驱动、`Stop`、`SetReady`、模式切换/退出 Link 或 `LinkTimeoutMs`（默认
+500ms；配置 ≤0 也回退 500ms，不会关闭超时）。进入 Link 只清除 `PS2Lost`，
+`Disarmed`/`LinkLost` 等锁存保留；`SetReady(true)` 清除全部锁存并 arm。
+舵机调参（`Steering.*`/`Sonar.SetServoAngle`）在 disarm 或 Link 时允许，
+但不会让车辆运动。SELECT / `Stop` 永远急停并清主机舵机覆盖。Arcade 无
+转向舵机/IMU，`Steering.*` 与 `IMU.ResetYaw` 返回 `UNSUPPORTED`；PID 增益
+须在 `0..10000`（×1000），`SetPulse` 线上 µs 会夹到标定范围。

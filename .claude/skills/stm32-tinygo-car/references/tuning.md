@@ -9,7 +9,8 @@
 - 车型参数：`firmware/akeman/config.go`、`firmware/arcade/config.go` 的
   `var cfg = control.Config{...}`；周期/通道常量在同文件底部。
 - 运行时主机可改 PID/level/舵机位置，仅 `!Armed || Link` 时接受；
-  不写 Flash，重启回默认值。
+  不写 Flash，重启回默认值。`SetPID` 每个增益必须 `0..10000`（×1000），
+  越界返回 `BAD_PARAM`，不做夹紧。
 
 ## PID（Tracker，增益 ×1000）
 
@@ -77,7 +78,8 @@
 | `SteeringGainPct` | 100 | 手动转向增益；不乘 level |
 | `MaxLevel` | 90 | level 硬上限 |
 | `StopOnLinkLoss` | true | PS2 失联是否 disarm |
-| `LinkTimeoutMs` | 500 | Link 无驱动超时 |
+| `LinkTimeoutMs` | 500 | Link 无驱动超时；配置 ≤0 仍回退 500ms，不会关闭 |
 
-调参后重新构建该车并检查 `-size short`；Arcade Flash 余量仅 64B（2026-11-22
-复审），新增参数/字符串前先评估。
+调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 35,080B、Arcade
+31,464B（预算 63,000B，余量分别 27,920B/31,536B），新增参数/字符串前仍
+先评估。

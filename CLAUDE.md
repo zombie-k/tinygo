@@ -46,10 +46,12 @@ go test -count=1 \
   ./firmware/internal/comm \
   ./pkg/protocol \
   ./pkg/textfmt \
+  ./firmware/internal/drivers/oled \
   ./firmware/internal/drivers/oled/fb \
   ./firmware/internal/drivers/servo \
   ./firmware/internal/drivers/mpu6050 \
-  ./firmware/internal/drivers/ps2/buttons
+  ./firmware/internal/drivers/ps2/buttons \
+  ./host/internal/link
 
 # 上位机
 go build ./host/ioctl ./host/pi4b ./host/gamepad
@@ -69,8 +71,11 @@ tinygo flash -target=bluepill ./firmware/arcade
 2. **安全门**：任何电机/舵机输出必须经 `control.ApplySafety` 和
    `hw.ApplyDrive`；只有 `Armed && !Failsafe` 才输出，否则电机 `Stop()`、
    转向中位、声呐 90°。模式/FSM 不得直接写执行器。
-   PS2 连续 3 次失败（约 150ms）→ `PS2Lost`；Link 500ms 无驱动 → `LinkLost`；
-   SELECT / `Stop` 永远急停并锁存 `Disarmed`。
+   PS2 连续 3 次失败（约 150ms）→ `PS2Lost`；Link 无驱动超过
+   `LinkTimeoutMs`（默认 500ms；≤0 仍回退 500ms，不会关闭）→ `LinkLost`；
+   进入 Link 只清 `PS2Lost`，`Disarmed`/`LinkLost` 等锁存保留；
+   `SetReady(true)` 清全部锁存并 arm；SELECT / `Stop` 永远急停并锁存
+   `Disarmed`。
 3. **显示/I2C**：生产只用页级阻塞 SSD1306（`drivers/oled`），每 20ms 最多
    一页、每 250ms 重绘，连续 5 次失败关闭显示。**禁止** DMA、`oleddma`、
    `i2cbus`、中断刷屏；所有 I2C 事务有界，运行时只在主循环。
@@ -83,12 +88,23 @@ tinygo flash -target=bluepill ./firmware/arcade
    Arcade=PC14；不要未核对就改。
 7. **禁止导入** `legacy/` 到生产路径；`pkg/` 只允许 `protocol`/`textfmt`；
    旧 22 字节协议已废弃。
-8. **资源**：Flash ≤63,000B、RAM ≤12,288B。Arcade 当前 62,936B，余量仅
-   **64B**；不要为抽象/日志/字符串增加 Flash，新功能先评估预算。少引入
-   第三方依赖；TinyGo 兼容性优先。
-9. **不声称已调参/已验证**：PID、trim、`YawSign`、`LineOrder`、阈值均为
-   默认值；没有实车证据不得写“已调好/已验证”。实车结果只记录到
-   `docs/verification.md`。
+8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 35,080B/4,316B
+   （Flash 余量 27,920B），Arcade 31,464B/4,316B（余量 31,536B）；两车都用
+   `Sleep` 10ms 网格，OI-10 已关闭。仍不要为抽象/日志/字符串随意增加
+   Flash，新功能先评估预算。少引入第三方依赖；TinyGo 兼容性优先。
+9. **车型能力**：Arcade `HasSteeringServo=false` 时 `Steering.SetAngle/
+   SetPulse/Center` 返回 `UNSUPPORTED`；`HasIMU=false` 时 `IMU.ResetYaw`
+   返回 `UNSUPPORTED`。PID 增益必须 `0..10000`（×1000），否则
+   `BAD_PARAM`；`SetPulse` 线上 µs 夹到标定舵机范围。Status bit4 表示
+   `HasIMU`，bit3 恒 0。
+10. **驱动硬性**：编码器校验 TIM1=PA8/PA9、TIM2=PA0/PA1（可交换）、
+    TIM3=PA6/PA7、TIM4=PB6/PB7，不匹配启动 panic；L298N 在 PWM
+    Configure/Channel 失败时启动 panic；超声 `Take()` 在关中断临界区内
+    单次消费；PS2 手柄类型按 `DS2_*` 原始值映射；DWT 解锁写
+    `0xE0001FB0`（M3 通常忽略，失败只降级）。
+11. **不声称已调参/已验证**：PID、trim、`YawSign`、`LineOrder`、阈值均为
+    默认值；没有实车证据不得写“已调好/已验证”。实车结果只记录到
+    `docs/verification.md`。
 
 ## 改动与验证流程
 

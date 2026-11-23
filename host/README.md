@@ -26,6 +26,11 @@ AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
 - Golden 帧：`System.Ping`、seq `0x2A` → `AA 55 01 01 00 01 2A 00 0C ED`。
 - 响应载荷首字节为结果码：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、
   `3 BAD_PARAM`、`4 BUSY`、`5 NOT_ARMED`、`6 UNSUPPORTED`。
+- `host/internal/link` 的 `Conn.Poll/Request` 会把同一次串口 Read 解出的
+  多余帧放入 pending 队列（上限 32，满时丢最旧），下次调用先取队列；
+  遥测/其他响应不会因一次只取一帧而丢失。
+- 固件侧车型能力先于权限：Arcade 的 `Steering.*` 与 `IMU.ResetYaw`
+  返回 `UNSUPPORTED`；PID 增益须在 `0..10000`（×1000）。
 - 遥测为 `EVT System.Telemetry` 的 16 字节载荷（见
   `pkg/protocol/telemetry.go` / `host/gui/protocol.py`）。
 
@@ -39,7 +44,7 @@ go build -o /tmp/ioctl ./host/ioctl
 /tmp/ioctl -port /dev/rfcomm0 arm 1
 /tmp/ioctl -port /dev/rfcomm0 drive 40 10
 /tmp/ioctl -port /dev/rfcomm0 wheel 30 -30
-/tmp/ioctl -port /dev/rfcomm0 pid 300 0 0        # 增益已 ×1000
+/tmp/ioctl -port /dev/rfcomm0 pid 300 0 0        # 增益已 ×1000，每项 0..10000
 /tmp/ioctl -port /dev/rfcomm0 level 50
 /tmp/ioctl -port /dev/rfcomm0 servo 0 90         # ch0 转向舵机，ch1 声波舵机
 /tmp/ioctl -port /dev/rfcomm0 servo-pulse 0 1500 # 脉宽单位：微秒
@@ -125,9 +130,11 @@ sudo ./host/bluetooth/rfcomm0.sh   # rfcomm release/bind 0 <MAC> 1
 | `SetReady(true)` (arm) | 拒绝 `NOT_ARMED`（PS2 用 START arm） | 接受 |
 | `SetMode(manual/tracker/auto)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Link + disarm |
 | `SetMode(link)` | 需固件允许 Link（默认允许） | — |
-| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED`（只能走 Link） | 接受并锁存最后驱动；500ms 无新帧则超时停车 |
+| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED`（只能走 Link） | 接受并锁存最后驱动；超过 `LinkTimeoutMs`（默认 500ms）无新帧则超时停车 |
 | `System.Reset` | `UNSUPPORTED`（本版不实现） | 同左 |
 
 即：**非 Link 只读 + 急停；调参在 disarm 或 Link 时允许；驱动只允许在
-Link 且 armed（固件锁存最后一条驱动到 500ms 超时/Stop/模式切换）。**
-急停结果码永远是 `OK`，即使其他命令被拒绝。
+Link 且 armed（固件锁存最后一条驱动到 `LinkTimeoutMs` 默认 500ms
+超时/Stop/模式切换）。** 急停结果码永远是 `OK`，即使其他命令被拒绝。
+Arcade 无转向舵机/IMU，`Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；
+`SetPID` 每项增益须在 `0..10000`（×1000），越界 `BAD_PARAM`。

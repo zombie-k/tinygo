@@ -46,5 +46,15 @@ Tracking1/2/3；不关 JTAG 时这三路恒无效。
 | UART1 | 115200 8N1；默认 host 端口 `/dev/rfcomm0`（蓝牙）或 `/dev/serial0`（树莓派） |
 | TIM4 | 电机 PWM，100Hz |
 | TIM3 / TIM2 | 左 / 右编码器 4 倍频，16 位 ARR=0xFFFF |
-| DWT | PS2 µs 延时与超声回波测宽；启动 `dwt.Enable()` 失败只降级 |
+| 编码器校验 | 驱动只接受 TIM1=PA8/PA9、TIM2=PA0/PA1（可交换）、TIM3=PA6/PA7、TIM4=PB6/PB7；不匹配启动 panic |
+| DWT | PS2 µs 延时与超声回波测宽；解锁写 `DWT_LAR=0xE0001FB0`（M3 通常忽略）；`dwt.Enable()` 失败只降级 |
 | PCA9685 | 50Hz；ch0 转向（AkeMan）、ch1 声呐；脉宽换算 12 位 tick |
+
+- L298N 在 PWM `Configure` 或 `Channel` 失败时启动 panic；引脚接错不得静默
+  驱动。
+- 超声 `Take()` 在 `interrupt.Disable()` 临界区内读取并单次消费，避免 ISR
+  与主环竞态；无效回波不覆盖最近有效值。
+- PS2 手柄类型用 0x45 查询原始编码映射（`DS2_DualShock2=0x03`、
+  `DS2_DualShock=0x01`、`DS2_GuitarHero=0x02`、`DS2_DualShockLegacy=0x0C`）。
+  Arcade 本地状态分 `ps2Present`（握手）/`ps2OK`（最近读取）/失败计数，
+  连续 3 次失败才拆本地 presence 并允许慢速重连。

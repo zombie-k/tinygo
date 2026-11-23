@@ -44,12 +44,12 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 | System 0x11 | SetReady | `1`=arm 仅 Link；`0`=disarm |
 | System 0x12 | SetTelemetry | 0/1，100ms EVT |
 | Chassis 0x01/0x02 | SetDrive / SetWheel | -100..100；仅 Link+armed |
-| Chassis 0x03 | SetPID | 3×i16，增益 ×1000；仅可调时 |
+| Chassis 0x03 | SetPID | 3×i16，增益 ×1000，每项须 `0..10000`；越界 `BAD_PARAM`；仅可调时 |
 | Chassis 0x04 | SetLevel | u8 0..MaxLevel(=90)；仅可调时 |
-| Steering 0x01/0x02/0x03 | SetAngle / SetPulse / Center | ch0；Arcade 无执行器但仍回 OK |
+| Steering 0x01/0x02/0x03 | SetAngle / SetPulse / Center | ch0；Arcade 无转向舵机 → `UNSUPPORTED`；SetPulse 线上 µs 夹到标定范围 |
 | Sonar 0x01/0x02 | Read / SetServoAngle | Read 只回结果码；ch1 |
 | Tracker 0x01 | Read | 只回结果码 |
-| IMU 0x01/0x02 | ReadYaw / ResetYaw | 仅 AkeMan 有效 |
+| IMU 0x01/0x02 | ReadYaw / ResetYaw | ResetYaw 仅 AkeMan；Arcade `UNSUPPORTED` |
 | System.Reset 0xFF | — | 不支持 |
 
 结果码（RSP 首字节）：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、
@@ -65,6 +65,9 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 - `SetReady(true)` 仅 Link；`SetMode(0/1/2)` 非 Link armed 返回 `BUSY`。
 - Arcade `AllowAuto=false`：`SetMode(Auto)` 返回 `UNSUPPORTED` 且不退出 Link。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode` 回退 Manual。
+- 车型能力检查先于权限/武装检查：Arcade 的 `Steering.*`、`IMU.ResetYaw`
+  返回 `UNSUPPORTED`（不是 `OK` 假成功）；`GetStatus` flags bit4=`HasIMU`、
+  bit3 恒 0（障碍位只在遥测）。
 
 ## 遥测（16B EVT）
 
@@ -83,10 +86,14 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 
 ## Link 语义
 
-- 进入 Link 即 disarm；需 `SetReady(true)` 才 arm。
+- 进入 Link 即 disarm；只清除 `PS2Lost`，`Disarmed`/`LinkLost` 等锁存保留。
+  需 `SetReady(true)` 才 arm；它会清除全部锁存。
 - armed Link 期间固件锁存最后一条被接受的驱动并每拍回放；直到更新的驱动、
-  `Stop`、`SetReady`、模式切换/退出 Link 或 500ms 超时。主机仍需发帧刷新
-  Link 保活。
-- 500ms 无驱动 → 停车、disarm、`LinkLost`、退回 Manual。
+  `Stop`、`SetReady`、模式切换/退出 Link 或 `LinkTimeoutMs`（默认 500ms）
+  超时。主机仍需发帧刷新 Link 保活。
+- 无驱动超过 `LinkTimeoutMs` → 停车、disarm、`LinkLost`、退回 Manual。
+  配置 `LinkTimeoutMs<=0` 仍按 500ms，超时永不关闭。
+- `Stop`/SELECT 都会清主机舵机覆盖；前者经 `Batch.Stop`，后者经
+  `FlagStopped` 传到应用层。
 - START 在 Link 被忽略；L1/L2/Square 退出 Link；SELECT 急停并退回 Manual。
 - 退出 Link 一律 disarm；Link 不持久化到 Flash。

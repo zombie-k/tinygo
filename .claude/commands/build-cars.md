@@ -9,8 +9,9 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。2026-11-22 复审：AkeMan 34,168/4,316；
-Arcade 62,936/6,060（Flash 余量仅 64B）。
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 35,080/4,316（Flash
+余量 27,920）；Arcade 31,464/4,316（余量 31,536）。两车均用 `Sleep` 10ms
+网格（OI-10 已关闭）。
 
 ## Host 单元测试
 
@@ -20,10 +21,12 @@ go test -count=1 \
   ./firmware/internal/comm \
   ./pkg/protocol \
   ./pkg/textfmt \
+  ./firmware/internal/drivers/oled \
   ./firmware/internal/drivers/oled/fb \
   ./firmware/internal/drivers/servo \
   ./firmware/internal/drivers/mpu6050 \
-  ./firmware/internal/drivers/ps2/buttons
+  ./firmware/internal/drivers/ps2/buttons \
+  ./host/internal/link
 ```
 
 ## 上位机
@@ -44,5 +47,6 @@ tinygo flash -target=bluepill ./firmware/arcade
 ## 报告
 
 - 逐条给出命令与 exit code；失败时贴完整编译错误。
-- 贴出两车 `code/data/bss/flash/ram` 尺寸并对照预算；Arcade 余量告警必须说明。
+- 贴出两车 `code/data/bss/flash/ram` 尺寸并对照预算；若任一车余量明显下降
+  必须说明原因。
 - 只在实车执行后报告实车结果；构建/测试通过不等于实车验证。

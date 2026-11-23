@@ -35,8 +35,12 @@
   `Sonar.SetServoAngle`，FR-ACT-04/08）是允许的调参动作，不产生运动；
   运动仍严格 armed-only。`[SteeringAction, Stop]` 同批时动作必须被丢弃；
   本拍 disarm/切模式时整批动作跳过。
-- PS2 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 500ms 无驱动锁存
+- PS2 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 无驱动超过
+  `LinkTimeoutMs`（默认 500ms；配置 ≤0 也回退 500ms，永不关闭）锁存
   `LinkLost` 并退回 Manual；SELECT / `Stop` 永远急停并锁存 `Disarmed`。
+- 进入 Link 只清 `PS2Lost`，`Disarmed`/`LinkLost`/`Protocol` 保留；
+  `SetReady(true)` 清全部锁存并 arm。非法模式号（>3）回退 Manual 并锁存
+  `FailsafeModeChange`；`FailsafeProtocol` 仍预留未使用。
 - 上电默认 disarmed、非 failsafe；无手柄不算 failsafe；恢复后不得自动 arm。
 - 被拒绝的主机命令不得改变 `control.State`；只有 `control.SetMode` 回退。
 
@@ -55,26 +59,43 @@
   CRC8 TAIL(0xED)`；CRC-8 poly `0x07` init `0` 覆盖 `VER..PAYLOAD`；最大 42B。
 - Golden：`System.Ping` seq `0x2A` → `AA 55 01 01 00 01 2A 00 0C ED`。
 - 常量/结果码只追加不重编号；不兼容变更必须升 `VER` 并同步 Go/Python/host。
-- `Steering.SetPulse` 线上单位是 **µs**，固件换算 ns 并夹到
-  `MinPulseNs..MaxPulseNs`；遥测固定 16B。
+- `Steering.SetPulse` 线上单位是 **µs**，固件先夹到标定 `MinPulseNs..
+  MaxPulseNs` 再换算 ns；遥测固定 16B。
+- 车型能力先于权限/武装检查：Arcade（`HasSteeringServo=false`）的
+  `Steering.SetAngle/SetPulse/Center` 和（`HasIMU=false`）的 `IMU.ResetYaw`
+  返回 `UNSUPPORTED`，不得回 `OK` 假成功。
+- `SetPID` 每个增益必须在 `0..10000`（×1000），越界 `BAD_PARAM`；
+  `GetStatus` flags bit4=`HasIMU`，bit3 恒 0（障碍位只在遥测）。
 
 ## 资源上限
 
 - Flash ≤63,000B、RAM ≤12,288B；热路径禁止堆分配（固定数组）。
-- 2026-11-22 复审实测：AkeMan 34,168B / 4,316B，Arcade 62,936B / 6,060B；
-  Arcade Flash 余量仅 **64B**。新增字符串/抽象/日志前先评估，下一次功能
-  变更前先改固定 `Sleep` 网格（OI-10）。
+- 最终实测：AkeMan 35,080B / 4,316B（Flash 余量 27,920B），Arcade
+  31,464B / 4,316B（余量 31,536B）。两车均用 `Sleep` 固定 10ms 网格，
+  OI-10 已关闭；新增字符串/抽象/日志前仍先评估。
 - 两车构建必须用 `-size short` 对比预算。
 
 ## 验证（每次改动）
 
 - 改共享代码 / 协议 / `pkg/*` / `internal/*` → 构建两车；单车改动 → 至少
   构建该车。
-- 改纯包 → `go test` 对应包；改 host → `go build ./host/ioctl ./host/pi4b
-  ./host/gamepad` + Python 测试。
+- 改纯包 → `go test` 对应包（含 `./firmware/internal/drivers/oled` 与
+  `./host/internal/link`）；改 host → `go build ./host/ioctl ./host/pi4b
+  ./host/gamepad` + Python 18 项测试。
 - 生产代码 `gofmt` 干净；改动后同步 canonical 文档。
 - **不得在没有实车证据时声称已调参/已验证**；实车结果只写入
   `docs/verification.md`。
+
+## 驱动硬性
+
+- 编码器只在匹配的定时器引脚上构造（TIM1=PA8/PA9、TIM2=PA0/PA1 可交换、
+  TIM3=PA6/PA7、TIM4=PB6/PB7）；不匹配启动 panic，不得静默读到 0。
+- L298N 在 PWM `Configure`/`Channel` 失败时启动 panic；`-1` 是合法倒车。
+- 超声 `Take()` 在关中断临界区内读取并单次消费；无效回波不得覆盖最近
+  有效值。
+- PS2 手柄类型映射使用 `DS2_*` 原始编码；Arcade 用 `ps2Present`（握手）/
+  `ps2OK`（最近读取）/失败计数三态，连续 3 次失败才拆本地 presence。
+- DWT 解锁写 `0xE0001FB0`（Cortex-M3 通常忽略）；失败只降级，不阻塞启动。
 
 ## 禁止事项
 

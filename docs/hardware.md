@@ -1,6 +1,6 @@
 # 硬件说明（AkeMan / Arcade PCB V2）
 
-- 日期：2026-11-22
+- 日期：2026-11-23（审计修复后同步）
 - MCU：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
 - 引脚真相：`firmware/internal/board/board.go`（`Akeman` / `Arcade`）
 - 本文状态：与当前代码核对；**实车接线/电气未逐项验证**
@@ -36,7 +36,7 @@ OI-01）；当前固件不会驱动它。
 |------|------|
 | MCU | STM32F103C8T6，Cortex-M3，TinyGo `bluepill` 目标 |
 | 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
-| Flash/RAM | 64KB / 20KB；当前两车实测见 [`verification.md`](verification.md) |
+| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 35,080B/4,316B、Arcade 31,464B/4,316B（详见 [`verification.md`](verification.md)） |
 | SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
 | JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
 | 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
@@ -159,6 +159,7 @@ goroutine 只解析字节并入 mailbox。
 | 特殊值 | **无 `-1` 哨兵**；`-1` 是合法低速倒车 |
 | 电源 | 电机由电池经 H 桥供电；H 桥地与 MCU 地必须共地 |
 | 注意 | 100Hz 可能有可听噪声/发热；改频率需实车评估，不在当前调参范围 |
+| 启动校验 | PWM `Configure` 或通道查询失败时构造期 panic（引脚接错不得静默驱动错误通道） |
 
 左右轮的正方向取决于电机接线；如果整车前进时一侧反转，交换该电机两根
 线或调整板级方向脚定义（改前先确认，不要只改控制符号）。
@@ -174,6 +175,9 @@ goroutine 只解析字节并入 mailbox。
 | 采样 | 每 100ms 读增量，换算 counts/s，饱和 int16 | 同左 |
 
 - 输入上拉；AB 相加最大滤波（`CCMR1=0xF1F1`）。
+- 构造期校验引脚必须属于所选定时器：TIM1=PA8/PA9、TIM2=PA0/PA1（顺序可
+  交换，只改变计数方向）、TIM3=PA6/PA7、TIM4=PB6/PB7；不匹配立即 panic，
+  避免运行期恒 0。
 - AkeMan 丢弃启动后第一个 100ms 增量（配置毛刺）；Arcade 不丢弃。
 - 编码器只用于 UI/遥测，**没有闭环速度 PID**（明确非目标）。
 
@@ -235,10 +239,12 @@ goroutine 只解析字节并入 mailbox。
 | 有效窗 | 最近一次有效距离保持 150ms；超窗编码 `0xFFFF`/UI `--` |
 | 4m 回波 | 约 23ms，小于 50ms 周期 |
 
-- 超声无效（无回波/超时）**不能覆盖**最近有效距离；`Take()` 单次消费。
+- 超声无效（无回波/超时）**不能覆盖**最近有效距离；`Take()` 在关中断
+  临界区内读取并清除新数据标志，保证每份回波恰好消费一次（exactly-once）。
 - Auto 扫描时无效扇区记 `999mm`，不会让“无回波方向”看起来安全。
 - DWT 未启用时 `Trigger()` 直接返回，`Take()` 不会产生新数据；先看启动
-  日志的 DWT 状态。
+  日志的 DWT 状态。DWT 解锁写 `DWT_LAR=0xE0001FB0`；Cortex-M3 通常未
+  实现 LAR，写入被忽略属正常。
 
 ## 10. 前向 IR（仅 AkeMan）
 
@@ -295,8 +301,12 @@ goroutine 只解析字节并入 mailbox。
   前推为正。
 - 未接手柄不算 failsafe；UI 显示 `DISARMED`。重新连接后必须按 START
   （非 Link）才能 arm。
-- Arcade 的本地 presence 在一次坏包后即置 false（AkeMan 连续 3 次），
-  安全层仍按 3 次失败锁存；行为差异见 OI-13。
+- 手柄类型由 0x45 查询的原始字节映射：`DS2_DualShock2=0x03`、
+  `DS2_DualShock=0x01`、`DS2_GuitarHero=0x02`、`DS2_DualShockLegacy=0x0C`；
+  不要按名称字符串猜类型。
+- Arcade 本地状态拆为 `ps2Present`（握手成功）/`ps2OK`（最近一次快读）/
+  `ps2FailCount`：快读失败立即清 `ps2OK`，连续 3 次才清 `ps2Present`，
+  之后允许 ≤1 次/秒 `Reconfigure()`；AkeMan 同为 3 次策略（OI-13 关闭）。
 
 ## 13. 供电与接地
 
@@ -331,8 +341,9 @@ goroutine 只解析字节并入 mailbox。
 | 循迹方向反 | 线在左却向右修正 | `LineOrder` 与物理顺序不符 | 改 `LineOrder`，不要改 PID 符号 |
 | 电机不转/单侧反转 | 无法前进或原地转 | 未 arm、level=0、failsafe、IR 限速；电机线接反 | 看 OLED/遥测；按 START、加 level；交换电机线 |
 | 编码器无计数 | UI Enc 恒 0 | 定时器/引脚/上拉；AkeMan 首样本丢弃 | 手转轮看计数；查 PA6/PA7/PA1/PA0；首 100ms 为 0 正常 |
-| Link 一冲一停（旧版） | 旧实现驱动不连续 | 最后驱动已锁存 | 保持最后驱动到 500ms 超时/Stop/模式切换；主机仍需发帧刷新 Link 保活 |
-| Arcade Flash 不足 | 构建超 63KB | ticker 运行时 + 功能 | 精简字符串/代码；评估改 `Sleep` 网格（OI-10） |
+| Link 一冲一停（旧版） | 旧实现驱动不连续 | 最后驱动已锁存 | 保持最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；主机仍需发帧刷新 Link 保活 |
+| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 27,920B、Arcade 31,536B |
+| 上电 panic（编码器/电机） | 启动即停 | 编码器引脚不属于定时器；PWM Configure/Channel 失败 | 对照 `board.go` 修正接线/引脚；构造期 panic 是刻意校验 |
 
 ## 15. 接线检查清单（实车前）
 

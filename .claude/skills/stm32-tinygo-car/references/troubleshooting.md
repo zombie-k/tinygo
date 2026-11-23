@@ -33,7 +33,10 @@
 - 检查：启动日志 DWT 是否启用；Trig=PB10、Echo=PB11；5V 与共地；目标是否
   超出 4m 或吸音。
 - 行为：无效回波不覆盖最近有效距离，有效窗 150ms（3×50ms）；Auto 扫描
-  无效扇区记 999mm。`Take()` 单次消费，每 50ms 先取上次再触发下一次。
+  无效扇区记 999mm。`Take()` 在关中断临界区内单次消费（exactly-once），
+  每 50ms 先取上次再触发下一次。
+- DWT 解锁写 `DWT_LAR=0xE0001FB0`；Cortex-M3 通常不实现 LAR，写入被忽略
+  属正常，失败只降级 PS2/超声时序。
 
 ## 舵机堵转 / 发热
 
@@ -42,13 +45,21 @@
 - 处理：立即断电；调 `Servo.TrimNs`（10–20µs 步长）或装正舵机臂；不要
   改 `Min/MaxPulseNs` 硬顶；舵机必须用 5V 独立供电并共地。
 
-## Arcade Flash 余量不足
+## Arcade Flash 余量
 
-- 现状：Arcade 62,936B / 63,000B，余量仅 **64B**（AkeMan 34,168B）。
-- 每次构建用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
-- OI-10：把 Arcade 的 `time.NewTicker` 改为 AkeMan 的固定 `time.Sleep`
-  网格可释放 ticker/zoneinfo 运行时（约 33KB），需实车/构建复测。下一次
-  功能变更前必须先做这一步。
+- 现状：Arcade 31,464B / 63,000B，余量 31,536B（AkeMan 35,080B，余量
+  27,920B）。两车都用固定 `time.Sleep` 10ms 网格，OI-10 已关闭。
+- 每次构建仍用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
+
+## 上电 panic / 驱动构造失败
+
+- 编码器：驱动只接受 TIM1=PA8/PA9、TIM2=PA0/PA1（可交换）、
+  TIM3=PA6/PA7、TIM4=PB6/PB7；引脚不匹配会启动 panic，先核对
+  `firmware/internal/board` 与接线。
+- 电机：L298N 在 PWM `Configure` 或 `Channel` 失败时启动 panic；查
+  PB8/PB9 是否属于 TIM4、PWM 初始化是否成功。
+- PS2：手柄类型按 `DS2_*` 原始编码映射；Arcade 分 `ps2Present`/`ps2OK`/
+  失败计数，连续 3 次坏包才拆本地 presence 并允许 ≤1 次/秒重连。
 
 ## 其他快速定位
 
@@ -60,6 +71,7 @@
 | 循迹方向反 | `LineOrder`（AkeMan 看 `E:`、Arcade 看 `PIDerr:`） |
 | Tracking1/2/3 恒 0 | 未关闭 JTAG；确认 `board.DisableJTAG()` |
 | 编码器恒 0 | PA6/PA7、PA1/PA0；AkeMan 首 100ms 增量被丢弃属正常 |
-| Link 一冲一停（旧版） | 最后驱动已锁存到 500ms/Stop/模式切换；查主机是否发 `stop` |
-| 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配；见 `references/protocol.md` |
+| Link 一冲一停（旧版） | 最后驱动已锁存到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；查主机是否发 `stop` |
+| 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配；Arcade 的 `Steering.*`/`IMU.ResetYaw` 恒 `UNSUPPORTED`；见 `references/protocol.md` |
+| PID 返回 BAD_PARAM | 增益越界；每项必须在 `0..10000`（×1000） |
 | 随机复位/花屏 | 电机/舵机堵转、电池内阻、未共地；分开供电/加电容 |

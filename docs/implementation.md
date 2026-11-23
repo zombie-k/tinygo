@@ -1,6 +1,6 @@
 # 实现说明（AkeMan / Arcade）
 
-- 日期：2026-11-22
+- 日期：2026-11-23
 - 适用代码：`firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`
 - 状态：与当前工作树核对；**未实车验证**（见 [`verification.md`](verification.md)）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
@@ -42,7 +42,7 @@
 | `host/ioctl` | 单条命令 CLI：发一帧 REQ，打印结果码/载荷 | 只用 `pkg/protocol`；默认 `/dev/rfcomm0` |
 | `host/pi4b` | 树莓派交互控制台 | 同一帧格式；默认 `/dev/serial0` |
 | `host/internal/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用的传输层；不能导入 `firmware/*` |
-| `host/gui` | Python 帧编解码 + PID/UI | `protocol.py` 与 Go 协议逐字节一致 |
+| `host/gui` | Python 帧编解码 + PID/UI（Link/Arm 按钮、结果码显示） | `protocol.py` 与 Go 协议逐字节一致；`simulator.py` 为历史旧帧 |
 | `host/gamepad` | 蓝牙手柄，20Hz 发 `Chassis.SetDrive` | 只在 Link + armed 时能驱动 |
 | `legacy/` | 历史快照（含旧 `pkg/*`、`sensor/*` 与实验入口） | **生产固件不导入**；不得当作权威实现；不保证可编译 |
 
@@ -70,9 +70,21 @@ firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
 | 前向 IR | 有，50ms 轮询 | 无（引脚定义存在但不配置） |
 | MPU6050 | 有，20ms 更新，启动校准 | 无，`IMUOK=false` |
 | 转向舵机 | PCA9685 ch0，带 trim 与写入缓存 | 不使用 ch0 |
-| 声呐舵机 | PCA9685 ch1，带写入缓存 | PCA9685 ch1；Manual/Tracker 每拍写（无缓存）；Link 下 `updateLink` 返回 `SonarAngle=-1`，`ApplyDrive` 跳过（disarm/failsafe 时安全帧仍写 90°） |
-| 循环实现 | `time.Sleep` 固定网格 | `time.NewTicker(10ms)` |
+| 声呐舵机 | PCA9685 ch1，带写入缓存与主机覆盖 | PCA9685 ch1，带写入缓存；`!Armed 或 Link` 下主机角度为持久覆盖；Link 下 `updateLink` 返回 `SonarAngle=-1` 表示保持不动（disarm/failsafe 时安全帧仍写 90°） |
+| 循环实现 | `time.Sleep` 固定网格 | 同左（`time.Sleep` 固定网格） |
 | Tracking5 | PC1 | PC14 |
+
+### 1.3 资源基线（2026-11-23 复测）
+
+预算 Flash ≤63,000B、RAM ≤12,288B。
+
+| 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 |
+|------|-----:|-----:|----:|-------------------:|----------------:|-----------:|
+| AkeMan | 33,284 | 1,796 | 2,520 | **35,080** | **4,316** | 27,920 |
+| Arcade | 29,668 | 1,796 | 2,520 | **31,464** | **4,316** | 31,536 |
+
+两车都用 `time.Sleep` 10ms 网格；Arcade 不再引入 ticker/zoneinfo 运行时，
+OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C 抖动。
 
 ---
 
@@ -110,9 +122,10 @@ firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
 
 ## 3. 执行模型：单 10ms 节拍
 
-### 3.1 两种循环实现
+### 3.1 固定 10ms 截止时间网格（两车一致）
 
-**AkeMan：`time.Sleep` 固定网格**（`firmware/akeman/main.go:56-75`）
+两车都用 `time.Sleep` 截止时间网格（`firmware/akeman/main.go`、
+`firmware/arcade/main.go`）：
 
 ```go
 start := time.Now()
@@ -131,30 +144,13 @@ for {
 ```
 
 为什么不用 `time.Ticker`：TinyGo 的 ticker 通道发送 `time.Time`，会把
-zoneinfo/时间格式化等运行时拉进 Flash；在本目标上评估约多占 **33KB**，
-AkeMan 用它装不下完整功能。固定网格的语义与“通道容量 1 的 ticker”一致：
-落后不超过一拍就立即执行；落后超过一拍就跳过错过的节拍，绝不连续补跑。
-
-**Arcade：`time.NewTicker(10ms)`**（`firmware/arcade/main.go:55-62`）
-
-```go
-start := time.Now()
-ticker := time.NewTicker(10 * time.Millisecond)
-defer ticker.Stop()
-for now := range ticker.C {
-    nowMs := now.Sub(start).Milliseconds()
-    // ... 一个控制拍 ...
-}
-```
-
-`time.Ticker` 通道容量为 1；某一拍超时后，后续 tick 会合并，控制按“尽快
-执行”处理，不补跑。代价是 Arcade 当前 Flash 62,936B，距 63,000B 上限仅
-64B（开放问题 OI-10：下一次功能变更前应改成与 AkeMan 相同的 `Sleep`
-网格以释放 ticker 运行时）。
+zoneinfo/时间格式化等运行时拉进 Flash；在本目标上评估约多占 **33KB**。
+Arcade 曾因此逼近 63KB 上限（余量不足 100B，OI-10）；改用固定网格后为
+31,464B（余量 31,536B）。固定网格的语义与“通道容量 1 的 ticker”一致：落后不超过
+一拍就立即执行；落后超过一拍就跳过错过的节拍，绝不连续补跑。
 
 两车共享同一套**节拍约定**：`tick` 从 0 开始，每拍末尾自增；固定分频采样
-任务用 `tick % N == 0` 触发，遥测/显示/PS2 恢复用 `nowMs` 时间比较。因此
-两车的采样相位和周期表一致，只有调度实现不同。
+任务用 `tick % N == 0` 触发，遥测/显示/PS2 恢复用 `nowMs` 时间比较。
 
 ### 3.2 周期表（与代码常量一致）
 
@@ -177,9 +173,8 @@ for now := range ticker.C {
 
 - 控制顺序固定：输入 → 命令 → 安全/控制 → 执行器 → 应答 → 慢路径 PS2 →
   遥测 → 显示。显示永远在最后。
-- 若某拍超过 10ms：AkeMan 在落后 ≤1 拍时立即跑下一拍；落后 >1 拍时跳到
-  新网格。Arcade 的 ticker 合并错过的 tick。两者都**不补跑**，避免控制
-  振荡或“追帧”。
+- 若某拍超过 10ms：两车都在落后 ≤1 拍时立即跑下一拍；落后 >1 拍时跳到
+  新网格。都**不补跑**，避免控制振荡或“追帧”。
 - 单拍最坏预算（设计目标）：PS2 ≤5ms + MPU ≈0.4ms + OLED 一页 ≈3.3ms
   ≈8.7ms；显示在控制之后，即使某拍被显示拖长，本拍的控制决策已经输出。
   若持续超时，优先让显示页刷新让位（当前实现是每 20ms 最多一页；可调大
@@ -276,17 +271,18 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 
 `FailsafeReason`：`None`、`Disarmed`、`PS2Lost`、`LinkLost`、`ModeChange`、
 `Protocol`。当前实际锁存的是 `Disarmed`（SELECT/Stop）、`PS2Lost`、
-`LinkLost`；`ModeChange`/`Protocol` 常量存在但未使用（开放问题 OI-16）。
+`LinkLost`、`ModeChange`（非法模式号 >3）；`Protocol` 仍预留（OI-20）。
 
 **上电不是 failsafe**：`NewState` 的 `Failsafe=false`、`Reason=None`、
 `Armed=false`。没接 PS2 只意味着“未连接”，UI 显示 `DISARMED`。
 
 ### 5.2 `UpdateSafety`（`firmware/internal/control/safety.go`）
 
-- **Link 模式**：完全忽略 PS2 健康；`HostOK=true`。链路超时按
+- **Link 模式**：完全忽略 PS2 健康，但每 tick 用 `in.PS2.Present` 刷新
+  `PS2OK` 在线位；`HostOK=true`。链路超时按
   `max(in.Host.LastDriveMs, st.LinkStartMs)` 计算；超过 `LinkTimeoutMs`
-  （默认 500ms）→ 停车、`Armed=false`、`Failsafe=true`、`Reason=LinkLost`、
-  退回 `Manual`、复位 PID/Line/Avoid。
+  （默认 500ms；配置 ≤0 也回退 500ms，超时永不关闭）→ 停车、`Armed=false`、
+  `Failsafe=true`、`Reason=LinkLost`、退回 `Manual`、复位 PID/Line/Avoid。
 - **非 Link**：只在 `PS2.Attempted` 的拍更新失败计数。若 `Present=true`：
   清 `PS2FailCount`、`PS2OK=true`、`PS2EverConnected=true`；如果当前锁存
   的正是 `PS2Lost`，清 `Failsafe`/`Reason`（但**不自动 arm**）。
@@ -295,6 +291,10 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
   同时 `Armed=false`。
 - 从未成功连接过的手柄不会触发 failsafe，只保持 disarmed；慢路径每秒重试
   配置。
+- Arcade 硬件层把 PS2 状态拆成 `ps2Present`（握手成功）、`ps2OK`（最近
+  一次快读）和 `ps2FailCount`：快读失败立即清 `ps2OK`（安全层开始累计），
+  连续 3 次失败才清 `ps2Present`，之后才允许 ≤1 次/秒 `Reconfigure()`；
+  AkeMan 同样按 3 次失败拆本地 presence。
 
 ### 5.3 按键（`control/mode.go` `handleButtons`）
 
@@ -314,12 +314,14 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 
 `control.SetMode(st, cfg, mode, nowMs)` 是唯一的“模式回退”路径：
 
-- 非法模式、`Auto` 但 `AllowAuto=false`、`Link` 但 `AllowLink=false` →
-  回退 `Manual`。
+- 非法模式号（>3）→ 回退 `Manual` 并锁存 `FailsafeModeChange`；合法但
+  `Auto` 且 `AllowAuto=false`、`Link` 且 `AllowLink=false` → 只回退
+  `Manual`，不额外锁存。`FailsafeProtocol` 仍预留（OI-20）。
 - 任何切换都 `Armed=false`、`PID.Reset()`、`Line=LineState{}`、
   `Avoid=AvoidState{}`。
-- 进入 Link：清 `PS2FailCount`/`Failsafe`/`Reason`，记录
-  `LinkStartMs=nowMs`，`HostOK=true`；但保持 disarmed，等 `SetReady(true)`。
+- 进入 Link：清 `PS2FailCount`，**只清 `PS2Lost` 锁存**（`Disarmed`/
+  `LinkLost`/`Protocol` 等保留），记录 `LinkStartMs=nowMs`，`HostOK=true`；
+  保持 disarmed，等 `SetReady(true)`。`SetReady(true)` 清全部锁存并 arm。
 - 退出 Link：`HostOK=false`、`LinkStartMs=0`；不清已锁存的 failsafe。
 
 主机 `comm` 路径不调用“回退”：非法值返回 `BAD_PARAM`，不支持的模式返回
@@ -351,9 +353,10 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
   由 SELECT/主机 `Stop` 触发。
 
 清除后控制帧（含安全中位）重新接管。Arcade 没有转向舵机，`ApplyAction`
-只处理 `SonarAngle`；由于声呐驱动帧在 Manual/Tracker 下每拍都会写角度
-（Arcade 没有写入缓存），主机声呐位置不能像 AkeMan 那样跨拍保持
-（开放问题 OI-19）。
+只处理 `SonarAngle`；主机声呐位置同样写为持久覆盖，在 `!Armed 或 Link`
+期间跨拍保持。Arcade 的 `setSonarAngle` 也按角度缓存（相同则跳过 I2C），
+OI-19 已关闭。SELECT 经 `FlagStopped`、主机 Stop 经 `Batch.Stop` 都会在
+主环触发 `clearHostOverrides`，重复 Stop/重复 SELECT 也会清覆盖。
 
 ---
 
@@ -496,22 +499,26 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
 `firmware/internal/control/link.go`
 
 - 只有主机 `System.SetMode(Link)` + `System.SetReady(true)` 才能进入并 arm；
-  不要求 PS2 在线。
+  不要求 PS2 在线。进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存
+  并 arm，`SetReady(false)` 只清 `Armed`。
 - `Chassis.SetDrive(throttle,turn)` 或 `SetWheel(left,right)` 仅在
   Link + armed 时接受；同一批只保留最后一条被接受的驱动命令（Drive 清除
   先前的 Wheel，Wheel 清除先前的 Drive）。
 - **最后一条被接受的驱动命令在 `comm.Handler` 中锁存**，armed Link 期间
   每拍回放到 `Batch.Host`（`DriveSet`/`WheelSet` 带原值）。因此 20Hz 主机
   不再产生“10ms 驱动 + 40ms 停车”的脉冲；主机停止发送后车保持最后速度，
-  直到 500ms 超时。锁存在更新的驱动命令、`Stop`、`SetReady`、模式切换/
+  直到超过 `LinkTimeoutMs`（默认 500ms）。锁存在更新的驱动命令、`Stop`、`SetReady`、模式切换/
   退出 Link（含超时退出）时清除；被拒绝的驱动不更新锁存。`updateLink`
   本身仍只消费 `Host.DriveSet/WheelSet`，未改。
-- 500ms 无有效驱动（从 `max(最后驱动, 进入 Link)` 起；回放不刷新时间戳）
-  → 停车、disarm、`LinkLost`、退回 Manual、复位 PID/Line/Avoid。
+- 超过 `LinkTimeoutMs`（默认 500ms；配置 ≤0 仍回退 500ms，永不关闭）无
+  有效驱动（从 `max(最后驱动, 进入 Link)` 起；回放不刷新时间戳）→ 停车、
+  disarm、`LinkLost`、退回 Manual、复位 PID/Line/Avoid。
 - PS2 模式键（L1/L2/Square）退出 Link 并 disarm；SELECT 急停并退出到
   Manual；START 在 Link 中被忽略。
-- 主机 `Stop` 停车/disarm/`Reason=Disarmed`，但**留在 Link** 并重启
-  500ms grace，主机可再 `SetReady(true)`。
+- 主机 `Stop` 停车/disarm/`Reason=Disarmed`，清主机舵机覆盖，但**留在
+  Link** 并重启 `LinkTimeoutMs` grace，主机可再 `SetReady(true)`。
+- PS2 SELECT 同样停车/disarm 并清覆盖（经 `FlagStopped`），在 Link 下
+  退出到 Manual。
 - 退出 Link 一律 `Armed=false`；Link 模式不持久化到 Flash。
 
 ### 6.6 模式选择小结
@@ -571,9 +578,16 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 - 只读命令（`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw`）当前只回
   `OK`，不携带测量数据；实时数据走 100ms 遥测 EVT 或 OLED。
 - `System.GetStatus` 是例外，返回 5 字节载荷：
-  `[result, mode, armed, level, flags]`。
+  `[result, mode, armed, level, flags]`。flags bit4=`HasIMU`，bit3（障碍）
+  恒 0；`Line.Active` 每 tick 刷新，Link 中 `PS2OK` 每 tick 按最近读取刷新。
+- 车型能力检查先于权限/武装：Arcade（`HasSteeringServo=false`）的
+  `Steering.*` 与（`HasIMU=false`）的 `IMU.ResetYaw` 直接返回
+  `UNSUPPORTED`，不会回 `OK` 假成功。
 - 坏帧/CRC 错/截断不会产生 `BAD_FRAME` 应答；解码器直接丢弃并重同步。
   `ResultBadFrame` 预留给将来显式校验。
+- host 侧 `Conn.Poll/Request` 会把同一次串口 Read 解出的多余帧放入 pending
+  队列（上限 32，满时丢最旧），下次 `Poll`/`Request` 先取队列；避免一次
+  读带出遥测 + 响应时丢掉非匹配帧。
 
 ### 7.3 动作执行
 
@@ -605,6 +619,8 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 - **没有 `-1` 哨兵**：`-1` 是合法低速倒车（旧驱动的 `uint16==0xFFFF`
   哨兵已删除）。
 - PWM TIM4，`Period100Hz=10ms`（100Hz）；`Set(ch, mag*top/100)`。
+- 构造时 PWM `Configure` 或 `Channel` 失败立即 panic（引脚接错/不属于
+  TIM4 不能静默驱动错误通道）。
 - 类型名 `L298N`，若实物丝印为 TB6612FNG，引脚语义兼容；不要因此改控制。
 
 ### 8.2 转向舵机（AkeMan ch0）
@@ -633,18 +649,36 @@ turn=0: pulse = center
 - `servo.SetAngle(ch1, 0..180)`：线性映射到驱动器的 0.5–2.5ms，90°=1.5ms。
 - `ApplySafety` 在未 arm/failsafe 时强制 90°。
 - Automatic 扫描角 `[180,135,45,0]`；Manual 由 LY 控制；Tracker 保持 90°。
-- AkeMan 缓存角度；Arcade 无缓存，Manual/Tracker 每拍重写；Link 下
-  `updateLink` 返回 `SonarAngle=-1`，`ApplyDrive` 跳过（disarm/failsafe 时
-  安全帧仍写 90°）。
+- 两车都缓存角度（相同则跳过 I2C）。Arcade 在 `!Armed 或 Link` 下把主机
+  `SetServoAngle` 写成持久覆盖；Link 下 `updateLink` 返回 `SonarAngle=-1`
+  表示保持不动（disarm/failsafe 时安全帧仍写 90°）。
 
 ### 8.4 编码器
 
 - 左 TIM3（PA6/PA7）、右 TIM2（PA1/PA0），4 倍频，16 位 ARR=0xFFFF。
+- 驱动构造时校验定时器与引脚：TIM1=PA8/PA9、TIM2=PA0/PA1（顺序可交换，
+  只改变计数方向）、TIM3=PA6/PA7、TIM4=PB6/PB7；不匹配启动 panic，避免
+  运行期静默读到 0。
 - `Get()` 返回距上次调用的增量；`GetTotal()` 为累计。
 - 两车每 100ms 把增量换算 `counts/s = delta * 100` 并饱和 int16，供 UI/
   遥测；**没有闭环速度 PID**（明确非目标）。
 - AkeMan 丢弃启动后第一个 100ms 增量（覆盖定时器使能前的配置毛刺）；
   Arcade 不丢弃。
+
+### 8.5 其他驱动加固
+
+- **MPU6050**：yaw 用 int64 累加，输出时饱和到 int32（不按补码回绕）；
+  `ResetYaw` 同时把 `lastTime` 重置为当前时刻，避免下一次 Update 把重置前
+  的时间间隔乘到新 yaw；采样复用 `Dev.reg [1]byte` 与固定 14B 缓冲，不再
+  每样本新建切片。
+- **DWT**：解锁写 `DWT_LAR=0xE0001FB0`（Cortex-M3 通常未实现该寄存器，
+  写入被忽略属正常）；`dwt.Enable()` 失败只降级 PS2/超声时序。
+- **PS2**：0x45 查询得到的手柄类型按 `DS2_*` 原始编码映射
+  （`0x03` DualShock2、`0x01` DualShock、`0x02` GuitarHero、
+  `0x0C` legacy DualShock）。
+- **超声**：`Take()` 在 `interrupt.Disable()` 临界区内读取并清除新数据标志，
+  保证每份回波恰好消费一次；ISR 只记录脉宽。
+- **编码器/电机**：构造期校验引脚/定时器并在错误时 panic（见 §8.1/§8.4）。
 
 ---
 
@@ -695,8 +729,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 
 | 路径/函数 | 作用 | 为什么在这里/这样写 |
 |-----------|------|---------------------|
-| `firmware/akeman/main.go:56-75` | `time.Sleep` 固定 10ms 网格 | 避免 `time.Ticker` 的 zoneinfo/格式化运行时（约 33KB Flash）；落后超一拍跳网格，不补跑 |
-| `firmware/arcade/main.go:55-62` | `time.NewTicker` + `range` | 简化实现；代价是 Flash 余量仅 64B，属于已知风险 |
+| `firmware/akeman/main.go:76-95`、`arcade/main.go:73-100` | `time.Sleep` 固定 10ms 网格 | 避免 `time.Ticker` 的 zoneinfo/格式化运行时（约 33KB Flash）；落后超一拍跳网格，不补跑。两车一致，OI-10 关闭 |
 | `firmware/*/main.go` 主循环 | 输入→命令→控制→执行→应答→遥测→显示 | 固定顺序；控制先于显示；命令先于控制以保证同拍生效 |
 | `control/mode.go:28-57` `Update` | 安全→按键→模式→`ApplySafety` | 唯一控制入口；任何模式都不能绕过最终门 |
 | `control/safety.go:25-75` `UpdateSafety` | PS2 失联/Link 超时/arm 锁存 | 安全状态集中；不在各模式里散落 `if Ready` |
@@ -720,7 +753,9 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `akeman/hardware.go:459-497` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
 | `akeman/hardware.go:595-629` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
 | `arcade/hardware.go:143-197` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
-| `arcade/hardware.go:266-278` `ApplyDrive` | 电机安全门 + 声呐 | 无转向舵机；Manual/Tracker 每拍写声呐角（OI-19）；Link 下驱动帧声呐角为 -1，armed 时 `ApplyDrive` 跳过（声呐由主机显式 `SetServoAngle` 控制）；disarm/failsafe 安全帧仍写 90° |
+| `arcade/hardware.go` `ApplyDrive`/`ApplyAction` | 电机安全门 + 声呐缓存/主机覆盖 | 无转向舵机；`!Armed 或 Link` 下主机 `SetServoAngle` 持久覆盖；Link 下驱动帧声呐角为 -1 表示保持；disarm/failsafe 安全帧仍写 90°；相同角度跳过 I2C（OI-19 关闭） |
+| `comm/commander.go` `steering`/`imu` | 车型能力检查 | Arcade 的 `Steering.*`/`IMU.ResetYaw` 先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
+| `host/internal/link/link.go:41-48,140-196` | pending 帧队列（上限 32） | 同一次 Read 解出的多余帧供后续 Poll/Request；满时丢最旧，不无限增长 |
 | `drivers/motor/l298n.go:76-99` `set` | 方向/PWM/无哨兵 | `-1` 合法低速倒车；越界 clamp |
 | `drivers/ps2/playstation.go:192-230` `ReadGamepadFast` | 单次 0x42、无重试 | 50ms 快路径不拖垮 10ms 环；慢路径单独 reconfig |
 | `drivers/ultrasonic/hcsr04.go:79-90` `Take` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
@@ -837,10 +872,14 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | 避障每次转向过大 | `YawSign` 错、目标/超时、轮子打滑 | OLED yaw 方向；转向超时 | 改 `YawSign`；降 `TankTurnSpeedPct`；检查地面摩擦 |
 | 避障不触发 | IR 无/超声无效/阈值 | `Obstacle` flag、距离、IR | 检查传感器；确认 Auto 模式且 `AllowAuto` |
 | 编码器始终 0 | 定时器/引脚/JTAG 冲突 | PA6/PA7、PA1/PA0；TIM3/TIM2 | 检查接线；首 100ms 增量在 AkeMan 被丢弃属正常 |
-| Link 驱动一冲一停（旧版） | 旧实现驱动不跨拍锁存 | 主机发送频率 | 现已锁存最后驱动到 500ms 超时/Stop/模式切换；若仍一冲一停，查主机是否在发 `stop` 或反复切模式 |
-| 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配 | [`protocol.md`](protocol.md) 权限矩阵 | 先 disarm 或进入 Link；驱动必须 Link + armed |
+| Link 驱动一冲一停（旧版） | 旧实现驱动不跨拍锁存 | 主机发送频率 | 现已锁存最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；若仍一冲一停，查主机是否在发 `stop` 或反复切模式 |
+| 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配，或车型无该能力 | [`protocol.md`](protocol.md) 权限矩阵 | 先 disarm 或进入 Link；驱动必须 Link + armed；Arcade 的 `Steering.*`/`IMU.ResetYaw` 恒 `UNSUPPORTED` |
 | 随机复位/重启 | 电机/舵机堵转导致电源跌落 | 电池电压、5V/3.3V 纹波、共地 | 分开供电、加去耦/大电容；避免堵转 |
-| Arcade 编译超 Flash | 仅余 64B | `-size short` | 先精简代码/字符串；下一次功能变更前改 `Sleep` 网格（OI-10） |
+| Arcade 编译接近 Flash | 余量 31,536B（AkeMan 27,920B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
+| 上电 panic（编码器/电机） | 编码器引脚与 TIM 不匹配，或 PWM Configure/Channel 失败 | 查 `firmware/internal/board` 与接线；编码器只接受固定复用脚 | 修正引脚/定时器或接线；不要绕过构造校验 |
+| 超声 `Take()` 重复/丢事件 | ISR 与主环竞态 | 确认使用关中断临界区版本 | 当前实现 `interrupt.Disable()` 内单次消费（exactly-once） |
+| DWT 解锁无效 | M3 无 LAR | 启动日志 DWT 状态 | `DWT_LAR=0xE0001FB0` 在 M3 通常被忽略；失败只降级 PS2/超声时序 |
+| PS2 手柄类型识别错 | 未按 `DS2_*` 原始编码映射 | 启动日志/`GetControllerType` | 使用 0x45 查询原始字节映射；Arcade 连续 3 次坏包才拆本地 presence |
 | 显示局部花屏 | 页级刷新跨帧 | 正常调试现象 | 降低重绘频率或只刷脏页；不影响控制 |
 
 ---
@@ -893,8 +932,8 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
   值 + 有效窗”的模式，避免单次无效覆盖。
 - 安全相关传感器（IR/超声）必须进入 `obstacleDetected`/避障触发；执行器
   仍只经 `ApplyDrive`。
-- UI/遥测增加字段时注意 Flash（Arcade 余量仅 64B）和 16B 遥测布局
-  （若扩展需改协议版本/长度，不能偷偷加字节）。
+- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 27,920B、Arcade 31,536B）
+  和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
 
 ---
 
