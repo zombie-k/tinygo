@@ -50,8 +50,8 @@ tinygo flash -target=bluepill ./firmware/akeman
 tinygo flash -target=bluepill ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 35,080/4,316（余量
-27,920），Arcade 31,464/4,316（余量 31,536）。两车均用 `Sleep` 10ms 网格。
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 34,776/4,316（余量
+28,224），Arcade 31,240/4,316（余量 31,760）。两车均用 `Sleep` 10ms 网格。
 
 ## 架构地图
 
@@ -75,9 +75,10 @@ firmware/{akeman,arcade} -> firmware/internal/*
 
 1. 单 10ms 环、单硬件所有者：初始化完成后，运行时只有主循环碰
    I2C/电机/舵机并写 UART；RX goroutine 只 `Decoder.Feed` + `mailbox.Push`。
-2. 所有输出经 `control.ApplySafety` → `hw.ApplyDrive`；只有
-   `Armed && !Failsafe` 才运动，否则电机 `Stop()`、转向中位、声呐 90°。
-   模式/FSM/坦克转向不得直接写执行器。
+2. 所有**电机**输出经 `control.ApplySafety` → `hw.ApplyDrive`（唯一电机
+   驱动写入点）；主机舵机定位走 `hw.ApplyAction`。只有 `Armed && !Failsafe`
+   才运动，否则电机 `Stop()`、转向中位、声呐 90°。模式/FSM/坦克转向不得
+   直接写执行器。
 3. `PS2` 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 无驱动超过
    `LinkTimeoutMs`（默认 500ms；≤0 也回退 500ms，永不关闭）锁存
    `LinkLost` 并退回 Manual；SELECT/`Stop` 永远急停并锁存 `Disarmed`。
@@ -87,7 +88,8 @@ firmware/{akeman,arcade} -> firmware/internal/*
 6. 主机被拒绝的命令不改变 `control.State`；只有 `control.SetMode` 回退。
 7. 车型能力先于权限：Arcade 的 `Steering.*`/`IMU.ResetYaw` 返回
    `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` 线上 µs 夹到标定范围；
-   Status bit4=`HasIMU`、bit3 恒 0。
+   Status bit4=`HasIMU` 能力（host 显示 `imu_cap`；遥测 bit4 才是 IMU 健康
+   `imu`），bit3 恒 0。
 8. OLED 页级阻塞：250ms 重绘、20ms 最多 1 页、5 次失败关闭；禁止 DMA/
    中断刷屏/总线仲裁；事务有界（每页命令 4B + 数据 129B 两次事务），
    运行时只在主循环。
@@ -104,8 +106,8 @@ firmware/{akeman,arcade} -> firmware/internal/*
 | OLED 全黑 | 0x3C、PB6/PB7、上拉；连续 5 次失败会关闭显示 |
 | 超声一直 `--`/`0xFFFF` | DWT 日志、Trig PB10/Echo PB11、5V、4m 外无回波 |
 | 舵机堵转/发热 | 机械端点/trim/连杆；断电；调 `TrimNs`，不要改 Min/Max 硬顶 |
-| Arcade 构建接近 Flash 上限 | 余量 31,536B；仍用 `-size short`；精简字符串/抽象 |
-| Link 一冲一停（旧版） | 固件已锁存最后驱动；主机只需发帧刷新保活（`LinkTimeoutMs` 默认 500ms） |
+| Arcade 构建接近 Flash 上限 | 余量 31,760B；仍用 `-size short`；精简字符串/抽象 |
+| Link 一冲一停（旧版） | 固件已锁存最后驱动；只有 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新保活（`LinkTimeoutMs` 默认 500ms），Ping/Status/调参不保活 |
 | 上电即 panic（编码器/电机） | 编码器引脚与定时器不匹配，或 PWM Configure/Channel 失败；查 `board` 与接线 |
 | Tracking1/2/3 恒 0 | 未调用 `board.DisableJTAG()`（PA15/PB3/PB4） |
 | 循迹方向反 | 先改 `LineOrder`，不要改 PID 符号 |

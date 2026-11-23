@@ -15,13 +15,18 @@
 
 ## 关键现状（2026-11-23 复审）
 
-- 最终尺寸：AkeMan 35,080B Flash / 4,316B RAM；Arcade 31,464B / 4,316B
+- 最终尺寸：AkeMan 34,776B Flash / 4,316B RAM；Arcade 31,240B / 4,316B
   （预算 63,000B / 12,288B）。两车均用 `Sleep` 固定 10ms 网格，OI-10 关闭。
 - Link：`LinkTimeoutMs` 默认 500ms，配置 ≤0 也回退 500ms；进入 Link 只清
   `PS2Lost`，`SetReady(true)` 清全部锁存并 arm；驱动锁存最后一条命令。
+  Link 心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，
+  Ping/Status/调参帧不保活；超时同样作用于 disarmed Link。
+- 主机 Stop 赢过整批：同批所有动作丢弃，重复 Stop/SELECT 也跳过动作批；
+  `SuppressStart` 抑制同拍 PS2 START 重新武装。
 - Arcade 能力：无转向舵机/IMU，对应 `Steering.*`/`IMU.ResetYaw` 返回
   `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` 线上 µs 夹到标定范围。
-- Host GUI（`gui/ui.py`、`gui/pid.py`）提供 Link/Arm 按钮并显示结果码；
+- Host GUI（`gui/ui.py`、`gui/pid.py`）提供 Link+Arm 一键（同发
+  `SetMode(Link)`+`SetReady(1)`）、单独 Arm 与结果码显示；
   `simulator.py` 是历史旧帧，不兼容当前协议。
 
 ## 文档

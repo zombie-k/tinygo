@@ -28,8 +28,9 @@
 
 ## 安全门
 
-- 所有执行器输出必须经 `control.ApplySafety` → `hw.ApplyDrive`；只有
-  `Armed && !Failsafe` 才允许**运动**，否则电机 `Stop()`、转向中位、
+- 所有**电机**输出必须经 `control.ApplySafety` → `hw.ApplyDrive`（唯一电机
+  驱动写入点）；主机舵机定位走 `hw.ApplyAction`（同样先过权限/安全门）。
+  只有 `Armed && !Failsafe` 才允许**运动**，否则电机 `Stop()`、转向中位、
   声呐 90°。模式、FSM、坦克转向不得直接写执行器。
 - **显式例外**：主机在 `!Armed 或 Link` 下的舵机定位（`Steering.*`/
   `Sonar.SetServoAngle`，FR-ACT-04/08）是允许的调参动作，不产生运动；
@@ -65,13 +66,14 @@
   `Steering.SetAngle/SetPulse/Center` 和（`HasIMU=false`）的 `IMU.ResetYaw`
   返回 `UNSUPPORTED`，不得回 `OK` 假成功。
 - `SetPID` 每个增益必须在 `0..10000`（×1000），越界 `BAD_PARAM`；
-  `GetStatus` flags bit4=`HasIMU`，bit3 恒 0（障碍位只在遥测）。
+  `GetStatus` flags bit4=`HasIMU` 能力（host 显示 `imu_cap`；遥测 bit4 才是
+  IMU 健康 `imu`），bit3 恒 0（障碍位只在遥测）。
 
 ## 资源上限
 
 - Flash ≤63,000B、RAM ≤12,288B；热路径禁止堆分配（固定数组）。
-- 最终实测：AkeMan 35,080B / 4,316B（Flash 余量 27,920B），Arcade
-  31,464B / 4,316B（余量 31,536B）。两车均用 `Sleep` 固定 10ms 网格，
+- 最终实测：AkeMan 34,776B / 4,316B（Flash 余量 28,224B），Arcade
+  31,240B / 4,316B（余量 31,760B）。两车均用 `Sleep` 固定 10ms 网格，
   OI-10 已关闭；新增字符串/抽象/日志前仍先评估。
 - 两车构建必须用 `-size short` 对比预算。
 

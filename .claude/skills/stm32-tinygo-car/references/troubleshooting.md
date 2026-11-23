@@ -47,8 +47,8 @@
 
 ## Arcade Flash 余量
 
-- 现状：Arcade 31,464B / 63,000B，余量 31,536B（AkeMan 35,080B，余量
-  27,920B）。两车都用固定 `time.Sleep` 10ms 网格，OI-10 已关闭。
+- 现状：Arcade 31,240B / 63,000B，余量 31,760B（AkeMan 34,776B，余量
+  28,224B）。两车都用固定 `time.Sleep` 10ms 网格，OI-10 已关闭。
 - 每次构建仍用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
 
 ## 上电 panic / 驱动构造失败
@@ -68,7 +68,7 @@
 | 电机不转 | 未 arm、level=0、failsafe、IR 限速、电池 |
 | 一侧轮反转 | 电机线/方向脚接反；不要只改控制符号 |
 | 转向反向/跑偏 | 舵机安装、`TrimNs`、LX 符号 |
-| 循迹方向反 | `LineOrder`（AkeMan 看 `E:`、Arcade 看 `PIDerr:`） |
+| 循迹方向反 | `LineOrder`（AkeMan 看 `E:`、Arcade 看 `Trk:`） |
 | Tracking1/2/3 恒 0 | 未关闭 JTAG；确认 `board.DisableJTAG()` |
 | 编码器恒 0 | PA6/PA7、PA1/PA0；AkeMan 首 100ms 增量被丢弃属正常 |
 | Link 一冲一停（旧版） | 最后驱动已锁存到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；查主机是否发 `stop` |

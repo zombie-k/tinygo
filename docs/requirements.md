@@ -1,6 +1,6 @@
 # 双车固件需求基线（AkeMan / Arcade）
 
-- 版本：1.3（2026-11-23）
+- 版本：1.4（2026-11-23）
 - 状态：当前实现基线；可作为重新设计的需求输入
 - 适用仓库：本仓库（根目录）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2
@@ -337,8 +337,8 @@
 | FR-LINK-05 | Link 中 PS2：START 忽略；L1/L2/Square 退出 Link 并 disarm；SELECT 急停并退出到 Manual | `TestLinkStartIgnored`、`TestLinkModeKeyExits`、`TestLinkSelectExitsAndStops` |
 | FR-LINK-06 | Link 中 `System.Stop`/`Chassis.Stop`：停车、disarm、`Reason=Disarmed`，但仍留在 Link；重启 grace，主机可再 `SetReady(true)` | `TestStopAlwaysAccepted`、`TestSetReadyClearsLinkLost` |
 | FR-LINK-07 | Link 期间忽略 PS2 健康状态（可无手柄）；但 PS2 SELECT 仍有效 | `TestLinkIgnoresPS2`、`TestLinkSelectExitsAndStops` |
-| FR-LINK-08 | 驱动命令按车种混控：Drive 用 `mixWheels`；Wheel 直接给左右轮。最后一条被接受的 Drive/Wheel 在 Handler 中锁存，armed Link 期间每拍回放（20Hz 主机不再产生 10ms 脉冲 + 40ms 停车）；直到更新的驱动命令、`Stop`、`SetReady`、模式切换/退出 Link 或超过 `LinkTimeoutMs`（默认 500ms）才清除。被拒绝的驱动不更新锁存 | `TestLinkDriveAndWheel`、`TestLatchedDriveReplaysAcrossBatches`、`TestStopClearsLatchedDrive`、`TestDisarmAndModeChangeClearLatchedDrive` |
-| FR-LINK-09 | Link 不持久化到 Flash；`AllowLink` 可在配置中关闭；关闭时 `SetMode(Link)` 返回 UNSUPPORTED 且状态不变 | `TestSetModeUnsupportedByConfig` |
+| FR-LINK-08 | 驱动命令按车种混控：Drive 用 `mixWheels`；Wheel 直接给左右轮。最后一条被接受的 Drive/Wheel 在 Handler 中锁存，armed Link 期间每拍回放（20Hz 主机不再产生 10ms 脉冲 + 40ms 停车）；直到更新的驱动命令、`Stop`、`SetReady`、模式切换/退出 Link 或超过 `LinkTimeoutMs`（默认 500ms）才清除。被拒绝的驱动不更新锁存。**Link 心跳只由** Drive/Wheel（含被拒绝的帧）、`SetMode(Link)`、`SetReady(true)` 刷新；Ping/Status/SetTelemetry/调参帧不保活，超时同样作用于 disarmed Link | `TestLinkDriveAndWheel`、`TestLatchedDriveReplaysAcrossBatches`、`TestStopClearsLatchedDrive`、`TestDisarmAndModeChangeClearLatchedDrive` |
+| FR-LINK-09 | Link 不写入 Flash；`AllowLink` 可在配置中关闭；关闭时 `SetMode(Link)` 返回 UNSUPPORTED 且状态不变 | `TestSetModeUnsupportedByConfig` |
 
 ### 6.7 FR-ACT：执行器
 
@@ -375,11 +375,12 @@
 | FR-COMM-05 | Mailbox：8 槽 SPSC，`head/tail` 原子；满时丢新帧并置 overflow；零值可用；不阻塞 | `TestMailboxFIFOAndOverflow`、`TestMailboxConcurrentSPSC`、`TestMailboxClearOverflow` |
 | FR-COMM-06 | 主环每 10ms 最多 drain 4 帧；每批最多 4 应答/4 动作；应答只在主环写 | `TestBatchCapsAtFourFrames`；代码审查 |
 | FR-COMM-07 | 命令只修改 `control.State` 或产生 `Action`；应用层在 `ApplyDrive` 后执行动作；SetPID/SetLevel 立即生效并附 Action；不分配 | `TestHandleBatchDoesNotAllocate`、`TestActuatorActionsWhileDisarmed` |
-| FR-COMM-08 | `System.GetStatus` 返回 `[result,mode,armed,level,flags]`；flags bit0 armed、bit1 PS2、bit2 avoiding、bit4 `HasIMU`、bit5 line、bit6 Link、bit7 failsafe；bit3（obstacle）恒 0，障碍位只在遥测。`Line.Active` 每 tick 按输入刷新（与模式无关）；Link 中 `PS2OK` 每 tick 按最近读取刷新 | `TestStatusReply`、`TestStatusIMUBit`、`TestLineActiveTracksInputInAllModes` |
-| FR-COMM-09 | `System.SetTelemetry(0/1)` 开/关遥测；其他值 BAD_PARAM；命令不持久化 | `TestSetTelemetry` |
+| FR-COMM-08 | `System.GetStatus` 返回 `[result,mode,armed,level,flags]`；flags bit0 armed、bit1 PS2、bit2 avoiding、bit4 `HasIMU`（能力位，host `status` 显示 `imu_cap`；遥测 bit4 才是 IMU 健康 `imu`）、bit5 line、bit6 Link、bit7 failsafe；bit3（obstacle）恒 0，障碍位只在遥测。`Line.Active` 每 tick 按输入刷新（与模式无关）；Link 中 `PS2OK` 每 tick 按最近读取刷新 | `TestStatusReply`、`TestStatusIMUBit`、`TestLineActiveTracksInputInAllModes` |
+| FR-COMM-09 | `System.SetTelemetry(0/1)` 开/关遥测；其他值 BAD_PARAM；命令不写入 Flash | `TestSetTelemetry` |
 | FR-COMM-10 | `SetPID` 载荷为 3×int16 大端（增益×1000），每项必须在 `0..10000`，越界 `BAD_PARAM` 且不修改 PID；`SetLevel` 为 u8，超过 MaxLevel 钳位；长度不足 `BAD_PARAM` | `TestPIDTuningWhileDisarmed`、`TestPIDGainRangeValidation`、`TestLevelClampAndAction`、`TestBadPayloadLengthsAndValues` |
 | FR-COMM-11 | 同批 Stop/模式/arm 转换必须清除本批更早接受的 Drive/Wheel，防止 pre-stop 驱动在重新 arm 后残留 | `TestStopClearsEarlierDriveInSameBatch`、`TestModeAndArmTransitionsClearEarlierDriveInSameBatch` |
 | FR-COMM-12 | 车型能力检查先于权限/武装：载荷长度合法时，Arcade（`HasSteeringServo=false`）的 `Steering.SetAngle/SetPulse/Center`、Arcade（`HasIMU=false`）的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不得回 `OK` 假成功；`SetPulse` 线上 µs 夹到标定舵机范围 | `TestSteeringUnsupportedWithoutServo`、`TestIMUResetUnsupportedWithoutIMU`、`TestSteeringPulseClampsToServoRange` |
+| FR-COMM-13 | **Stop 赢过整批（stop-wins）**：一批中只要含被接受的 `System.Stop`/`Chassis.Stop`，本批所有动作全部丢弃（包括 Stop 之后到达帧追加的动作）；重复 Stop/重复 SELECT（无状态迁移）同样跳过动作批；本拍任一方向的 arm/模式变化也丢弃整批动作；应用层置 `SuppressStart`，同拍非 Link 的 PS2 START 不得重新武装。保证 `[SteeringAngle, Stop]` 任何顺序都不会在安全中位后移动舵机 | `TestStopClearsEarlierActions`、`TestActionAfterStopDiscarded`、`TestModeAndArmTransitionsClearEarlierActions`、`TestBatchStopFlag`、`TestSuppressStartKeepsDisarmed` |
 
 ### 6.10 FR-TELE：遥测
 
@@ -424,7 +425,7 @@
 | ID | 需求 | 验证 |
 |----|------|------|
 | NFR-RES-01 | 两车 Flash ≤63,000B、RAM ≤12KB（12,288B） | `tinygo build -size short` |
-| NFR-RES-02 | 2026-11-23 复审实测：AkeMan 35,080/4,316（Flash 余量 27,920）；Arcade 31,464/4,316（余量 31,536）；两车均用 `Sleep` 网格，OI-10 关闭 | `analysis.md` §7；构建日志 |
+| NFR-RES-02 | 2026-11-23 终审实测：AkeMan 34,776/4,316（Flash 余量 28,224）；Arcade 31,240/4,316（余量 31,760）；两车均用 `Sleep` 网格，OI-10 关闭 | `analysis.md` §7；构建日志 |
 | NFR-RES-03 | 控制/协议/显示热路径禁止堆分配（`make/new/append` 扩容/字符串拼接）；固定数组 | `TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc`、`TestAppendItoaDoesNotAllocate`、`TestShowLineBytesNoAlloc` |
 | NFR-RES-04 | 遥测/协议/显示缓冲为固定大小；mailbox 8 帧；无动态内存 | 代码审查 |
 
@@ -457,7 +458,7 @@
 |----|------|------|
 | NFR-TEST-01 | 纯包测试命令通过：`go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt` | 2026-11-23 通过 |
 | NFR-TEST-02 | 驱动/传输测试通过：`oled`（设备事务）、`oled/fb`、`servo`、`mpu6050`、`ps2/buttons`、`host/internal/link`（帧队列） | 2026-11-23 通过 |
-| NFR-TEST-03 | 两车 TinyGo 构建通过；host `go build ./host/ioctl ./host/pi4b ./host/gamepad` 通过；Go 测试 181 项、Python protocol 18 项通过 | 2026-11-23 通过 |
+| NFR-TEST-03 | 两车 TinyGo 构建通过；host `go build ./host/ioctl ./host/pi4b ./host/gamepad` 通过；Go 测试 183 项、Python protocol 18 项通过 | 2026-11-23 通过 |
 | NFR-TEST-04 | 协议 golden、CRC、遥测布局、坏帧重同步、mailbox 并发必须有测试 | `pkg/protocol/*_test.go` |
 | NFR-TEST-05 | 安全/模式/循迹/避障/权限必须有 host 测试；新增行为先写失败测试 | 测试列表见 §11 |
 | NFR-TEST-06 | 实车清单逐项记录通过/失败/现象/后续；未通过项不得删除 | `verification.md`；当前未实车 |
@@ -585,7 +586,7 @@
 | 未知 DEV/CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD |
 | 长度/参数非法 | BAD_PARAM | BAD_PARAM | BAD_PARAM | BAD_PARAM |
 
-表中的 `BUSY`/`NOT_ARMED`/`UNSUPPORTED`/`BAD_PARAM` 均不改变 `control.State`；被拒绝的 Drive/Wheel 仍刷新 Link 保活时间戳但不产生驱动。Arcade 的 `Steering.*` 与 `IMU.ResetYaw` 因车型能力返回 `UNSUPPORTED`（先于权限/武装检查）；PID 增益越界为 `BAD_PARAM`。只有 `control.SetMode`（按键/控制层兜底，非主机路径）会回退 Manual。
+表中的 `BUSY`/`NOT_ARMED`/`UNSUPPORTED`/`BAD_PARAM` 均不改变 `control.State`；被拒绝的 Drive/Wheel 仍刷新 Link 保活时间戳但不产生驱动。心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，Ping/Status/调参帧不保活；因此 host 进入 Link 后需在 500ms 内 arm（GUI Link+Arm 一键）。Arcade 的 `Steering.*` 与 `IMU.ResetYaw` 因车型能力返回 `UNSUPPORTED`（先于权限/武装检查）；PID 增益越界为 `BAD_PARAM`。只有 `control.SetMode`（按键/控制层兜底，非主机路径）会回退 Manual。
 
 ## 9. 配置默认值
 
@@ -656,11 +657,11 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | ID | 验收标准 | 状态 |
 |----|----------|------|
-| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23 复审：35,080/4,316、31,464/4,316 |
-| AC-02 | `go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt` 全通过；驱动/传输测试（含 `oled`、`host/internal/link`）通过 | ✅ 2026-11-23（181 项 Go 测试） |
+| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23 终审：34,776/4,316、31,240/4,316 |
+| AC-02 | `go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt` 全通过；驱动/传输测试（含 `oled`、`host/internal/link`）通过 | ✅ 2026-11-23（183 项 Go 测试） |
 | AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；Python protocol 测试通过 | ✅ 2026-11-23（18 tests） |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
-| AC-05 | 所有执行器写入经 `hw.ApplyDrive` 门；PS2 失联、Tracker、Auto、坦克转向、SELECT 场景均停车 | ✅ host 测试；实车待验证 |
+| AC-05 | 所有**电机**写入经 `hw.ApplyDrive` 门（舵机定位另经 `ApplyAction`，不产生运动）；PS2 失联、Tracker、Auto、坦克转向、SELECT 场景均停车 | ✅ host 测试；实车待验证 |
 | AC-06 | `-1` 速度、负 Itoa、IR 回高、循迹丢线方向、声呐 `-1` 覆盖均有代码修复或测试 | ✅ 代码/测试；IR 旧包已移出主路径 |
 | AC-07 | 新协议帧/CRC/遥测在固件与 host CLI 互通；错误帧可重同步 | ✅ host 测试/golden；实车待验证 |
 | AC-08 | 避障 FSM 无不可达状态；扫描约 1.1–1.2s；冷却/45° 优先/超时生效 | ✅ host 测试；实车待验证 |
@@ -698,20 +699,21 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | FR-LINK-01..09 | `control/link.go:8-22`、`safety.go:25-47,97-124`、`comm/commander.go` | `mode_test.go` Link 测试、`commander_test.go` |
 | FR-ACT-01..08 | `drivers/motor`、`drivers/servo`、`akeman/hardware.go:385-497`、`arcade/hardware.go:266-287` | 代码审查；`servo_test.go` |
 | FR-DISP-01..06 | `drivers/oled`、`oled/fb`、`akeman/ui.go`、`arcade/ui.go`、`ServiceDisplay` | `fb_test.go`；实车 |
-| FR-COMM-01..12 | `pkg/protocol`、`comm/commander.go`、两车 `main.go` | `frame_test.go`、`commander_test.go`、`mailbox_test.go` |
+| FR-COMM-01..13 | `pkg/protocol`、`comm/commander.go`、两车 `main.go` | `frame_test.go`、`commander_test.go`、`mailbox_test.go` |
 | FR-TELE-01..05 | `pkg/protocol/telemetry.go`、`SendTelemetry` | `TestTelemetryGoldenLayout`、`TestTelemetryRoundTrip` |
 | FR-CFG-01..09 | `firmware/*/config.go`、`control/types.go` | 代码审查；`TestNewState`、`TestLevelButtons` |
 | NFR-TIM-01..07 | `main.go`、`config.go`、`hardware.go` | 代码审查；实车 10 分钟 |
-| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（35,080/31,464）；`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc` |
+| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（34,776/31,240）；`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc` |
 | NFR-REL-01..07 | `safety.go`、`ServiceDisplay`、`ReadGamepadFast`、`Decoder` | 测试；实车 |
 | NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt`；2026-11-22 Task 21 |
-| NFR-TEST-01..06 | 测试命令；`verification.md` | 2026-11-23 结果（181 Go + 18 Python）；实车待验证 |
+| NFR-TEST-01..06 | 测试命令；`verification.md` | 2026-11-23 结果（183 Go + 18 Python）；实车待验证 |
 
 ## 12. 变更记录
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
-| 1.3 | 2026-11-23 | 审计修复同步：最终尺寸 AkeMan 35,080/4,316、Arcade 31,464/4,316；Arcade 改用 `Sleep` 10ms 网格（OI-10 关闭）；`LinkTimeoutMs<=0` 回退 500ms；进入 Link 只清 `PS2Lost`，`SetReady(true)` 清全部锁存；非法模式号（>3）锁存 `FailsafeModeChange`（OI-16 关闭，新增 OI-20 跟踪 `FailsafeProtocol` 预留）；Arcade `Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` µs 夹紧；Status bit4=`HasIMU`；Arcade 声呐缓存/覆盖持久化（OI-19 关闭）、PS2 三态（OI-13 关闭）；驱动加固；host 帧队列与 GUI Link/Arm；测试 181 Go + 18 Python |
+| 1.4 | 2026-11-23 | 终审同步：最终尺寸 AkeMan 34,776/4,316（余量 28,224）、Arcade 31,240/4,316（余量 31,760）；新增 FR-COMM-13 stop-wins（同批 host Stop 丢弃全部动作，重复 Stop/SELECT 跳过动作批，`SuppressStart` 抑制同拍 START）；Arcade `ActionSonarAngle` 持久覆盖 + 写缓存；Arcade UI 线误差标签 `Trk:`；host Status flags bit4 渲染 `imu_cap`（能力）而遥测保留 `imu`（健康）；GUI Link+Arm 一键同发 `SetMode(Link)`+`SetReady(1)`；测试 183 Go + 18 Python |
+| 1.3 | 2026-11-23 | 审计修复同步（历史，资源数字已被 1.4 取代）：当时尺寸 AkeMan 35,080/4,316、Arcade 31,464/4,316；Arcade 改用 `Sleep` 10ms 网格（OI-10 关闭）；`LinkTimeoutMs<=0` 回退 500ms；进入 Link 只清 `PS2Lost`，`SetReady(true)` 清全部锁存；非法模式号（>3）锁存 `FailsafeModeChange`（OI-16 关闭，新增 OI-20 跟踪 `FailsafeProtocol` 预留）；Arcade `Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` µs 夹紧；Status bit4=`HasIMU`；Arcade 声呐缓存/覆盖持久化（OI-19 关闭）、PS2 三态（OI-13 关闭）；驱动加固；host 帧队列与 GUI Link/Arm；测试 181 Go + 18 Python |
 | 1.2 | 2026-11-22 | Task 21：旧 `pkg/*`、`sensor/*` 归档至 `legacy/`，`firmware/compilecheck` 删除（由两车构建替代）；AC-13/AC-17 闭环，OI-12 关闭；`pkg/` 仅剩 `protocol`、`textfmt`。终审修正：OLED 页分命令/数据两次事务（IF-I2C-02）、armed Link 最后驱动锁存（FR-LINK-08）、Stop/转换清动作、UI 热路径零分配、FR-SAFE-01 明确舵机定位例外、遥测 bit7 统一 failsafe；资源复测（旧基线，已被 1.3 取代） |
 | 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
 | 1.0 | 2026-11-22 | 首次建立当前实现需求基线（Task 18）：HR/IF/FR/NFR/AC/OI 编号、两车画像、状态机、配置默认值、追溯矩阵 |
@@ -731,7 +733,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-07 | Python GUI 是否必须同步 | CLI/pi4b 已同步；GUI 为可选 | 用户 | 交付范围 |
 | OI-08 | 电池/稳压/驱动丝印规格未记录 | 仓库无标称电压/容量 | 用户硬件资料 | 电源验证无法闭环 |
 | OI-09 | 实车 PID/trim/YawSign/LineOrder/阈值未标定 | 全部默认值 | 标定者 | 控制效果 |
-| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | **已解决（2026-11-23）**：Arcade 改用同款 `Sleep` 10ms 网格，Flash 31,464B，余量 31,536B | 开发者 | 已关闭 |
+| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | **已解决（2026-11-23）**：Arcade 改用同款 `Sleep` 10ms 网格，终审 Flash 31,240B，余量 31,760B | 开发者 | 已关闭 |
 | OI-11 | 避障单角 >1s/整体 >10s 硬超时未实现 | 当前固定 250ms×4 角 | 开发者/用户 | 异常场景有界性 |
 | OI-12 | 旧 `pkg/`、`sensor/` 迁 `legacy/` | 已归档（2026-11-22 Task 21） | 开发者 | 已解决：根目录整洁/gofmt |
 | OI-13 | Arcade PS2 本地 presence 一次失败即拆 | **已解决（2026-11-23）**：拆为 `ps2Present`（握手）/`ps2OK`（最近读取）/失败计数，连续 3 次失败才拆并允许 ≤1 次/秒重连 | 开发者 | 已关闭 |

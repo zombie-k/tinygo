@@ -68,9 +68,10 @@ tinygo flash -target=bluepill ./firmware/arcade
    电机/舵机/I2C；唯一 UART RX goroutine 只 `Decoder.Feed` + `mailbox.Push`，
    不写 UART、不碰硬件；运行时唯一 UART 写者是主循环（启动配置/MPU 校准/
    启动日志都在进环前完成）。
-2. **安全门**：任何电机/舵机输出必须经 `control.ApplySafety` 和
-   `hw.ApplyDrive`；只有 `Armed && !Failsafe` 才输出，否则电机 `Stop()`、
-   转向中位、声呐 90°。模式/FSM 不得直接写执行器。
+2. **安全门**：任何电机输出必须经 `control.ApplySafety` 和
+   `hw.ApplyDrive`（唯一电机驱动写入点）；主机舵机定位走 `hw.ApplyAction`
+   （同样先过权限/安全门）。只有 `Armed && !Failsafe` 才输出运动，否则电机
+   `Stop()`、转向中位、声呐 90°。模式/FSM 不得直接写执行器。
    PS2 连续 3 次失败（约 150ms）→ `PS2Lost`；Link 无驱动超过
    `LinkTimeoutMs`（默认 500ms；≤0 仍回退 500ms，不会关闭）→ `LinkLost`；
    进入 Link 只清 `PS2Lost`，`Disarmed`/`LinkLost` 等锁存保留；
@@ -88,15 +89,16 @@ tinygo flash -target=bluepill ./firmware/arcade
    Arcade=PC14；不要未核对就改。
 7. **禁止导入** `legacy/` 到生产路径；`pkg/` 只允许 `protocol`/`textfmt`；
    旧 22 字节协议已废弃。
-8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 35,080B/4,316B
-   （Flash 余量 27,920B），Arcade 31,464B/4,316B（余量 31,536B）；两车都用
+8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 34,776B/4,316B
+   （Flash 余量 28,224B），Arcade 31,240B/4,316B（余量 31,760B）；两车都用
    `Sleep` 10ms 网格，OI-10 已关闭。仍不要为抽象/日志/字符串随意增加
    Flash，新功能先评估预算。少引入第三方依赖；TinyGo 兼容性优先。
 9. **车型能力**：Arcade `HasSteeringServo=false` 时 `Steering.SetAngle/
    SetPulse/Center` 返回 `UNSUPPORTED`；`HasIMU=false` 时 `IMU.ResetYaw`
    返回 `UNSUPPORTED`。PID 增益必须 `0..10000`（×1000），否则
    `BAD_PARAM`；`SetPulse` 线上 µs 夹到标定舵机范围。Status bit4 表示
-   `HasIMU`，bit3 恒 0。
+   `HasIMU` 能力（host `status` 显示 `imu_cap`；遥测 bit4 才是 IMU 健康
+   `imu`），bit3 恒 0。
 10. **驱动硬性**：编码器校验 TIM1=PA8/PA9、TIM2=PA0/PA1（可交换）、
     TIM3=PA6/PA7、TIM4=PB6/PB7，不匹配启动 panic；L298N 在 PWM
     Configure/Channel 失败时启动 panic；超声 `Take()` 在关中断临界区内

@@ -10,8 +10,12 @@
       → root.after 回主线程刷新结果标签/遥测/波形
 
 权限前提（由固件裁决，GUI 本身不校验）：
-  - 驱动（Chassis.SetWheel）需先点 Link（System.SetMode(MODE_LINK)）再点
-    Arm（System.SetReady(1)），顺序固定 Link → Arm；未满足时电机不会动。
+  - 驱动（Chassis.SetWheel）需先进入 Link 并 arm。连接栏的 "Link+Arm"
+    单键会背靠背发送 System.SetMode(MODE_LINK) 与 System.SetReady(1)，
+    避免 disarmed Link 的 LinkTimeoutMs（默认 500ms）超时窗口；单独的
+    Arm 按钮用于 Stop 后重新武装（Link 保持）。未满足时电机不会动。
+  - Link 心跳只由 Drive/Wheel（含被拒绝的帧）、SetMode(Link)、
+    SetReady(true) 刷新；Ping/Status/调参帧不保活。
   - Chassis.SetPID、Steering.SetAngle、Sonar.SetServoAngle：未武装或 Link
     时受理；armed 且非 Link 时返回 BUSY。
   - System.Stop 永远受理，停车并 disarm；STOP 按钮任何状态都可用。
@@ -74,7 +78,7 @@ class PIDTunerApp:
         self.setup_ui()
 
     def setup_ui(self):
-        """搭建连接栏（含 Link/Arm 与结果码）、PID 滑杆、电机/舵机控制、
+        """搭建连接栏（含 Link+Arm/单独 Arm 与结果码）、PID 滑杆、电机/舵机控制、
         遥测标签和底部波形图。"""
         # 1. 顶部：串口连接与系统级控制
         frame_conn = ttk.LabelFrame(self.root, text="Connection")
@@ -95,8 +99,9 @@ class PIDTunerApp:
 
         ttk.Button(frame_conn, text="Refresh", command=self.refresh_ports).pack(side=tk.LEFT, padx=5)
 
-        # 系统级控制：先 Link 再 Arm；STOP（下方红色按钮）任何状态都可用。
-        ttk.Button(frame_conn, text="Link", command=self.enter_link).pack(side=tk.LEFT, padx=5)
+        # 系统级控制：Link+Arm 一键进入并武装；Arm 用于重新武装；
+        # STOP（下方红色按钮）任何状态都可用。
+        ttk.Button(frame_conn, text="Link+Arm", command=self.link_and_arm).pack(side=tk.LEFT, padx=5)
         ttk.Button(frame_conn, text="Arm", command=self.arm).pack(side=tk.LEFT, padx=5)
 
         # 最新一条响应的结果码（由 handle_frame 更新）。
@@ -286,19 +291,25 @@ class PIDTunerApp:
         self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID, payload)
         print(f"Sent PID: P={kp} I={ki} D={kd}")
 
-    def enter_link(self):
-        """进入 Link 模式：System.SetMode 载荷为单个模式字节 MODE_LINK。
+    def link_and_arm(self):
+        """Link+Arm 一键：先发 System.SetMode(MODE_LINK)，紧接着发
+        System.SetReady(1)。
 
-        驱动前必须先 Link 再 Arm；STOP 始终可用并会退出武装。
+        固件只有 Drive/Wheel、SetMode(Link)、SetReady(true) 刷新 Link
+        心跳，且 disarmed Link 也会在 LinkTimeoutMs（默认 500ms）后超时
+        退出；分两次点击容易落在超时窗口内，因此一次点击背靠背发送。
+        单独 Arm 按钮仍可用于 Stop 后重新武装（Link 保持不变）。
         """
         self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE,
                          bytes([proto.MODE_LINK]))
+        self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, b"\x01")
 
     def arm(self):
-        """武装：System.SetReady(1)，仅 Link 模式内被固件受理。
+        """重新武装：System.SetReady(1)，仅 Link 模式内被固件受理。
 
-        顺序为 Link → Arm；未进入 Link 时固件返回 NOT_ARMED，结果码会显示在
-        连接栏。STOP 随时可停车并解除武装。
+        首次连接请用 Link+Arm；本按钮用于 Stop 后 Link 仍保持时再次武装。
+        未进入 Link 时固件返回 NOT_ARMED，结果码会显示在连接栏。STOP 随时
+        可停车并解除武装。
         """
         self.send_packet(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, b"\x01")
 

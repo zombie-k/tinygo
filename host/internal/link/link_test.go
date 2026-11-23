@@ -182,3 +182,26 @@ func TestRequestTimesOut(t *testing.T) {
 		t.Fatalf("Request err = %v, want ErrTimeout", err)
 	}
 }
+
+// TestStatusFlagNamesDistinguishesIMUCapability 验证 Status 的 bit4 渲染为
+// imu_cap（车型能力 HasIMU），而遥测同一位仍是 imu（IMU 健康）；其余位名
+// 两者一致，0 值返回 "-"。
+func TestStatusFlagNamesDistinguishesIMUCapability(t *testing.T) {
+	if got, want := StatusFlagNames(1<<4), "imu_cap"; got != want {
+		t.Fatalf("StatusFlagNames(bit4) = %q, want %q", got, want)
+	}
+	if got, want := FlagNames(1<<4), "imu"; got != want {
+		t.Fatalf("FlagNames(bit4) = %q, want %q", got, want)
+	}
+	if got, want := StatusFlagNames(0xFF),
+		"armed,ps2,avoid,obstacle,imu_cap,line,link,failsafe"; got != want {
+		t.Fatalf("StatusFlagNames(0xFF) = %q, want %q", got, want)
+	}
+	if got, want := FlagNames(0xFF),
+		"armed,ps2,avoid,obstacle,imu,line,link,failsafe"; got != want {
+		t.Fatalf("FlagNames(0xFF) = %q, want %q", got, want)
+	}
+	if got, want := StatusFlagNames(0), "-"; got != want {
+		t.Fatalf("StatusFlagNames(0) = %q, want %q", got, want)
+	}
+}

@@ -78,8 +78,10 @@ func run() int {
 		fmt.Println(link.FormatReply(resp))
 		if resp.Cmd == protocol.CmdSystemStatus {
 			if st, ok := link.DecodeStatus(resp); ok {
+				// Status bit4 是能力位 HasIMU → imu_cap；遥测 bit4 是
+				// IMU 健康 → imu（printEvent 仍用 FlagNames）。
 				fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
-					link.ModeName(st.Mode), st.Armed, st.Level, link.FlagNames(st.Flags))
+					link.ModeName(st.Mode), st.Armed, st.Level, link.StatusFlagNames(st.Flags))
 			}
 		}
 

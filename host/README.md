@@ -11,7 +11,7 @@
 | `ioctl/` | 单条命令 CLI：发一帧 REQ，打印响应结果码/载荷 | `/dev/rfcomm0` |
 | `pi4b/` | 树莓派交互控制台，同一帧格式 | `/dev/serial0` |
 | `gui/protocol.py` | Python 版帧编解码 + 遥测解析（`crc8` / `encode_frame` / `decode_frame` / `Telemetry`） | — |
-| `gui/ui.py`、`gui/pid.py` | Tk PID 调参 GUI：Link/Arm/STOP 控制、结果码显示，经 `protocol.py` 收发 | `/dev/rfcomm0` |
+| `gui/ui.py`、`gui/pid.py` | Tk PID 调参 GUI：Link+Arm 一键/单独 Arm/STOP、结果码显示，经 `protocol.py` 收发 | `/dev/rfcomm0` |
 | `gui/simulator.py` | 历史 9 字节 PS2 模拟器演示（旧帧，不兼容当前协议；仅存档） | — |
 | `gamepad/` | 手柄（Switch/Xbox）经蓝牙驱动小车，20 Hz 发 `Chassis.SetDrive` | `/dev/rfcomm0` |
 | `bluetooth/` | HC-05 配置脚本与 `rfcomm bind` 辅助（纯脚本，协议无关） | — |
@@ -31,6 +31,13 @@ AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
   遥测/其他响应不会因一次只取一帧而丢失。
 - 固件侧车型能力先于权限：Arcade 的 `Steering.*` 与 `IMU.ResetYaw`
   返回 `UNSUPPORTED`；PID 增益须在 `0..10000`（×1000）。
+- **Link 心跳只由** `Chassis.SetDrive/SetWheel`（格式正确即刷新，**含被权限
+  拒绝的帧**）、`System.SetMode(Link)`、`System.SetReady(true)` 刷新；
+  `Ping/Status/SetTelemetry` 与调参帧只应答，**不保活**。超时同样作用于
+  disarmed Link（默认 500ms），所以进入 Link 后应在 500ms 内 arm；GUI 的
+  **Link+Arm** 一次点击背靠背发送两帧，避免落入该窗口。
+- `System.GetStatus` 的 flags bit4 是**车型能力** `HasIMU`，host `status`
+  输出渲染为 `imu_cap`；遥测 flags bit4 才是 IMU 健康，输出仍为 `imu`。
 - 遥测为 `EVT System.Telemetry` 的 16 字节载荷（见
   `pkg/protocol/telemetry.go` / `host/gui/protocol.py`）。
 
@@ -56,7 +63,10 @@ go build -o /tmp/ioctl ./host/ioctl
   `-timeout` 默认 `1.5s`。
 - 成功（结果码 `OK`）退出码 `0`，固件返回非 `OK` 退出码 `1`，
   参数错误 `2`，串口/超时 `3`。
-- `status` 额外打印 `mode/armed/level/flags` 的解读。
+- `status` 额外打印 `mode/armed/level/flags` 的解读；Status 的 bit4 是能力
+  位，显示为 `imu_cap`（遥测同名位 `imu` 才是 IMU 健康）。
+- `mode link` 与 `arm 1` 是两条独立进程；因 disarmed Link 也会在默认
+  500ms 后超时，两步需连续执行。更稳妥的是用 GUI 的 Link+Arm 一键。
 - `servo <ch>`：`0` = `Steering.SetAngle`，`1` = `Sonar.SetServoAngle`。
 - `servo-pulse <ch> <us>`：仅 `ch 0`（`Steering.SetPulse`），**线上单位是微秒
   (µs)**；固件内部再换算成 ns。
@@ -88,18 +98,20 @@ CRC8 金标向量和遥测往返。`ui.py`/`pid.py` 已删除旧的 22 字节自
 `System.Stop`、`Steering.SetAngle`、`Sonar.SetServoAngle`。
 `simulator.py` 是历史 9 字节 PS2 演示帧，仅存档参考，不兼容当前协议。
 
-`ui.py`/`pid.py` 顶部提供 **Link**（`System.SetMode(MODE_LINK)`）和 **Arm**
-（`System.SetReady(1)`）按钮，驱动前必须按 **Link → Arm** 顺序操作；STOP
-（`System.Stop`）任何状态都可用，并会停车 disarm。响应帧首字节的结果码显示
-在连接栏的 `Result:` 标签上（只展示最新一条，不做请求/响应匹配，也不需要
-等待响应）。PID/舵机等调参命令在 disarm **或 Link** 时被接受，被拒绝时同样
-通过结果码可见（权限表见下）。
+`ui.py`/`pid.py` 顶部提供 **Link+Arm** 一键按钮：一次点击背靠背发送
+`System.SetMode(MODE_LINK)` 与 `System.SetReady(1)`，避免 disarmed Link 的
+`LinkTimeoutMs`（默认 500ms）超时窗口；单独的 **Arm** 按钮用于 Stop 后重新
+武装（Link 保持）。STOP（`System.Stop`）任何状态都可用，并会停车 disarm。
+响应帧首字节的结果码显示在连接栏的 `Result:` 标签上（只展示最新一条，不做
+请求/响应匹配，也不需要等待响应）。PID/舵机等调参命令在 disarm **或 Link**
+时被接受，被拒绝时同样通过结果码可见（权限表见下）。
 
 ## host/gamepad
 
 `gamepad` 保留了手柄依赖（`github.com/simulatedsimian/joystick`），已改用
-`pkg/protocol` 并每 50ms 发一帧 `Chassis.SetDrive`（即使摇杆不动也发，保持
-Link 存活）。使用前需先进入 Link 并 arm：
+`pkg/protocol` 并每 50ms 发一帧 `Chassis.SetDrive`（即使摇杆不动也发，因此
+能持续刷新 Link 心跳）。使用前需先进入 Link 并 arm；两条 ioctl 命令需在
+500ms 内连续执行（或用 GUI 的 Link+Arm 一键）：
 
 ```bash
 /tmp/ioctl -port /dev/rfcomm0 mode link
@@ -136,5 +148,7 @@ sudo ./host/bluetooth/rfcomm0.sh   # rfcomm release/bind 0 <MAC> 1
 即：**非 Link 只读 + 急停；调参在 disarm 或 Link 时允许；驱动只允许在
 Link 且 armed（固件锁存最后一条驱动到 `LinkTimeoutMs` 默认 500ms
 超时/Stop/模式切换）。** 急停结果码永远是 `OK`，即使其他命令被拒绝。
-Arcade 无转向舵机/IMU，`Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；
-`SetPID` 每项增益须在 `0..10000`（×1000），越界 `BAD_PARAM`。
+Link 心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，`Ping/
+Status/调参`不保活；超时对 disarmed Link 同样生效。Arcade 无转向舵机/IMU，
+`Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；`SetPID` 每项增益须在
+`0..10000`（×1000），越界 `BAD_PARAM`。

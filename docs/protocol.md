@@ -153,10 +153,14 @@ Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
 - bit1 PS2 OK
 - bit2 avoiding（`Avoid.Phase != Idle`）
 - bit3 obstacle —— 状态层不填，恒 0（看遥测）
-- bit4 IMU 能力 —— `cfg.HasIMU`（AkeMan=1，Arcade=0）
+- bit4 IMU 能力 —— `cfg.HasIMU`（AkeMan=1，Arcade=0），**不是** IMU 健康
 - bit5 line active
 - bit6 Link
 - bit7 failsafe
+
+注意 bit4 与遥测同名位语义不同：Status 的是**车型能力**，遥测的是**当前
+IMU 是否可信**。host `status` 输出把 Status bit4 渲染为 `imu_cap`，遥测输出
+仍用 `imu`，不要按同一个名字解读。
 
 `Line.Active` 每 tick 按输入刷新（与模式无关）；Link 中 `PS2OK` 每 tick
 按最近一次 PS2 读取刷新。
@@ -284,18 +288,25 @@ ioctl mode manual        -> OK；退出 Link + disarm
   因此 20Hz 主机（如 gamepad 每 50ms 一帧）产生连续运动，不会一冲一停；
   主机静默超过 `LinkTimeoutMs`（默认 500ms；配置 ≤0 仍回退 500ms，永不
   关闭）仍会 LinkLost 停车。
+- **Link 心跳**只由 `Chassis.SetDrive/SetWheel`（格式正确即刷新，含被权限
+  拒绝的帧）、`System.SetMode(Link)`、`System.SetReady(true)` 刷新；
+  `Ping/Status/SetTelemetry` 与调参帧不保活。超时同样作用于 disarmed
+  Link，所以进入 Link 后须在 `LinkTimeoutMs` 内 arm（GUI 用 Link+Arm
+  一键；ioctl 的 `mode link` + `arm 1` 要连续执行）。
 - `System.SetReady(true)` 在非 Link 返回 `NOT_ARMED`；非 Link 请用手柄
   START arm。
 - `System.Stop`/`Chassis.Stop` 永远 `OK`；Link 中保持 Link 并重启 grace，
   可再次 `SetReady(true)`；主机 Stop（`Batch.Stop`）与 PS2 SELECT
-  （`FlagStopped`）都会清除主机舵机覆盖。
+  （`FlagStopped`）都会清除主机舵机覆盖。**Stop 赢过整批**：本批所有已排队
+  动作都被丢弃（含 Stop 之后到达帧追加的动作），重复 Stop/SELECT 也跳过
+  动作批；主机 Stop 还通过 `SuppressStart` 抑制同拍 PS2 START 重新武装。
 - 超过 `LinkTimeoutMs` 无有效驱动 → 停车、disarm、`Reason=LinkLost`、
   退回 Manual、复位 PID/Line/Avoid。
 - 进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm；
   `SetReady(false)` 只清 `Armed`。
 - PS2 模式键（L1/L2/Square）退出 Link 并 disarm；PS2 SELECT 急停并退回
   Manual；Link 中 PS2 START 被忽略。
-- 退出 Link 一律 `Armed=false`；Link 不持久化到 Flash。
+- 退出 Link 一律 `Armed=false`；Link 不写入 Flash。
 
 ### 6.3 错误/坏帧
 
@@ -340,7 +351,8 @@ ioctl mode manual        -> OK；退出 Link + disarm
   `OK` 假成功。
 - `SetPID` 每个增益必须在 `0..10000`（×1000），越界 `BAD_PARAM` 且不改
   PID；`SetPulse` 线上 µs 在 `comm` 夹到标定范围后才转 ns。
-- `GetStatus` flags bit4=`HasIMU`（AkeMan=1/Arcade=0），bit3 恒 0。
+- `GetStatus` flags bit4=`HasIMU`（能力位；AkeMan=1/Arcade=0，host 显示
+  `imu_cap`），bit3 恒 0；遥测 bit4 才是 IMU 健康（`imu`）。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode`（PS2 按键/
   控制层兜底）会回退 Manual。
 - 非 Link armed 时 `SetPID/SetLevel/舵机` 返回 `BUSY`（不是“PS2 优先”，
@@ -386,8 +398,10 @@ GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
 
 `protocol.py` 是 Go 协议的逐字节镜像（CRC、帧、遥测）。`ui.py`/`pid.py`
 使用 `Chassis.SetPID/SetWheel`、`System.Stop`、`Steering.SetAngle`、
-`Sonar.SetServoAngle`，并提供 Link/Arm 按钮；响应结果码显示在连接栏。
-`simulator.py` 是旧 9 字节演示，不兼容新固件、仅存档。
+`Sonar.SetServoAngle`，并提供 **Link+Arm** 一键（背靠背发送
+`SetMode(Link)` + `SetReady(1)`，避免 disarmed Link 超时窗口）与单独
+**Arm** 按钮；响应结果码显示在连接栏。`simulator.py` 是旧 9 字节演示，
+不兼容新固件、仅存档。
 
 ## 9. 错误处理与重同步
 
@@ -418,7 +432,7 @@ GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
 - 命令/DEV 常量只追加，不重编号；结果码只追加。
 - 遥测固定 16B；扩展要用新 `CMD` 或新版本，不能偷偷加长。
 - `SetPulse` 永远保持 **µs** 线单位；固件内部 ns 换算是实现细节。
-- 命令不持久化到 Flash；重启回到 `config.go` 默认值。
+- 命令不写入 Flash；重启回到 `config.go` 默认值。
 
 ## 11. 相关文件
 

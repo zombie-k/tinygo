@@ -502,7 +502,7 @@ func ModeName(mode uint8) string {
 // Status 是 System.Status 成功响应的解码结果，对应载荷
 // [result, mode, armed, level, flags]；其中 result 已校验为 ResultOK。
 // Mode 取 ModeManual..ModeLink；Armed 0/1；Level 为速度档；Flags 位定义见
-// FlagNames。
+// StatusFlagNames（Status 的 bit4 是车型能力 HasIMU，不是 IMU 健康）。
 type Status struct {
 	Mode, Armed, Level, Flags uint8
 }
@@ -521,12 +521,25 @@ func DecodeStatus(f protocol.Frame) (Status, bool) {
 	}, true
 }
 
-// FlagNames 渲染状态/遥测的 flags 位：bit0 armed、bit1 ps2、bit2 避障中、
-// bit3 有障碍、bit4 imu、bit5 循迹见线、bit6 link、bit7 failsafe；无置位
-// 返回 "-"。
+// FlagNames 渲染遥测 flags（及与遥测同义的位）：bit0 armed、bit1 ps2、
+// bit2 避障中、bit3 有障碍、bit4 imu（IMU 可信/健康）、bit5 循迹见线、
+// bit6 link、bit7 failsafe；无置位返回 "-"。
 func FlagNames(flags uint8) string {
+	return flagNames(flags, "imu")
+}
+
+// StatusFlagNames 渲染 System.Status 的 flags：位布局与遥测相同，但 bit4
+// 是车型能力 HasIMU，而不是当前 IMU 是否健康；因此输出 imu_cap，避免与
+// 遥测的 imu 混淆。其余位名与 FlagNames 一致。
+func StatusFlagNames(flags uint8) string {
+	return flagNames(flags, "imu_cap")
+}
+
+// flagNames 按位拼接名称；bit4 的显示名由调用方选择（telemetry=imu，
+// status=imu_cap）。
+func flagNames(flags uint8, imuName string) string {
 	var names []string
-	for bit, name := range []string{"armed", "ps2", "avoid", "obstacle", "imu", "line", "link", "failsafe"} {
+	for bit, name := range []string{"armed", "ps2", "avoid", "obstacle", imuName, "line", "link", "failsafe"} {
 		if flags&(1<<uint(bit)) != 0 {
 			names = append(names, name)
 		}

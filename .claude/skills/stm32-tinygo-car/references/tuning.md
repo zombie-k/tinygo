@@ -31,7 +31,7 @@
 
 1. 把线放在 Tracking1 正下方。
 2. 看 OLED 行 4（0 起，物理第 5 行）：AkeMan 标签 `E:`、Arcade 标签
-   `PIDerr:`，读数应为负（线在左），车应向左修正。
+   `Trk:`，读数应为负（线在左），车应向左修正。
 3. 若符号相反或车向右修正，改 `LineOrder` 为 `LineTracking1Rightmost`。
 4. 不要改 PID 的 Kp/Kd 符号；那会破坏丢线搜索方向。
 
@@ -80,6 +80,6 @@
 | `StopOnLinkLoss` | true | PS2 失联是否 disarm |
 | `LinkTimeoutMs` | 500 | Link 无驱动超时；配置 ≤0 仍回退 500ms，不会关闭 |
 
-调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 35,080B、Arcade
-31,464B（预算 63,000B，余量分别 27,920B/31,536B），新增参数/字符串前仍
+调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 34,776B、Arcade
+31,240B（预算 63,000B，余量分别 28,224B/31,760B），新增参数/字符串前仍
 先评估。

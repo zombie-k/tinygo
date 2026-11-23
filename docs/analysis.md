@@ -96,7 +96,7 @@ AkeMan 额外在第 5 步后执行 `calibrateMPU()`：先 `Update()` 探测健�
 1. `ReadInputs(tick, nowMs)`：按周期采样 PS2/超声/循迹/IR/IMU/编码器，并保留上一次有效距离。
 2. 主环从 mailbox `Pop` **最多 4 帧**，`comm.Handler.HandleBatch` 处理：修改 `control.State`、生成应答/动作、返回 `HostInput` 快照；`in.Host = batch.Host`。
 3. `control.Update(&st, in, cfg, nowMs)`：`UpdateSafety` → PS2 按键/模式/level → 当前模式产出 `DriveFrame` → `ApplySafety`。
-4. `hw.ApplyDrive(&st, frame)`：唯一电机/舵机写点；电机仅在 `Armed && !Failsafe` 时输出，否则 `Stop()`。两车随后都执行 batch 动作（AkeMan：Steering/Sonar/ResetYaw；Arcade：仅 SonarAngle），使主机定位覆盖本拍安全中位。AkeMan 缓存上次舵机脉宽/角度，未变化时跳过 I2C；Arcade 也缓存声呐角，并在 `!Armed 或 Link` 下保持主机 `SetServoAngle` 覆盖（模式切换/Stop/非 Link 重新 arm 时清除），Link 下 `updateLink` 返回 `SonarAngle=-1` 表示保持不动（disarm/failsafe 时安全帧仍写 90°）。
+4. `hw.ApplyDrive(&st, frame)`：唯一电机驱动写入点（舵机由构造与 `ApplyAction` 写）；电机仅在 `Armed && !Failsafe` 时输出，否则 `Stop()`。两车随后都执行 batch 动作（AkeMan：Steering/Sonar/ResetYaw；Arcade：仅 SonarAngle），使主机定位覆盖本拍安全中位；含 Stop/SELECT 或 arm/模式变化的拍整批动作丢弃。AkeMan 缓存上次舵机脉宽/角度，未变化时跳过 I2C；Arcade 也缓存声呐角，并在 `!Armed 或 Link` 下保持主机 `SetServoAngle` 覆盖（模式切换/Stop/非 Link 重新 arm 时清除），Link 下 `updateLink` 返回 `SonarAngle=-1` 表示保持不动（disarm/failsafe 时安全帧仍写 90°）。
 5. 主环写应答帧（唯一 UART 写者）。
 6. AkeMan/Arcade 的慢路径 PS2 恢复：仅 disarmed 且本地无接收器时，最多 1 次/秒 `Reconfigure()`。
 7. 每 100ms 发遥测 EVT（`st.TelemetryEnabled` 为 true 时），序号自增。
@@ -188,7 +188,7 @@ UART RX goroutine ──> Mailbox ──> comm.HandleBatch ──> HostInput / R
 | P2-13 | `ioctrl.Serialize()` 每次分配 22 字节；AkeMan UI 每 100ms 构造遥测又丢弃；`strconv`/`println` 占 Flash | 设计 §1.2(13)；旧 `legacy/pkg/ioctrl/proto.go:36-56` | **已修复**：`protocol.Encode` 写调用方固定数组、不分配（`pkg/protocol/frame.go:70-91`）；mailbox 固定 8 槽；遥测直接编码写 UART；生产固件不导入 `fmt`/`strconv`（host 工具允许），格式化用 `textfmt`。复审补充：`ui.Draw` 每行在 64B 栈缓冲中用 `append` + `textfmt.AppendItoa` 组装，经 `fb.ShowLineBytes` 写入（无 `Itoa` 字符串分配）；`TestAppendItoaDoesNotAllocate`、`TestShowLineBytesNoAlloc` 守护。 |
 | P2-14 | `TurnPulseFromStick` 的 `+50_000ns` 偏置与 `MidPulseNs` 中心不一致：`turn=0` 输出 1.55ms，`stopDrive` 输出 1.5ms | 旧 `legacy/pkg/servoctrl/servo.go:75-84`；设计 §1.2(14) | **已修复**：`TurnPulseNs` 以 `MidPulseNs+TrimNs` 为锚点，两端固定到 `MinPulseNs`/`MaxPulseNs`（`firmware/internal/control/math.go:73-94`）；`turn=0` 与停车使用同一中位 1.55ms（AkeMan trim=50µs）。测试：`TestTurnPulseNs`。 |
 | P2-15 | 编码器 `Get()` 返回增量却被 UI 标成 Speed；`GetTotal()` 永远 0 | 旧 `legacy/pkg/encoder/hardware.go:100-109` | **已修复**：`Get()` 注释为 delta，`GetTotal()` 累加（`firmware/internal/drivers/encoder/hardware.go:84-97`）；两车每 100ms 将增量换算为 counts/s 并饱和到 int16（`akeman/hardware.go:346-375`、`arcade/hardware.go:241-261`）。 |
-| P2-16 | **已解决**：Arcade 原用 `time.NewTicker` + `range ticker.C`，把 zoneinfo/格式化运行时拉入 Flash（2026-11-22 复审逼近 63KB 上限，余量不足 100B） | `firmware/arcade/main.go:73-90`；AkeMan 同款 `Sleep` 网格 `akeman/main.go:76-90` | **已修复（2026-11-23）**：Arcade 改为同款 `Sleep` 截止时间网格，最终 Flash 31,464B（余量 31,536B）；OI-10 关闭。 |
+| P2-16 | **已解决**：Arcade 原用 `time.NewTicker` + `range ticker.C`，把 zoneinfo/格式化运行时拉入 Flash（2026-11-22 复审逼近 63KB 上限，余量不足 100B） | `firmware/arcade/main.go:73-90`；AkeMan 同款 `Sleep` 网格 `akeman/main.go:76-90` | **已修复（2026-11-23）**：Arcade 改为同款 `Sleep` 截止时间网格，终审 Flash 31,240B（余量 31,760B）；OI-10 关闭。 |
 | P2-17 | **已解决**：Arcade 的 PS2 本地 presence 原在一次坏包后即置 false，AkeMan 连续 3 次才拆 | `arcade/hardware.go` 的 `ps2Present`/`ps2OK`/`ps2FailCount`；`servicePS2Recovery` | **已修复（2026-11-23）**：拆分握手/最近读取/失败计数，连续 3 次失败才拆本地 presence；OI-13 关闭。 |
 | P2-18 | **迁移期状态（已解决）**：旧 `pkg/`、`sensor/` 曾在根目录，`gofmt -l` 报 `pkg/oleddma/abort_stm32f103.go` | `find pkg sensor`；`gofmt -l` 输出 | **已修复（Task 21）**：旧包整体迁入 `legacy/pkg`、`legacy/sensor` 并改 import；`gofmt -l firmware pkg host` 现无输出。 |
 | P2-19 | **设计偏差**：设计 §8.6 的“单角扫描 >1s 强制下一角、整体 >10s 放弃回 Idle”未实现；当前靠固定 `ScanSettleMs=250ms` × 4 角 + turn 超时保证有界 | `firmware/internal/control/avoid.go:104-135`（每角只有 settle 窗口）、`:273-293`（turn 超时） | **保留并记录**：当前 FSM 不会无限扫描（每角固定 250ms），但缺少设计中的硬超时兜底。开放问题 OI-11。 |
@@ -238,21 +238,21 @@ tinygo build -target=bluepill -size short -o /tmp/arcade-doc.elf ./firmware/arca
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | 设计基线（重写前） |
 |------|-----:|-----:|----:|-------------------:|----------------:|-------------------:|
-| AkeMan | 33,284 | 1,796 | 2,520 | **35,080** | **4,316** | 57,752 / 6,208 |
-| Arcade | 29,668 | 1,796 | 2,520 | **31,464** | **4,316** | 58,200 / 8,920 |
+| AkeMan | 32,980 | 1,796 | 2,520 | **34,776** | **4,316** | 57,752 / 6,208 |
+| Arcade | 29,444 | 1,796 | 2,520 | **31,240** | **4,316** | 58,200 / 8,920 |
 
 预算：Flash ≤ 63,000、RAM ≤ 12KB（12,288 字节）。当前余量：
 
 | 固件 | Flash 余量 | RAM 余量 |
 |------|-----------:|---------:|
-| AkeMan | 27,920 | 7,972 |
-| Arcade | 31,536 | 7,972 |
+| AkeMan | 28,224 | 7,972 |
+| Arcade | 31,760 | 7,972 |
 
 说明：
 
 - AkeMan 比重写前小很多：生产路径移除了 `pkg/oleddma` 的 DMA/字体、`i2cbus`、`strconv`/`println`，并改用自定义 5×7 字体与固定缓冲。
-- Arcade 已改用与 AkeMan 相同的 `Sleep` 网格，移除 ticker/zoneinfo 运行时；Flash 从接近 63KB 上限降到 31,464B，OI-10 关闭。两车 Flash 余量均超过 27KB。
-- 资源数字只代表编译产物，未包含实车 I2C/电源抖动；审计修复（Arcade 循环、能力检查、驱动加固等）后于 2026-11-23 复测，结果同步写入 `verification.md`。
+- Arcade 已改用与 AkeMan 相同的 `Sleep` 网格，移除 ticker/zoneinfo 运行时；Flash 曾从接近 63KB 上限降到 31,240B（终审），OI-10 关闭。两车 Flash 余量均超过 28KB。
+- 资源数字只代表编译产物，未包含实车 I2C/电源抖动；终审 stop-wins/动作契约修复后于 2026-11-23 复测，结果同步写入 `verification.md`。
 
 ## 8. 风险与验证边界
 
@@ -266,7 +266,7 @@ go test -count=1 ./firmware/internal/control ./firmware/internal/comm \
         ./firmware/internal/drivers/oled ./firmware/internal/drivers/oled/fb \
         ./firmware/internal/drivers/servo ./firmware/internal/drivers/mpu6050 \
         ./firmware/internal/drivers/ps2/buttons ./host/internal/link
-# 全部 ok（181 个 Test 函数）
+# 全部 ok（183 个 Test 函数）
 
 go build ./host/ioctl ./host/pi4b ./host/gamepad
 # exit 0
@@ -298,7 +298,7 @@ gofmt -l firmware pkg host
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 实车参数未调 | 控制效果差、转向/循迹方向可能相反 | 参数集中在 `config.go`；`LineOrder`/`YawSign`/`SteeringTrimNs` 可配；实车清单逐项记录，不声称已调好 |
-| Arcade Flash 曾余量不足 100B | 已解决（2026-11-23） | Arcade 改用固定 `Sleep` 网格，Flash 31,464B、余量 31,536B；OI-10 关闭 |
+| Arcade Flash 曾余量不足 100B | 已解决（2026-11-23） | Arcade 改用固定 `Sleep` 网格，终审 Flash 31,240B、余量 31,760B；OI-10 关闭 |
 | I2C 400kHz 线长/上拉不稳 | OLED/PCA/MPU 异常、显示卡顿 | 页级事务有界；显示失败 5 次自动关闭；MPU/OLED 初始化失败不阻塞主环；必要时降到 100kHz（需实车） |
 | PS2 150ms 判失联并 disarm | 操作不便；重新 START 才可行驶 | `StopOnLinkLoss` 可配；实车确认是否只停车保持 armed（OI-03） |
 | 避障扫描约 1.1–1.2s（100ms 停车 + 4×260ms 扫描） | 快速障碍反应慢 | `ScanSettleMs` 可调；当前无 1s/10s 硬超时（OI-11）；后续可改连续扫描 |

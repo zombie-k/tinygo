@@ -77,11 +77,13 @@ func run(argv []string) int {
 	}
 
 	// 响应首字节是结果码；Status 额外把 5 字节载荷解码成人可读字段。
+	// Status 的 bit4 是能力位 HasIMU，用 StatusFlagNames 渲染成 imu_cap；
+	// 遥测同名位是 IMU 健康，仍用 FlagNames 渲染成 imu。
 	fmt.Println(link.FormatReply(resp))
 	if resp.Cmd == protocol.CmdSystemStatus {
 		if st, ok := link.DecodeStatus(resp); ok {
 			fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
-				link.ModeName(st.Mode), st.Armed, st.Level, link.FlagNames(st.Flags))
+				link.ModeName(st.Mode), st.Armed, st.Level, link.StatusFlagNames(st.Flags))
 		}
 	}
 	// 固件明确拒绝（非 OK）时退出码 1，便于 shell 脚本区分“链路通但命令被拒”。

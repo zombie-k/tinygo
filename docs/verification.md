@@ -1,6 +1,6 @@
 # 验证记录（AkeMan / Arcade）
 
-- 日期：2026-11-23（审计修复后复测）
+- 日期：2026-11-23（终审 stop-wins / GUI Link+Arm 同步后复测）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / Python 3（本机）
 - 目标：STM32F103C8T6（bluepill），PCB V2
 - 依据：设计 §13.3 的 14 项实车清单；需求 [`requirements.md`](requirements.md)
@@ -118,16 +118,17 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|---------:|------|
-| AkeMan | 33,284 | 1,796 | 2,520 | **35,080** | **4,316** | 27,920 | 7,972 | ✅ 通过 |
-| Arcade | 29,668 | 1,796 | 2,520 | **31,464** | **4,316** | 31,536 | 7,972 | ✅ 通过 |
+| AkeMan | 32,980 | 1,796 | 2,520 | **34,776** | **4,316** | 28,224 | 7,972 | ✅ 通过 |
+| Arcade | 29,444 | 1,796 | 2,520 | **31,240** | **4,316** | 31,760 | 7,972 | ✅ 通过 |
 
 说明：
 
 - 这是 2026-11-23 在本机实测的 TinyGo 构建产物；不是实车运行内存。
-  审计修复（Arcade `Sleep` 网格、能力检查、驱动加固等）后复测。
+  终审 stop-wins 动作契约（`SuppressStart`、重复 Stop/SELECT 丢弃动作）
+  合入后复测。
 - 两车都用固定 `time.Sleep` 网格，不再引入 ticker 的 zoneinfo/格式化
-  运行时；Arcade 从接近 63KB 上限降到 31,464B，OI-10 已关闭。两车 Flash
-  余量均超过 27KB。
+  运行时；Arcade 曾从接近 63KB 上限降到 31,240B（终审尺寸），OI-10 已
+  关闭。两车 Flash 余量均超过 28KB。
 - 两车 RAM 均低于预算；但未在实车测量栈深度/中断嵌套的最坏情况。
 
 ## 4. 单元测试覆盖摘要
@@ -136,7 +137,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 包 | `Test*` 函数数 | 结果 | 主要覆盖 |
 |----|---------------:|------|----------|
-| `firmware/internal/control` | 77 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹误差/顺序/丢线；安全门/PS2 失联/Stop/SetMode；Manual/Tracker/Auto 避障/Link；Link 只清 PS2Lost、非法模式锁存、`LinkTimeoutMs<=0` 回退；`Line.Active` 每 tick；权限表 |
+| `firmware/internal/control` | 78 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹误差/顺序/丢线；安全门/PS2 失联/Stop/SetMode；Manual/Tracker/Auto 避障/Link；Link 只清 PS2Lost、非法模式锁存、`LinkTimeoutMs<=0` 回退；`SuppressStart` 同拍 STOP 抑制 START；`Line.Active` 每 tick；权限表 |
 | `firmware/internal/comm` | 43 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、PID 增益边界、舵机动作/能力拒绝/脉宽夹紧、坏长度/未知命令、同批清除驱动/动作、Link 驱动锁存、`LastDriveMs` 持久化、Status bit4、无分配 |
 | `pkg/protocol` | 24 | ok | golden 帧、CRC8、编解码往返、坏 CRC/Tail/VER/LEN 重同步、噪声/截断、遥测布局、mailbox FIFO/溢出/并发 |
 | `pkg/textfmt` | 5 | ok | Itoa/AppendItoa 正/负/0/最小 int、无分配；HexString；Clamp16 |
@@ -145,8 +146,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 | `firmware/internal/drivers/servo` | 1 | ok | 脉宽→tick 钳位 |
 | `firmware/internal/drivers/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw 重置时间基线 |
 | `firmware/internal/drivers/ps2/buttons` | 4 | ok | 按键边沿、首次包基线、无幻影按键、低有效 |
-| `host/internal/link` | 5 | ok | 单次 Read 多帧入队、Request 跳过非匹配帧、pending 优先、队列上限丢最旧、超时 |
-| **合计** | **181** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
+| `host/internal/link` | 6 | ok | 单次 Read 多帧入队、Request 跳过非匹配帧、pending 优先、队列上限丢最旧、超时；Status bit4 渲染 `imu_cap` vs 遥测 `imu` |
+| **合计** | **183** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
 | `host/gui/test_protocol.py` | 18（Python） | ok | Python 端 golden/CRC/帧/遥测往返 |
 
 未覆盖/仅代码审查：
@@ -161,7 +162,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 检查 | 结果 | 证据/备注 |
 |------|------|-----------|
 | 两车 `tinygo build` | ✅ 通过 | 2026-11-23，尺寸见 §3 |
-| Host 单元测试 | ✅ 通过 | 10 包 181 个 Go 测试 |
+| Host 单元测试 | ✅ 通过 | 10 包 183 个 Go 测试 |
 | Host CLI 构建 | ✅ 通过 | `ioctl`/`pi4b`/`gamepad` |
 | Python 协议测试 | ✅ 通过 | 18 tests |
 | 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg host` 无输出（旧包例外已消除） |
@@ -169,7 +170,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
 | 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
 | 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
-| 资源预算 | ✅ 通过 | Flash 35,080/31,464；RAM 4,316/4,316 |
+| 资源预算 | ✅ 通过 | Flash 34,776/31,240；RAM 4,316/4,316 |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
 ## 6. 实车清单（设计 §13.3，14 项）
@@ -183,7 +184,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 1 | 上电、LED、OLED、UART boot 日志；DWT/PS2/MPU 初始化结果 | 上电看 LED 翻转 6 次；串口 115200 看日志；OLED 8 行；记录 DWT/PS2/MPU 状态 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 2 | PS2 连接/断开；START arm/disarm；SELECT 急停；失联停车与重新 arm | 插拔手柄；按 START/SELECT；行驶中拔接收器，计时到停车；重插后按 START | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（目标：约 150ms 内停车/disarm） | 待填 |
 | 3 | Manual 前进/后退/左转/右转；level 逐级；低速转向是否有效；IR 限速 | 每档 level 测试；低速打满方向；遮挡左/右 IR 看是否限到 30 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
-| 4 | Tracker 直行/左弯/右弯/丢线（搜索/停车）；PID 不振荡 | 直线/弯道/移走线；观察 `E:`（AkeMan）/`PIDerr:`（Arcade）、停车/搜索；确认不左右摆 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（先确认 `LineOrder`） | 待填 |
+| 4 | Tracker 直行/左弯/右弯/丢线（搜索/停车）；PID 不振荡 | 直线/弯道/移走线；观察 `E:`（AkeMan）/`Trk:`（Arcade）、停车/搜索；确认不左右摆 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（先确认 `LineOrder`） | 待填 |
 | 5 | 超声波距离与实际对比；4m/无效回波 | 卷尺对比 0.2/0.5/1/2/4m；遮挡/无回波看 `--`/`0xFFFF` | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 6 | 避障：左/右/双侧 IR、正前 35cm、四向扫描、45/90/180 转向、Tank vs Arc 对比、冷却 | 逐项放置障碍；计时扫描（约 1.1–1.2s）；记录转向角度/超时；对比 Tank/Arc | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（先标定 `YawSign`） | 待填 |
 | 7 | MPU 偏航标定：右转符号、90° 误差、无 IMU 时间兜底 | 手动右转看 yaw 增减；转 90° 对比实际；拔 MPU 只靠超时 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（记录 `YawSign`） | 待填 |
@@ -241,7 +242,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Arcade Flash 曾余量不足 100B | **已解决（2026-11-23）**：改用 `Sleep` 网格后 Arcade 31,464B、余量 31,536B；OI-10 关闭 | 仍每次 `-size short` 对照预算 |
+| Arcade Flash 曾余量不足 100B | **已解决（2026-11-23）**：改用 `Sleep` 网格并完成终审修复后 Arcade 31,240B、余量 31,760B；OI-10 关闭 | 仍每次 `-size short` 对照预算 |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |
 | PS2 失联 disarm 后需重新 START | 操作不便 | `StopOnLinkLoss` 可配；实车确认（OI-03） |
 | 避障扫描约 1.1–1.2s | 快速障碍反应慢 | `ScanSettleMs` 可调；无 1s/10s 硬超时（OI-11） |

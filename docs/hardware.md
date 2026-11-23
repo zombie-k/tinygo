@@ -36,7 +36,7 @@ OI-01）；当前固件不会驱动它。
 |------|------|
 | MCU | STM32F103C8T6，Cortex-M3，TinyGo `bluepill` 目标 |
 | 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
-| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 35,080B/4,316B、Arcade 31,464B/4,316B（详见 [`verification.md`](verification.md)） |
+| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 34,776B/4,316B、Arcade 31,240B/4,316B（详见 [`verification.md`](verification.md)） |
 | SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
 | JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
 | 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
@@ -275,7 +275,7 @@ goroutine 只解析字节并入 mailbox。
 - 权重（默认 Tracking1 最左）：`[-200,-100,0,100,200]`；若 Tracking1
   实际最右，改 `LineOrder` 为 `LineTracking1Rightmost`（权重取反）。
 - 标定：线放 Tracking1 下，OLED 行 4（0 起，物理第 5 行）的
-  `E:`（AkeMan）/`PIDerr:`（Arcade）应为负且车向左修正；否则先改
+  `E:`（AkeMan）/`Trk:`（Arcade）应为负且车向左修正；否则先改
   `LineOrder`，不要改 PID 符号。
 - **不要混用两车 Tracking5**：AkeMan PC1、Arcade PC14；接错会导致第 5 路
   无效或读到错误电平。
@@ -341,8 +341,8 @@ goroutine 只解析字节并入 mailbox。
 | 循迹方向反 | 线在左却向右修正 | `LineOrder` 与物理顺序不符 | 改 `LineOrder`，不要改 PID 符号 |
 | 电机不转/单侧反转 | 无法前进或原地转 | 未 arm、level=0、failsafe、IR 限速；电机线接反 | 看 OLED/遥测；按 START、加 level；交换电机线 |
 | 编码器无计数 | UI Enc 恒 0 | 定时器/引脚/上拉；AkeMan 首样本丢弃 | 手转轮看计数；查 PA6/PA7/PA1/PA0；首 100ms 为 0 正常 |
-| Link 一冲一停（旧版） | 旧实现驱动不连续 | 最后驱动已锁存 | 保持最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；主机仍需发帧刷新 Link 保活 |
-| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 27,920B、Arcade 31,536B |
+| Link 一冲一停（旧版） | 旧实现驱动不连续 | 最后驱动已锁存 | 保持最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，Ping/Status/调参不保活 |
+| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 28,224B、Arcade 31,760B |
 | 上电 panic（编码器/电机） | 启动即停 | 编码器引脚不属于定时器；PWM Configure/Channel 失败 | 对照 `board.go` 修正接线/引脚；构造期 panic 是刻意校验 |
 
 ## 15. 接线检查清单（实车前）

@@ -66,7 +66,8 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 - Arcade `AllowAuto=false`：`SetMode(Auto)` 返回 `UNSUPPORTED` 且不退出 Link。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode` 回退 Manual。
 - 车型能力检查先于权限/武装检查：Arcade 的 `Steering.*`、`IMU.ResetYaw`
-  返回 `UNSUPPORTED`（不是 `OK` 假成功）；`GetStatus` flags bit4=`HasIMU`、
+  返回 `UNSUPPORTED`（不是 `OK` 假成功）；`GetStatus` flags bit4=`HasIMU`
+  （能力位，host 渲染为 `imu_cap`；遥测 bit4 才是 IMU 健康 `imu`）、
   bit3 恒 0（障碍位只在遥测）。
 
 ## 遥测（16B EVT）
@@ -90,10 +91,12 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
   需 `SetReady(true)` 才 arm；它会清除全部锁存。
 - armed Link 期间固件锁存最后一条被接受的驱动并每拍回放；直到更新的驱动、
   `Stop`、`SetReady`、模式切换/退出 Link 或 `LinkTimeoutMs`（默认 500ms）
-  超时。主机仍需发帧刷新 Link 保活。
+  超时。Link 心跳只由 Drive/Wheel（含被拒绝的帧）、`SetMode(Link)`、
+  `SetReady(true)` 刷新；Ping/Status/调参帧不保活，超时也作用于
+  disarmed Link，因此进入 Link 后应尽快 arm（GUI 用 Link+Arm 一键）。
 - 无驱动超过 `LinkTimeoutMs` → 停车、disarm、`LinkLost`、退回 Manual。
   配置 `LinkTimeoutMs<=0` 仍按 500ms，超时永不关闭。
 - `Stop`/SELECT 都会清主机舵机覆盖；前者经 `Batch.Stop`，后者经
   `FlagStopped` 传到应用层。
 - START 在 Link 被忽略；L1/L2/Square 退出 Link；SELECT 急停并退回 Manual。
-- 退出 Link 一律 disarm；Link 不持久化到 Flash。
+- 退出 Link 一律 disarm；Link 不写入 Flash。
