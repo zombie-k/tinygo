@@ -50,8 +50,8 @@ tinygo flash -target=bluepill ./firmware/akeman
 tinygo flash -target=bluepill ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 34,776/4,316（余量
-28,224），Arcade 31,240/4,316（余量 31,760）。两车均用 `Sleep` 10ms 网格。
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 34,936/4,316（余量
+28,064），Arcade 31,144/4,316（余量 31,856）。两车均用 `Sleep` 10ms 网格。
 
 ## 架构地图
 
@@ -83,7 +83,9 @@ firmware/{akeman,arcade} -> firmware/internal/*
    `LinkTimeoutMs`（默认 500ms；≤0 也回退 500ms，永不关闭）锁存
    `LinkLost` 并退回 Manual；SELECT/`Stop` 永远急停并锁存 `Disarmed`。
 4. 进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm。非法模式号
-   （>3）回退 Manual 并锁存 `FailsafeModeChange`；`FailsafeProtocol` 预留。
+   （>3）回退 Manual 并锁存 `FailsafeModeChange`，但只经控制 API/测试兜底
+   可达（生产 host 对 >3 回 `BAD_PARAM`，PS2 只发合法模式）；
+   `FailsafeProtocol` 预留。
 5. 上电 disarmed、非 failsafe；无手柄不算 failsafe；恢复后不自动 arm。
 6. 主机被拒绝的命令不改变 `control.State`；只有 `control.SetMode` 回退。
 7. 车型能力先于权限：Arcade 的 `Steering.*`/`IMU.ResetYaw` 返回
@@ -106,7 +108,7 @@ firmware/{akeman,arcade} -> firmware/internal/*
 | OLED 全黑 | 0x3C、PB6/PB7、上拉；连续 5 次失败会关闭显示 |
 | 超声一直 `--`/`0xFFFF` | DWT 日志、Trig PB10/Echo PB11、5V、4m 外无回波 |
 | 舵机堵转/发热 | 机械端点/trim/连杆；断电；调 `TrimNs`，不要改 Min/Max 硬顶 |
-| Arcade 构建接近 Flash 上限 | 余量 31,760B；仍用 `-size short`；精简字符串/抽象 |
+| Arcade 构建接近 Flash 上限 | 余量 31,856B；仍用 `-size short`；精简字符串/抽象 |
 | Link 一冲一停（旧版） | 固件已锁存最后驱动；只有 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新保活（`LinkTimeoutMs` 默认 500ms），Ping/Status/调参不保活 |
 | 上电即 panic（编码器/电机） | 编码器引脚与定时器不匹配，或 PWM Configure/Channel 失败；查 `board` 与接线 |
 | Tracking1/2/3 恒 0 | 未调用 `board.DisableJTAG()`（PA15/PB3/PB4） |

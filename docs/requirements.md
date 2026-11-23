@@ -270,10 +270,10 @@
 | FR-SAFE-05 | SELECT 是电平触发急停，优先级最高：任何模式立即停车、disarm、`Failsafe=true`、`Reason=Disarmed`；Link 中同时退出到 Manual | `TestUpdateSELECTStops`、`TestLinkSelectExitsAndStops` |
 | FR-SAFE-06 | START 在非 Link 下切换 arm：arm 时清 `Failsafe`/`Reason`；disarm 时只清 `Armed`（不清 `Failsafe`/`Reason`）。Link 中 START 被忽略（arm 由主机 `SetReady` 决定） | `TestStartTogglesOff`、`TestLinkStartIgnored` |
 | FR-SAFE-07 | 被接受的切模式（按键；主机在 disarmed 非 Link 或 Link 中发出的 `SetMode(0/1/2)`；任意状态下的 `SetMode(Link)`）一律 `Armed=false`、PID `Reset()`、Line/Avoid 清空、舵机由安全帧回中；操作者需重新 START。被拒绝的主机模式请求不改变状态（FR-SAFE-08） | `TestModeSwitchDisarms`、`TestSetModeResetsAndFallsBack` |
-| FR-SAFE-08 | 模式拒绝与回退分离：主机 `SetMode` 非法值返回 `BAD_PARAM`、不支持的 Auto/Link 返回 `UNSUPPORTED`、非 Link armed 的 `SetMode(0/1/2)` 返回 `BUSY`，三者都不改变 `control.State`；`control.SetMode` 是唯一回退路径（PS2 按键/控制层兜底）。非法模式号（>3）回退 Manual 并锁存 `FailsafeModeChange`；合法但不支持的 Auto/Link 只回退 Manual，不额外锁存。`FailsafeProtocol` 仍预留未使用（OI-20） | `TestSetModeResetsAndFallsBack`、`TestSetModeUnsupportedByConfig`、`TestSetModeRequiresDisarmOutsideLink`、`TestSetModeInvalidModeLatchesFailsafe` |
+| FR-SAFE-08 | 模式拒绝与回退分离：主机 `SetMode` 非法值返回 `BAD_PARAM`、不支持的 Auto/Link 返回 `UNSUPPORTED`、非 Link armed 的 `SetMode(0/1/2)` 返回 `BUSY`，三者都不改变 `control.State`；`control.SetMode` 是唯一回退路径（PS2 按键/控制层兜底）。非法模式号（>3）回退 Manual 并锁存 `FailsafeModeChange`，但该路径只经控制 API/测试兜底可达：生产 host `SetMode` 对 >3 返回 `BAD_PARAM` 且不改状态，PS2 只产生合法模式，因此它不是正常生产回退；合法但不支持的 Auto/Link 只回退 Manual，不额外锁存。`FailsafeProtocol` 仍预留未使用（OI-20） | `TestSetModeResetsAndFallsBack`、`TestSetModeUnsupportedByConfig`、`TestSetModeRequiresDisarmOutsideLink`、`TestSetModeInvalidModeLatchesFailsafe` |
 | FR-SAFE-09 | Link 模式无有效 `SetDrive`/`SetWheel` 超过 `LinkTimeoutMs`（默认 500ms；从进入 Link 或最后驱动命令计；配置 ≤0 仍回退 500ms，超时不会关闭）→ 停车、disarm、`Reason=LinkLost`、退回 Manual、PID/Line/Avoid 复位 | `TestLinkTimeoutStopsAndExits`、`TestLinkTimeoutUsesHostOrLinkStart`、`TestLinkTimeoutZeroUsesDefault` |
 | FR-SAFE-10 | 所有运动输出先 `Clamp100(-100..100)`；电机驱动不得使用 `-1` 哨兵；安全停车时舵机中位/声呐 90° | `TestClamp100`、`TestApplySafety`；代码审查 |
-| FR-SAFE-11 | Failsafe 是带原因的锁存位：`Disarmed`（SELECT/Stop）、`PS2Lost`、`LinkLost`、`ModeChange`（非法模式号 >3）当前实际使用；`Protocol` 预留未使用（OI-20）。上电是 `Failsafe=false/Reason=None`，不是锁存 `Disarmed`。进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm；清除不等于自动 arm；`SetReady(false)` 只清 `Armed`，不清 `Failsafe`/`Reason` | `TestNewState`、`TestStop`、`TestPS2Success...`、`TestSetModeLinkEntryAndExit`、`TestSetModeLinkEntryKeepsOtherFailsafes` |
+| FR-SAFE-11 | Failsafe 是带原因的锁存位：`Disarmed`（SELECT/Stop）、`PS2Lost`、`LinkLost`、`ModeChange`（仅控制 API/测试传入非法模式号 >3 时锁存；生产 host 拒绝 >3、PS2 只发合法模式）当前实际使用；`Protocol` 预留未使用（OI-20）。上电是 `Failsafe=false/Reason=None`，不是锁存 `Disarmed`。进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm；清除不等于自动 arm；`SetReady(false)` 只清 `Armed`，不清 `Failsafe`/`Reason` | `TestNewState`、`TestStop`、`TestPS2Success...`、`TestSetModeLinkEntryAndExit`、`TestSetModeLinkEntryKeepsOtherFailsafes` |
 | FR-SAFE-12 | 主机 `System.Stop`/`Chassis.Stop` 始终接受：立即停车、disarm、`Reason=Disarmed`；Link 中保持 Link 并重启 500ms grace，主机可再 `SetReady(true)` | `TestStopAlwaysAccepted`、`TestChassisStopAlwaysAcceptedAndDisarms`、`TestSetReadyClearsLinkLost` |
 | FR-SAFE-13 | 避障 FSM 每拍读取 `Armed`；失联/未 arm 立即回 Idle 并输出 0；执行器层仍兜底 | `TestAvoidDisarmStopsTurn`、`TestUpdateAutoDisarmOnPS2Loss` |
 
@@ -380,7 +380,7 @@
 | FR-COMM-10 | `SetPID` 载荷为 3×int16 大端（增益×1000），每项必须在 `0..10000`，越界 `BAD_PARAM` 且不修改 PID；`SetLevel` 为 u8，超过 MaxLevel 钳位；长度不足 `BAD_PARAM` | `TestPIDTuningWhileDisarmed`、`TestPIDGainRangeValidation`、`TestLevelClampAndAction`、`TestBadPayloadLengthsAndValues` |
 | FR-COMM-11 | 同批 Stop/模式/arm 转换必须清除本批更早接受的 Drive/Wheel，防止 pre-stop 驱动在重新 arm 后残留 | `TestStopClearsEarlierDriveInSameBatch`、`TestModeAndArmTransitionsClearEarlierDriveInSameBatch` |
 | FR-COMM-12 | 车型能力检查先于权限/武装：载荷长度合法时，Arcade（`HasSteeringServo=false`）的 `Steering.SetAngle/SetPulse/Center`、Arcade（`HasIMU=false`）的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不得回 `OK` 假成功；`SetPulse` 线上 µs 夹到标定舵机范围 | `TestSteeringUnsupportedWithoutServo`、`TestIMUResetUnsupportedWithoutIMU`、`TestSteeringPulseClampsToServoRange` |
-| FR-COMM-13 | **Stop 赢过整批（stop-wins）**：一批中只要含被接受的 `System.Stop`/`Chassis.Stop`，本批所有动作全部丢弃（包括 Stop 之后到达帧追加的动作）；重复 Stop/重复 SELECT（无状态迁移）同样跳过动作批；本拍任一方向的 arm/模式变化也丢弃整批动作；应用层置 `SuppressStart`，同拍非 Link 的 PS2 START 不得重新武装。保证 `[SteeringAngle, Stop]` 任何顺序都不会在安全中位后移动舵机 | `TestStopClearsEarlierActions`、`TestActionAfterStopDiscarded`、`TestModeAndArmTransitionsClearEarlierActions`、`TestBatchStopFlag`、`TestSuppressStartKeepsDisarmed` |
+| FR-COMM-13 | **Stop 赢过整批（stop-wins）**：一批中只要含被接受的 `System.Stop`/`Chassis.Stop`，本批所有动作全部丢弃（包括 Stop 之后到达帧追加的动作）；重复 Stop/重复 SELECT（无状态迁移）同样跳过动作批；本拍任一方向的 arm/模式变化也丢弃整批动作——`prevArmed/prevMode` 在 `comm.HandleBatch` 之前捕获，因此同拍 host `SetMode/SetReady` 与 PS2 状态变化都计入；应用层置 `SuppressStart`，同拍非 Link 的 PS2 START 不得重新武装。保证 `[SteeringAngle, Stop]` 任何顺序都不会在安全中位后移动舵机 | `TestStopClearsEarlierActions`、`TestActionAfterStopDiscarded`、`TestModeAndArmTransitionsClearEarlierActions`、`TestBatchStopFlag`、`TestSuppressStartKeepsDisarmed` |
 
 ### 6.10 FR-TELE：遥测
 
@@ -425,7 +425,7 @@
 | ID | 需求 | 验证 |
 |----|------|------|
 | NFR-RES-01 | 两车 Flash ≤63,000B、RAM ≤12KB（12,288B） | `tinygo build -size short` |
-| NFR-RES-02 | 2026-11-23 终审实测：AkeMan 34,776/4,316（Flash 余量 28,224）；Arcade 31,240/4,316（余量 31,760）；两车均用 `Sleep` 网格，OI-10 关闭 | `analysis.md` §7；构建日志 |
+| NFR-RES-02 | 2026-11-23 终审实测：AkeMan 34,936/4,316（Flash 余量 28,064）；Arcade 31,144/4,316（余量 31,856）；两车均用 `Sleep` 网格，OI-10 关闭 | `analysis.md` §7；构建日志 |
 | NFR-RES-03 | 控制/协议/显示热路径禁止堆分配（`make/new/append` 扩容/字符串拼接）；固定数组 | `TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc`、`TestAppendItoaDoesNotAllocate`、`TestShowLineBytesNoAlloc` |
 | NFR-RES-04 | 遥测/协议/显示缓冲为固定大小；mailbox 8 帧；无动态内存 | 代码审查 |
 
@@ -486,9 +486,9 @@
 | Link | START | — | Link | 忽略 |
 | 任意非 Link | START（`Armed=false`） | — | 原模式 | Armed=true，清全部锁存/Reason |
 | 任意非 Link | START（`Armed=true`） | — | 原模式 | Armed=false；不清 Failsafe/Reason |
-| 任意（控制层兜底） | `control.SetMode` 非法（>3）/不支持 | — | Manual | disarm、PID/line/avoid 复位；非法模式号锁存 `FailsafeModeChange`，合法但不支持的模式不额外锁存 |
+| 任意（控制层兜底） | `control.SetMode` 非法（>3）/不支持 | — | Manual | disarm、PID/line/avoid 复位；非法模式号锁存 `FailsafeModeChange`（保留/仅控制 API 路径可达：生产 host `SetMode` 对 >3 回 `BAD_PARAM`，PS2 只发合法模式），合法但不支持的模式不额外锁存 |
 
-`control.SetMode` 是唯一的“回退 Manual”路径，只在按键处理和控制层未知模式兜底时被调用；主机请求不会走到回退（见 B）。
+`control.SetMode` 是唯一的“回退 Manual”路径，只在按键处理和控制层未知模式兜底时被调用；主机请求不会走到回退（见 B）。因此 `FailsafeModeChange` 是保留的控制 API/测试兜底，不是正常生产回退路径。
 
 **B. 主机 `System.SetMode`（`comm.Handler` 校验）**
 
@@ -657,7 +657,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | ID | 验收标准 | 状态 |
 |----|----------|------|
-| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23 终审：34,776/4,316、31,240/4,316 |
+| AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23 终审：34,936/4,316、31,144/4,316 |
 | AC-02 | `go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt` 全通过；驱动/传输测试（含 `oled`、`host/internal/link`）通过 | ✅ 2026-11-23（183 项 Go 测试） |
 | AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；Python protocol 测试通过 | ✅ 2026-11-23（18 tests） |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
@@ -703,7 +703,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | FR-TELE-01..05 | `pkg/protocol/telemetry.go`、`SendTelemetry` | `TestTelemetryGoldenLayout`、`TestTelemetryRoundTrip` |
 | FR-CFG-01..09 | `firmware/*/config.go`、`control/types.go` | 代码审查；`TestNewState`、`TestLevelButtons` |
 | NFR-TIM-01..07 | `main.go`、`config.go`、`hardware.go` | 代码审查；实车 10 分钟 |
-| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（34,776/31,240）；`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc` |
+| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（34,936/31,144）；`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate`、`TestPageNoAlloc` |
 | NFR-REL-01..07 | `safety.go`、`ServiceDisplay`、`ReadGamepadFast`、`Decoder` | 测试；实车 |
 | NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt`；2026-11-22 Task 21 |
 | NFR-TEST-01..06 | 测试命令；`verification.md` | 2026-11-23 结果（183 Go + 18 Python）；实车待验证 |
@@ -712,7 +712,8 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | 版本 | 日期 | 变更 |
 |------|------|------|
-| 1.4 | 2026-11-23 | 终审同步：最终尺寸 AkeMan 34,776/4,316（余量 28,224）、Arcade 31,240/4,316（余量 31,760）；新增 FR-COMM-13 stop-wins（同批 host Stop 丢弃全部动作，重复 Stop/SELECT 跳过动作批，`SuppressStart` 抑制同拍 START）；Arcade `ActionSonarAngle` 持久覆盖 + 写缓存；Arcade UI 线误差标签 `Trk:`；host Status flags bit4 渲染 `imu_cap`（能力）而遥测保留 `imu`（健康）；GUI Link+Arm 一键同发 `SetMode(Link)`+`SetReady(1)`；测试 183 Go + 18 Python |
+| 1.5 | 2026-11-23 | 文档终审（最后代码变更后复测）：最终尺寸 AkeMan 34,936/4,316（Flash 余量 28,064）、Arcade 31,144/4,316（余量 31,856）；`prevArmed/prevMode` 在 `comm.HandleBatch` 前捕获，同拍 host `SetMode/SetReady` 与 PS2 状态变化也丢弃动作批；Stop 赢过整批（含 Stop 之后帧追加的全部动作）；`FailsafeModeChange` 仅控制 API/测试非法模式（>3）可达，生产 host 回 `BAD_PARAM`、PS2 只发合法模式；GUI Link 按钮为 Link+Arm 一键 |
+| 1.4 | 2026-11-23 | **历史，资源数字已被 1.5 取代**：当时终审同步，尺寸 AkeMan 34,776/4,316（余量 28,224）、Arcade 31,240/4,316（余量 31,760）；新增 FR-COMM-13 stop-wins（同批 host Stop 丢弃全部动作，重复 Stop/SELECT 跳过动作批，`SuppressStart` 抑制同拍 START）；Arcade `ActionSonarAngle` 持久覆盖 + 写缓存；Arcade UI 线误差标签 `Trk:`；host Status flags bit4 渲染 `imu_cap`（能力）而遥测保留 `imu`（健康）；GUI Link+Arm 一键同发 `SetMode(Link)`+`SetReady(1)`；测试 183 Go + 18 Python |
 | 1.3 | 2026-11-23 | 审计修复同步（历史，资源数字已被 1.4 取代）：当时尺寸 AkeMan 35,080/4,316、Arcade 31,464/4,316；Arcade 改用 `Sleep` 10ms 网格（OI-10 关闭）；`LinkTimeoutMs<=0` 回退 500ms；进入 Link 只清 `PS2Lost`，`SetReady(true)` 清全部锁存；非法模式号（>3）锁存 `FailsafeModeChange`（OI-16 关闭，新增 OI-20 跟踪 `FailsafeProtocol` 预留）；Arcade `Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` µs 夹紧；Status bit4=`HasIMU`；Arcade 声呐缓存/覆盖持久化（OI-19 关闭）、PS2 三态（OI-13 关闭）；驱动加固；host 帧队列与 GUI Link/Arm；测试 181 Go + 18 Python |
 | 1.2 | 2026-11-22 | Task 21：旧 `pkg/*`、`sensor/*` 归档至 `legacy/`，`firmware/compilecheck` 删除（由两车构建替代）；AC-13/AC-17 闭环，OI-12 关闭；`pkg/` 仅剩 `protocol`、`textfmt`。终审修正：OLED 页分命令/数据两次事务（IF-I2C-02）、armed Link 最后驱动锁存（FR-LINK-08）、Stop/转换清动作、UI 热路径零分配、FR-SAFE-01 明确舵机定位例外、遥测 bit7 统一 failsafe；资源复测（旧基线，已被 1.3 取代） |
 | 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
@@ -733,13 +734,13 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | OI-07 | Python GUI 是否必须同步 | CLI/pi4b 已同步；GUI 为可选 | 用户 | 交付范围 |
 | OI-08 | 电池/稳压/驱动丝印规格未记录 | 仓库无标称电压/容量 | 用户硬件资料 | 电源验证无法闭环 |
 | OI-09 | 实车 PID/trim/YawSign/LineOrder/阈值未标定 | 全部默认值 | 标定者 | 控制效果 |
-| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | **已解决（2026-11-23）**：Arcade 改用同款 `Sleep` 10ms 网格，终审 Flash 31,240B，余量 31,760B | 开发者 | 已关闭 |
+| OI-10 | Arcade 是否改用固定 `Sleep` 网格 | **已解决（2026-11-23）**：Arcade 改用同款 `Sleep` 10ms 网格，终审 Flash 31,144B，余量 31,856B | 开发者 | 已关闭 |
 | OI-11 | 避障单角 >1s/整体 >10s 硬超时未实现 | 当前固定 250ms×4 角 | 开发者/用户 | 异常场景有界性 |
 | OI-12 | 旧 `pkg/`、`sensor/` 迁 `legacy/` | 已归档（2026-11-22 Task 21） | 开发者 | 已解决：根目录整洁/gofmt |
 | OI-13 | Arcade PS2 本地 presence 一次失败即拆 | **已解决（2026-11-23）**：拆为 `ps2Present`（握手）/`ps2OK`（最近读取）/失败计数，连续 3 次失败才拆并允许 ≤1 次/秒重连 | 开发者 | 已关闭 |
 | OI-14 | `host/gui/simulator.py` 旧帧 | 未迁移，标注历史 | 用户/开发者 | 误用风险 |
 | OI-15 | 是否加 IWDG 看门狗 | 当前无 | 用户/开发者 | 主环卡死恢复 |
-| OI-16 | `FailsafeModeChange`/`FailsafeProtocol` 未使用 | **已解决（2026-11-23）**：非法模式号（>3）现锁存 `FailsafeModeChange`；`FailsafeProtocol` 仍预留，转 OI-20 | 开发者 | 已关闭 |
+| OI-16 | `FailsafeModeChange`/`FailsafeProtocol` 未使用 | **已解决（2026-11-23）**：非法模式号（>3）经控制 API/测试兜底锁存 `FailsafeModeChange`；生产 host `SetMode` 拒绝 >3（`BAD_PARAM` 且不改状态），PS2 只发合法模式，故不是正常生产回退。`FailsafeProtocol` 仍预留，转 OI-20 | 开发者 | 已关闭 |
 | OI-17 | 丢线停车未 `PID.Reset()` | 当前只在切模式/Link 超时 Reset | 开发者 | 恢复瞬间微分冲击 |
 | OI-18 | 显示页刷与 10ms 预算 | 页刷在控制后阻塞，未显式“超预算让位” | 开发者 | 最坏节拍抖动 |
 | OI-19 | Arcade 舵机写入是否缓存 | **已解决（2026-11-23）**：Arcade 声呐写入按角度缓存（相同跳过 I2C）；主机 `Sonar.SetServoAngle` 在 `!Armed 或 Link` 下写持久覆盖，直到模式切换/非 Link 重新 arm/Stop 清除 | 开发者 | 已关闭 |

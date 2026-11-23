@@ -87,8 +87,8 @@ python3 -m unittest discover -s host/gui -p 'test_*.py'
 
 | 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 说明 |
 |------|-------------------:|----------------:|-----------:|------|
-| AkeMan | **34,776B** | **4,316B** | 28,224B | 完整功能 |
-| Arcade | **31,240B** | **4,316B** | 31,760B | 简易车 |
+| AkeMan | **34,936B** | **4,316B** | 28,064B | 完整功能 |
+| Arcade | **31,144B** | **4,316B** | 31,856B | 简易车 |
 
 两车都用 `time.Sleep` 截止时间网格对齐 10ms 节拍（不用 `time.Ticker`，避免
 `time.Time` 通道拉入 zoneinfo/格式化运行时）；Arcade 已与 AkeMan 一致，

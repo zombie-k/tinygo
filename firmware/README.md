@@ -26,8 +26,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 固件 | Flash | RAM | Flash 余量 |
 |------|------:|----:|-----------:|
-| AkeMan | 34,776B | 4,316B | 28,224B |
-| Arcade | 31,240B | 4,316B | 31,760B |
+| AkeMan | 34,936B | 4,316B | 28,064B |
+| Arcade | 31,144B | 4,316B | 31,856B |
 
 ## 两车差异
 

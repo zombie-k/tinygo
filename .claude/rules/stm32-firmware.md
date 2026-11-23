@@ -29,19 +29,26 @@
 ## 安全门
 
 - 所有**电机**输出必须经 `control.ApplySafety` → `hw.ApplyDrive`（唯一电机
-  驱动写入点）；主机舵机定位走 `hw.ApplyAction`（同样先过权限/安全门）。
-  只有 `Armed && !Failsafe` 才允许**运动**，否则电机 `Stop()`、转向中位、
-  声呐 90°。模式、FSM、坦克转向不得直接写执行器。
+  驱动写入点，同时写安全/控制舵机帧）；主机舵机定位走 `hw.ApplyAction`
+  （同样先过权限/安全门）；构造初始化也写舵机。只有 `Armed && !Failsafe`
+  才允许**运动**，否则电机 `Stop()`、转向中位、声呐 90°。模式、FSM、坦克
+  转向不得直接写执行器。
 - **显式例外**：主机在 `!Armed 或 Link` 下的舵机定位（`Steering.*`/
   `Sonar.SetServoAngle`，FR-ACT-04/08）是允许的调参动作，不产生运动；
-  运动仍严格 armed-only。`[SteeringAction, Stop]` 同批时动作必须被丢弃；
-  本拍 disarm/切模式时整批动作跳过。
+  运动仍严格 armed-only。
+- **动作批门控**：Stop 赢过整批——含被接受的 Stop 时丢弃本批全部动作
+  （包括 Stop 之后帧追加的动作）；重复 Stop/SELECT（即使无状态迁移）也
+  跳过动作批；本拍任一方向 arm/模式迁移（含同拍主机 `SetMode/SetReady`，
+  因为 `prevArmed/prevMode` 在 `HandleBatch` 之前捕获）整批动作跳过。
+  `SuppressStart` 抑制同拍主机 Stop + PS2 START 重新武装。
 - PS2 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 无驱动超过
   `LinkTimeoutMs`（默认 500ms；配置 ≤0 也回退 500ms，永不关闭）锁存
   `LinkLost` 并退回 Manual；SELECT / `Stop` 永远急停并锁存 `Disarmed`。
 - 进入 Link 只清 `PS2Lost`，`Disarmed`/`LinkLost`/`Protocol` 保留；
   `SetReady(true)` 清全部锁存并 arm。非法模式号（>3）回退 Manual 并锁存
-  `FailsafeModeChange`；`FailsafeProtocol` 仍预留未使用。
+  `FailsafeModeChange`，但这只经控制 API/测试兜底可达：生产主机 `SetMode`
+  对 >3 返回 `BAD_PARAM` 且不改状态，PS2 只产生合法模式。`FailsafeProtocol`
+  仍预留未使用。
 - 上电默认 disarmed、非 failsafe；无手柄不算 failsafe；恢复后不得自动 arm。
 - 被拒绝的主机命令不得改变 `control.State`；只有 `control.SetMode` 回退。
 
@@ -72,8 +79,8 @@
 ## 资源上限
 
 - Flash ≤63,000B、RAM ≤12,288B；热路径禁止堆分配（固定数组）。
-- 最终实测：AkeMan 34,776B / 4,316B（Flash 余量 28,224B），Arcade
-  31,240B / 4,316B（余量 31,760B）。两车均用 `Sleep` 固定 10ms 网格，
+- 最终实测：AkeMan 34,936B / 4,316B（Flash 余量 28,064B），Arcade
+  31,144B / 4,316B（余量 31,856B）。两车均用 `Sleep` 固定 10ms 网格，
   OI-10 已关闭；新增字符串/抽象/日志前仍先评估。
 - 两车构建必须用 `-size short` 对比预算。
 

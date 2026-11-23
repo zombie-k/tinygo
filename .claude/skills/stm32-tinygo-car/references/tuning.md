@@ -80,6 +80,6 @@
 | `StopOnLinkLoss` | true | PS2 失联是否 disarm |
 | `LinkTimeoutMs` | 500 | Link 无驱动超时；配置 ≤0 仍回退 500ms，不会关闭 |
 
-调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 34,776B、Arcade
-31,240B（预算 63,000B，余量分别 28,224B/31,760B），新增参数/字符串前仍
+调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 34,936B、Arcade
+31,144B（预算 63,000B，余量分别 28,064B/31,856B），新增参数/字符串前仍
 先评估。

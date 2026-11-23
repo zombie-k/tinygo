@@ -118,8 +118,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|---------:|------|
-| AkeMan | 32,980 | 1,796 | 2,520 | **34,776** | **4,316** | 28,224 | 7,972 | ✅ 通过 |
-| Arcade | 29,444 | 1,796 | 2,520 | **31,240** | **4,316** | 31,760 | 7,972 | ✅ 通过 |
+| AkeMan | 33,140 | 1,796 | 2,520 | **34,936** | **4,316** | 28,064 | 7,972 | ✅ 通过 |
+| Arcade | 29,348 | 1,796 | 2,520 | **31,144** | **4,316** | 31,856 | 7,972 | ✅ 通过 |
 
 说明：
 
@@ -127,8 +127,8 @@ tinygo flash -target=bluepill ./firmware/arcade
   终审 stop-wins 动作契约（`SuppressStart`、重复 Stop/SELECT 丢弃动作）
   合入后复测。
 - 两车都用固定 `time.Sleep` 网格，不再引入 ticker 的 zoneinfo/格式化
-  运行时；Arcade 曾从接近 63KB 上限降到 31,240B（终审尺寸），OI-10 已
-  关闭。两车 Flash 余量均超过 28KB。
+  运行时；Arcade 曾从接近 63KB 上限降到 31,144B（终审尺寸），OI-10 已
+  关闭。两车 Flash 余量为 AkeMan 28,064B、Arcade 31,856B。
 - 两车 RAM 均低于预算；但未在实车测量栈深度/中断嵌套的最坏情况。
 
 ## 4. 单元测试覆盖摘要
@@ -170,7 +170,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
 | 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
 | 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
-| 资源预算 | ✅ 通过 | Flash 34,776/31,240；RAM 4,316/4,316 |
+| 资源预算 | ✅ 通过 | Flash 34,936/31,144；RAM 4,316/4,316 |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
 ## 6. 实车清单（设计 §13.3，14 项）
@@ -242,7 +242,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Arcade Flash 曾余量不足 100B | **已解决（2026-11-23）**：改用 `Sleep` 网格并完成终审修复后 Arcade 31,240B、余量 31,760B；OI-10 关闭 | 仍每次 `-size short` 对照预算 |
+| Arcade Flash 曾余量不足 100B | **已解决（2026-11-23）**：改用 `Sleep` 网格并完成终审修复后 Arcade 31,144B、余量 31,856B；OI-10 关闭 | 仍每次 `-size short` 对照预算 |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |
 | PS2 失联 disarm 后需重新 START | 操作不便 | `StopOnLinkLoss` 可配；实车确认（OI-03） |
 | 避障扫描约 1.1–1.2s | 快速障碍反应慢 | `ScanSettleMs` 可调；无 1s/10s 硬超时（OI-11） |

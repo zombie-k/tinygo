@@ -47,8 +47,8 @@
 
 ## Arcade Flash 余量
 
-- 现状：Arcade 31,240B / 63,000B，余量 31,760B（AkeMan 34,776B，余量
-  28,224B）。两车都用固定 `time.Sleep` 10ms 网格，OI-10 已关闭。
+- 现状：Arcade 31,144B / 63,000B，余量 31,856B（AkeMan 34,936B，余量
+  28,064B）。两车都用固定 `time.Sleep` 10ms 网格，OI-10 已关闭。
 - 每次构建仍用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
 
 ## 上电 panic / 驱动构造失败

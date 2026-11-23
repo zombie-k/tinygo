@@ -9,8 +9,8 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 34,776/4,316（Flash
-余量 28,224）；Arcade 31,240/4,316（余量 31,760）。两车均用 `Sleep` 10ms
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 34,936/4,316（Flash
+余量 28,064）；Arcade 31,144/4,316（余量 31,856）。两车均用 `Sleep` 10ms
 网格（OI-10 已关闭）。
 
 ## Host 单元测试

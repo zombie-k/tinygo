@@ -22,9 +22,14 @@ PCB V2 + STM32F103C8T6（bluepill）。简易车：Arcade 混控、五路循迹�
    应答/动作。armed Link 期间 `Host` 含**锁存的最后一条驱动**（每拍回放，
    直到 500ms 超时/Stop/模式切换），不再要求主机逐拍发送。
 3. `control.Update` 纯逻辑。
-4. `ApplyDrive`（唯一电机/舵机写点）→ 执行 batch 动作（`SonarAngle` →
-   PCA9685 ch1；无转向舵机/IMU 的动作忽略）。若本拍 disarm/切模式则跳过
-   整批动作；comm 在 Stop/SetReady/模式转换时丢弃同批更早的动作。
+4. `ApplyDrive` 是唯一电机驱动写入点；舵机由 `ApplyDrive`（安全/控制帧）、
+   `ApplyAction`（主机延迟动作）与构造初始化写入 → 执行 batch 动作
+   （`SonarAngle` → PCA9685 ch1；无转向舵机/IMU 的动作忽略）。主环在
+   `comm.HandleBatch` 之前记录 `prevArmed/prevMode`：本拍任一方向 arm/模式
+   变化（PS2 SELECT/START/模式键、Link 超时、上位机 `SetMode/SetReady`）都
+   整批跳过动作；含被接受的 Stop（含重复 Stop/SELECT，即使无状态迁移）时
+   stop-wins 丢弃本批全部动作（不限于更早帧），主机 Stop 还经
+   `SuppressStart` 抑制同拍 PS2 START 重新武装。
 5. 主环写应答帧。
 6. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
 7. 250ms 全屏重绘，20ms 最多刷 1 页 OLED。

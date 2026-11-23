@@ -10,20 +10,27 @@ TinyGo 0.44.0，`-target=bluepill -size short`：
 
 | 固件 | code | data | bss | Flash | RAM | Flash 余量 |
 |------|-----:|-----:|----:|------:|----:|-----------:|
-| AkeMan | 32,980 | 1,796 | 2,520 | **34,776** | **4,316** | **28,224** |
-| Arcade | 29,444 | 1,796 | 2,520 | **31,240** | **4,316** | **31,760** |
+| AkeMan | 33,140 | 1,796 | 2,520 | **34,936** | **4,316** | **28,064** |
+| Arcade | 29,348 | 1,796 | 2,520 | **31,144** | **4,316** | **31,856** |
 
 两车继续使用 `Sleep` 截止时间 10ms 网格（OI-10 关闭）。
+最后代码变更 `fix(firmware): capture pre-comm state for action gating` 合入
+后复测即为上表；`prevArmed/prevMode` 改为在 `comm.HandleBatch` **之前**
+捕获，因此同拍 host `SetMode/SetReady` 与 PS2 状态变化也算状态迁移并丢弃
+动作批。
 
 ## 已同步事实
 
-- 尺寸从上一轮 35,080/31,464 更新为 34,776/31,240；所有当前引用已同步，
-  `docs/requirements.md` 1.3 变更行保留为**明确标注的历史**（已被 1.4
-  取代），`.superpowers/comment-audit/docs-sync.md` 标注为历史快照。
+- 尺寸终值 34,936/31,144（演进：35,080/31,464 → 34,776/31,240 → 终审
+  34,936/31,144）；所有当前引用已同步，`docs/requirements.md` 1.4 变更行
+  保留为**明确标注的历史**（已被 1.5 取代），
+  `.superpowers/comment-audit/docs-sync.md` 标注为历史快照。
 - **Stop 赢过整批**：一批含被接受的 host Stop 时，整批动作全部丢弃（含
-  Stop 之后追加的动作）；重复 Stop/SELECT（无状态迁移）也跳过动作批；
-  本拍任一方向 arm/模式变化同样丢弃整批动作；`SuppressStart` 抑制同拍
-  PS2 START 重新武装。新增 FR-COMM-13 并写入 protocol/implementation。
+  Stop 之后追加的动作，不限于更早帧）；重复 Stop/SELECT（无状态迁移）也
+  跳过动作批；本拍任一方向 arm/模式变化同样丢弃整批动作；`prevArmed/
+  prevMode` 在 `comm.HandleBatch` 前捕获，故同拍 host `SetMode/SetReady`
+  与 PS2 状态变化也生效；`SuppressStart` 抑制同拍 PS2 START 重新武装。
+  新增 FR-COMM-13 并写入 protocol/implementation。
 - **Arcade `ActionSonarAngle` 持久**：override + 写缓存，可在 `!Armed 或
   Link` 期间跨拍保持；删除“不持久”表述。
 - **`ApplyDrive`** 统一表述为“唯一电机驱动写入点”；构造与 `ApplyAction`
@@ -45,9 +52,9 @@ TinyGo 0.44.0，`-target=bluepill -size short`：
 ## 验证
 
 ```bash
-grep -RIn '35,080\|35080\|31,464\|31464\|35,560\|35560\|32,232\|32232\|PIDerr\|不持久\|接受并回 OK' \
+grep -RIn '34,776\|34776\|31,240\|31240\|28,224\|28224\|31,760\|31760\|PIDerr\|不持久\|唯一电机/舵机写点' \
   README.md CLAUDE.md AGENTS.md docs .claude firmware host | grep -v docs/superpowers
-# 仅剩 requirements 1.3 历史行（明确标注“历史，资源数字已被 1.4 取代”）
+# 仅剩 requirements 1.4 历史行（明确标注“历史，资源数字已被 1.5 取代”）
 
 gofmt -l host
 # 无输出

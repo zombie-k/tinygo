@@ -89,8 +89,8 @@ tinygo flash -target=bluepill ./firmware/arcade
    Arcade=PC14；不要未核对就改。
 7. **禁止导入** `legacy/` 到生产路径；`pkg/` 只允许 `protocol`/`textfmt`；
    旧 22 字节协议已废弃。
-8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 34,776B/4,316B
-   （Flash 余量 28,224B），Arcade 31,240B/4,316B（余量 31,760B）；两车都用
+8. **资源**：Flash ≤63,000B、RAM ≤12,288B。最终实测 AkeMan 34,936B/4,316B
+   （Flash 余量 28,064B），Arcade 31,144B/4,316B（余量 31,856B）；两车都用
    `Sleep` 10ms 网格，OI-10 已关闭。仍不要为抽象/日志/字符串随意增加
    Flash，新功能先评估预算。少引入第三方依赖；TinyGo 兼容性优先。
 9. **车型能力**：Arcade `HasSteeringServo=false` 时 `Steering.SetAngle/
