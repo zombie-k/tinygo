@@ -95,8 +95,8 @@ func main() {
 		nowMs := time.Now().Sub(start).Milliseconds()
 
 		// 1) 采样：按 tick 分频读取 PS2/IR/声呐/MPU/编码器，并取本次快照。
-		//    周期：PS2/IR/超声 50ms，循迹每拍（10ms），MPU 20ms，编码器
-		//    100ms；分频常量见 config.go。
+		//    周期：PS2/IR/超声/编码器 50ms，循迹每拍（10ms），MPU 20ms；
+		//    编码器增量供 50ms 速度环。分频常量见 config.go。
 		in := hw.ReadInputs(tick, nowMs)
 
 		// 2) 命令：固定 4 槽数组避免分配，多余帧留在邮箱下一拍处理。

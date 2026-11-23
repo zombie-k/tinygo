@@ -259,6 +259,36 @@ func LevelFrame(seq, level uint8) protocol.Frame {
 	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetLevel, seq, []byte{level})
 }
 
+// SpeedPIDFrame 构造 Chassis.SetSpeedPID：编码器闭环速度环的 Kp/Ki/Kd，
+// 三个大端 int16，调用方须先把浮点增益 ×1000。权限与 SetPID 相同
+// （未武装或 Link）。
+func SpeedPIDFrame(seq uint8, kp, ki, kd int16) protocol.Frame {
+	p := make([]byte, 6)
+	putBE16(p[0:], kp)
+	putBE16(p[2:], ki)
+	putBE16(p[4:], kd)
+	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetSpeedPID, seq, p)
+}
+
+// ClosedLoopFrame 构造 Chassis.SetClosedLoop：1=启用编码器速度环，
+// 0=关闭并退回目标直通 PWM。仅 PermTune（未武装或 Link）受理。
+func ClosedLoopFrame(seq uint8, enabled bool) protocol.Frame {
+	var p byte
+	if enabled {
+		p = 1
+	}
+	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetClosedLoop, seq, []byte{p})
+}
+
+// MaxPulsesFrame 构造 Chassis.SetMaxPulses：左右轮满速 50ms 编码器脉冲数，
+// 各为大端 u16，必须 >0。仅 PermTune 受理。
+func MaxPulsesFrame(seq uint8, left, right uint16) protocol.Frame {
+	p := make([]byte, 4)
+	putBE16(p[0:], int16(left))
+	putBE16(p[2:], int16(right))
+	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetMaxPulses, seq, p)
+}
+
 // ServoAngleFrame 构造舵机角度请求：ch0 = Steering.SetAngle（转向舵机），
 // ch1 = Sonar.SetServoAngle（声呐扫描舵机）；角度 0..180。越界角度或未知
 // 通道在本地直接报错，不会占用串口。调参权限：未武装或 Link。
@@ -303,7 +333,10 @@ func SonarFrame(seq uint8) protocol.Frame {
 //	wheel <l> <r>           Chassis.SetWheel，int8×2，-100..100；仅 Link+armed
 //	mode manual|tracker|auto|link   System.SetMode
 //	arm 0|1                 System.SetReady；arm=1 仅 Link 内有效
-//	pid <kp> <ki> <kd>      Chassis.SetPID，int16×3 大端，增益×1000
+//	pid <kp> <ki> <kd>      Chassis.SetPID，int16×3 大端，增益×1000（循迹）
+//	speedpid <kp> <ki> <kd> Chassis.SetSpeedPID，编码器速度环，增益×1000
+//	closedloop <0|1>        Chassis.SetClosedLoop，1=闭环 / 0=开环
+//	maxpulses <l> <r>       Chassis.SetMaxPulses，左右满速 50ms 脉冲数（>0）
 //	level <0-255>           Chassis.SetLevel
 //	servo <ch> <angle>      ch0=Steering 角度，ch1=Sonar 角度，0..180
 //	servo-pulse <ch> <us>   ch0=Steering.SetPulse，线上 u16 微秒（µs）
@@ -406,6 +439,44 @@ func ParseCommand(words []string, seq uint8) (protocol.Frame, error) {
 			g[i] = int16(v)
 		}
 		return PIDFrame(seq, g[0], g[1], g[2]), nil
+	case "speedpid":
+		if err := exact(args, 3, "speedpid <kp> <ki> <kd>"); err != nil {
+			return protocol.Frame{}, err
+		}
+		var g [3]int16
+		for i, label := range []string{"kp", "ki", "kd"} {
+			v, err := parseInt(args[i], -32768, 32767)
+			if err != nil {
+				return protocol.Frame{}, fmt.Errorf("%s: %v", label, err)
+			}
+			g[i] = int16(v)
+		}
+		return SpeedPIDFrame(seq, g[0], g[1], g[2]), nil
+	case "closedloop":
+		if err := exact(args, 1, "closedloop 0|1"); err != nil {
+			return protocol.Frame{}, err
+		}
+		switch args[0] {
+		case "0":
+			return ClosedLoopFrame(seq, false), nil
+		case "1":
+			return ClosedLoopFrame(seq, true), nil
+		default:
+			return protocol.Frame{}, fmt.Errorf("closedloop expects 0 or 1, got %q", args[0])
+		}
+	case "maxpulses":
+		if err := exact(args, 2, "maxpulses <left> <right>"); err != nil {
+			return protocol.Frame{}, err
+		}
+		l, err := parseInt(args[0], 1, 65535)
+		if err != nil {
+			return protocol.Frame{}, fmt.Errorf("left: %v", err)
+		}
+		r, err := parseInt(args[1], 1, 65535)
+		if err != nil {
+			return protocol.Frame{}, fmt.Errorf("right: %v", err)
+		}
+		return MaxPulsesFrame(seq, uint16(l), uint16(r)), nil
 	case "level":
 		if err := exact(args, 1, "level <n>"); err != nil {
 			return protocol.Frame{}, err
@@ -455,7 +526,10 @@ const Usage = `commands:
   wheel <left> <right>         wheel speeds -100..100
   mode manual|tracker|auto|link
   arm 0|1                      arm only works after entering Link
-  pid <kp> <ki> <kd>           gains scaled by 1000 (int16)
+  pid <kp> <ki> <kd>           tracker PID, gains scaled by 1000 (int16)
+  speedpid <kp> <ki> <kd>      encoder speed-loop PID, gains scaled by 1000
+  closedloop <0|1>             1=closed-loop speed control, 0=open-loop
+  maxpulses <l> <r>            full-speed encoder pulses per 50ms (>0)
   level <0-255>
   servo <ch> <angle>           ch 0=steering, 1=sonar; angle 0..180
   servo-pulse <ch> <us>        ch 0=steering; pulse width in MICROSECONDS

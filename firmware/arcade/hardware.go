@@ -1,4 +1,4 @@
-// hardware.go 汇总 Arcade 的全部外设与执行器写入点：L298N 双电机、PCA9685
+// hardware.go 汇总 Arcade 的全部外设与执行器写入点：TB6612 双电机、PCA9685
 // 声呐舵机、五路循迹、HC-SR04、PS2、编码器与 OLED；没有转向舵机、IR 和 IMU。
 // 总线：I2C1 400kHz，OLED(0x3C)、PCA9685(0x40) 共享；所有 I2C/UART 写都在
 // 主循环 goroutine，接收 goroutine 只解码协议帧。
@@ -18,7 +18,6 @@ import (
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/encoder"
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/motor"
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled/fb"
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/ps2"
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/servo"
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/tracking"
@@ -47,10 +46,12 @@ type hardware struct {
 
 	line [5]bool // 逻辑值：true=压线（已从低有效原始电平取反）
 
-	encLeft, encRight *encoder.HardwareEncoder
-	encL, encR        int16 // counts/s，已饱和到 int16
+	encLeft, encRight    *encoder.HardwareEncoder
+	encDeltaL, encDeltaR int32 // 最近一个 50ms 速度环周期的原始增量
+	encL, encR           int16 // 同一增量换算的 counts/s，已饱和到 int16
+	encPrimed            bool  // 首个 delta 已丢弃
 
-	motor   *motor.L298N
+	motor   *motor.TB6612
 	pca     pca9685.Dev
 	servo   *servo.Controller
 	tracker *tracking.Tracker
@@ -72,10 +73,10 @@ type hardware struct {
 
 	display      *oled.Device
 	displayOK    bool
-	displayFails uint8 // 连续失败页数；成功一页即清零
+	displayFails uint8 // 连续整帧发送失败次数；成功一帧即清零
+	displayDirty bool  // 自上次成功 Flush 后有新绘制
 	lastDrawMs   int64
 	lastFlushMs  int64
-	displayPage  int // 轮询刷新起点
 
 	lastInputs   control.Inputs // 供遥测/UI 的快照
 	lastFrame    control.DriveFrame
@@ -96,10 +97,20 @@ func newHardware() *hardware {
 	h.led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	h.led.High()
 
-	// 电机 PWM 走 TIM4（100Hz），上电先滑行停车。
-	h.motor = motor.NewL298N(board.MotorPWMTimer,
-		pins.PWMA, pins.PWMB,
-		pins.AIN1, pins.AIN2, pins.BIN1, pins.BIN2)
+	// 电机 PWM 走 TIM4（默认 20kHz），上电先滑行停车。PCB V2 把 STBY 硬件
+	// 上拉到 3.3V，故 HasSTBY=false；若模块把 STBY 接到 PB0，改为 true。
+	h.motor = motor.NewTB6612(motor.Config{
+		PWM:      board.MotorPWMTimer,
+		PWMA:     pins.PWMA,
+		PWMB:     pins.PWMB,
+		AIN1:     pins.AIN1,
+		AIN2:     pins.AIN2,
+		BIN1:     pins.BIN1,
+		BIN2:     pins.BIN2,
+		STBY:     pins.STBY,
+		HasSTBY:  motorHasSTBY,
+		PeriodNs: motor.Period20kHz,
+	})
 	h.motor.Stop()
 
 	// 五路循迹引脚全部配置为上拉输入。
@@ -173,9 +184,9 @@ func (h *hardware) servicePS2Recovery(nowMs int64, armed bool) {
 	}
 }
 
-// ReadInputs 为一个 10ms tick 采样全部传感器，返回硬件无关快照。PS2 与超声
-// 按 50ms 节拍（tick%5），循迹每拍，编码器每 100ms。PS2 在非读取拍沿用按键
-// 电平，但 Pressed 只作为单拍脉冲上报。
+// ReadInputs 为一个 10ms tick 采样全部传感器，返回硬件无关快照。PS2、超声
+// 与编码器按 50ms 节拍（tick%5），循迹每拍。编码器增量同时供 50ms 速度环与
+// counts/s 遥测；PS2 在非读取拍沿用按键电平，但 Pressed 只作为单拍脉冲上报。
 func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	var in control.Inputs
 	in.NowMs = nowMs
@@ -209,10 +220,14 @@ func (h *hardware) ReadInputs(tick uint32, nowMs int64) control.Inputs {
 		in.SonarMM = -1
 	}
 
-	// 编码器每 100ms 把增量换算成 counts/s。
+	// 编码器每 50ms 取一次原始增量：同一份增量同时供 50ms 速度环（控制层）
+	// 和 counts/s 遥测/UI 使用，避免重复调用 Get 吞掉脉冲。EncValid 只在
+	// 真正得到完整 50ms 窗口的 tick 为 true（首个窗口用于对齐计数器，返回
+	// false），速度环据此保持其它 tick 的 PWM 不变。
 	if tick%encoderReadTicks == 0 {
-		h.readEncoders()
+		in.EncValid = h.readEncoders()
 	}
+	in.EncDeltaL, in.EncDeltaR = h.encDeltaL, h.encDeltaR
 	in.EncLeft = int32(h.encL)
 	in.EncRight = int32(h.encR)
 
@@ -296,20 +311,40 @@ var ps2ButtonMasks = [...]uint16{
 	control.BtnSquare,
 }
 
-// readEncoders 把 100ms 的正交增量换算成 counts/s，并饱和到遥测的 int16
-// 字段。与 AkeMan 不同，这里不丢弃首个 delta：构造时 lastCount 已对齐当前
-// 计数，tick 0 的首个 delta 只覆盖构造到首拍（很小），首个完整 100ms 窗口
-// 在 tick 10 结束。
-func (h *hardware) readEncoders() {
+// readEncoders 取一次 50ms 正交增量，同时缓存原始值与 counts/s。与旧实现
+// 不同，这里也丢弃首个 delta：闭环速度环对启动抖动更敏感，首个窗口包含
+// 构造到 tick 0 的不完整计数，不能当作满 50ms 的速度；此时返回 false，让
+// 速度环等下一个完整窗口。速度环与遥测共用这一次 Get。
+func (h *hardware) readEncoders() bool {
+	if !h.encPrimed {
+		h.encPrimed = true
+		if h.encLeft != nil {
+			h.encLeft.Get()
+		}
+		if h.encRight != nil {
+			h.encRight.Get()
+		}
+		h.encDeltaL, h.encDeltaR = 0, 0
+		h.encL, h.encR = 0, 0
+		return false
+	}
 	if h.encLeft != nil {
-		h.encL = countsPerSec(h.encLeft.Get())
+		h.encDeltaL = h.encLeft.Get()
+	} else {
+		h.encDeltaL = 0
 	}
 	if h.encRight != nil {
-		h.encR = countsPerSec(h.encRight.Get())
+		h.encDeltaR = h.encRight.Get()
+	} else {
+		h.encDeltaR = 0
 	}
+	h.encL = countsPerSec(h.encDeltaL)
+	h.encR = countsPerSec(h.encDeltaR)
+	return true
 }
 
-// countsPerSec 把每 100ms 的计数差换算成 counts/s（×10），并饱和到 int16。
+// countsPerSec 把每 50ms 的计数差换算成 counts/s（×20），并饱和到 int16。
+// 公式：counts/s = delta × 1000 / 周期ms。
 func countsPerSec(delta int32) int16 {
 	v := delta * (1000 / int32(encoderReadTicks*10))
 	if v > 32767 {
@@ -321,18 +356,21 @@ func countsPerSec(delta int32) int16 {
 	return int16(v)
 }
 
-// ApplyDrive 是唯一电机驱动写入点。电机只在 Armed && !Failsafe 时输出，否则
-// 滑行停车；control.ApplySafety 已把未武装/故障时的声呐角固定为 90°，因此
-// 舵机在所有状态下都有安全目标。Arcade 没有转向舵机，只有声呐一路覆盖。
+// ApplyDrive 是唯一电机驱动写入点。控制层已在 DriveFrame.PWML/PWMR 中完成
+// 开环直通或 50ms 闭环速度环计算，这里只按 PWM 驱动 TB6612。电机只在
+// Armed && !Failsafe 时输出，否则滑行停车；control.ApplySafety 已把未武装/
+// 故障时的声呐角固定为 90°，因此舵机在所有状态下都有安全目标。Arcade 没有
+// 转向舵机，只有声呐一路覆盖。
 //
 // 上位机声呐覆盖只在“允许调参”时压过控制帧；车辆在 Link 之外被武装、急停
 // 或切换模式时，覆盖在迁移瞬间清除，之后由控制/安全帧接管。
 func (h *hardware) ApplyDrive(st *control.State, f control.DriveFrame) {
 	h.lastFrame = f
 
-	// 安全门：武装且无锁存故障才给电机速度，否则滑行停车。
+	// 安全门：武装且无锁存故障才给电机 PWM，否则滑行停车。速度环的堵转
+	// 锁存已在 control.Update 中撤销武装并清零 PWM，这里再按状态门控一次。
 	if st.Armed && !st.Failsafe {
-		h.motor.SetSpeed(f.Left, f.Right)
+		h.motor.SetSpeed(f.PWML, f.PWMR)
 	} else {
 		h.motor.Stop()
 	}
@@ -370,9 +408,19 @@ func (h *hardware) clearHostOverrides() {
 	h.hostSonarActive = false
 }
 
+// i2cBusy 报告 OLED DMA 是否占用 I2C1。PCA9685 事务必须先调用它；DMA
+// 完成时 Busy() 会顺带收尾（发 STOP），所以它也是轮询点。
+func (h *hardware) i2cBusy() bool {
+	return h.display != nil && h.display.Busy()
+}
+
 // setSonarAngle 仅在角度变化时写通道 1。PCA9685 与 OLED 共享 I2C，控制帧
-// 大多数拍给出的目标相同，缓存能避免约 100 次/秒的重复总线事务。
+// 大多数拍给出的目标相同，缓存能避免约 100 次/秒的重复总线事务。DMA 在途
+// 时直接返回且不更新缓存，下一拍重试。
 func (h *hardware) setSonarAngle(angle int16) {
+	if h.i2cBusy() {
+		return
+	}
 	if h.sonarAngleSet && angle == h.lastSonarAngle {
 		return
 	}
@@ -476,45 +524,46 @@ func (h *hardware) writeFrame(f protocol.Frame) {
 	}
 }
 
-// ServiceDisplay 每 250ms 重绘整屏（8 行）并标脏，每 20ms 最多刷新一个脏页，
-// 从 displayPage 起轮询，保证各页公平推进。连续 5 次页刷新失败即永久关闭
-// 显示，避免缺失的面板持续占用 I2C 时间。
+// ServiceDisplay 每 250ms 重绘整屏，然后最多每 50ms 尝试整帧刷新一次。
+//
+// 整帧 DMA 约 23ms @400kHz，因此刷新间隔取 50ms：既给 DMA 留出完成时间，
+// 又不会每 20ms 都因 Busy 丢帧。Flush 非阻塞；DMA 在途时再次调用会返回
+// false，本帧保持 dirty，下个 50ms 重试。连续 5 次发送失败（DMA 启动失败
+// 后阻塞回退也失败）即永久关闭显示，避免缺失面板持续占用 I2C。
+//
+// 每次进入本函数先调用 Busy()，即使本拍不刷新：它会在 DMA 完成后发 STOP，
+// 让共享总线尽快回到空闲。
 func (h *hardware) ServiceDisplay(nowMs int64, st *control.State) {
 	// 面板缺失/已判死：显示路径完全退出。
 	if !h.displayOK {
 		return
 	}
-	b := h.display.Buffer()
+	_ = h.display.Busy() // 轮询 DMA 完成并收尾
 
 	if nowMs-h.lastDrawMs >= drawIntervalMs {
-		// 绘图只改显存；重绘后整屏标脏，下次刷新从第 0 页开始。
+		// 绘图只改显存，不碰总线；整帧刷新会覆盖全屏，不需要逐页 dirty。
 		h.lastDrawMs = nowMs
-		Draw(b, st)
-		b.MarkAllDirty()
-		h.displayPage = 0
+		Draw(h.display.Buffer(), st)
+		h.displayDirty = true
 	}
 
-	// 限制刷新频率：一页 I2C 约 3.3ms，20ms 一拍避免挤占控制。
-	if nowMs-h.lastFlushMs < flushIntervalMs {
+	if !h.displayDirty || nowMs-h.lastFlushMs < flushIntervalMs {
 		return
 	}
 	h.lastFlushMs = nowMs
-
-	// 从上次位置找下一个脏页；只刷一页就返回，保持主循环节拍。
-	for i := 0; i < fb.Pages; i++ {
-		page := (h.displayPage + i) % fb.Pages
-		if !b.Dirty(page) {
-			continue
-		}
-		h.displayPage = (page + 1) % fb.Pages
-		if h.display.FlushPage(page) {
-			h.displayFails = 0 // 任一页成功即认为总线恢复
-		} else if h.displayFails < 255 {
-			h.displayFails++
-			if h.displayFails >= 5 {
-				h.displayOK = false // 连续失败：放弃显示，不再尝试 I2C
-			}
-		}
+	if h.display.Flush() {
+		h.displayDirty = false
+		h.displayFails = 0 // 成功一帧即认为总线恢复
 		return
+	}
+	// Flush 返回 false 可能是 DMA 仍在途（不是故障），此时不计失败。
+	if h.display.Busy() {
+		return
+	}
+	if h.displayFails < 255 {
+		h.displayFails++
+		if h.displayFails >= 5 {
+			h.displayOK = false // 连续失败：放弃显示，不再尝试 I2C
+		}
 	}
 }

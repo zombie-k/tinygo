@@ -1159,3 +1159,132 @@ func TestStatusIMUBit(t *testing.T) {
 		t.Fatalf("no-IMU config must keep bit4 0: %08b", f.Payload[4])
 	}
 }
+
+// TestSpeedLoopTuningCommands 验证编码器速度环三条调参命令在未武装时生效：
+// SetSpeedPID 写入速度环系数，SetClosedLoop 切换闭环开关，SetMaxPulses
+// 写入左右量程；它们直接修改 control.State，不产生硬件动作。
+func TestSpeedLoopTuningCommands(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	h := NewHandler()
+
+	// Kp=500 (0x01F4), Ki=800 (0x0320), Kd=0。
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 1, 0x01, 0xF4, 0x03, 0x20, 0, 0),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+	if kp, ki, kd := st.Speed.PID(); kp != 500 || ki != 800 || kd != 0 {
+		t.Fatalf("speed PID = (%d,%d,%d), want (500,800,0)", kp, ki, kd)
+	}
+	if b.ActionN != 0 {
+		t.Fatalf("speed PID emitted %d hardware actions", b.ActionN)
+	}
+
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 2, 1),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+	if !st.Speed.Enabled() {
+		t.Fatal("SetClosedLoop(1) did not enable the speed loop")
+	}
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 3, 0),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+	if st.Speed.Enabled() {
+		t.Fatal("SetClosedLoop(0) did not disable the speed loop")
+	}
+
+	// 左 400 (0x0190)，右 380 (0x017C)。
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 4, 0x01, 0x90, 0x01, 0x7C),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultOK)
+	if l, r := st.Speed.MaxPulses(); l != 400 || r != 380 {
+		t.Fatalf("max pulses = (%d,%d), want (400,380)", l, r)
+	}
+}
+
+// TestSpeedLoopTuningRequiresPermTune 验证武装中（Link 之外）三条速度环
+// 命令都返回 Busy，且状态不被修改。
+func TestSpeedLoopTuningRequiresPermTune(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	st.Armed = true
+	h := NewHandler()
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 1, 0, 1, 0, 2, 0, 3),
+		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 2, 0),
+		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 3, 0, 1, 0, 2),
+	}, &st, c, 0)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.ResultBusy)
+	}
+	if !st.Speed.Enabled() == false {
+		// 默认 Enabled=false；Busy 分支不得把它改成 true。
+		t.Fatal("rejected SetClosedLoop changed state")
+	}
+	if kp, ki, kd := st.Speed.PID(); kp != 0 || ki != 0 || kd != 0 {
+		t.Fatalf("rejected speed PID changed state: (%d,%d,%d)", kp, ki, kd)
+	}
+	if l, r := st.Speed.MaxPulses(); l != 370 || r != 370 {
+		t.Fatalf("rejected max pulses changed state: (%d,%d)", l, r)
+	}
+}
+
+// TestSpeedLoopTuningAllowedInLinkArmed 验证 Link 例外：已武装时仍可调速度环。
+func TestSpeedLoopTuningAllowedInLinkArmed(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	h := NewHandler()
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(control.ModeLink)),
+		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+	}, &st, c, 0)
+	if !st.Armed || st.Mode != control.ModeLink {
+		t.Fatalf("setup failed: mode=%v armed=%v", st.Mode, st.Armed)
+	}
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 3, 0, 2, 0, 3, 0, 4),
+		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 4, 0),
+		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 5, 0, 10, 0, 20),
+	}, &st, c, 10)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.ResultOK)
+	}
+	if kp, ki, kd := st.Speed.PID(); kp != 2 || ki != 3 || kd != 4 {
+		t.Fatalf("speed PID = (%d,%d,%d)", kp, ki, kd)
+	}
+	if st.Speed.Enabled() {
+		t.Fatal("SetClosedLoop(0) should disable")
+	}
+	if l, r := st.Speed.MaxPulses(); l != 10 || r != 20 {
+		t.Fatalf("max pulses = (%d,%d)", l, r)
+	}
+}
+
+// TestSpeedLoopBadParams 验证长度不足、增益越界、开关非 0/1、量程为 0 都
+// 返回 BadParam，且不产生动作。
+func TestSpeedLoopBadParams(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	h := NewHandler()
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 1, 0, 1, 0, 2, 0),
+		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 2, 2),
+		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 3, 0, 0, 0, 1),
+	}, &st, c, 0)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.ResultBadParam)
+	}
+	// 负增益：0xFFFF = -1。
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 4, 0xFF, 0xFF, 0, 2, 0, 3),
+		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 5, 0, 0, 0, 0),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.ResultBadParam)
+	wantResult(t, b, 1, protocol.ResultBadParam)
+	if b.ActionN != 0 {
+		t.Fatalf("bad speed params emitted %d actions", b.ActionN)
+	}
+}

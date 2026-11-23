@@ -29,10 +29,15 @@
 ## 安全门
 
 - 所有**电机**输出必须经 `control.ApplySafety` → `hw.ApplyDrive`（唯一电机
-  驱动写入点，同时写安全/控制舵机帧）；主机舵机定位走 `hw.ApplyAction`
-  （同样先过权限/安全门）；构造初始化也写舵机。只有 `Armed && !Failsafe`
-  才允许**运动**，否则电机 `Stop()`、转向中位、声呐 90°。模式、FSM、坦克
-  转向不得直接写执行器。
+  驱动写入点，按 `DriveFrame.PWML/PWMR` 写 TB6612，同时写安全/控制舵机帧）；
+  主机舵机定位走 `hw.ApplyAction`（同样先过权限/安全门）；构造初始化也写
+  舵机。只有 `Armed && !Failsafe` 才允许**运动**，否则电机 `Stop()`、转向
+  中位、声呐 90°。模式、FSM、坦克转向不得直接写执行器。
+- **速度环**：`control.SpeedState` 在 `control.Update` 内、安全门之后运行；
+  目标取安全门后的 `Left/Right`，只有 `Inputs.EncValid`（50ms 新样本）推进，
+  输出 `PWML/PWMR` 再经安全门。堵转锁存时控制层立即撤销武装、锁存
+  `FailsafeStall`；`Stop`/`SetMode` 清速度环运行状态但保留标定。闭环默认
+  开启，PWM 目标为 0 时硬件必须滑行。
 - **显式例外**：主机在 `!Armed 或 Link` 下的舵机定位（`Steering.*`/
   `Sonar.SetServoAngle`，FR-ACT-04/08）是允许的调参动作，不产生运动；
   运动仍严格 armed-only。
@@ -54,10 +59,15 @@
 
 ## 显示与 I2C
 
-- 生产只用页级阻塞 SSD1306：每 250ms 重绘、每 20ms 最多刷 1 页、连续 5 次
-  失败关闭显示。
-- 禁止 DMA、`oleddma`、`i2cbus`、中断刷屏；所有事务有界（OLED 页共 133B：
-  命令窗口 4B + 数据窗口 129B 两次事务、PCA 4B、MPU 14B），运行时只在主循环。
+- 生产 OLED 为 SSD1306 **整帧非阻塞 DMA**：水平寻址（`0x20 0x00`、
+  列 0..127、页 0..7），每帧 `0x40 + 1024B`；DMA1_Channel6 → I2C1_TX。
+  每 250ms 重绘，最多每 50ms 启动一帧；DMA 忙时 Flush 丢帧。
+- DMA 不可用/启动失败/超时（`Busy()` 连续 100 次未完成）时回退阻塞
+  I2C 整帧（约 23ms @400kHz）；连续 5 次发送失败关闭显示。
+- **总线互斥**：`Device.Busy()==true` 时禁止任何其他 I2C 事务；PCA9685
+  写（`setSteering/setSonarAngle`）与 MPU6050 采样必须先查
+  `hw.i2cBusy()`，忙则本拍跳过且不更新写缓存。禁止旧 `oleddma`/`i2cbus`
+  方案与中断刷屏。
 - `ui.Draw` 只写 framebuffer；每行用 64B 栈缓冲 + `textfmt.AppendItoa`，
   经 `fb.ShowLineBytes` 写入；不用 `strconv`/`fmt`/字符串拼接，热路径零堆分配。
 
@@ -75,22 +85,29 @@
 - `SetPID` 每个增益必须在 `0..10000`（×1000），越界 `BAD_PARAM`；
   `GetStatus` flags bit4=`HasIMU` 能力（host 显示 `imu_cap`；遥测 bit4 才是
   IMU 健康 `imu`），bit3 恒 0（障碍位只在遥测）。
+- 编码器速度环命令：`Chassis.SetSpeedPID(0x05)`（3×i16，×1000）、
+  `SetClosedLoop(0x06)`（u8 0/1）、`SetMaxPulses(0x07)`（2×u16，>0）；
+  权限均为 PermTune（未武装或 Link），武装且非 Link 返回 `BUSY`。
+  `host/internal/link`、`host/gui/protocol.py` 与 GUI 必须同步。
 
 ## 资源上限
 
 - Flash ≤63,000B、RAM ≤12,288B；热路径禁止堆分配（固定数组）。
-- 最终实测：AkeMan 34,936B / 4,316B（Flash 余量 28,064B），Arcade
-  31,144B / 4,316B（余量 31,856B）。两车均用 `Sleep` 固定 10ms 网格，
-  OI-10 已关闭；新增字符串/抽象/日志前仍先评估。
-- 两车构建必须用 `-size short` 对比预算。
+- 最终实测：AkeMan 37,368B（bss 4,316B，余量 25,632B），Arcade 33,864B
+  （bss 4,316B，余量 29,136B）。`-size short` 不计 TinyGo 堆上的 OLED
+  `Device`（约 2.1KB）；实际 RAM 估算约 6.4KB。两车均用 `Sleep` 固定
+  10ms 网格；新增字符串/抽象/日志前仍先评估。
+- 两车构建必须用 `-size short` 对比预算；OLED 结构大小由
+  `TestDeviceSizeBudget`（≤2100B）兜底。
 
 ## 验证（每次改动）
 
 - 改共享代码 / 协议 / `pkg/*` / `internal/*` → 构建两车；单车改动 → 至少
   构建该车。
-- 改纯包 → `go test` 对应包（含 `./firmware/internal/drivers/oled` 与
-  `./host/internal/link`）；改 host → `go build ./host/ioctl ./host/pi4b
-  ./host/gamepad` + Python 18 项测试。
+- 改纯包 → `go test` 对应包（含 `./firmware/internal/drivers/motor`、
+  `./firmware/internal/drivers/oled` 与 `./host/internal/link`）；
+  基线 207 个 Go 测试。改 host → `go build ./host/ioctl ./host/pi4b
+  ./host/gamepad` + Python 23 项测试。
 - 生产代码 `gofmt` 干净；改动后同步 canonical 文档。
 - **不得在没有实车证据时声称已调参/已验证**；实车结果只写入
   `docs/verification.md`。
@@ -99,7 +116,12 @@
 
 - 编码器只在匹配的定时器引脚上构造（TIM1=PA8/PA9、TIM2=PA0/PA1 可交换、
   TIM3=PA6/PA7、TIM4=PB6/PB7）；不匹配启动 panic，不得静默读到 0。
-- L298N 在 PWM `Configure`/`Channel` 失败时启动 panic；`-1` 是合法倒车。
+  编码器增量每 50ms 只读一次，速度环与遥测共用；不得在遥测路径再 `Get()`。
+- **TB6612FNG**：STBY 高有效，`HasSTBY=false` 表示硬件上拉、不要配置；
+  PWM 默认 20kHz；`Stop`=滑行（IN1=IN2=0）、`Brake`=短路刹车（IN1=IN2=1）；
+  `-1` 是合法 1% 反转；PWM `Configure`/`Channel` 失败启动 panic。
+- `MaxPulsesL/R=370` 是 JBG520 估算值，必须实车标定；首次闭环前架起
+  车轮或 `closedloop 0`。
 - 超声 `Take()` 在关中断临界区内读取并单次消费；无效回波不得覆盖最近
   有效值。
 - PS2 手柄类型映射使用 `DS2_*` 原始编码；Arcade 用 `ps2Present`（握手）/

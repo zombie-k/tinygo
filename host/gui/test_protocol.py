@@ -184,3 +184,29 @@ class TelemetryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpeedLoopPayloadTest(unittest.TestCase):
+    """锁定编码器速度环三条命令的 Python 载荷布局（与 Go comm 层一致）。"""
+
+    def test_speed_pid_payload(self):
+        self.assertEqual(protocol.speed_pid_payload(500, 800, 0),
+                         bytes.fromhex("01 F4 03 20 00 00"))
+
+    def test_speed_pid_rejects_out_of_range(self):
+        for args in ((-1, 0, 0), (0, 10001, 0), (0, 0, 32767)):
+            with self.assertRaises(ValueError):
+                protocol.speed_pid_payload(*args)
+
+    def test_closed_loop_payload(self):
+        self.assertEqual(protocol.closed_loop_payload(True), b"\x01")
+        self.assertEqual(protocol.closed_loop_payload(False), b"\x00")
+
+    def test_max_pulses_payload(self):
+        self.assertEqual(protocol.max_pulses_payload(400, 380),
+                         bytes.fromhex("01 90 01 7C"))
+
+    def test_max_pulses_rejects_zero_and_overflow(self):
+        for args in ((0, 370), (370, 0), (370, 65536)):
+            with self.assertRaises(ValueError):
+                protocol.max_pulses_payload(*args)

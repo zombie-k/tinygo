@@ -33,8 +33,14 @@ const (
 	CmdChassisStop     uint8 = 0x00 // 同 System.Stop：急停并 disarm
 	CmdChassisDrive    uint8 = 0x01 // PAYLOAD[0]=throttle int8，[1]=turn int8
 	CmdChassisWheel    uint8 = 0x02 // PAYLOAD[0]=left int8，[1]=right int8
-	CmdChassisSetPID   uint8 = 0x03 // 6 字节：Kp,Ki,Kd 各 int16 大端，增益 ×1000
+	CmdChassisSetPID   uint8 = 0x03 // 6 字节：Kp,Ki,Kd 各 int16 大端，增益 ×1000（循迹 PID）
 	CmdChassisSetLevel uint8 = 0x04 // PAYLOAD[0]=速度档 0..100，按车型 MaxLevel（两车 90）夹紧
+	// 0x05..0x07 是编码器闭环速度环专用命令。参数布局与 SetPID 一致，
+	// 但作用对象是 control.SpeedState，不是循迹 PID；权限同为 PermTune
+	//（未武装或 Link），武装中调参会返回 BUSY。
+	CmdChassisSetSpeedPID   uint8 = 0x05 // 6 字节：Kp,Ki,Kd 各 int16 大端，增益 ×1000
+	CmdChassisSetClosedLoop uint8 = 0x06 // PAYLOAD[0]=1 开 / 0 关闭环
+	CmdChassisSetMaxPulses  uint8 = 0x07 // 4 字节：左/右轮满速 50ms 脉冲数各 u16 大端
 )
 
 // Steering 命令。

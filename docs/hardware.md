@@ -36,7 +36,7 @@ OI-01）；当前固件不会驱动它。
 |------|------|
 | MCU | STM32F103C8T6，Cortex-M3，TinyGo `bluepill` 目标 |
 | 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
-| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 34,936B/4,316B、Arcade 31,144B/4,316B（详见 [`verification.md`](verification.md)） |
+| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 37,368B/4,316B、Arcade 33,864B/4,316B（`-size short`，另 OLED 堆约 2.1KB；详见 [`verification.md`](verification.md)） |
 | SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
 | JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
 | 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
@@ -55,12 +55,13 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | UART1 TX | PA9 | 复用 AF | 115200 8N1，TTL |
 | UART1 RX | PA10 | 复用 AF | 同上 |
 | LED | PC13 | 输出 | `machine.LED` |
-| 电机 PWM A（左） | PB8 | TIM4_CH3 | `MotorPWMTimer = TIM4`；100Hz（Period=10ms） |
+| 电机 PWM A（左） | PB8 | TIM4_CH3 | `MotorPWMTimer = TIM4`；TB6612 默认 20kHz（Period=50µs） |
 | 电机 PWM B（右） | PB9 | TIM4_CH4 | 同上 |
-| 左电机方向 AIN1 | PB15 | 输出 | `motor.NewL298N(..., AIN1, AIN2, BIN1, BIN2)` |
-| 左电机方向 AIN2 | PB14 | 输出 | 正转/反转由 AIN1/AIN2 电平决定 |
-| 右电机方向 BIN1 | PB13 | 输出 | |
-| 右电机方向 BIN2 | PB12 | 输出 | |
+| 左电机方向 AIN1 | PB15 | 输出 | `motor.NewTB6612(motor.Config{...})` |
+| 左电机方向 AIN2 | PB14 | 输出 | IN1=1/IN2=0 正转，0/1 反转，0/0 滑行，1/1 刹车 |
+| 右电机方向 BIN1 | PB13 | 输出 | 同上 |
+| 右电机方向 BIN2 | PB12 | 输出 | 同上 |
+| TB6612 STBY（可选） | PB0 | 输出（高有效） | PCB 默认 STBY 硬件上拉，`motorHasSTBY=false` 不配置 |
 | 左编码器 A | PA6 | TIM3_CH1，输入上拉 | 4 倍频 |
 | 左编码器 B | PA7 | TIM3_CH2，输入上拉 | 4 倍频 |
 | 右编码器 A | PA1 | TIM2，输入上拉 | 4 倍频；顺序按实物 AB 相 |
@@ -102,19 +103,23 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | 地址（7 位） | SSD1306 OLED `0x3C`；PCA9685 `0x40`；MPU6050 `0x68`（仅 AkeMan） |
 | 上拉 | 必须有上拉（板载或外置，常见 4.7kΩ 到 3.3V）；所有器件共地 |
 | 所有者 | 只有主循环访问；RX goroutine 不碰 I2C |
-| 事务上限 | OLED 页共 133B（命令 4B + 数据 129B 两次事务）、PCA 写入 4B、MPU 突发读 14B |
-| DMA/中断 | **不使用**；没有 `i2cbus` 仲裁、没有 DMA 刷屏 |
+| 事务上限 | OLED 整帧 `0x40+1024B`（DMA，约 23ms @400kHz）、PCA 写入 4B、MPU 突发读 14B |
+| DMA/中断 | I2C1_TX 使用 **DMA1_Channel6**；DMA 在途时其他 I2C 事务必须跳过（`hw.i2cBusy()`） |
 
 ### 4.1 OLED（SSD1306 128×64，0x3C）
 
-- 初始化：显示关闭、时钟、multiplex 64、偏移 0、起始行 0、电荷泵、
-  页寻址（`0x20 0x02`）、段重映射、COM 扫描、对比度、预充电、VCOMH、
-  显示 RAM、正常极性、开显示。
-- 页刷新分两次事务，合计 133B（400kHz 约 3.3ms）：
-  1. 命令窗口 `0x00, 0xB0|page, 0x00, 0x10`（4B）；
-  2. 数据窗口 `0x40, 128B`（129B）。
-  单事务以 `0x00` 开头会把 `0x40` 和 128 个像素全部当命令执行，禁止。
-- 250ms 全屏重绘；20ms 最多刷 1 页；失败保留 dirty，连续 5 次失败关闭显示。
+- 初始化：显示关闭、**水平寻址**（`0x20 0x00`）、列 0..127（`0x21`）、
+  页 0..7（`0x22`）、时钟、multiplex 64、偏移 0、起始行 0、电荷泵、段重映射、
+  COM 扫描、对比度、预充电、VCOMH、显示 RAM、正常极性、开显示。
+- 整帧刷屏：`0x40` 控制字节 + 1024 字节显存，水平寻址会自动从页 0 走到
+  页 7；400kHz 下约 23ms。DMA1_Channel6 从内存搬到 I2C1_DR，启动后立即
+  返回；`Busy()` 轮询 TC 并等 BTF 后发 STOP。
+- DMA 不可用/启动失败/连续 100 次 `Busy()` 未完成时，abort DMA 并回退
+  阻塞 `machine.I2C.Tx`（同样 1025B）。250ms 全屏重绘，50ms 最小刷新
+  间隔；DMA 忙时丢帧；连续 5 次发送失败关闭显示。
+- **总线互斥**：DMA 在途时 PCA9685 的 `SetPulse/SetAngle` 与 MPU6050
+  `Update()` 必须由 `hw.i2cBusy()` 拦截并跳过本拍；否则会与 DMA 抢
+  I2C1。`FlushPage` 仅保留为调试/回退路径。
 
 ### 4.2 PCA9685（0x40）
 
@@ -152,13 +157,14 @@ goroutine 只解析字节并入 mailbox。
 
 | 项目 | 说明 |
 |------|------|
-| 驱动模型 | PWM + 双 IN 方向（软件类型名 `L298N`；实物可能是 TB6612FNG，引脚语义兼容） |
-| PWM | TIM4，`Period100Hz = 10ms` → **100Hz** |
+| 驱动模型 | **TB6612FNG**：PWM + 双 IN 方向 + STBY 使能 |
+| PWM | TIM4，默认 `Period20kHz = 50µs` → **20kHz**（超出人耳范围、纹波小） |
 | 方向 | 左：AIN1/AIN2=PB15/PB14；右：BIN1/BIN2=PB13/PB12 |
+| 真值表 | IN1=1/IN2=0 正转；0/1 反转；0/0 滑行；1/1 短路刹车 |
+| STBY | 高有效；PCB 默认硬件上拉到 3.3V，`HasSTBY=false`；接 GPIO 时用 PB0 并置 true |
 | 速度 | -100..100；`>0` 正转、`<0` 反转、`0` 两方向脚低（滑行停车） |
-| 特殊值 | **无 `-1` 哨兵**；`-1` 是合法低速倒车 |
+| 特殊值 | **无 `-1` 哨兵**；`-1` 是合法 1% 倒车 |
 | 电源 | 电机由电池经 H 桥供电；H 桥地与 MCU 地必须共地 |
-| 注意 | 100Hz 可能有可听噪声/发热；改频率需实车评估，不在当前调参范围 |
 | 启动校验 | PWM `Configure` 或通道查询失败时构造期 panic（引脚接错不得静默驱动错误通道） |
 
 左右轮的正方向取决于电机接线；如果整车前进时一侧反转，交换该电机两根
@@ -172,14 +178,17 @@ goroutine 只解析字节并入 mailbox。
 | 引脚 | PA6（A）/ PA7（B） | PA1 / PA0 |
 | 模式 | 4 倍频（编码器模式 3） | 同左 |
 | 计数 | 16 位，ARR=0xFFFF；`Get()` 增量、`GetTotal()` 累计 | 同左 |
-| 采样 | 每 100ms 读增量，换算 counts/s，饱和 int16 | 同左 |
+| 采样 | 每 **50ms** 读一次增量，同时供速度环与 counts/s 遥测 | 同左 |
 
 - 输入上拉；AB 相加最大滤波（`CCMR1=0xF1F1`）。
 - 构造期校验引脚必须属于所选定时器：TIM1=PA8/PA9、TIM2=PA0/PA1（顺序可
   交换，只改变计数方向）、TIM3=PA6/PA7、TIM4=PB6/PB7；不匹配立即 panic，
   避免运行期恒 0。
-- AkeMan 丢弃启动后第一个 100ms 增量（配置毛刺）；Arcade 不丢弃。
-- 编码器只用于 UI/遥测，**没有闭环速度 PID**（明确非目标）。
+- 两车都丢弃启动后第一个 50ms 增量（配置毛刺/不完整窗口）；从第二个
+  窗口开始闭环可用。
+- 编码器用于 **50ms 闭环速度环**与遥测/UI。`MaxPulsesL/R` 是满速直行
+  50ms 的脉冲数（默认 370 为 JBG520 估算），必须实车标定；`EncoderSign`
+  修正接线方向。`Get()` 每 50ms 只调用一次，遥测不得再读。
 
 ## 8. 舵机与校准
 
@@ -329,8 +338,9 @@ goroutine 只解析字节并入 mailbox。
 
 | 故障 | 现象 | 可能原因 | 排查/处理 |
 |------|------|----------|-----------|
-| I2C 死锁/挂死 | OLED 冻结、舵机不响应、主环卡住 | SDA/SCL 被拉低；器件未供电；上拉缺失；线太长/干扰 | 断电重启；查 3.3V/共地/上拉；缩短线；必要时把 I2C 降到 100kHz（改 `hardware.go` 的 `Frequency`，需重新构建） |
-| OLED 不亮 | 屏幕全黑 | 0x3C 地址错、接线、初始化失败；连续 5 次页失败后固件关闭显示 | 查 PB6/PB7、上拉；重启；确认 `displayOK`；必要时换屏 |
+| I2C 死锁/挂死 | OLED 冻结、舵机不响应、主环卡住 | SDA/SCL 被拉低；器件未供电；上拉缺失；线太长/干扰；DMA 在途时其他事务未拦截 | 断电重启；查 3.3V/共地/上拉；缩短线；确认所有 I2C 访问先查 `hw.i2cBusy()`；必要时降 100kHz |
+| OLED 不亮 | 屏幕全黑 | 0x3C 地址错、接线、初始化失败；连续 5 次整帧发送失败后固件关闭显示 | 查 PB6/PB7、上拉；重启；确认 `displayOK`；必要时换屏 |
+| OLED 刷新慢 | 帧率低但控制正常 | DMA 初始化失败回退阻塞（23ms/帧）；I2C 总线被拉死 | 看启动/`Busy()` 超时；查 DMA1_Channel6 冲突与 I2C1 配置 |
 | PS2 掉线 | 行驶中突然停车、`PS2Lost` | 3 次坏包（约 150ms）锁存 failsafe；供电/振动/接收器模式 | 查 3.3V/接线/晶振；重新按 START；检查 `StopOnLinkLoss` 配置 |
 | PS2 无法识别 | 上电一直 DISARMED、按键无效 | 未进入模拟模式/接线错/接收器损坏 | 看启动日志；disarm 下等待每秒重连；换接收器；确认 DAT 上拉 |
 | 超声无回波 | 距离一直 `--`/`0xFFFF` | DWT 未启用、Trig/Echo 接反、无 5V、目标太远/吸音 | 看 DWT 日志；示波器看 PB10/PB11；确认 150ms 有效窗；4m 外无回波正常 |
@@ -339,18 +349,19 @@ goroutine 只解析字节并入 mailbox。
 | 舵机堵转/发热 | 舵机嗡嗡响、电流大 | 机械端点顶死、trim 过头、连杆卡住 | 立即断电；调 `TrimNs`/装正舵机臂；不要用 Min/Max 硬顶 |
 | 循迹某几路无效 | Tracking1/2/3 恒 0 | 未关 JTAG（PA15/PB3/PB4 仍是 JTAG） | 确认启动调用 `board.DisableJTAG()`；检查焊接 |
 | 循迹方向反 | 线在左却向右修正 | `LineOrder` 与物理顺序不符 | 改 `LineOrder`，不要改 PID 符号 |
-| 电机不转/单侧反转 | 无法前进或原地转 | 未 arm、level=0、failsafe、IR 限速；电机线接反 | 看 OLED/遥测；按 START、加 level；交换电机线 |
-| 编码器无计数 | UI Enc 恒 0 | 定时器/引脚/上拉；AkeMan 首样本丢弃 | 手转轮看计数；查 PA6/PA7/PA1/PA0；首 100ms 为 0 正常 |
+| 电机不转/单侧反转 | 无法前进或原地转 | 未 arm、level=0、failsafe、IR 限速；TB6612 STBY 低；电机线接反 | 看 OLED/遥测；按 START、加 level；查 STBY/PWM；交换电机线 |
+| 闭环速度不稳/堵转 | 加速后停车、OLED `Stall` | `MaxPulses`/`EncoderSign` 未标定；轮子被架起/顶死；PID 过大 | 先 `closedloop 0` 开环验证；实测 maxpulses；减小 Kp；检查机械阻力 |
+| 编码器无计数 | UI Enc 恒 0 | 定时器/引脚/上拉；首个 50ms 样本被丢弃 | 手转轮看计数；查 PA6/PA7/PA1/PA0；首 50ms 为 0 正常；闭环会因此堵转锁存 |
 | Link 一冲一停（旧版） | 旧实现驱动不连续 | 最后驱动已锁存 | 保持最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，Ping/Status/调参不保活 |
-| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 28,064B、Arcade 31,856B |
-| 上电 panic（编码器/电机） | 启动即停 | 编码器引脚不属于定时器；PWM Configure/Channel 失败 | 对照 `board.go` 修正接线/引脚；构造期 panic 是刻意校验 |
+| Arcade Flash 接近上限 | 构建超 63KB | 功能/字符串增长 | 精简字符串/代码；两车已用 `Sleep` 网格，余量 AkeMan 25,632B、Arcade 29,136B |
+| 上电 panic（编码器/电机） | 启动即停 | 编码器引脚不属于定时器；TB6612 PWM Configure/Channel 失败 | 对照 `board.go` 修正接线/引脚；构造期 panic 是刻意校验 |
 
 ## 15. 接线检查清单（实车前）
 
 1. 所有地共地；3.3V 与 5V 不混接。
 2. I2C SCL/SDA 有上拉，OLED/PCA/MPU 地址正确（0x3C/0x40/0x68）。
-3. 电机方向脚/PWM 与 `board.go` 一致；H 桥电源与地正确。
-4. 编码器 A/B 上拉，TIM3 左、TIM2 右。
+3. 电机方向脚/PWM 与 `board.go` 一致；TB6612 STBY 为高（硬件上拉或 PB0 配置）；H 桥电源与地正确。
+4. 编码器 A/B 上拉，TIM3 左、TIM2 右；手转轮看 counts，确认 `EncoderSign`。
 5. 超声 Trig/Echo 分别为 PB10/PB11；Echo 下拉。
 6. PS2 四线顺序 CLK/SEL/CMD/DAT = PA5/PA4/PA3/PA2，DAT 上拉。
 7. 循迹 5 路低有效、上拉；Tracking5 按车型（PC1/PC14）；PA15/PB3/PB4

@@ -81,6 +81,10 @@ const (
 	FailsafeModeChange
 	// FailsafeProtocol 上位机协议错误（预留给 comm 层；control 当前不设置）。
 	FailsafeProtocol
+	// FailsafeStall 编码器闭环检测到堵转：PWM 持续偏高但轮子没有脉冲。
+	// 由 control.Update 在 SpeedState 锁存后设置，并立即撤销武装；只有
+	// START/SetReady(true) 能清除。
+	FailsafeStall
 )
 
 // ServoConfig 保存转向舵机的脉宽标定，单位全部为 ns。
@@ -131,6 +135,10 @@ type Config struct {
 	LostLinePolicy     LostLinePolicy
 	LineOrder          LineOrder
 
+	// Speed 是编码器闭环速度环的标定。零值关闭闭环（Enabled=false），
+	// 其余量在 NewSpeedState 中归一化；两车 config.go 显式给出标定值。
+	Speed SpeedConfig
+
 	StopOnLinkLoss bool  // PS2 掉线锁存时是否额外 disarm；Link 超时总是 disarm
 	LinkTimeoutMs  int64 // Link 无格式正确驾驶帧的超时（ms）；<=0 时使用默认 500ms
 }
@@ -180,16 +188,23 @@ type Inputs struct {
 	// 本 tick 的 START 不得重新武装，保证停车是该拍最终语义。
 	SuppressStart bool
 	PS2           PS2Input
-	IRLeft        bool      // 左前 IR 见障碍
-	IRRight       bool      // 右前 IR 见障碍
-	Line          [5]bool   // 五路循迹，true=压线（低有效取反由应用层采样时完成）
-	SonarMM       int32     // 声呐距离（mm）
-	SonarValid    bool      // 声呐读数是否在有效窗口内
-	YawCentiDeg   int32     // 偏航角（0.01°）
-	IMUOK         bool      // IMU 数据是否有效
-	EncLeft       int32     // 左编码器计数
-	EncRight      int32     // 右编码器计数
-	Host          HostInput // Link 命令
+	IRLeft        bool    // 左前 IR 见障碍
+	IRRight       bool    // 右前 IR 见障碍
+	Line          [5]bool // 五路循迹，true=压线（低有效取反由应用层采样时完成）
+	SonarMM       int32   // 声呐距离（mm）
+	SonarValid    bool    // 声呐读数是否在有效窗口内
+	YawCentiDeg   int32   // 偏航角（0.01°）
+	IMUOK         bool    // IMU 数据是否有效
+	EncLeft       int32   // 左编码器速度（counts/s，遥测/显示用）
+	EncRight      int32   // 右编码器速度（counts/s，遥测/显示用）
+	// EncDeltaL/R 是最近一个 50ms 速度环周期的原始正交增量（4 倍频边沿数），
+	// 供闭环速度环使用；EncoderSign 在控制层统一修正方向。
+	EncDeltaL int32
+	EncDeltaR int32
+	// EncValid 只在硬件真正读取编码器增量的 tick 为真（每 5 个 10ms tick，
+	// 即 50ms）。速度环只在 EncValid 时推进，其余 tick 保持上周期 PWM。
+	EncValid bool
+	Host     HostInput // Link 命令
 }
 
 // FrameFlags 为 DriveFrame 附加显示/遥测信息。
@@ -210,13 +225,16 @@ const (
 )
 
 // DriveFrame 是一个控制 tick 的硬件无关输出。
-// Throttle/Turn 是驾驶意图；Left/Right 是最终轮速。
+// Throttle/Turn 是驾驶意图；Left/Right 是最终轮速目标；PWML/PWMR 是速度环
+// 处理后的电机占空比，硬件层只按 PWM 驱动 TB6612。
 type DriveFrame struct {
 	Mode       Mode       // 本 tick 生效的模式
 	Throttle   int16      // 油门意图 [-100,100]
 	Turn       int16      // 转向意图 [-100,100]
-	Left       int16      // 左轮速度 [-100,100]
-	Right      int16      // 右轮速度 [-100,100]
+	Left       int16      // 左轮速度目标 [-100,100]
+	Right      int16      // 右轮速度目标 [-100,100]
+	PWML       int16      // 左轮最终 PWM [-100,100]；闭环关闭时等于 Left
+	PWMR       int16      // 右轮最终 PWM [-100,100]；闭环关闭时等于 Right
 	Steering   int16      // 转向舵机指令 [-100,100]
 	SonarAngle int16      // 声呐舵机角度 [0,180]；-1 表示保持不动（仅 Link）
 	Flags      FrameFlags // 显示/遥测标志
@@ -274,6 +292,7 @@ type State struct {
 	PID              PID        // 循迹 PID 状态
 	Line             LineState  // 循迹记忆
 	Avoid            AvoidState // 避障 FSM 记忆
+	Speed            SpeedState // 编码器闭环速度环
 	PS2FailCount     uint8      // 连续 PS2 读取失败次数
 	PS2EverConnected bool       // PS2 是否成功读过帧（区分“未接”与“掉线”）
 	TelemetryEnabled bool       // 是否发送遥测
@@ -281,11 +300,12 @@ type State struct {
 }
 
 // NewState 构造初始控制器状态：未武装、速度档 0、避障 Idle、遥测开启，
-// 并按 cfg 装载循迹 PID。
+// 并按 cfg 装载循迹 PID 与速度环标定。
 func NewState(cfg Config) State {
 	return State{
 		Mode:             cfg.DefaultMode,
 		PID:              NewPID(cfg.TrackerKp, cfg.TrackerKi, cfg.TrackerKd, cfg.TrackerMaxIntegral),
+		Speed:            NewSpeedState(cfg.Speed),
 		TelemetryEnabled: true,
 	}
 }

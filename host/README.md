@@ -11,7 +11,7 @@
 | `ioctl/` | 单条命令 CLI：发一帧 REQ，打印响应结果码/载荷 | `/dev/rfcomm0` |
 | `pi4b/` | 树莓派交互控制台，同一帧格式 | `/dev/serial0` |
 | `gui/protocol.py` | Python 版帧编解码 + 遥测解析（`crc8` / `encode_frame` / `decode_frame` / `Telemetry`） | — |
-| `gui/ui.py`、`gui/pid.py` | Tk PID 调参 GUI：Link+Arm 一键/单独 Arm/STOP、结果码显示，经 `protocol.py` 收发 | `/dev/rfcomm0` |
+| `gui/ui.py`、`gui/pid.py` | Tk 调参 GUI：Link+Arm 一键/单独 Arm/STOP、循迹 PID + 编码器速度环调参、结果码显示，经 `protocol.py` 收发 | `/dev/rfcomm0` |
 | `gui/simulator.py` | 历史 9 字节 PS2 模拟器演示（旧帧，不兼容当前协议；仅存档） | — |
 | `gamepad/` | 手柄（Switch/Xbox）经蓝牙驱动小车，20 Hz 发 `Chassis.SetDrive` | `/dev/rfcomm0` |
 | `bluetooth/` | HC-05 配置脚本与 `rfcomm bind` 辅助（纯脚本，协议无关） | — |
@@ -30,7 +30,10 @@ AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
   多余帧放入 pending 队列（上限 32，满时丢最旧），下次调用先取队列；
   遥测/其他响应不会因一次只取一帧而丢失。
 - 固件侧车型能力先于权限：Arcade 的 `Steering.*` 与 `IMU.ResetYaw`
-  返回 `UNSUPPORTED`；PID 增益须在 `0..10000`（×1000）。
+  返回 `UNSUPPORTED`；PID/速度环增益须在 `0..10000`（×1000）。
+- 速度环命令：`Chassis.SetSpeedPID(0x05)`（3×i16，×1000）、
+  `SetClosedLoop(0x06)`（0/1）、`SetMaxPulses(0x07)`（2×u16，>0）；
+  权限与 `SetPID` 相同（未武装或 Link）。
 - **Link 心跳只由** `Chassis.SetDrive/SetWheel`（格式正确即刷新，**含被权限
   拒绝的帧**）、`System.SetMode(Link)`、`System.SetReady(true)` 刷新；
   `Ping/Status/SetTelemetry` 与调参帧只应答，**不保活**。超时同样作用于
@@ -51,7 +54,10 @@ go build -o /tmp/ioctl ./host/ioctl
 /tmp/ioctl -port /dev/rfcomm0 arm 1
 /tmp/ioctl -port /dev/rfcomm0 drive 40 10
 /tmp/ioctl -port /dev/rfcomm0 wheel 30 -30
-/tmp/ioctl -port /dev/rfcomm0 pid 300 0 0        # 增益已 ×1000，每项 0..10000
+/tmp/ioctl -port /dev/rfcomm0 pid 300 0 0        # 循迹 PID，增益 ×1000，0..10000
+/tmp/ioctl -port /dev/rfcomm0 speedpid 500 800 0 # 编码器速度环 PID
+/tmp/ioctl -port /dev/rfcomm0 closedloop 1       # 1=闭环，0=开环直通
+/tmp/ioctl -port /dev/rfcomm0 maxpulses 370 370  # 左右满速 50ms 脉冲数
 /tmp/ioctl -port /dev/rfcomm0 level 50
 /tmp/ioctl -port /dev/rfcomm0 servo 0 90         # ch0 转向舵机，ch1 声波舵机
 /tmp/ioctl -port /dev/rfcomm0 servo-pulse 0 1500 # 脉宽单位：微秒
@@ -80,9 +86,9 @@ go build -o /tmp/pi4b ./host/pi4b
 ```
 
 交互命令与 `ioctl` 相同（`drive`、`wheel`、`stop`、`mode`、`arm`、`pid`、
-`level`、`servo`、`servo-pulse`、`sonar`、`status`、`ping`），另有
-`help` 与 `q`/`quit`/`exit`。每条命令后会把刚到达的遥测事件打印成一行；
-没有持续后台接收。
+`speedpid`、`closedloop`、`maxpulses`、`level`、`servo`、`servo-pulse`、
+`sonar`、`status`、`ping`），另有 `help` 与 `q`/`quit`/`exit`。每条命令后
+会把刚到达的遥测事件打印成一行；没有持续后台接收。
 
 ## host/gui
 
@@ -92,10 +98,12 @@ python3 host/gui/ui.py            # 或 python3 host/gui/pid.py
 python3 -m unittest discover -s host/gui -p 'test_*.py'
 ```
 
-`protocol.py` 与 Go 端逐字节一致；`test_protocol.py` 断言 golden 帧、
-CRC8 金标向量和遥测往返。`ui.py`/`pid.py` 已删除旧的 22 字节自定义帧，
-遥测经 `Decoder` + `Telemetry` 解析，命令改为 `Chassis.SetPID/SetWheel`、
-`System.Stop`、`Steering.SetAngle`、`Sonar.SetServoAngle`。
+`protocol.py` 与 Go 端逐字节一致；`test_protocol.py`（23 项）断言 golden
+帧、CRC8 金标向量、遥测往返与速度环载荷。`ui.py`/`pid.py` 已删除旧的
+22 字节自定义帧，遥测经 `Decoder` + `Telemetry` 解析，命令包括
+`Chassis.SetPID/SetWheel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、
+`System.Stop`、`Steering.SetAngle`、`Sonar.SetServoAngle`。GUI 的
+“Encoder Speed Loop” 区可调速度环 PID、闭/开环与左右 `MaxPulses`。
 `simulator.py` 是历史 9 字节 PS2 演示帧，仅存档参考，不兼容当前协议。
 
 `ui.py`/`pid.py` 顶部提供 **Link+Arm** 一键按钮：一次点击背靠背发送
@@ -138,7 +146,7 @@ sudo ./host/bluetooth/rfcomm0.sh   # rfcomm release/bind 0 <MAC> 1
 |------|---------|------|
 | `System.Stop`、`Chassis.Stop` | 接受；停车并 disarm | 接受；停车并 disarm（留在 Link，可重新 arm） |
 | `Ping/Status/SetTelemetry`、`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw` | 接受（只读） | 接受 |
-| `SetPID/SetLevel`、`Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
+| `SetPID/SetLevel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、`Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
 | `SetReady(true)` (arm) | 拒绝 `NOT_ARMED`（PS2 用 START arm） | 接受 |
 | `SetMode(manual/tracker/auto)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Link + disarm |
 | `SetMode(link)` | 需固件允许 Link（默认允许） | — |
@@ -150,5 +158,7 @@ Link 且 armed（固件锁存最后一条驱动到 `LinkTimeoutMs` 默认 500ms
 超时/Stop/模式切换）。** 急停结果码永远是 `OK`，即使其他命令被拒绝。
 Link 心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，`Ping/
 Status/调参`不保活；超时对 disarmed Link 同样生效。Arcade 无转向舵机/IMU，
-`Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；`SetPID` 每项增益须在
-`0..10000`（×1000），越界 `BAD_PARAM`。
+`Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；`SetPID` 与
+`SetSpeedPID` 每项增益须在 `0..10000`（×1000），`SetMaxPulses` 必须 >0，
+越界 `BAD_PARAM`。速度环默认开启，首次标定请先 `closedloop 0` 或架起
+车轮；`MaxPulses` 未实测前不得声称速度稳定。

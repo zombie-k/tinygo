@@ -122,6 +122,9 @@ func NewHandler() *Handler {
 //	SetReady(true)              仅 Link；武装并清除 LinkLost/Failsafe 锁存
 //	Drive/Wheel                 仅 Link 且已武装
 //	SetPID                      另要求每个增益在 [0,10000]（×1000），否则 BadParam
+//	SetSpeedPID                 同 SetPID，但写入编码器速度环系数
+//	SetClosedLoop               仅 PermTune，PAYLOAD[0]=0/1
+//	SetMaxPulses                仅 PermTune，左右量程各 u16 且必须 >0
 //	SetLevel                    仅未武装或 Link（control.PermTune），按 MaxLevel 夹紧
 //	Steering.Angle/Pulse/Center 仅未武装或 Link，且要求 cfg.HasSteeringServo
 //	Sonar.SetServo              仅未武装或 Link
@@ -518,6 +521,68 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		}
 		st.Level = level
 		b.addAction(Action{Kind: ActionSetLevel, A: int32(level)})
+		b.reply(f, protocol.ResultOK)
+	case protocol.CmdChassisSetSpeedPID:
+		// 6 字节：Kp、Ki、Kd 各 int16 大端，增益 ×1000。与循迹 SetPID 的
+		// 编码布局相同，但写入 st.Speed；速度环在下一个 50ms 样本生效。
+		if f.Len < 6 {
+			b.reply(f, protocol.ResultBadParam)
+			return
+		}
+		if !control.HostAllows(st, control.PermTune) {
+			b.reply(f, protocol.ResultBusy)
+			return
+		}
+		kp := int32(be16(f.Payload[0:2]))
+		ki := int32(be16(f.Payload[2:4]))
+		kd := int32(be16(f.Payload[4:6]))
+		if kp < minPIDGain || kp > maxPIDGain ||
+			ki < minPIDGain || ki > maxPIDGain ||
+			kd < minPIDGain || kd > maxPIDGain {
+			b.reply(f, protocol.ResultBadParam)
+			return
+		}
+		st.Speed.SetPID(kp, ki, kd)
+		b.reply(f, protocol.ResultOK)
+	case protocol.CmdChassisSetClosedLoop:
+		// 1 字节开关：1=闭环，0=开环直通。关闭时控制器清空历史/锁存，
+		// 控制层同一 tick 就会把目标百分比直通为 PWM。
+		if f.Len < 1 {
+			b.reply(f, protocol.ResultBadParam)
+			return
+		}
+		if !control.HostAllows(st, control.PermTune) {
+			b.reply(f, protocol.ResultBusy)
+			return
+		}
+		switch f.Payload[0] {
+		case 0:
+			st.Speed.SetEnabled(false)
+		case 1:
+			st.Speed.SetEnabled(true)
+		default:
+			b.reply(f, protocol.ResultBadParam)
+			return
+		}
+		b.reply(f, protocol.ResultOK)
+	case protocol.CmdChassisSetMaxPulses:
+		// 4 字节：左、右轮满速 50ms 脉冲数，各 u16 大端。0 会让 setpoint
+		// 恒为 0、堵转阈值退化，因此视为非法参数。
+		if f.Len < 4 {
+			b.reply(f, protocol.ResultBadParam)
+			return
+		}
+		if !control.HostAllows(st, control.PermTune) {
+			b.reply(f, protocol.ResultBusy)
+			return
+		}
+		left := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])
+		right := uint16(f.Payload[2])<<8 | uint16(f.Payload[3])
+		if left == 0 || right == 0 {
+			b.reply(f, protocol.ResultBadParam)
+			return
+		}
+		st.Speed.SetMaxPulses(int32(left), int32(right))
 		b.reply(f, protocol.ResultOK)
 	default:
 		b.reply(f, protocol.ResultUnknownCmd)

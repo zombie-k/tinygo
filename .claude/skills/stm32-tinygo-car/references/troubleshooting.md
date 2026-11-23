@@ -16,16 +16,18 @@
 - 现象：OLED 冻结、舵机不响应、主环卡住。
 - 原因：SDA/SCL 被拉低、器件未供电、缺上拉、线太长/干扰、未共地。
 - 处理：断电重启；查 3.3V/共地/4.7k 上拉；缩短线；必要时把 I2C 降到
-  100kHz（改 `hardware.go` 的 `Frequency` 并重新构建）。生产路径无 DMA/
-  中断刷屏，事务有界（OLED 每页命令 4B + 数据 129B 两次事务，合计 133B；
-  PCA 4B、MPU 14B）。
+  100kHz（改 `hardware.go` 的 `Frequency` 并重新构建）。OLED 整帧 DMA
+  约 23ms；DMA 在途时所有其他 I2C 事务必须被 `hw.i2cBusy()` 跳过。若
+  `Busy()` 连续 100 次未完成会 abort 并回退阻塞，检查 DMA/总线是否被拉死。
 
 ## OLED 不亮 / 花屏
 
-- 全黑：地址应为 `0x3C`；查 PB6/PB7、上拉、初始化；连续 5 次页刷失败后
-  固件会关闭显示（`displayOK=false`），主环继续运行。
-- 局部花屏：页级刷新跨帧属正常调试现象；降低重绘频率或只刷脏页，不影响
-  控制。每 20ms 最多一页、每 250ms 重绘。
+- 全黑：地址应为 `0x3C`；查 PB6/PB7、上拉、初始化；连续 5 次整帧发送
+  失败后固件会关闭显示（`displayOK=false`），主环继续运行。
+- 局部花屏/撕裂：整帧 DMA 在传输中属正常瞬态；不要在主控制路径 `Wait()`。
+  每 250ms 重绘、50ms 最小刷新间隔；DMA 忙时丢帧。
+- 显示更新很慢：DMA 初始化失败会回退阻塞 I²C（约 23ms/帧），检查 DMA1
+  Channel6 是否被占用、I2C1 是否正确配置。
 
 ## 超声无回波 / 距离异常
 
@@ -47,8 +49,9 @@
 
 ## Arcade Flash 余量
 
-- 现状：Arcade 31,144B / 63,000B，余量 31,856B（AkeMan 34,936B，余量
-  28,064B）。两车都用固定 `time.Sleep` 10ms 网格，OI-10 已关闭。
+- 现状：Arcade 33,864B / 63,000B，余量 29,136B（AkeMan 37,368B，余量
+  25,632B）。两车 bss 均 4,316B；OLED `Device` 约 2.1KB 在堆上，实际
+  RAM 估算约 6.4KB。两车都用固定 `time.Sleep` 10ms 网格。
 - 每次构建仍用 `-size short` 对照预算；新增字符串/抽象/日志前先估算。
 
 ## 上电 panic / 驱动构造失败
@@ -56,8 +59,10 @@
 - 编码器：驱动只接受 TIM1=PA8/PA9、TIM2=PA0/PA1（可交换）、
   TIM3=PA6/PA7、TIM4=PB6/PB7；引脚不匹配会启动 panic，先核对
   `firmware/internal/board` 与接线。
-- 电机：L298N 在 PWM `Configure` 或 `Channel` 失败时启动 panic；查
-  PB8/PB9 是否属于 TIM4、PWM 初始化是否成功。
+- 电机：TB6612 在 PWM `Configure` 或 `Channel` 失败时启动 panic；查
+  PB8/PB9 是否属于 TIM4、PWM 初始化是否成功、STBY 是否高。
+- 速度环：若上电即堵转锁存，先确认 `EncoderSign`、`MaxPulses`、轮子是否
+  被架起；`closedloop 0` 可先退回开环。
 - PS2：手柄类型按 `DS2_*` 原始编码映射；Arcade 分 `ps2Present`/`ps2OK`/
   失败计数，连续 3 次坏包才拆本地 presence 并允许 ≤1 次/秒重连。
 
@@ -70,7 +75,7 @@
 | 转向反向/跑偏 | 舵机安装、`TrimNs`、LX 符号 |
 | 循迹方向反 | `LineOrder`（AkeMan 看 `E:`、Arcade 看 `Trk:`） |
 | Tracking1/2/3 恒 0 | 未关闭 JTAG；确认 `board.DisableJTAG()` |
-| 编码器恒 0 | PA6/PA7、PA1/PA0；AkeMan 首 100ms 增量被丢弃属正常 |
+| 编码器恒 0 | PA6/PA7、PA1/PA0；首个 50ms 增量被丢弃属正常；闭环会因此堵转锁存 |
 | Link 一冲一停（旧版） | 最后驱动已锁存到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；查主机是否发 `stop` |
 | 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配；Arcade 的 `Steering.*`/`IMU.ResetYaw` 恒 `UNSUPPORTED`；见 `references/protocol.md` |
 | PID 返回 BAD_PARAM | 增益越界；每项必须在 `0..10000`（×1000） |

@@ -1,5 +1,5 @@
 // ui.go 把主循环快照绘制成 OLED 的 8 行调试界面。Draw 只写显存，不碰 I2C；
-// 页刷新由 hardware.ServiceDisplay 调度。
+// 整帧 DMA 刷新由 hardware.ServiceDisplay 调度。
 // 行号 0..7 与 SSD1306 的 8 个 page 一一对应，每行最多 21 个 5x7 字符。
 // 零分配：所有行复用同一个 [64]byte 栈缓冲，用 append 和 textfmt.AppendItoa
 // 拼装，再交给 fb.ShowLineBytes；不使用 fmt/strconv/字符串拼接。
@@ -103,6 +103,8 @@ func Draw(b *fb.Buffer, st *control.State) {
 	line = append(line, firmwareVersion...)
 	line = append(line, ' ')
 	line = append(line, reasonName(st.Reason)...)
+	line = append(line, " CL:"...)
+	line = appendBit(line, st.Speed.Enabled())
 	b.ShowLineBytes(7, line)
 }
 
@@ -170,6 +172,8 @@ func reasonName(r control.FailsafeReason) string {
 		return "ModeChg"
 	case control.FailsafeProtocol:
 		return "Proto"
+	case control.FailsafeStall:
+		return "Stall"
 	default:
 		return "?"
 	}

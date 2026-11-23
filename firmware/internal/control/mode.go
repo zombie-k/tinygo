@@ -75,7 +75,33 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		// 应用层据此清除主机舵机覆盖。
 		f.Flags |= FlagStopped
 	}
-	return ApplySafety(st, f)
+
+	// 先过安全门，再跑速度环：未武装/故障时 Left/Right 已被清零，速度环
+	// 只会看到零目标，不会在停车状态积累 PID 误差或误触发堵转。
+	f = ApplySafety(st, f)
+
+	// 速度环：每个 10ms tick 更新目标；只有 EncValid（50ms 新样本）才推进
+	// 闭环，其余 tick 保持上一周期 PWM。闭环关闭时目标直通为 PWM，保持旧
+	// 开环行为。
+	st.Speed.SetTarget(f.Left, f.Right)
+	if st.Speed.Enabled() {
+		if in.EncValid {
+			st.Speed.Update(in.EncDeltaL, in.EncDeltaR)
+		}
+		f.PWML, f.PWMR = st.Speed.PWM()
+		if st.Speed.Locked() {
+			// 堵转：撤销武装并锁存专用原因，再跑一次安全门清零全部运动输出。
+			// 锁存只能由 START/SetReady(true) 清除；SpeedState 本身的 locked
+			// 会在下一 tick 目标清零时复位，但 Failsafe 保持。
+			st.Armed = false
+			st.Failsafe = true
+			st.Reason = FailsafeStall
+			f = ApplySafety(st, f)
+		}
+	} else {
+		f.PWML, f.PWMR = f.Left, f.Right
+	}
+	return f
 }
 
 // handleButtons 应用一帧 PS2 按钮。SELECT 是电平触发且优先级最高：它是

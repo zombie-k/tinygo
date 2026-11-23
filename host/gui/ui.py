@@ -133,6 +133,36 @@ class PIDTunerApp:
 
         ttk.Button(frame_pid, text="Update PID", command=self.send_pid).pack(pady=10)
 
+        # 编码器闭环速度环：独立的 Kp/Ki/Kd、开关与满速脉冲量程。三条命令
+        # 权限均为“未武装或 Link”；armed 且非 Link 时固件返回 BUSY。
+        ttk.Separator(frame_pid, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=8)
+        ttk.Label(frame_pid, text="Encoder Speed Loop", font=("Arial", 10, "bold")).pack(pady=2)
+        self.vars_speed = {}
+        for key, default in [('Kp', 0.5), ('Ki', 0.8), ('Kd', 0.0)]:
+            f = tk.Frame(frame_pid)
+            f.pack(fill=tk.X, pady=3)
+            ttk.Label(f, text=key, width=3).pack(side=tk.LEFT)
+            var = tk.DoubleVar(value=default)
+            self.vars_speed[key] = var
+            s = ttk.Scale(f, from_=0, to=10, variable=var, orient=tk.HORIZONTAL, length=120)
+            s.pack(side=tk.LEFT, padx=5)
+            e = ttk.Entry(f, textvariable=var, width=5)
+            e.pack(side=tk.LEFT)
+        ttk.Button(frame_pid, text="Update Speed PID", command=self.send_speed_pid).pack(pady=4)
+
+        self.var_closed = tk.BooleanVar(value=True)
+        ttk.Checkbutton(frame_pid, text="Closed loop", variable=self.var_closed,
+                        command=self.send_closed_loop).pack(anchor=tk.W, padx=5)
+
+        f_mp = tk.Frame(frame_pid)
+        f_mp.pack(fill=tk.X, pady=4)
+        ttk.Label(f_mp, text="MaxPulses L/R").pack(side=tk.LEFT)
+        self.var_max_l = tk.IntVar(value=370)
+        self.var_max_r = tk.IntVar(value=370)
+        tk.Entry(f_mp, textvariable=self.var_max_l, width=6).pack(side=tk.LEFT, padx=2)
+        tk.Entry(f_mp, textvariable=self.var_max_r, width=6).pack(side=tk.LEFT, padx=2)
+        ttk.Button(frame_pid, text="Set Max Pulses", command=self.send_max_pulses).pack(pady=4)
+
         # 2.2 中间：手动控制 (包含 电机 和 舵机)
         frame_manual = tk.Frame(frame_mid)
         frame_manual.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
@@ -290,6 +320,37 @@ class PIDTunerApp:
         payload = struct.pack('>hhh', kp, ki, kd)
         self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID, payload)
         print(f"Sent PID: P={kp} I={ki} D={kd}")
+
+    def send_speed_pid(self):
+        """发送编码器速度环 Kp/Ki/Kd（×1000）；仅未武装或 Link 受理。"""
+        kp = int(self.vars_speed['Kp'].get() * 1000)
+        ki = int(self.vars_speed['Ki'].get() * 1000)
+        kd = int(self.vars_speed['Kd'].get() * 1000)
+        try:
+            payload = proto.speed_pid_payload(kp, ki, kd)
+        except ValueError as e:
+            messagebox.showerror("Speed PID", str(e))
+            return
+        self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID, payload)
+        print(f"Sent Speed PID: P={kp} I={ki} D={kd}")
+
+    def send_closed_loop(self):
+        """切换编码器闭/开环：1=闭环，0=目标直通 PWM。"""
+        enabled = bool(self.var_closed.get())
+        self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP,
+                         proto.closed_loop_payload(enabled))
+        print(f"Closed loop: {enabled}")
+
+    def send_max_pulses(self):
+        """发送左右轮满速 50ms 脉冲量程（必须实车标定）。"""
+        try:
+            payload = proto.max_pulses_payload(int(self.var_max_l.get()),
+                                                int(self.var_max_r.get()))
+        except (ValueError, tk.TclError) as e:
+            messagebox.showerror("Max Pulses", str(e))
+            return
+        self.send_packet(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES, payload)
+        print(f"MaxPulses: L={self.var_max_l.get()} R={self.var_max_r.get()}")
 
     def link_and_arm(self):
         """Link+Arm 一键：先发 System.SetMode(MODE_LINK)，紧接着发

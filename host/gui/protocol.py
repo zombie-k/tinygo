@@ -64,6 +64,10 @@ CMD_CHASSIS_DRIVE = 0x01
 CMD_CHASSIS_WHEEL = 0x02
 CMD_CHASSIS_SET_PID = 0x03
 CMD_CHASSIS_SET_LEVEL = 0x04
+# 0x05..0x07 是编码器闭环速度环命令，权限均为“未武装或 Link”。
+CMD_CHASSIS_SET_SPEED_PID = 0x05  # payload: >hhh，增益 ×1000
+CMD_CHASSIS_SET_CLOSED_LOOP = 0x06  # payload: u8 0/1
+CMD_CHASSIS_SET_MAX_PULSES = 0x07  # payload: >HH，左右满速 50ms 脉冲数
 
 # Steering 命令（DEV_STEERING）。
 CMD_STEERING_ANGLE = 0x01
@@ -359,6 +363,27 @@ def decode_telemetry(frame) -> Optional[Telemetry]:
     ):
         return None
     return Telemetry.from_payload(frame.payload)
+
+
+def speed_pid_payload(kp: int, ki: int, kd: int) -> bytes:
+    """构造速度环 SetSpeedPID 载荷：>hhh，三个增益均 ×1000 且 0..10000。"""
+    for name, value in (("kp", kp), ("ki", ki), ("kd", kd)):
+        if not 0 <= value <= 10000:
+            raise ValueError("%s out of range 0..10000: %d" % (name, value))
+    return struct.pack(">hhh", kp, ki, kd)
+
+
+def closed_loop_payload(enabled: bool) -> bytes:
+    """构造 SetClosedLoop 载荷：1=闭环，0=开环直通。"""
+    return bytes([1 if enabled else 0])
+
+
+def max_pulses_payload(left: int, right: int) -> bytes:
+    """构造 SetMaxPulses 载荷：两个 u16 大端，满速 50ms 脉冲数必须 >0。"""
+    for name, value in (("left", left), ("right", right)):
+        if not 1 <= value <= 0xFFFF:
+            raise ValueError("%s out of range 1..65535: %d" % (name, value))
+    return struct.pack(">HH", left, right)
 
 
 def result_name(code: int) -> str:

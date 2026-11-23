@@ -28,13 +28,13 @@
 | `firmware/internal/control` | 模式仲裁、安全状态机、Manual/Tracker/Auto/Link、避障 FSM、PID、混控、权限判断 | **纯包**：不导入 `machine`、驱动或 `time`；可在电脑上 `go test`，算法错误不用烧车 |
 | `firmware/internal/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 纯包，只依赖 `control` 与 `pkg/protocol`；命令语义集中一处，两车共用 |
 | `firmware/internal/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG` | 引脚真相只有一份；JTAG 释放 PA15/PB3/PB4 属于板级初始化 |
-| `firmware/internal/drivers/motor` | L298N 风格双 H 桥，百分比速度 | 只做电气输出；没有 `-1` 哨兵，混控在纯层 |
+| `firmware/internal/drivers/motor` | TB6612FNG 双 H 桥，20kHz、STBY 可选、Stop/Brake | 纯 `Direction/Duty` 可 host 测试；没有 `-1` 哨兵，混控在纯层 |
 | `firmware/internal/drivers/tracking` | 5 路循迹原始电平 | 驱动只读 GPIO；低有效取反和误差计算在应用/纯层 |
 | `firmware/internal/drivers/ultrasonic` | HC-SR04 触发、DWT 中断测宽、`Take()` 单次消费 | 中断只记录脉宽；主环消费一次，避免 `-1` 覆盖历史有效值 |
 | `firmware/internal/drivers/mpu6050` | MPU6050 读取、int64 偏航积分、`Healthy()` | 传感器可缺失；无零偏校准时不让控制层误信 yaw |
-| `firmware/internal/drivers/encoder` | TIM2/TIM3 四倍频编码器 | 硬件计数与“速度”语义分离；两车把 100ms 增量换算 counts/s |
+| `firmware/internal/drivers/encoder` | TIM2/TIM3 四倍频编码器 | 硬件计数与“速度”语义分离；两车每 50ms 取一次增量，供闭环与 counts/s |
 | `firmware/internal/drivers/ps2` | PS2 快速读、慢速重配置、按键边沿、摇杆 ±90 | 快路径单次、不重试；慢路径只在 disarmed 调用，避免拖垮 10ms 环 |
-| `firmware/internal/drivers/oled` + `oled/fb` | 页级阻塞 SSD1306 + 纯 128×64 framebuffer/5×7 字体 | 生产路径无 DMA/中断/总线仲裁；显示只能阻塞主循环且每次一页 |
+| `firmware/internal/drivers/oled` + `oled/fb` | SSD1306 整帧 DMA（DMA1_Channel6/I2C1_TX）+ 阻塞回退 + 纯 128×64 framebuffer/5×7 字体 | 显示与绘图解耦；DMA 在途时其他 I2C 事务必须先查 `Busy()` |
 | `firmware/internal/drivers/servo` | PCA9685 通道校验、脉宽→tick | 电气换算集中；通道越界直接忽略 |
 | `firmware/internal/drivers/dwt` | Cortex-M DWT 周期计数、冷启动修复 | PS2/超声都依赖 µs 级延时；DWT 失败只降级，不阻塞启动 |
 | `pkg/protocol` | 帧编解码、CRC-8、命令常量、16B 遥测、SPSC mailbox | 固件与上位机唯一共享协议；纯包，host 可测 |
@@ -74,17 +74,21 @@ firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
 | 循环实现 | `time.Sleep` 固定网格 | 同左（`time.Sleep` 固定网格） |
 | Tracking5 | PC1 | PC14 |
 
-### 1.3 资源基线（2026-11-23 复测）
+### 1.3 资源基线（2026-11-23 TB6612/速度环/DMA 后复测）
 
 预算 Flash ≤63,000B、RAM ≤12,288B。
 
-| 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 |
-|------|-----:|-----:|----:|-------------------:|----------------:|-----------:|
-| AkeMan | 33,140 | 1,796 | 2,520 | **34,936** | **4,316** | 28,064 |
-| Arcade | 29,348 | 1,796 | 2,520 | **31,144** | **4,316** | 31,856 |
+| 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 实际 RAM 估算 |
+|------|-------------------:|----------------:|-----------:|--------------:|
+| AkeMan | **37,368** | **4,316** | 25,632 | ≈6.4KB |
+| Arcade | **33,864** | **4,316** | 29,136 | ≈6.4KB |
 
-两车都用 `time.Sleep` 10ms 网格；Arcade 不再引入 ticker/zoneinfo 运行时，
-OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C 抖动。
+说明：TinyGo 把 `newHardware` 与 OLED `Device` 放在堆上，`-size short` 的
+data+bss 不包含 OLED 的约 2.1KB（1024B 显存 + 1025B 发送缓冲 + 状态）。
+`TestDeviceSizeBudget` 把 `unsafe.Sizeof(Device{})` 锁在 ≤2100B；两车实际
+RAM 估算 = 4,316 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.Sleep`
+10ms 网格；OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C
+抖动、栈深度与中断嵌套。
 
 ---
 
@@ -99,12 +103,12 @@ OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C 
 | 3 | `main()` | 等待 1s，LED 翻转 6 次（约 600ms） | 给电源/接收器稳定时间，肉眼确认固件在跑 |
 | 4 | `main()` | 打印 `[STM32] <car> firmware booting` | 区分两车固件；无 `fmt`/`strconv`，只用 `uart.Write` 字面量 |
 | 5 | `main()` | `dwt.Enable()`；失败只打印 | DWT 是 PS2 软件 SPI 和超声回波测宽的时基；失败时这些外设退化，但主环仍要跑 |
-| 6 | `newHardware()` | 电机 PWM/方向脚先 `Stop()`；循迹、编码器、超声、IR 上拉、PS2 对象 | 上电先保证电机不转；传感器/执行器对象一次构造完 |
+| 6 | `newHardware()` | TB6612 PWM（20kHz）/方向脚/STBY 先 `Stop()`；循迹、编码器、超声、IR 上拉、PS2 对象 | 上电先保证电机不转；传感器/执行器对象一次构造完 |
 | 7 | `newHardware()` | I2C1 400kHz（PB6/PB7），PCA9685 0x40 配 50Hz，舵机回安全位 | I2C 只在主循环使用；先把舵机放到中位/90°，避免上电乱跳 |
 | 8 | `newHardware()` | OLED 0x3C 初始化 | 失败只关闭显示，不阻塞控制 |
 | 9 | `main()` | `configurePS2()`：一次 `ConfigGamepad(false,false)` | 手柄缺失不致命；失败保持 disarmed，之后慢路径重试 |
 | 10 | `main()`（AkeMan） | `calibrateMPU()`：先 `Update()` 探测，健康则提示并**阻塞 2s**，再 `Calibrate()` | 零偏必须在静止时标定；只有校准成功才锁存 `mpuCalibrated`，之后 `IMUOK = 存在 && 已校准 && Healthy` |
-| 11 | `main()` | `control.NewState(cfg)` | 状态：`DefaultMode`、level 0、disarmed、遥测开启、PID 载入配置 |
+| 11 | `main()` | `control.NewState(cfg)` | 状态：`DefaultMode`、level 0、disarmed、遥测开启、循迹 PID 与速度环标定载入 |
 | 12 | `main()` | 创建 `protocol.Mailbox`、`comm.NewHandler()`，启动唯一 UART RX goroutine | 硬件已构造完成，RX 线程只解析字节；不会 nil panic，也不碰 I2C |
 | 13 | `main()` | 进入 10ms 主循环 | 所有控制/执行/通信/显示都在这里 |
 
@@ -145,10 +149,10 @@ for {
 
 为什么不用 `time.Ticker`：TinyGo 的 ticker 通道发送 `time.Time`，会把
 zoneinfo/时间格式化等运行时拉进 Flash；在本目标上评估约多占 **33KB**。
-Arcade 曾因此逼近 63KB 上限（余量不足 100B，OI-10）；改用固定网格后
-（终审尺寸）为 31,144B（余量 31,856B）。固定网格的语义与“通道容量 1 的
-ticker”一致：落后不超过一拍就立即执行；落后超过一拍就跳过错过的节拍，
-绝不连续补跑。
+Arcade 曾因此逼近 63KB 上限（余量不足 100B，OI-10）；改用固定网格并加入
+TB6612/速度环/DMA 后为 33,864B（余量 29,136B）。固定网格的语义与
+“通道容量 1 的 ticker”一致：落后不超过一拍就立即执行；落后超过一拍就
+跳过错过的节拍，绝不连续补跑。
 
 两车共享同一套**节拍约定**：`tick` 从 0 开始，每拍末尾自增；固定分频采样
 任务用 `tick % N == 0` 触发，遥测/显示/PS2 恢复用 `nowMs` 时间比较。
@@ -162,12 +166,12 @@ ticker”一致：落后不超过一拍就立即执行；落后超过一拍就�
 | PS2 快速读 | 50ms | `tick%5==0` | `ps2ReadTicks` | 单次 0x42，不重试、不 reconfig；目标 ≤5ms |
 | 前向 IR（AkeMan） | 50ms | `tick%5==0` | `irReadTicks` | 直接轮询 2 路 GPIO；低有效 |
 | 超声 | 50ms | `tick%5==0` | `sonarTriggerTicks` | 先 `Take()` 上次结果，再 `Trigger()` 下一次；4m 回波约 23ms |
-| MPU（AkeMan） | 20ms | `tick%2==0` | `mpuUpdateTicks` | 一次 14B I2C 读，约 0.4ms@400k |
-| 编码器 | 100ms | `tick%10==0` | `encoderReadTicks` | 16 位增量换算 counts/s，饱和 int16 |
+| MPU（AkeMan） | 20ms | `tick%2==0` | `mpuUpdateTicks` | 一次 14B I2C 读；OLED DMA 在途时跳过本拍 |
+| 编码器 + 速度环 | 50ms | `tick%5==0` | `encoderReadTicks` | 16 位增量**只读一次**：供闭环与 counts/s 遥测；`EncValid` 标记新样本 |
 | PS2 慢速重连 | ≤1 次/秒 | 时间比较 | `ps2ReconfigIntervalMs` | **仅 `Armed=false`**；armed 时绝不 reconfig |
 | 遥测 | 100ms | 时间比较 | `telemetryIntervalMs` | 主环写 26B EVT（10 字节帧头+CRC/Tail+16B 载荷） |
-| OLED 重绘 | 250ms | 时间比较 | `drawIntervalMs` | 只写 framebuffer，标记 8 页 dirty |
-| OLED 页刷新 | 20ms，最多 1 页 | 时间比较 | `flushIntervalMs` | 命令 4B + 数据 129B 两次 I2C 事务 ≈3.3ms@400k；8 页约 160ms |
+| OLED 重绘 | 250ms | 时间比较 | `drawIntervalMs` | 只写 framebuffer；整帧刷新覆盖全屏 |
+| OLED 整帧刷新 | 50ms 最小间隔 | 时间比较 | `flushIntervalMs` | `0x40+1024B` DMA（约 23ms@400k）；忙时丢帧，失败回退阻塞 |
 | MPU 启动校准 | 一次性 2s | 启动 | `mpuCalibrateDelayMs` | 只在校准成功时锁存 IMU 可信 |
 
 ### 3.3 超时与超拍行为
@@ -176,14 +180,15 @@ ticker”一致：落后不超过一拍就立即执行；落后超过一拍就�
   遥测 → 显示。显示永远在最后。
 - 若某拍超过 10ms：两车都在落后 ≤1 拍时立即跑下一拍；落后 >1 拍时跳到
   新网格。都**不补跑**，避免控制振荡或“追帧”。
-- 单拍最坏预算（设计目标）：PS2 ≤5ms + MPU ≈0.4ms + OLED 一页 ≈3.3ms
-  ≈8.7ms；显示在控制之后，即使某拍被显示拖长，本拍的控制决策已经输出。
-  若持续超时，优先让显示页刷新让位（当前实现是每 20ms 最多一页；可调大
-  `flushIntervalMs` 或降低重绘频率）。
+- 单拍最坏预算（设计目标）：PS2 ≤5ms + MPU ≈0.4ms + OLED DMA **启动**
+  开销很小，但 1025B 传输在后台约 23ms；DMA 未完成时显示不清 dirty、不
+  重复启动。DMA 在途时 MPU/舵机 I2C 事务被跳过，保证总线不被抢。
+  若 DMA 回退阻塞（23ms），显示在控制之后，本拍控制决策已经输出；持续
+  超时则调大 `flushIntervalMs` 或降低重绘频率。
 - UART 写是阻塞的：4 条应答 + 1 条遥测在 115200 下也可能占数毫秒。主环
   用 `maxBatch=4` 限制每拍工作量；不要增大。
-- 所有 I2C 事务有界：OLED 页共 133B（命令窗口 4B + 数据窗口 129B 两次事务）、
-  PCA 4B、MPU 14B；无 DMA、无中断刷屏。
+- 所有 I2C 事务有界：OLED 整帧 1025B（DMA 或阻塞回退）、PCA 4B、MPU 14B；
+  DMA 在途时其他事务必须跳过。
 
 ---
 
@@ -218,12 +223,14 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
           1. UpdateSafety      （失联/超时/arm 门）
           2. handleButtons    （SELECT/START/模式/level）
           3. 当前模式算法      （Manual/Tracker/Auto/Link）
-          4. ApplySafety      （最终输出门）
+          4. ApplySafety      （最终输出门：目标/舵机/声呐归零）
+          5. 速度环            （EncValid 时推进 PID，输出 PWML/PWMR）
+          6. 堵转锁存           （FailsafeStall + 再次 ApplySafety）
                        │
-                       ▼ DriveFrame
+                       ▼ DriveFrame（Left/Right 为目标，PWML/PWMR 为电机占空比）
         hw.ApplyDrive(&st, frame)
-          ├─ 电机：Armed && !Failsafe 才 SetSpeed，否则 Stop
-          ├─ 转向舵机 / 声呐舵机
+          ├─ 电机：Armed && !Failsafe 才 SetSpeed(PWML,PWMR)，否则 Stop
+          ├─ 转向舵机 / 声呐舵机（DMA 忙时跳过）
           └─ AkeMan：主机舵机覆盖与缓存
                        │
                        ▼
@@ -241,7 +248,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
         每 100ms：SendTelemetry → writeFrame
                        │
                        ▼
-        ServiceDisplay（250ms 重绘；20ms 最多一页）
+        ServiceDisplay（250ms 重绘；50ms 最小间隔整帧 DMA）
 ```
 
 **为什么命令在控制之前**：主机 `SetMode`/`SetReady`/`SetDrive` 必须在同一控制拍
@@ -336,12 +343,15 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 ### 5.5 最终安全门
 
 1. `control.ApplySafety(st, frame)`：若 `!Armed || Failsafe`，强制
-   `Throttle/Turn/Left/Right/Steering=0`、`SonarAngle=90`；保留 `Mode`、
-   `Flags` 供 UI/遥测。
-2. `hw.ApplyDrive`：再次检查 `st.Armed && !st.Failsafe`，满足才
-   `motor.SetSpeed`，否则 `motor.Stop()`。**任何模式/FSM/坦克转向都不
-   直接写电机**，因此无法绕过。
-3. 避障 FSM 自己也会在 `!Armed` 时立即 `ResetAvoid` 并返回 0（不等超时）；
+   `Throttle/Turn/Left/Right/PWML/PWMR/Steering=0`、`SonarAngle=90`；
+   保留 `Mode`、`Flags` 供 UI/遥测。
+2. 速度环在安全门之后运行：目标为已门控的 `Left/Right`，只有 50ms 新
+   编码器样本推进；堵转锁存时控制层撤销武装、置 `FailsafeStall`，再执行
+   一次 `ApplySafety` 清零 PWM。
+3. `hw.ApplyDrive`：再次检查 `st.Armed && !st.Failsafe`，满足才
+   `motor.SetSpeed(PWML,PWMR)`，否则 `motor.Stop()`。**任何模式/FSM/坦克
+   转向都不直接写电机**，因此无法绕过。
+4. 避障 FSM 自己也会在 `!Armed` 时立即 `ResetAvoid` 并返回 0（不等超时）；
    执行器层仍是最终兜底。
 
 ### 5.6 主机舵机覆盖（AkeMan 特有）
@@ -534,9 +544,33 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
 
 | 入口 | 行为 |
 |------|------|
-| PS2 按键 | 调 `control.SetMode`，会回退 Manual、清 PID/Line/Avoid、disarm |
+| PS2 按键 | 调 `control.SetMode`，会回退 Manual、清 PID/Line/Avoid/速度环、disarm |
 | 主机 `System.SetMode` | 先校验权限/配置；拒绝时状态不变；接受时调 `control.SetMode` |
 | 未知/损坏 mode | `control.Update` 兜底 `SetMode(Manual)` 并 disarm |
+
+### 6.7 编码器闭环速度环（`control/speed.go`）
+
+```
+target = DriveFrame.Left/Right（安全门之后）
+setpoint = target × MaxPulses / 100         每 50ms 期望脉冲
+actual   = rawDelta × EncoderSign
+e        = setpoint - actual
+Δu       = Kp(e-e₁) + Ki e + Kd(e-2e₁+e₂)   （×1000）
+u        = target + Δu/1000
+         → Clamp ±100 → SlewLimit → MinPWM 死区 → 堵转判定
+```
+
+- 50ms 周期：低速时脉冲窗口太短会量化抖动；20Hz 仍远快于机械响应。
+- 前馈 `target` 让响应快；增量 PID 天然抗积分饱和；`Ki` 消除静差。
+- `EncValid` 只在硬件读取增量的 tick 为真；其余 tick 保持上周期 PWM。
+  目标为 0 时 `SetTarget(0,0)` 清 PID/堵转/PWM；换向也清对应轮历史。
+- 堵转：`|u|≥StallPWM` 且 `|actual|<MaxPulses/10` 连续超过 `StallCycles`
+  → 双轮锁 0；控制层撤销武装并锁存 `FailsafeStall`，必须 START/SetReady
+  清除。锁存后下一拍目标清零会复位 `SpeedState`，但 failsafe 保持。
+- `SetSpeedPID/SetClosedLoop/SetMaxPulses` 直接修改 `st.Speed`；硬件在下一个
+  50ms 样本使用，不需要 Action。
+- 默认 `MaxPulses=370` 是 JBG520 估算值，**必须实车标定**；未标定前不得
+  声称速度稳定。
 
 ---
 
@@ -630,18 +664,24 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 
 ## 8. 执行器映射
 
-### 8.1 电机
+### 8.1 电机（TB6612FNG）
 
-`firmware/internal/drivers/motor/l298n.go`
+`firmware/internal/drivers/motor/{logic,tb6612}.go`
 
-- `SetSpeed(left,right)`，范围 -100..100；`>0` 正转、`<0` 反转、`0` 两
-  方向脚低（滑行停车）。
-- **没有 `-1` 哨兵**：`-1` 是合法低速倒车（旧驱动的 `uint16==0xFFFF`
-  哨兵已删除）。
-- PWM TIM4，`Period100Hz=10ms`（100Hz）；`Set(ch, mag*top/100)`。
+- `SetSpeed(left,right)`，范围 -100..100；`Direction` 按真值表给出
+  `IN1/IN2`：正转 1/0、反转 0/1、零速 0/0（滑行）。`Duty(mag,top)` 做
+  `mag*top/100`。
+- **没有 `-1` 哨兵**：`-1` 是合法 1% 倒车。
+- PWM TIM4，默认 `Period20kHz=50µs`；`Stop()`=滑行，`Brake()`=IN1=IN2=1
+  短路刹车。
+- STBY 高有效：PCB 默认硬件上拉（`motorHasSTBY=false`，不配置 PB0）；
+  若模块接 GPIO，置 true 并由 PB0 驱动。
 - 构造时 PWM `Configure` 或 `Channel` 失败立即 panic（引脚接错/不属于
   TIM4 不能静默驱动错误通道）。
-- 类型名 `L298N`，若实物丝印为 TB6612FNG，引脚语义兼容；不要因此改控制。
+- `hw.ApplyDrive` 只写 `frame.PWML/PWMR`；目标 `Left/Right` 由控制层保留
+  给 UI/遥测，闭环关闭时两者相等。
+- 旧 L298N 实现已归档到
+  `legacy/firmware/internal/drivers/motor/l298n.go`，不得在生产引用。
 
 ### 8.2 转向舵机（AkeMan ch0）
 
@@ -680,10 +720,11 @@ turn=0: pulse = center
   只改变计数方向）、TIM3=PA6/PA7、TIM4=PB6/PB7；不匹配启动 panic，避免
   运行期静默读到 0。
 - `Get()` 返回距上次调用的增量；`GetTotal()` 为累计。
-- 两车每 100ms 把增量换算 `counts/s = delta * 100` 并饱和 int16，供 UI/
-  遥测；**没有闭环速度 PID**（明确非目标）。
-- AkeMan 丢弃启动后第一个 100ms 增量（覆盖定时器使能前的配置毛刺）；
-  Arcade 不丢弃。
+- 两车每 **50ms** 读一次增量：原始 delta 交给 `SpeedState`，同时换算
+  `counts/s = delta * 1000 / 50 = delta * 20` 并饱和 int16，供 UI/遥测。
+  遥测读取缓存，**不得再调用 `Get()`**，否则会吞掉速度环的脉冲。
+- 两车都丢弃启动后第一个 50ms 增量（定时器使能前的配置毛刺/不完整窗口）。
+- 闭环默认开启；`MaxPulses`/`EncoderSign` 未标定时先 `closedloop 0`。
 
 ### 8.5 其他驱动加固
 
@@ -711,16 +752,18 @@ turn=0: pulse = center
 - 显存 1024B：8 页 ×128B，字节索引 `page*128+x`，bit `y&7`。
 - `fb.Buffer` 有每页 dirty 标记；`Draw` 只写 framebuffer，不碰 I2C。每行在
   复用的 64B 栈缓冲中用 `append` + `textfmt.AppendItoa` 组装，再经
-  `ShowLineBytes` 写入；250ms 重绘零堆分配（无 `fmt`/`strconv`/`Itoa`
-  字符串拼接）。
-- `FlushPage(page)` 分**两次** I2C 事务发送，每页合计 133B（约 3.3ms@400k）：
-  1. 命令窗口 `0x00, 0xB0|page, 0x00, 0x10`（4B）；
-  2. 数据窗口 `0x40, 128B`（129B）。
-  单事务混合命令与像素会让 SSD1306 把像素当命令执行，禁止。
-- 两次事务都成功才清 dirty；任一失败保留，下周期重试。连续 5 次失败 →
-  `displayOK=false`，不再刷屏但主环继续。
-- 每 250ms 全屏重绘并 `MarkAllDirty()`；每 20ms 最多刷 1 页；8 页约 160ms。
-- 无 DMA、无中断、无 `i2cbus`；I2C 只在主循环。
+  `ShowLineBytes` 写入；250ms 重绘零堆分配。
+- 初始化切**水平寻址**（`0x20 0x00`）、列 0..127、页 0..7；整帧发送
+  `0x40 + 1024B`，控制器自动跨页。
+- `Flush()` 把显存拷进 `stage` 后启动 DMA1_Channel6 → I2C1_TX，立即返回；
+  `Busy()` 轮询 TC、等 BTF、发 STOP。DMA 不可用/启动失败/连续 100 次
+  `Busy()` 未完成时 abort 并回退阻塞 `Tx`（约 23ms）。
+- DMA 忙时新的 Flush 丢帧；成功（含 DMA 已启动）清全部 dirty。连续 5 次
+  发送失败 → `displayOK=false`，主环继续。
+- 每 250ms 重绘；`flushIntervalMs=50` 为整帧最小间隔。`FlushPage` 保留为
+  调试/回退（阻塞两笔事务：命令窗口 7B + 数据窗口 129B）。
+- **I2C 互斥**：DMA 在途时 PCA9685 写与 MPU 采样先查 `hw.i2cBusy()`，
+  忙则跳过本拍；不得在控制路径 `Wait()`。
 
 ### 9.2 8 行布局
 
@@ -737,7 +780,7 @@ AkeMan：
 | 4 | 上次线误差 `E:`、PID 修正后的 `Raw:` |
 | 5 | 左右编码器 counts/s |
 | 6 | 避障相位、PS2、IMU 可信、Link |
-| 7 | 版本 `v2.0`、failsafe 原因 |
+| 7 | 版本 `v2.0`、failsafe 原因、`CL:` 闭环开关 |
 
 Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 5 行）为
 `Trk:` + line active；行 6（0 起，物理第 7 行）为
@@ -776,10 +819,10 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `arcade/hardware.go` `ApplyDrive`/`ApplyAction` | 电机安全门 + 声呐缓存/主机覆盖 | 无转向舵机；`!Armed 或 Link` 下主机 `SetServoAngle` 持久覆盖；Link 下驱动帧声呐角为 -1 表示保持；disarm/failsafe 安全帧仍写 90°；相同角度跳过 I2C（OI-19 关闭） |
 | `comm/commander.go` `steering`/`imu` | 车型能力检查 | Arcade 的 `Steering.*`/`IMU.ResetYaw` 先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
 | `host/internal/link/link.go:41-48,140-196` | pending 帧队列（上限 32） | 同一次 Read 解出的多余帧供后续 Poll/Request；满时丢最旧，不无限增长 |
-| `drivers/motor/l298n.go:76-99` `set` | 方向/PWM/无哨兵 | `-1` 合法低速倒车；越界 clamp |
+| `drivers/motor/logic.go` `Direction/Duty` | TB6612 真值表/占空比 | `-1` 合法 1% 反转；越界 clamp；纯逻辑 host 测试 |
 | `drivers/ps2/playstation.go:192-230` `ReadGamepadFast` | 单次 0x42、无重试 | 50ms 快路径不拖垮 10ms 环；慢路径单独 reconfig |
 | `drivers/ultrasonic/hcsr04.go:79-90` `Take` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
-| `drivers/oled/device.go:115-145` `FlushPage` | 133B 页写 | 命令窗口 + 数据窗口两次有界 I2C 事务，无 DMA/中断 |
+| `drivers/oled/device.go` `Flush`/`Busy` | 整帧 DMA 非阻塞刷新 | `0x40+1024B`；DMA1_Channel6/I2C1_TX；忙丢帧、超时回退阻塞；`FlushPage` 仅调试 |
 | `drivers/servo/servo.go:38-50` `pulseToTick` | 脉宽→PCA tick | 夹到 0.5–2.5ms；12 位 off tick |
 
 ---
@@ -797,7 +840,23 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 - 运行时可通过主机改 `PID`、`level`、舵机位置；只在 `!Armed` 或 Link 时
   允许；**不写 Flash**，重启回默认值。
 
-### 11.2 PID（Tracker）
+### 11.2 编码器速度环
+
+| 参数 | 默认 | 调法 |
+|------|-----:|------|
+| `Speed.Enabled` | true | 首次可 `closedloop 0` 开环验证方向/接线 |
+| `MaxPulsesL/R` | 370 | **实测满速直行 50ms 脉冲数**；两轮分开 |
+| `EncoderSignL/R` | 1 | 前进计数递增为 1，递减为 -1 |
+| `MinPWM` | 5 | 电机死区补偿；太小不转，太大低速抖动 |
+| `Kp/Ki/Kd` | 500/800/0 | 先 Kp 到轻微振荡再回退，Ki 消静差，Kd 通常 0 |
+| `SlewLimit` | 30 | 每 50ms PWM 最大变化；冲击大时降低 |
+| `StallPWM/StallCycles` | 60/20 | 1s 无脉冲判堵转；误锁时先查编码器/机械 |
+
+流程：架起车轮 → `closedloop 0` 验证方向/PWM → 开环满速实测脉冲数 →
+`maxpulses` → `speedpid` → `closedloop 1`。任何 `EncoderSign/MaxPulses/
+speedpid` 变更后重做 HW-13..HW-16。未标定前不得声称速度稳定。
+
+### 11.3 PID（Tracker）
 
 | 参数 | AkeMan | Arcade | 调法 |
 |------|-------:|-------:|------|
@@ -813,7 +872,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 `maxTurn=clamp(level*2,30,100)` 是硬约束；若转向不足，先确认 level 和
 机械转向，不要盲目加 Kp。
 
-### 11.3 转向中位 trim
+### 11.4 转向中位 trim
 
 - `Servo.TrimNs`：AkeMan 默认 `50_000`（+50µs），即实际中位 1.55ms；
   Arcade 未用。
@@ -824,7 +883,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 - 注意 `Steering.SetPulse` 的线单位是 **µs**，`TurnPulseNs`/`TrimNs` 是
   **ns**；不要把 1500 填进 ns 参数。
 
-### 11.4 YawSign（AkeMan Auto）
+### 11.5 YawSign（AkeMan Auto）
 
 - 默认 `YawSign=1`。它只在 `avoidTurnDone` 里应用一次；MPU 驱动本身固定
   `SetYawAxis(YawAxisY, 1)`，不会二次取反。
@@ -836,7 +895,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 - 若符号错，Auto 会一直转到超时（表现为每次转向都比目标大）；先修
   `YawSign`，不要改目标角。
 
-### 11.5 阈值与避障
+### 11.6 阈值与避障
 
 | 参数 | 默认 | 影响 |
 |------|-----:|------|
@@ -853,7 +912,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `SteeringGainPct` | 100 | Manual 转向权限；不乘 level |
 | `MaxLevel` | 90 | level 硬上限 |
 
-### 11.6 扫描
+### 11.7 扫描
 
 - 角序 `[180,135,45,0]` 固定；`90` 为中心/安全位。
 - 一次完整扫描 ≈100ms 停车 + 4×(10ms 设置 + 250ms settle + 10ms 采样)
@@ -863,7 +922,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 - 若扫描角度与车头不符：检查声呐舵机安装/连杆，必要时改
   `avoidScanAngles`（同步改硬件的 `setSonarAngle` 语义）。
 
-### 11.7 LineOrder 标定
+### 11.8 LineOrder 标定
 
 1. 把线放在 `Tracking1` 正下方。
 2. OLED 行 4（0 起，物理第 5 行）的 `E:`（AkeMan）/`Trk:`（Arcade）应为
@@ -879,11 +938,11 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | 现象 | 可能原因 | 检查 | 处理 |
 |------|----------|------|------|
 | 上电无日志、LED 不闪 | 供电/晶振/烧录错误 | 3.3V、SWD、串口 TX/RX 交叉、115200 | 重新烧录；检查电源；确认 `-target=bluepill` |
-| OLED 全黑 | 地址/接线/上拉/初始化失败 | 0x3C、PB6/PB7、4.7k 上拉、共地 | 断电重启；检查 `displayOK` 逻辑（5 次失败会关闭显示） |
-| I2C 卡死/整机卡住 | 总线被拉低、无恢复 | SCL/SDA 电平、器件供电、线长 | 断电重启；降到 100kHz（改 `hardware.go` 的 `Frequency`）；缩短线/加缓冲 |
+| OLED 全黑 | 地址/接线/上拉/初始化失败 | 0x3C、PB6/PB7、4.7k 上拉、共地 | 断电重启；检查 `displayOK`（5 次整帧失败会关闭显示） |
+| I2C 卡死/整机卡住 | 总线被拉低、无恢复、DMA 在途时抢总线 | SCL/SDA 电平、器件供电、线长、`hw.i2cBusy()` 是否漏查 | 断电重启；降到 100kHz；缩短线；检查 OLED `Busy()` 超时回退 |
 | 手柄无反应 | 未配置/接线/供电 | PA5/PA4/PA3/PA2、3.3V、DAT 上拉 | 启动日志看 PS2；disarm 下等待每秒重连；检查接收器模式 |
 | 行驶中手柄掉线 | 3 次失败约 150ms 锁存 PS2Lost 并 disarm | OLED `P:`/`PS2:`、原因行；供电/振动 | 重新按 START；检查电池/插头；必要时设 `StopOnLinkLoss=false`（不推荐） |
-| 电机不转 | 未 arm、level=0、failsafe、IR 限速 | OLED `ARMED/DISARMED`、`Lv:`、原因；IR 指示 | 按 START；△ 加 level；排除障碍；检查 failsafe 原因 |
+| 电机不转 | 未 arm、level=0、failsafe、IR 限速、TB6612 STBY 低 | OLED `ARMED/DISARMED`、`Lv:`、原因；IR 指示；STBY/PWM | 按 START；△ 加 level；排除障碍；查 STBY 与 20kHz PWM |
 | 一侧轮反转 | 电机线/方向脚接反 | 静态 `SetSpeed` 方向 | 交换该电机两根线或方向脚定义（改板级前先确认） |
 | 转向反向/跑偏 | 舵机安装、trim、LX 符号 | disarm 下 `servo 0 90` 看前轮；OLED 行 2（0 起，物理第 3 行）的 `Trn:` | 调 `TrimNs`；装正舵机臂；不要改 PID 符号 |
 | 循迹向左/右跑飞 | `LineOrder` 与物理顺序不符 | 把线放 Tracking1 下看 `E:`（AkeMan）或 `Trk:`（Arcade） | 切换 `LineOrder`；再调 PID |
@@ -891,16 +950,18 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | 超声一直 `--` 或 0xFFFF | DWT 未启用、Trig/Echo 接错、无 5V、回波超时 | 启动日志 DWT；示波器看 Trig/Echo；OLED 行 1（0 起，物理第 2 行） | 修 DWT/接线；确认 150ms 有效窗；远距离无回波属正常 |
 | 避障每次转向过大 | `YawSign` 错、目标/超时、轮子打滑 | OLED yaw 方向；转向超时 | 改 `YawSign`；降 `TankTurnSpeedPct`；检查地面摩擦 |
 | 避障不触发 | IR 无/超声无效/阈值 | `Obstacle` flag、距离、IR | 检查传感器；确认 Auto 模式且 `AllowAuto` |
-| 编码器始终 0 | 定时器/引脚/JTAG 冲突 | PA6/PA7、PA1/PA0；TIM3/TIM2 | 检查接线；首 100ms 增量在 AkeMan 被丢弃属正常 |
+| 编码器始终 0 | 定时器/引脚/JTAG 冲突 | PA6/PA7、PA1/PA0；TIM3/TIM2 | 检查接线；首个 50ms 增量被丢弃属正常；闭环会因此堵转锁存 |
+| 加速后停车/OLED `Stall` | 堵转锁存（`FailsafeStall`） | `MaxPulses`/`EncoderSign`/PID；轮子是否被架起或顶死 | `closedloop 0` 开环验证；实测 maxpulses；减小 Kp；排除机械阻力 |
 | Link 驱动一冲一停（旧版） | 旧实现驱动不跨拍锁存 | 主机发送频率 | 现已锁存最后驱动到 `LinkTimeoutMs`（默认 500ms）/Stop/模式切换；若仍一冲一停，查主机是否在发 `stop` 或反复切模式 |
 | 主机命令 BUSY/UNSUPPORTED | 权限/模式不匹配，或车型无该能力 | [`protocol.md`](protocol.md) 权限矩阵 | 先 disarm 或进入 Link；驱动必须 Link + armed；Arcade 的 `Steering.*`/`IMU.ResetYaw` 恒 `UNSUPPORTED` |
 | 随机复位/重启 | 电机/舵机堵转导致电源跌落 | 电池电压、5V/3.3V 纹波、共地 | 分开供电、加去耦/大电容；避免堵转 |
-| Arcade 编译接近 Flash | 余量 31,856B（AkeMan 28,064B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
+| Arcade 编译接近 Flash | 余量 29,136B（AkeMan 25,632B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
 | 上电 panic（编码器/电机） | 编码器引脚与 TIM 不匹配，或 PWM Configure/Channel 失败 | 查 `firmware/internal/board` 与接线；编码器只接受固定复用脚 | 修正引脚/定时器或接线；不要绕过构造校验 |
 | 超声 `Take()` 重复/丢事件 | ISR 与主环竞态 | 确认使用关中断临界区版本 | 当前实现 `interrupt.Disable()` 内单次消费（exactly-once） |
 | DWT 解锁无效 | M3 无 LAR | 启动日志 DWT 状态 | `DWT_LAR=0xE0001FB0` 在 M3 通常被忽略；失败只降级 PS2/超声时序 |
 | PS2 手柄类型识别错 | 未按 `DS2_*` 原始编码映射 | 启动日志/`GetControllerType` | 使用 0x45 查询原始字节映射；Arcade 连续 3 次坏包才拆本地 presence |
-| 显示局部花屏 | 页级刷新跨帧 | 正常调试现象 | 降低重绘频率或只刷脏页；不影响控制 |
+| 显示局部花屏/撕裂 | 整帧 DMA 传输中的瞬态 | 正常调试现象 | 不需要逐页 dirty；不要在主控制路径 `Wait()` |
+| 显示刷新明显变慢 | DMA 初始化失败/超时回退阻塞 | `display.Busy()` 状态、DMA1 Channel6 占用 | 查 DMA/I2C1 配置；回退阻塞约 23ms/帧，仍可运行 |
 
 ---
 
@@ -952,8 +1013,10 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
   值 + 有效窗”的模式，避免单次无效覆盖。
 - 安全相关传感器（IR/超声）必须进入 `obstacleDetected`/避障触发；**电机**
   仍只经 `ApplyDrive`，主机舵机定位只经 `ApplyAction`。
-- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 28,064B、Arcade 31,856B）
-  和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
+- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 25,632B、Arcade
+  29,136B）和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
+- 速度环相关传感器（编码器）必须每 50ms 只消费一次；不要让 UI/遥测重复
+  `Get()`，也不要在中断里做 PID。
 
 ---
 
@@ -963,5 +1026,6 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 - 协议：[`protocol.md`](protocol.md)
 - 硬件：[`hardware.md`](hardware.md)
 - 验证：[`verification.md`](verification.md)
+- 已知限制与未标定项：[`known-limitations.md`](known-limitations.md)
 - 当前状态分析：[`analysis.md`](analysis.md)
 - 设计（历史动机，非当前事实）：[`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md)

@@ -1,6 +1,6 @@
 # 文档索引（唯一真相）
 
-> **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。** `implementation.md`、`protocol.md`、`hardware.md`、`verification.md` 已于 2026-11-22 创建、2026-11-23 审计修复后同步；实车验证状态以 `verification.md` 为准。
+> **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。** 2026-11-23 已同步 TB6612FNG、编码器闭环与 OLED 整帧 DMA；实车验证状态以 `verification.md` 为准。
 > 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/archive/` 是历史快照；两者只用于追溯，**不得作为修改代码的依据**。
 
@@ -8,12 +8,13 @@
 
 | 文档 | 状态 | 内容 |
 |------|------|------|
-| [`analysis.md`](analysis.md) | ✅ 当前 | 2026-11-23 审计修复后的架构、包职责、P0/P1/P2 发现、修复映射、资源基线、风险与验证边界 |
+| [`analysis.md`](analysis.md) | ✅ 当前 | 架构、包职责、P0/P1/P2 发现、资源基线、风险与验证边界（TB6612/速度环/DMA 后复核） |
 | [`requirements.md`](requirements.md) | ✅ 当前 | 可作为重新设计唯一输入的需求基线：HR/FR/NFR/IF 编号、用例、状态机、配置默认值、验收标准、追溯矩阵、开放问题 |
-| [`implementation.md`](implementation.md) | ✅ 当前 | 目录职责、启动顺序、10ms `Sleep` 网格、模式/避障算法、协议调用链、OLED 页刷新、驱动加固、调参、故障排查、扩展方法 |
-| [`protocol.md`](protocol.md) | ✅ 当前 | 帧格式、CRC-8、命令/结果码、遥测布局、golden 帧、请求/响应/事件时序、权限矩阵、上位机映射、错误重同步 |
-| [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/UART、电机/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
-| [`verification.md`](verification.md) | ✅ 当前（未实车验证） | 编译/测试命令、资源表、单元测试摘要、14 项实车清单 + 5 项审计补充检查（待填）、回归模板；**当前未实车验证** |
+| [`implementation.md`](implementation.md) | ✅ 当前 | 目录职责、启动顺序、10ms `Sleep` 网格、模式/避障/速度环算法、协议调用链、OLED 整帧 DMA、驱动加固、调参、故障排查、扩展方法 |
+| [`protocol.md`](protocol.md) | ✅ 当前 | 帧格式、CRC-8、命令/结果码、速度环 0x05–0x07、遥测布局、golden 帧、时序、权限矩阵、上位机映射、错误重同步 |
+| [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/DMA 互斥、TB6612/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
+| [`verification.md`](verification.md) | ✅ 当前（未实车验证） | 编译/测试命令、资源表（含堆估算）、单元测试摘要、实车清单 + TB6612/速度环/DMA 检查（待填）、回归模板 |
+| [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环风险与关闭条件 |
 
 状态含义：✅ 已创建并与当前代码核对。`verification.md` 中的实车项仍全部
 为“未执行”，在回填之前不得视为通过。
@@ -36,7 +37,10 @@
 | [`archive/stm32-project/`](archive/stm32-project/) | 原 `docs/stm32-project/` 的 01–10 号分析/需求/实现文档，**历史/已归档，不再维护** |
 | `legacy/`（仓库根） | 2026-11 分层重写前的实验目录、旧 `pkg/*`/`sensor/*` 包与 AkeMan 备份；不参与正式构建，不保证可编译 |
 
-历史文档中的迁移前入口路径、22 字节 `pkg/ioctrl` 协议、OLED DMA 方案、5 ticker 调度等均已过时。当前唯一入口是 `firmware/akeman` 与 `firmware/arcade`。
+历史文档中的迁移前入口路径、22 字节 `pkg/ioctrl` 协议、旧 `pkg/oleddma` 的
+寄存器/中断方案、5 ticker 调度等均已过时。当前 OLED 使用 `drivers/oled`
+的水平寻址整帧 DMA（DMA1_Channel6/I2C1_TX + 阻塞回退）；当前唯一入口是
+`firmware/akeman` 与 `firmware/arcade`。
 
 ## 阅读顺序
 
@@ -44,7 +48,8 @@
 2. 改协议：`protocol.md` + `pkg/protocol` + `firmware/internal/comm`。
 3. 接线/烧录：`hardware.md` + `firmware/internal/board`。
 4. 验证/回归：`verification.md` + `requirements.md` 的验收标准与追溯矩阵。
-5. 追溯设计动机：`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`。
+5. 未标定/风险：`known-limitations.md`。
+6. 追溯设计动机：`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`。
 
 ## 文档维护规则
 

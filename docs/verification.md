@@ -1,13 +1,13 @@
 # 验证记录（AkeMan / Arcade）
 
-- 日期：2026-11-23（终审 stop-wins / GUI Link+Arm 同步后复测）
+- 日期：2026-11-23（TB6612 / 编码器闭环 / OLED DMA 能力迁移后复测）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / Python 3（本机）
 - 目标：STM32F103C8T6（bluepill），PCB V2
-- 依据：设计 §13.3 的 14 项实车清单；需求 [`requirements.md`](requirements.md)
+- 依据：设计 §13.3 的 14 项实车清单 + 新能力 A1–A10；需求 [`requirements.md`](requirements.md)
 
 > ## ⚠️ 当前状态：**not yet real-car verified / 未实车验证**
 >
-> 本文所有实车项（第 6 节 14 项）均为**待执行占位**，没有在实车上验证过。
+> 本文所有实车项（第 6 节 14 项 + A1–A10）均为**待执行占位**，没有在实车上验证过。
 > 已完成的只有电脑侧编译、host 单元测试、静态检查，以及两车 TinyGo 构建
 > 尺寸。控制方向、舵机端点、PS2 失联时序、避障效果、电源稳定性等结论
 > **均未成立**。在实车逐项回填之前，不得对外声称“已调好/已验证”。
@@ -46,6 +46,7 @@ go test -count=1 \
   ./firmware/internal/comm \
   ./pkg/protocol \
   ./pkg/textfmt \
+  ./firmware/internal/drivers/motor \
   ./firmware/internal/drivers/oled \
   ./firmware/internal/drivers/oled/fb \
   ./firmware/internal/drivers/servo \
@@ -54,7 +55,7 @@ go test -count=1 \
   ./host/internal/link
 ```
 
-当前结果：10 个包全部 `ok`（见 §4）。
+当前结果：11 个包全部 `ok`，207 个 Go 测试（见 §4）。
 
 ### 2.3 Host 构建与 Python 协议测试
 
@@ -63,7 +64,7 @@ go build ./host/ioctl ./host/pi4b ./host/gamepad
 python3 -m unittest discover -s host/gui -p 'test_*.py'
 ```
 
-当前结果：`go build` exit 0；Python `Ran 18 tests ... OK`；`scripts/test.sh`
+当前结果：`go build` exit 0；Python `Ran 23 tests ... OK`；`scripts/test.sh`
 整体 exit 0。
 
 ### 2.4 格式与静态检查
@@ -118,18 +119,19 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|---------:|------|
-| AkeMan | 33,140 | 1,796 | 2,520 | **34,936** | **4,316** | 28,064 | 7,972 | ✅ 通过 |
-| Arcade | 29,348 | 1,796 | 2,520 | **31,144** | **4,316** | 31,856 | 7,972 | ✅ 通过 |
+| AkeMan | 35,572 | 1,796 | 2,520 | **37,368** | **4,316** | 25,632 | 7,972 | ✅ 通过 |
+| Arcade | 32,068 | 1,796 | 2,520 | **33,864** | **4,316** | 29,136 | 7,972 | ✅ 通过 |
 
 说明：
 
-- 这是 2026-11-23 在本机实测的 TinyGo 构建产物；不是实车运行内存。
-  终审 stop-wins 动作契约（`SuppressStart`、重复 Stop/SELECT 丢弃动作）
-  合入后复测。
-- 两车都用固定 `time.Sleep` 网格，不再引入 ticker 的 zoneinfo/格式化
-  运行时；Arcade 曾从接近 63KB 上限降到 31,144B（终审尺寸），OI-10 已
-  关闭。两车 Flash 余量为 AkeMan 28,064B、Arcade 31,856B。
-- 两车 RAM 均低于预算；但未在实车测量栈深度/中断嵌套的最坏情况。
+- 这是 2026-11-23 在 TB6612/编码器闭环/OLED DMA 合入后的本机实测
+  TinyGo 构建产物；不是实车运行内存。
+- `-size short` 的 RAM 只含 data+bss；`newHardware` 与 OLED `Device` 在
+  TinyGo 堆上（`Device` ≤2100B：1024B 显存 + 1025B 发送缓冲 + 状态），
+  实际 RAM 估算 ≈6.4KB，仍低于 12,288B。`TestDeviceSizeBudget` 锁定上限。
+- 两车都用固定 `time.Sleep` 网格，不引入 ticker 的 zoneinfo/格式化运行时；
+  OI-10 已关闭。
+- 未在实车测量栈深度/中断嵌套的最坏情况。
 
 ## 4. 单元测试覆盖摘要
 
@@ -137,18 +139,19 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 包 | `Test*` 函数数 | 结果 | 主要覆盖 |
 |----|---------------:|------|----------|
-| `firmware/internal/control` | 78 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹误差/顺序/丢线；安全门/PS2 失联/Stop/SetMode；Manual/Tracker/Auto 避障/Link；Link 只清 PS2Lost、非法模式锁存、`LinkTimeoutMs<=0` 回退；`SuppressStart` 同拍 STOP 抑制 START；`Line.Active` 每 tick；权限表 |
-| `firmware/internal/comm` | 43 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、PID 增益边界、舵机动作/能力拒绝/脉宽夹紧、坏长度/未知命令、同批清除驱动/动作、Link 驱动锁存、`LastDriveMs` 持久化、Status bit4、无分配 |
+| `firmware/internal/control` | 90 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Link；安全门/PS2 失联/Stop/SetMode；速度环开环/PID/斜率/死区/换向/堵转锁存/溢出；`FailsafeStall` |
+| `firmware/internal/comm` | 47 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、速度环三条命令、增益/量程边界、舵机动作、坏长度/未知命令、同批清除、Link 驱动锁存、Status bit4、无分配 |
 | `pkg/protocol` | 24 | ok | golden 帧、CRC8、编解码往返、坏 CRC/Tail/VER/LEN 重同步、噪声/截断、遥测布局、mailbox FIFO/溢出/并发 |
 | `pkg/textfmt` | 5 | ok | Itoa/AppendItoa 正/负/0/最小 int、无分配；HexString；Clamp16 |
-| `firmware/internal/drivers/oled` | 6 | ok | 伪 I2C：两次事务顺序/字节、数据/命令失败保留 dirty、Init 序列、越界页、无面板 I/O |
-| `firmware/internal/drivers/oled/fb` | 12 | ok | 页布局、像素裁剪、ShowLine/ShowLineBytes 字模/边界、dirty、Page 切片、无分配 |
+| `firmware/internal/drivers/motor` | 3 | ok | 限幅、TB6612 方向真值表、Duty 公式 |
+| `firmware/internal/drivers/oled` | 9 | ok | 整帧线上格式、水平寻址初始化、阻塞失败重试、页回退、Device 内存预算 |
+| `firmware/internal/drivers/oled/fb` | 12 | ok | 页布局、像素裁剪、ShowLine/ShowLineBytes 字模/边界、dirty、Page/Bytes 切片、无分配 |
 | `firmware/internal/drivers/servo` | 1 | ok | 脉宽→tick 钳位 |
 | `firmware/internal/drivers/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw 重置时间基线 |
 | `firmware/internal/drivers/ps2/buttons` | 4 | ok | 按键边沿、首次包基线、无幻影按键、低有效 |
-| `host/internal/link` | 6 | ok | 单次 Read 多帧入队、Request 跳过非匹配帧、pending 优先、队列上限丢最旧、超时；Status bit4 渲染 `imu_cap` vs 遥测 `imu` |
-| **合计** | **183** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
-| `host/gui/test_protocol.py` | 18（Python） | ok | Python 端 golden/CRC/帧/遥测往返 |
+| `host/internal/link` | 8 | ok | 多帧入队、Request 跳过非匹配、pending 优先、队列上限、超时；速度环 CLI 载荷/边界；Status bit4 |
+| **合计** | **207** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
+| `host/gui/test_protocol.py` | 23（Python） | ok | Python 端 golden/CRC/帧/遥测往返；速度环载荷 |
 
 未覆盖/仅代码审查：
 
@@ -162,18 +165,18 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 检查 | 结果 | 证据/备注 |
 |------|------|-----------|
 | 两车 `tinygo build` | ✅ 通过 | 2026-11-23，尺寸见 §3 |
-| Host 单元测试 | ✅ 通过 | 10 包 183 个 Go 测试 |
+| Host 单元测试 | ✅ 通过 | 11 包 207 个 Go 测试 |
 | Host CLI 构建 | ✅ 通过 | `ioctl`/`pi4b`/`gamepad` |
-| Python 协议测试 | ✅ 通过 | 18 tests |
+| Python 协议测试 | ✅ 通过 | 23 tests |
 | 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg host` 无输出（旧包例外已消除） |
 | 生产不导入旧包/legacy | ✅ 通过 | 三条 grep 无输出（旧 `pkg`/`sensor`、`legacy`） |
 | 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
 | 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
 | 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
-| 资源预算 | ✅ 通过 | Flash 34,936/31,144；RAM 4,316/4,316 |
+| 资源预算 | ✅ 通过 | Flash 37,368/33,864；bss 4,316/4,316；OLED 堆约 2.1KB |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
-## 6. 实车清单（设计 §13.3，14 项）
+## 6. 实车清单（设计 §13.3，14 项 + 新能力 10 项）
 
 > 以下每项都需要在实车上执行并回填。结果列只允许填“通过 / 失败 / 未执行”，
 > 不得凭代码审查填“通过”。每条至少记录：日期、车（AkeMan/Arcade）、
@@ -193,7 +196,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 10 | 连续运行 10 分钟：无复位、无 I2C 挂死、无 PS2 掉线不恢复 | 10 分钟循环行驶/避障；观察串口/OLED/LED；记录复位/卡死 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 11 | 两车分别烧录，互不影响 | 先烧 AkeMan 测，再烧 Arcade 测；确认串口/行为不串 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 12 | 无 PS2 上电：UI 显示 DISARMED 而非 failsafe；主机可进入 Link、SetReady(true) 驱动、Stop 急停、500ms 超时退出并 disarm | 不接手柄上电；`ioctl mode link`、`arm 1`、`drive`、`stop`；停止驱动等 500ms | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
-| 13 | 主机权限：非 Link 且 armed 时 SetPID/SetLevel/舵机返回 4/5；System.Stop 始终生效；PS2 SELECT 始终急停 | 手柄 arm 后发 `pid/level/servo`；各状态发 `stop`；按 SELECT | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（期望 BUSY/NOT_ARMED） | 待填 |
+| 13 | 主机权限：非 Link 且 armed 时 SetPID/SetLevel/SetSpeedPID/SetClosedLoop/SetMaxPulses/舵机返回 BUSY；System.Stop 始终生效；PS2 SELECT 始终急停 | 手柄 arm 后发 `pid/level/speedpid/closedloop/maxpulses/servo`；各状态发 `stop`；按 SELECT | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（期望 BUSY/NOT_ARMED） | 待填 |
 | 14 | PS2 快速读取：单次 ≤5ms；拔掉手柄约 150ms 内停车；重新连接后必须按 START 才能 arm；armed 时不会触发 reconfig 长阻塞 | 示波器/GPIO 测单次读；拔手柄计时；重插后直接尝试驱动；armed 时观察无长阻塞 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 
 ### 6.1 建议的测试顺序
@@ -207,18 +210,23 @@ tinygo flash -target=bluepill ./firmware/arcade
 7. 每项失败时先记录**现象和参数**，不要同时改多个参数；修完重跑该项及
    相关回归项。
 
-### 6.2 审计新增硬件检查（未执行）
+### 6.2 新能力硬件检查（TB6612/速度环/DMA，未执行）
 
-以下为审计修复引入的硬件相关判据，仍属**未实车验证**；执行后把结果填入
-本节或 §6 对应项。
+A1–A5 为审计修复引入的判据，A6–A10 为 TB6612/编码器闭环/OLED DMA 新增
+判据；全部仍属**未实车验证**。执行后把结果填入本节或 §6 对应项。
 
 | # | 检查项 | 方法/判据 | 结果 |
 |--:|--------|-----------|------|
-| A1 | OLED 页两次事务 | 逻辑分析仪/示波器：每页先 4B 命令窗口（`0x00, 0xB0\|page, 0x00, 0x10`），再 129B 数据窗口（`0x40`+128B）；不得单事务混发 | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A1 | OLED 整帧 DMA | 逻辑分析仪/示波器：初始化含水平寻址/列页范围；每帧 `0x40`+1024B，DMA 完成后 STOP；DMA 忙时不得有 PCA/MPU 事务 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A2 | DWT 解锁与计时 | 启动日志 `DWT enabled`；示波器测 Trig 10µs 与 Echo 回波；M3 未实现 `DWT_LAR=0xE0001FB0` 时写入被忽略属正常 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A3 | 编码器引脚校验 | 按 TIM3=PA6/PA7、TIM2=PA0/PA1 接线；交换 A/B 只改计数方向；接错应在构造期 panic 而不是恒 0 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A4 | PS2 控制器类型 | 0x45 查询类型字节按 `DS2_*` 显示；模拟/数字模式与按键一致；Arcade 连续 3 次坏包才拆本地 presence | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A5 | 超声 exactly-once | 每 50ms 先 `Take()` 再 `Trigger()`；无重复消费/丢事件；无效回波不覆盖最近有效值 | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A6 | TB6612 20kHz/STBY | 示波器测 PB8/PB9 20kHz；STBY 高；IN1/IN2 真值表；Stop=滑行、Brake=短路 | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A7 | 编码器方向/量程 | 手动前进时两轮 `encL/encR` 同号；开环满速实测 50ms 脉冲数，填入 `MaxPulses` | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A8 | 闭环首次运行 | 架起车轮，`closedloop 0` 验证方向；`closedloop 1` 后小目标起步；急停/断编码器应锁存 `Stall` | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A9 | 闭环速度阶跃 | 25%→50%→0 阶跃，记录超调/稳态误差/恢复时间；`SlewLimit`/PID 不振荡 | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A10 | DMA 总线互斥 | 显示刷新期间转动舵机/读 MPU，无 I2C 挂死；连续 10 分钟无显示冻结 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 
 ## 7. 回归记录模板
 
@@ -242,7 +250,9 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Arcade Flash 曾余量不足 100B | **已解决（2026-11-23）**：改用 `Sleep` 网格并完成终审修复后 Arcade 31,144B、余量 31,856B；OI-10 关闭 | 仍每次 `-size short` 对照预算 |
+| Arcade Flash 余量 | **已解决（2026-11-23）**：Arcade 33,864B、余量 29,136B；AkeMan 37,368B、余量 25,632B；仍每次 `-size short` 对照预算 | 仍每次 `-size short` 对照预算 |
+| OLED DMA 与共享 I2C | DMA 在途时 PCA/MPU 事务可能冲突；DMA 异常可能拉死总线 | `Busy()` 超时 abort + 阻塞回退；所有 I2C 访问先查 `hw.i2cBusy()`；待实车 A1/A10 |
+| 编码器闭环未标定 | `MaxPulses/PID` 默认值可能振荡或误判堵转 | 首次 `closedloop 0`；实测 maxpulses；锁存 `FailsafeStall` 必须重新 arm |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |
 | PS2 失联 disarm 后需重新 START | 操作不便 | `StopOnLinkLoss` 可配；实车确认（OI-03） |
 | 避障扫描约 1.1–1.2s | 快速障碍反应慢 | `ScanSettleMs` 可调；无 1s/10s 硬超时（OI-11） |
@@ -256,4 +266,5 @@ Host 测试：go test ... ?；Python：?
 - 实现/调参：[`implementation.md`](implementation.md)
 - 协议：[`protocol.md`](protocol.md)
 - 硬件：[`hardware.md`](hardware.md)
+- 已知限制/未标定项：[`known-limitations.md`](known-limitations.md)
 - 分析/资源基线：[`analysis.md`](analysis.md)

@@ -44,8 +44,11 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 | System 0x11 | SetReady | `1`=arm 仅 Link；`0`=disarm |
 | System 0x12 | SetTelemetry | 0/1，100ms EVT |
 | Chassis 0x01/0x02 | SetDrive / SetWheel | -100..100；仅 Link+armed |
-| Chassis 0x03 | SetPID | 3×i16，增益 ×1000，每项须 `0..10000`；越界 `BAD_PARAM`；仅可调时 |
+| Chassis 0x03 | SetPID | 3×i16，循迹 PID，增益 ×1000，每项须 `0..10000`；越界 `BAD_PARAM`；仅可调时 |
 | Chassis 0x04 | SetLevel | u8 0..MaxLevel(=90)；仅可调时 |
+| Chassis 0x05 | SetSpeedPID | 3×i16，编码器速度环 PID，增益 ×1000；仅可调时 |
+| Chassis 0x06 | SetClosedLoop | u8 0/1；1=闭环，0=目标直通 PWM；仅可调时 |
+| Chassis 0x07 | SetMaxPulses | 2×u16 大端，左右满速 50ms 脉冲数，必须 >0；仅可调时 |
 | Steering 0x01/0x02/0x03 | SetAngle / SetPulse / Center | ch0；Arcade 无转向舵机 → `UNSUPPORTED`；SetPulse 线上 µs 夹到标定范围 |
 | Sonar 0x01/0x02 | Read / SetServoAngle | Read 只回结果码；ch1 |
 | Tracker 0x01 | Read | 只回结果码 |
@@ -58,8 +61,8 @@ Steering.SetPulse 1500µs, seq 7:  AA 55 01 01 02 02 07 02 05 DC B5 ED
 ## 权限摘要
 
 - 只读与 Stop 永远接受；Stop 始终急停并 disarm。
-- 调参（PID/level/舵机/ResetYaw）仅 `!Armed || Link`；非 Link armed 返回
-  `BUSY`。
+- 调参（PID/level/速度环/舵机/ResetYaw）仅 `!Armed || Link`；非 Link armed
+  返回 `BUSY`。
 - 驱动仅 `Link && Armed`；非 Link 返回 `UNSUPPORTED`，未 arm 返回
   `NOT_ARMED`。
 - `SetReady(true)` 仅 Link；`SetMode(0/1/2)` 非 Link armed 返回 `BUSY`。

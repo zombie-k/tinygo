@@ -15,8 +15,17 @@
 
 ## 关键现状（2026-11-23 复审）
 
-- 最终尺寸：AkeMan 34,936B Flash / 4,316B RAM；Arcade 31,144B / 4,316B
-  （预算 63,000B / 12,288B）。两车均用 `Sleep` 固定 10ms 网格，OI-10 关闭。
+- 最终尺寸：AkeMan 37,368B Flash（bss 4,316B）；Arcade 33,864B（bss
+  4,316B），预算 63,000B / 12,288B。OLED `Device` 在堆上（约 2.1KB），
+  `-size short` 不计；实际 RAM 估算约 6.4KB。两车均用 `Sleep` 固定 10ms 网格。
+- 执行器：TB6612FNG，默认 20kHz，STBY 可选 GPIO；`Stop` 滑行、`Brake`
+  短路刹车。L298N 实现已归档到 `legacy/firmware/internal/drivers/motor/`。
+- 速度环：`control.SpeedState`，50ms 周期，前馈+增量 PID、斜率、死区、
+  堵转锁存（`FailsafeStall`）；控制层输出 `DriveFrame.PWML/PWMR`，
+  `hw.ApplyDrive` 只按 PWM 写 TB6612。`MaxPulses` 默认 370，未实车标定。
+- OLED：水平寻址整帧 `0x40+1024B`，DMA1_Channel6/I2C1_TX 非阻塞；DMA 忙
+  或失败回退阻塞；其他 I2C 事务先查 `hw.i2cBusy()`。250ms 重绘、50ms
+  最小刷新间隔。
 - Link：`LinkTimeoutMs` 默认 500ms，配置 ≤0 也回退 500ms；进入 Link 只清
   `PS2Lost`，`SetReady(true)` 清全部锁存并 arm；驱动锁存最后一条命令。
   Link 心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，
@@ -27,9 +36,13 @@
   `SuppressStart` 抑制同拍 PS2 START 重新武装。
 - Arcade 能力：无转向舵机/IMU，对应 `Steering.*`/`IMU.ResetYaw` 返回
   `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` 线上 µs 夹到标定范围。
+  速度环命令 `SetSpeedPID(0x05)/SetClosedLoop(0x06)/SetMaxPulses(0x07)`
+  两车都支持，权限为 PermTune。
+- 测试基线：207 个 Go 测试 + 23 个 Python 协议测试。
 - Host GUI（`gui/ui.py`、`gui/pid.py`）提供 Link+Arm 一键（同发
-  `SetMode(Link)`+`SetReady(1)`）、单独 Arm 与结果码显示；
-  `simulator.py` 是历史旧帧，不兼容当前协议。
+  `SetMode(Link)`+`SetReady(1)`）、单独 Arm、结果码显示与速度环调参
+  （Speed PID/Closed loop/MaxPulses）；`simulator.py` 是历史旧帧，不兼容
+  当前协议。
 
 ## 文档
 
@@ -40,6 +53,7 @@
 - 协议：`docs/protocol.md`
 - 硬件/引脚：`docs/hardware.md`
 - 验证（当前未实车验证）：`docs/verification.md`
+- 已知限制/未标定项：`docs/known-limitations.md`
 
 ## Claude Code 结构
 

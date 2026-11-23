@@ -9,9 +9,10 @@
 |------|------|-------------|
 | UART1 TX/RX | PA9 / PA10 | 115200 8N1，TTL |
 | LED | PC13 | `machine.LED`，输出 |
-| 电机 PWM A/B | PB8 / PB9 | TIM4_CH3/CH4，100Hz（10ms） |
-| 左电机方向 AIN1/AIN2 | PB15 / PB14 | 输出 |
-| 右电机方向 BIN1/BIN2 | PB13 / PB12 | 输出 |
+| 电机 PWM A/B | PB8 / PB9 | TIM4_CH3/CH4，TB6612 默认 20kHz（50µs） |
+| 左电机方向 AIN1/AIN2 | PB15 / PB14 | 输出；IN1=1/IN2=0 正转，0/1 反转，0/0 滑行，1/1 刹车 |
+| 右电机方向 BIN1/BIN2 | PB13 / PB12 | 输出；同上 |
+| TB6612 STBY（可选） | PB0 | 高有效；PCB 默认硬件上拉，`HasSTBY=false` 不配置 |
 | 左编码器 A/B | PA6 / PA7 | TIM3_CH1/CH2，4 倍频 |
 | 右编码器 A/B | PA1 / PA0 | TIM2，4 倍频 |
 | 超声 Trig / Echo | PB10 / PB11 | 输出 / 输入下拉；DWT 测宽 |
@@ -42,16 +43,17 @@ Tracking1/2/3；不关 JTAG 时这三路恒无效。
 | 项目 | 值 |
 |------|----|
 | I2C1 | 400kHz；SSD1306 `0x3C`、PCA9685 `0x40`、MPU6050 `0x68`（仅 AkeMan） |
-| I2C 事务 | OLED 页共 133B（命令 4B + 数据 129B 两次事务）、PCA 4B、MPU 14B；无 DMA/中断刷屏；只在主循环 |
+| I2C 事务 | OLED 整帧 `0x40+1024B`（DMA1_Channel6/I2C1_TX，约 23ms @400kHz）；DMA 忙时其他事务必须跳过；PCA 4B、MPU 14B |
 | UART1 | 115200 8N1；默认 host 端口 `/dev/rfcomm0`（蓝牙）或 `/dev/serial0`（树莓派） |
-| TIM4 | 电机 PWM，100Hz |
+| TIM4 | TB6612 电机 PWM，默认 20kHz |
 | TIM3 / TIM2 | 左 / 右编码器 4 倍频，16 位 ARR=0xFFFF |
 | 编码器校验 | 驱动只接受 TIM1=PA8/PA9、TIM2=PA0/PA1（可交换）、TIM3=PA6/PA7、TIM4=PB6/PB7；不匹配启动 panic |
 | DWT | PS2 µs 延时与超声回波测宽；解锁写 `DWT_LAR=0xE0001FB0`（M3 通常忽略）；`dwt.Enable()` 失败只降级 |
 | PCA9685 | 50Hz；ch0 转向（AkeMan）、ch1 声呐；脉宽换算 12 位 tick |
 
-- L298N 在 PWM `Configure` 或 `Channel` 失败时启动 panic；引脚接错不得静默
-  驱动。
+- TB6612 在 PWM `Configure` 或 `Channel` 失败时启动 panic；引脚接错不得静默
+  驱动。STBY 必须为高；`HasSTBY=false` 只适用于硬件上拉的模块。
+- 编码器增量每 50ms 读一次，供速度环与遥测共用；不要在遥测里再次 `Get()`。
 - 超声 `Take()` 在 `interrupt.Disable()` 临界区内读取并单次消费，避免 ISR
   与主环竞态；无效回波不覆盖最近有效值。
 - PS2 手柄类型用 0x45 查询原始编码映射（`DS2_DualShock2=0x03`、

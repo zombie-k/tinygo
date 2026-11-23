@@ -70,6 +70,23 @@
 完整扫描约 1.1–1.2s（100ms 停车 + 4×(设置+250ms settle+采样)）。若角度与
 车头不符，先检查声呐舵机安装/连杆。
 
+## 编码器速度环（默认开启）
+
+| 参数 | 默认 | 说明 |
+|------|-----:|------|
+| `Speed.Enabled` | true | 闭环；false 时目标直通 PWM |
+| `MaxPulsesL/R` | 370 | **必须实测**：满速直行 50ms 脉冲数；两轮分开 |
+| `EncoderSignL/R` | 1 | 前进计数递增为 1，递减为 -1 |
+| `MinPWM` | 5 | 死区补偿（%） |
+| `Kp/Ki/Kd` | 500/800/0 | 增量 PID，×1000 |
+| `SlewLimit` | 30 | 每 50ms PWM 最大变化（%） |
+| `StallPWM` | 60 | 触发堵转的 PWM 下限 |
+| `StallCycles` | 20 | 连续 1s 无脉冲判堵转，撤销武装并锁存 `FailsafeStall` |
+
+调法：先 `closedloop 0` 标定方向与死区，再实测 `maxpulses`；闭环后先加
+`Kp` 到轻微振荡再回退，`Ki` 消除静差，`Kd` 一般保持 0。每次改参数后重做
+HW-13..HW-16。第一次闭环必须架起车轮或保持 `closedloop 0`。
+
 ## Manual / 通用
 
 | 参数 | 默认 | 说明 |
@@ -80,6 +97,6 @@
 | `StopOnLinkLoss` | true | PS2 失联是否 disarm |
 | `LinkTimeoutMs` | 500 | Link 无驱动超时；配置 ≤0 仍回退 500ms，不会关闭 |
 
-调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 34,936B、Arcade
-31,144B（预算 63,000B，余量分别 28,064B/31,856B），新增参数/字符串前仍
-先评估。
+调参后重新构建该车并检查 `-size short`；最终实测 AkeMan 37,368B、Arcade
+33,864B（预算 63,000B，余量分别 25,632B/29,136B；bss 均 4,316B，另计
+OLED 堆约 2.1KB），新增参数/字符串前仍先评估。

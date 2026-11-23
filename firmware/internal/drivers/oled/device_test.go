@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"unsafe"
 )
 
 // fakeI2C 记录每一笔事务，并可让指定下标的调用失败。failAt 是零基调用序号，
@@ -51,7 +52,8 @@ func TestFlushPageTwoTransactions(t *testing.T) {
 		}
 	}
 
-	wantCmd := []byte{0x00, 0xB3, 0x00, 0x10} // 0xB0 | page 3
+	// 水平寻址模式下用列/页范围精确选中第 3 页：列 0..127、页 3..3。
+	wantCmd := []byte{0x00, 0x21, 0x00, 0x7F, 0x22, 0x03, 0x03}
 	if !bytes.Equal(f.calls[0], wantCmd) {
 		t.Fatalf("command window = % X, want % X", f.calls[0], wantCmd)
 	}
@@ -139,7 +141,8 @@ func TestFlushPageOutOfRange(t *testing.T) {
 	}
 }
 
-// TestInit 验证初始化序列与清屏刷新：1 笔配置事务，加上每页 2 笔，共 17 笔。
+// TestInit 验证初始化与整帧清屏：1 笔配置事务（0x00 + initCommands），
+// 1 笔 1025 字节数据事务（0x40 + 1024 字节零）。主机无 DMA，不会启动异步传输。
 func TestInit(t *testing.T) {
 	f := newFakeI2C()
 	d := New(f, 0x3C)
@@ -147,10 +150,9 @@ func TestInit(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	if want := 1 + 2*8; len(f.calls) != want {
-		t.Fatalf("Tx calls = %d, want %d", len(f.calls), want)
+	if len(f.calls) != 2 {
+		t.Fatalf("Tx calls = %d, want 2", len(f.calls))
 	}
-	// 第一笔必须以命令控制字节开头，后接完整 initCommands。
 	init := f.calls[0]
 	if init[0] != 0x00 {
 		t.Fatalf("init control byte = 0x%02X", init[0])
@@ -158,26 +160,80 @@ func TestInit(t *testing.T) {
 	if !bytes.Equal(init[1:], initCommands[:]) {
 		t.Fatal("init command payload mismatch")
 	}
+	// 初始化必须切到水平寻址并设置 0..127/0..7 范围，否则整帧不会跨页。
+	if !bytes.Contains(init, []byte{0x20, 0x00, 0x21, 0x00, 0x7F, 0x22, 0x00, 0x07}) {
+		t.Fatal("init sequence lacks horizontal addressing/window setup")
+	}
 
-	// 其余 16 笔按页交替：命令窗口 + 129 字节全零数据窗口，且 dirty 已清。
+	data := f.calls[1]
+	if len(data) != 1+1024 || data[0] != 0x40 {
+		t.Fatalf("clear frame header = % X (len %d)", data[:min(2, len(data))], len(data))
+	}
+	for i, v := range data[1:] {
+		if v != 0 {
+			t.Fatalf("clear data[%d] = 0x%02X, want blank", i, v)
+		}
+	}
 	for page := 0; page < 8; page++ {
-		cmd := f.calls[1+2*page]
-		wantCmd := []byte{0x00, 0xB0 | byte(page), 0x00, 0x10}
-		if !bytes.Equal(cmd, wantCmd) {
-			t.Fatalf("page %d command window = % X, want % X", page, cmd, wantCmd)
-		}
-		data := f.calls[2+2*page]
-		if len(data) != 129 || data[0] != 0x40 {
-			t.Fatalf("page %d data window header = % X", page, data[:min(2, len(data))])
-		}
-		for i, v := range data[1:] {
-			if v != 0 {
-				t.Fatalf("page %d data[%d] = 0x%02X, want blank", page, i, v)
-			}
-		}
 		if d.Buffer().Dirty(page) {
 			t.Fatalf("page %d still dirty after Init", page)
 		}
+	}
+}
+
+// TestFlushFullFrame 锁定整帧线上格式：主机无 DMA 时 Flush 阻塞发送
+// [0x40, 1024 字节显存]，像素位置与 page*128+x、bit=y&7 一致；成功后
+// 所有页 dirty 清零。
+func TestFlushFullFrame(t *testing.T) {
+	f := newFakeI2C()
+	d := New(f, 0x3C)
+	d.Buffer().Clear()
+	d.Buffer().SetPixel(127, 63, true) // 最后一页最后一列的最高位
+	if !d.Flush() {
+		t.Fatal("Flush reported failure")
+	}
+	if len(f.calls) != 1 {
+		t.Fatalf("Tx calls = %d, want 1", len(f.calls))
+	}
+	data := f.calls[0]
+	if len(data) != 1+1024 {
+		t.Fatalf("frame len = %d, want 1025", len(data))
+	}
+	if data[0] != 0x40 {
+		t.Fatalf("control byte = 0x%02X, want 0x40", data[0])
+	}
+	// (127,63)：页 7、页内位 7 → 下标 1+7*128+127 = 1024。
+	if data[1024] != 0x80 {
+		t.Fatalf("data[1024] = 0x%02X, want 0x80", data[1024])
+	}
+	for i := 1; i < 1024; i++ {
+		if data[i] != 0 {
+			t.Fatalf("data[%d] = 0x%02X, want 0", i, data[i])
+		}
+	}
+	for page := 0; page < 8; page++ {
+		if d.Buffer().Dirty(page) {
+			t.Fatalf("page %d still dirty after Flush", page)
+		}
+	}
+}
+
+// TestFlushBlockingFailureRetries 验证整帧阻塞发送失败时 Flush 返回 false，
+// 下一次调用仍能重新发送同一帧（显存未被破坏）。
+func TestFlushBlockingFailureRetries(t *testing.T) {
+	f := newFakeI2C()
+	d := New(f, 0x3C)
+	d.Buffer().Clear()
+	f.failAt = 0
+	if d.Flush() {
+		t.Fatal("Flush must report the I2C error")
+	}
+	f.failAt = -1
+	if !d.Flush() {
+		t.Fatal("retry failed")
+	}
+	if len(f.calls) != 2 {
+		t.Fatalf("Tx calls = %d, want 2", len(f.calls))
 	}
 }
 
@@ -191,5 +247,16 @@ func TestInitFailureStopsEarly(t *testing.T) {
 	}
 	if len(f.calls) != 1 {
 		t.Fatalf("Tx calls = %d, want 1", len(f.calls))
+	}
+}
+
+// TestDeviceSizeBudget 锁定 OLED 驱动的内存预算：Device 内含 1024 字节显存、
+// 1025 字节整帧发送缓冲和少量状态，应 ≤ 2100 字节。TinyGo 把 newHardware
+// 的对象放在堆上，-size short 的 bss 不计入这部分，因此用编译期结构大小
+// 作为 RAM 预算的第二道检查。
+func TestDeviceSizeBudget(t *testing.T) {
+	const maxBytes = 2100
+	if got := unsafe.Sizeof(Device{}); got > maxBytes {
+		t.Fatalf("oled.Device = %d bytes, want <= %d", got, maxBytes)
 	}
 }

@@ -17,11 +17,11 @@ PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向�
 
 单个 10ms 循环，顺序固定：
 
-1. `ReadInputs`：循迹每拍；PS2/IR/超声 50ms；MPU 20ms；编码器 100ms。
+1. `ReadInputs`：循迹每拍；PS2/IR/超声 50ms；MPU 20ms；编码器 50ms（同一增量供速度环与 counts/s）。
 2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与
    应答/动作。armed Link 期间 `Host` 含**锁存的最后一条驱动**（每拍回放，
    直到 500ms 超时/Stop/模式切换），不再要求主机逐拍发送。
-3. `control.Update` 纯逻辑（含安全门 `ApplySafety`）。
+3. `control.Update` 纯逻辑（含安全门 `ApplySafety` 与 50ms 编码器闭环，`DriveFrame.PWML/PWMR`）。
 4. `ApplyDrive` 是唯一电机驱动写入点（电机仅在 armed 且无 failsafe 时
    输出）；舵机由 `ApplyDrive`（安全/控制帧）、`ApplyAction`（主机延迟动作）
    与构造初始化写入 → 执行 batch 动作：`SteeringAngle/Pulse/Center` → ch0，
@@ -38,7 +38,7 @@ PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向�
 5. 主环写应答帧。
 6. 慢路径 PS2 恢复：仅 disarm、无接收器时，≤1 次/秒 `Reconfigure()`。
 7. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
-8. 250ms 全屏重绘，20ms 最多刷 1 页 OLED。
+8. 250ms 重绘；最多每 50ms 启动一帧 OLED 整帧 DMA（DMA1_Channel6/I2C1_TX），忙时丢帧。
 
 UART RX goroutine 只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART、
 不碰外设。所有 I2C（OLED/PCA9685/MPU6050）都在主循环。转向/声呐舵机写入会
@@ -88,8 +88,10 @@ IMU 是否可信由**锁存的校准标志**决定：只有成功 `Calibrate()` 
 ## 硬件映射
 
 - 引脚以 `firmware/internal/board.Akeman` 为准，**Tracking5 = PC1**。
-- 电机 PWM：TIM4（PB8/PB9），方向脚 PB15/PB14/PB13/PB12。
-- 编码器：左 TIM3（PA6/PA7），右 TIM2（PA1/PA0）；首个 100ms 增量丢弃。
+- 电机：TB6612FNG，TIM4（PB8/PB9）默认 20kHz；方向脚 PB15/PB14/PB13/PB12；
+  STBY 默认硬件上拉（可选 PB0）。
+- 编码器：左 TIM3（PA6/PA7），右 TIM2（PA1/PA0）；首个 50ms 增量丢弃；
+  50ms 样本供闭环与遥测。
 - 前向 IR：左 PC15 / 右 PB1，低有效，50ms 轮询。
 - 超声：Trig PB10 / Echo PB11；声呐舵机 PCA9685 ch1。
 - 转向舵机 PCA9685 ch0：`Min/Mid/Max = 1.166/1.5/1.833ms`，中位 trim +50µs。

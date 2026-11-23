@@ -25,6 +25,7 @@ go test -count=1 \
 # 3) 驱动中可主机测试的部分（纯算法/编解码，不碰硬件寄存器）。
 echo "== go test: host-testable drivers =="
 go test -count=1 \
+  ./firmware/internal/drivers/motor \
   ./firmware/internal/drivers/oled \
   ./firmware/internal/drivers/oled/fb \
   ./firmware/internal/drivers/servo \

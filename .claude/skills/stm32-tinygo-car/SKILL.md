@@ -22,8 +22,10 @@ description: Use when working on the STM32F103C8T6 TinyGo car firmware (firmware
 | `firmware/akeman/hardware.go` | 外设构造、`ReadInputs`、`ApplyDrive`、`ApplyAction`、`SendTelemetry`、`ServiceDisplay` |
 | `firmware/akeman/ui.go` | 8 行 OLED，只写 framebuffer |
 | `firmware/arcade/{main,config,hardware,ui}.go` | Arcade 对应实现（无 MPU/IR/转向舵机；同 AkeMan 的 `Sleep` 10ms 网格） |
-| `firmware/internal/control` | 纯控制核心（安全门、模式、混控、PID、循迹、避障、Link） |
-| `firmware/internal/comm` | 纯命令处理/权限/应答/动作 |
+| `firmware/internal/control` | 纯控制核心（安全门、模式、混控、PID、循迹、避障、Link、编码器速度环） |
+| `firmware/internal/comm` | 纯命令处理/权限/应答/动作（含速度环 0x05–0x07） |
+| `firmware/internal/drivers/motor` | TB6612FNG（20kHz、STBY 可选、Stop/Brake）+ 纯 `Normalize/Direction/Duty` |
+| `firmware/internal/drivers/oled` | SSD1306 整帧 DMA（DMA1_Channel6/I2C1_TX）+ 阻塞回退 |
 | `pkg/protocol` | 帧/CRC/命令/遥测/mailbox（固件与 host 共用） |
 
 ## 构建 / 烧录 / 测试
@@ -37,6 +39,7 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 go test -count=1 \
   ./firmware/internal/control ./firmware/internal/comm \
   ./pkg/protocol ./pkg/textfmt \
+  ./firmware/internal/drivers/motor \
   ./firmware/internal/drivers/oled ./firmware/internal/drivers/oled/fb \
   ./firmware/internal/drivers/servo ./firmware/internal/drivers/mpu6050 \
   ./firmware/internal/drivers/ps2/buttons ./host/internal/link
@@ -50,19 +53,21 @@ tinygo flash -target=bluepill ./firmware/akeman
 tinygo flash -target=bluepill ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 34,936/4,316（余量
-28,064），Arcade 31,144/4,316（余量 31,856）。两车均用 `Sleep` 10ms 网格。
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 37,368/4,316（余量
+25,632），Arcade 33,864/4,316（余量 29,136）。`-size short` 不计 TinyGo
+堆上的 OLED `Device`（约 2.1KB），实际 RAM 估算约 6.4KB。两车均用
+`Sleep` 10ms 网格。测试基线 207 Go + 23 Python。
 
 ## 架构地图
 
 ```
 host/* -> pkg/protocol, pkg/textfmt
 firmware/{akeman,arcade} -> firmware/internal/*
-  ├─ board   (machine)     引脚真相、DisableJTAG
-  ├─ control (纯)          模式/安全/混控/PID/循迹/避障/Link
+  ├─ board   (machine)     引脚真相（含 TB6612 STBY）、DisableJTAG
+  ├─ control (纯)          模式/安全/混控/PID/循迹/避障/Link/速度环
   ├─ comm    (纯)          protocol -> State/Reply/Action、权限
-  └─ drivers (machine)     motor/tracking/ultrasonic/mpu6050/
-                           encoder/ps2/oled/servo/dwt
+  └─ drivers (machine)     motor(TB6612)/tracking/ultrasonic/mpu6050/
+                           encoder/ps2/oled(DMA)/servo/dwt
 ```
 
 - 依赖单向；`control`/`comm`/`pkg/protocol`/`pkg/textfmt` 不导入
@@ -76,9 +81,11 @@ firmware/{akeman,arcade} -> firmware/internal/*
 1. 单 10ms 环、单硬件所有者：初始化完成后，运行时只有主循环碰
    I2C/电机/舵机并写 UART；RX goroutine 只 `Decoder.Feed` + `mailbox.Push`。
 2. 所有**电机**输出经 `control.ApplySafety` → `hw.ApplyDrive`（唯一电机
-   驱动写入点）；主机舵机定位走 `hw.ApplyAction`。只有 `Armed && !Failsafe`
-   才运动，否则电机 `Stop()`、转向中位、声呐 90°。模式/FSM/坦克转向不得
-   直接写执行器。
+   驱动写入点，写 `PWML/PWMR`）；主机舵机定位走 `hw.ApplyAction`。只有
+   `Armed && !Failsafe` 才运动，否则电机 `Stop()`、转向中位、声呐 90°。
+   模式/FSM/坦克转向不得直接写执行器。
+   速度环在安全门之后：50ms 新编码器样本推进，目标取安全门后的轮速；
+   堵转锁存时撤销武装并锁存 `FailsafeStall`，必须 START/SetReady 清除。
 3. `PS2` 连续 3 次失败（约 150ms）锁存 `PS2Lost`；Link 无驱动超过
    `LinkTimeoutMs`（默认 500ms；≤0 也回退 500ms，永不关闭）锁存
    `LinkLost` 并退回 Manual；SELECT/`Stop` 永远急停并锁存 `Disarmed`。
@@ -92,12 +99,16 @@ firmware/{akeman,arcade} -> firmware/internal/*
    `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` 线上 µs 夹到标定范围；
    Status bit4=`HasIMU` 能力（host 显示 `imu_cap`；遥测 bit4 才是 IMU 健康
    `imu`），bit3 恒 0。
-8. OLED 页级阻塞：250ms 重绘、20ms 最多 1 页、5 次失败关闭；禁止 DMA/
-   中断刷屏/总线仲裁；事务有界（每页命令 4B + 数据 129B 两次事务），
-   运行时只在主循环。
-9. 驱动硬性：编码器定时器/引脚不匹配启动 panic；L298N PWM
+8. OLED 整帧 DMA：水平寻址 `0x40+1024B`，DMA1_Channel6/I2C1_TX；
+   250ms 重绘、50ms 最小刷新间隔、DMA 忙丢帧；不可用/超时回退阻塞；
+   5 次失败关闭。DMA 在途时其他 I2C 事务必须先查 `hw.i2cBusy()` 并跳过。
+9. 驱动硬性：编码器定时器/引脚不匹配启动 panic；**TB6612** 默认 20kHz、
+   STBY 高有效（`HasSTBY=false` 硬件上拉）、Stop=滑行/Brake=短路、PWM
    Configure/Channel 失败 panic；超声 `Take()` 关中断单次消费；PS2 类型
    按 `DS2_*` 映射；DWT 解锁写 `0xE0001FB0`（M3 通常忽略）。
+10. 速度环量程 `MaxPulsesL/R` 默认 370，必须实车标定；编码器增量每 50ms
+    只读一次，遥测复用缓存，不得重复 `Get()`。首次烧录闭环前架起车轮或
+    `closedloop 0`。
 
 ## 常见故障（速查）
 
@@ -108,7 +119,10 @@ firmware/{akeman,arcade} -> firmware/internal/*
 | OLED 全黑 | 0x3C、PB6/PB7、上拉；连续 5 次失败会关闭显示 |
 | 超声一直 `--`/`0xFFFF` | DWT 日志、Trig PB10/Echo PB11、5V、4m 外无回波 |
 | 舵机堵转/发热 | 机械端点/trim/连杆；断电；调 `TrimNs`，不要改 Min/Max 硬顶 |
-| Arcade 构建接近 Flash 上限 | 余量 31,856B；仍用 `-size short`；精简字符串/抽象 |
+| 电机不转 | TB6612 `STBY` 是否为高（`HasSTBY` 配置）；PWM 20kHz/通道；电池；先 `closedloop 0` 排除速度环 |
+| 闭环速度不稳/堵转锁存 | 先标定 `MaxPulses` 与 `EncoderSign`；检查 `StallPWM/StallCycles` 与机械阻力；OLED 显示 `CL:`/`Stall` |
+| 显示刷新慢或 I2C 卡 | DMA 在途时是否漏查 `hw.i2cBusy()`；看 `Busy()` 超时回退；3.3V/上拉/线长 |
+| Arcade 构建接近 Flash 上限 | 余量 29,136B；仍用 `-size short`；精简字符串/抽象 |
 | Link 一冲一停（旧版） | 固件已锁存最后驱动；只有 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新保活（`LinkTimeoutMs` 默认 500ms），Ping/Status/调参不保活 |
 | 上电即 panic（编码器/电机） | 编码器引脚与定时器不匹配，或 PWM Configure/Channel 失败；查 `board` 与接线 |
 | Tracking1/2/3 恒 0 | 未调用 `board.DisableJTAG()`（PA15/PB3/PB4） |
@@ -125,4 +139,5 @@ firmware/{akeman,arcade} -> firmware/internal/*
 
 `docs/README.md`（索引）、`docs/analysis.md`、`docs/requirements.md`、
 `docs/implementation.md`、`docs/protocol.md`、`docs/hardware.md`、
-`docs/verification.md`。参数默认值未实车验证；没有实车证据不得声称已调好。
+`docs/verification.md`、`docs/known-limitations.md`。参数默认值未实车验证；
+没有实车证据不得声称已调好。

@@ -104,8 +104,11 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x00` | Stop | 无 | 同 System.Stop |
 | Chassis | `0x01` | SetDrive | i8 throttle, i8 turn | -100..100；Link + armed 才接受 |
 | Chassis | `0x02` | SetWheel | i8 left, i8 right | -100..100；Link + armed 才接受 |
-| Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 增益 ×1000，每项须 `0..10000`，越界 `BAD_PARAM`；仅可调时接受 |
+| Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 循迹 PID，增益 ×1000，每项须 `0..10000`，越界 `BAD_PARAM`；仅可调时接受 |
 | Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)`；仅可调时接受 |
+| Chassis | `0x05` | SetSpeedPID | i16 Kp, i16 Ki, i16 Kd | 编码器速度环增益 ×1000，每项须 `0..10000`；仅可调时接受 |
+| Chassis | `0x06` | SetClosedLoop | u8 `0/1` | 1=闭环，0=目标直通 PWM；仅可调时接受 |
+| Chassis | `0x07` | SetMaxPulses | u16 left, u16 right | 左右满速 50ms 编码器脉冲数，必须 >0；仅可调时接受 |
 | Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位；Arcade 无转向舵机：`UNSUPPORTED` |
 | Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件先把 µs 夹到 `MinPulseNs..MaxPulseNs` 再换算 ns；Arcade 无转向舵机：`UNSUPPORTED` |
 | Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`；Arcade 无转向舵机：`UNSUPPORTED` |
@@ -243,7 +246,11 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 
 - 距离字段只在 `SonarValid` 且 `0 ≤ mm ≤ 65535` 时填有效值；否则
   `0xFFFF`。驱动层的“最近有效值 + 150ms 有效窗”在这里体现。
-- `encL/encR` 是每 100ms 的增量换算成 counts/s 后的值，不是累计计数。
+- `encL/encR` 是每 **50ms** 的编码器增量换算成 counts/s 后的值，不是累计
+  计数；同一增量供 50ms 闭环速度环使用，遥测读取缓存。
+- 速度环开启时，轮速目标（`SetWheel`/混控输出）经 PID 转为实际 PWM；
+  车辆实际是否运动仍由 armed/failsafe 门控。堵转会撤销武装并锁存
+  `FailsafeStall`（协议没有单独的原因字段，表现为 failsafe+停车）。
 - 遥测只由主环 `uart.Write` 发送；编码使用固定 42B 栈缓冲，无堆分配。
 
 ## 6. 请求 / 响应 / 事件时序
@@ -327,7 +334,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 |------|-------------------|----------------|----------------|-------------|
 | `System.Stop`、`Chassis.Stop` | OK：停车 + disarm | OK：停车 + disarm | OK：停车 + disarm，仍在 Link | OK：停车 + disarm，仍在 Link |
 | `System.Ping`、`System.GetStatus`、`System.SetTelemetry`、`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
-| `Chassis.SetPID`、`Chassis.SetLevel` | OK | BUSY | OK | OK |
+| `Chassis.SetPID`、`Chassis.SetLevel`、`Chassis.SetSpeedPID`、`Chassis.SetClosedLoop`、`Chassis.SetMaxPulses` | OK | BUSY | OK | OK |
 | `Steering.SetAngle/SetPulse/Center`、`Sonar.SetServoAngle`、`IMU.ResetYaw` | OK | BUSY | OK | OK |
 | `System.SetReady(true)` | NOT_ARMED | NOT_ARMED | OK（arm） | OK |
 | `System.SetReady(false)` | OK（disarm） | OK（disarm） | OK（disarm） | OK（disarm） |
@@ -349,14 +356,17 @@ ioctl mode manual        -> OK；退出 Link + disarm
   的 `Steering.SetAngle`/`SetPulse`/`Center` 返回 `UNSUPPORTED`；
   Arcade（`HasIMU=false`）的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不再回
   `OK` 假成功。
-- `SetPID` 每个增益必须在 `0..10000`（×1000），越界 `BAD_PARAM` 且不改
-  PID；`SetPulse` 线上 µs 在 `comm` 夹到标定范围后才转 ns。
+- `SetPID`/`SetSpeedPID` 每个增益必须在 `0..10000`（×1000），越界
+  `BAD_PARAM` 且不改状态；`SetMaxPulses` 任一侧为 0 返回 `BAD_PARAM`；
+  `SetPulse` 线上 µs 在 `comm` 夹到标定范围后才转 ns。
+- `SetClosedLoop(1)` 会清空速度环历史/锁存并从静止 PWM 开始；关闭时同一
+  tick 退回目标直通。三条速度环命令可在 Link+armed 下调参（PermTune）。
 - `GetStatus` flags bit4=`HasIMU`（能力位；AkeMan=1/Arcade=0，host 显示
   `imu_cap`），bit3 恒 0；遥测 bit4 才是 IMU 健康（`imu`）。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode`（PS2 按键/
   控制层兜底）会回退 Manual。
-- 非 Link armed 时 `SetPID/SetLevel/舵机` 返回 `BUSY`（不是“PS2 优先”，
-  而是行驶中不允许改执行器/参数）。
+- 非 Link armed 时 `SetPID/SetLevel/速度环/舵机` 返回 `BUSY`（不是“PS2
+  优先”，而是行驶中不允许改执行器/参数）。
 - 急停 `System.Stop`/`Chassis.Stop` 永远 `OK`，即使其他命令被拒绝。
 
 ## 8. 上位机 CLI 映射
@@ -374,7 +384,10 @@ ioctl mode manual        -> OK；退出 Link + disarm
 | `ioctl wheel <left> <right>` | Chassis.SetWheel i8,i8 | -100..100；需 Link + armed |
 | `ioctl mode manual\|tracker\|auto\|link` | System.SetMode u8 | |
 | `ioctl arm 0\|1` | System.SetReady u8 | `arm 1` 只在 Link 生效 |
-| `ioctl pid <kp> <ki> <kd>` | Chassis.SetPID 3×i16 | 增益 ×1000；int16 |
+| `ioctl pid <kp> <ki> <kd>` | Chassis.SetPID 3×i16 | 循迹 PID，增益 ×1000；int16 |
+| `ioctl speedpid <kp> <ki> <kd>` | Chassis.SetSpeedPID 3×i16 | 速度环 PID，增益 ×1000 |
+| `ioctl closedloop <0\|1>` | Chassis.SetClosedLoop u8 | 1=闭环，0=开环直通 |
+| `ioctl maxpulses <l> <r>` | Chassis.SetMaxPulses 2×u16 | 左右满速 50ms 脉冲数，1..65535 |
 | `ioctl level <0-255>` | Chassis.SetLevel u8 | 固件夹到 0..90 |
 | `ioctl servo <ch> <angle>` | ch0=Steering.SetAngle；ch1=Sonar.SetServoAngle | angle 0..180 |
 | `ioctl servo-pulse <ch> <us>` | Steering.SetPulse | **仅 ch0；单位 µs** |
@@ -396,12 +409,13 @@ GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
 
 ### 8.3 `host/gui`
 
-`protocol.py` 是 Go 协议的逐字节镜像（CRC、帧、遥测）。`ui.py`/`pid.py`
-使用 `Chassis.SetPID/SetWheel`、`System.Stop`、`Steering.SetAngle`、
+`protocol.py` 是 Go 协议的逐字节镜像（CRC、帧、遥测、速度环载荷）。
+`ui.py`/`pid.py` 使用 `Chassis.SetPID/SetWheel`、`SetSpeedPID/
+SetClosedLoop/SetMaxPulses`、`System.Stop`、`Steering.SetAngle`、
 `Sonar.SetServoAngle`，并提供 **Link+Arm** 一键（背靠背发送
-`SetMode(Link)` + `SetReady(1)`，避免 disarmed Link 超时窗口）与单独
-**Arm** 按钮；响应结果码显示在连接栏。`simulator.py` 是旧 9 字节演示，
-不兼容新固件、仅存档。
+`SetMode(Link)` + `SetReady(1)`，避免 disarmed Link 超时窗口）、单独
+**Arm** 按钮与速度环调参区；响应结果码显示在连接栏。`simulator.py` 是旧
+9 字节演示，不兼容新固件、仅存档。
 
 ## 9. 错误处理与重同步
 

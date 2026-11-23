@@ -20,6 +20,7 @@
 | `sensor/display/`、`sensor/ir/`、`sensor/ir_remote/`、`sensor/sound/`、`sensor/mpu6050dmp/` | 生产入口已不再导入的旧传感器包 |
 | `sensor/motor/`、`sensor/tracking/`、`sensor/ultrasonic/`、`sensor/mpu6050/` | 分层重写完成后（Task 21）整体迁入的旧 `sensor/` 包 |
 | `akeman-bak/` | AkeMan 重写前的 `car.go` / `avoid.go` 备份 |
+| `firmware/internal/drivers/motor/l298n.go` | 原 `firmware/internal/drivers/motor/l298n.go`：L298N 100Hz 实现，已被 TB6612FNG 驱动取代（2026-11-23） |
 | `archive/app-stm32-README.md` | 原 `app/stm32/README.md` 历史说明（路径已过时） |
 
 ## 使用约定

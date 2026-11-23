@@ -205,3 +205,66 @@ func TestStatusFlagNamesDistinguishesIMUCapability(t *testing.T) {
 		t.Fatalf("StatusFlagNames(0) = %q, want %q", got, want)
 	}
 }
+
+// TestParseSpeedLoopCommands 锁定 CLI 到线上帧的映射：speedpid 三个大端
+// int16、closedloop 单字节、maxpulses 两个大端 u16，DEV/CMD 必须与固件一致。
+func TestParseSpeedLoopCommands(t *testing.T) {
+	f, err := ParseCommand([]string{"speedpid", "500", "800", "0"}, 1)
+	if err != nil {
+		t.Fatalf("speedpid: %v", err)
+	}
+	if f.Dev != protocol.DevChassis || f.Cmd != protocol.CmdChassisSetSpeedPID || f.Len != 6 {
+		t.Fatalf("speedpid frame = %+v", f)
+	}
+	want := []byte{0x01, 0xF4, 0x03, 0x20, 0x00, 0x00}
+	for i, b := range want {
+		if f.Payload[i] != b {
+			t.Fatalf("speedpid payload[%d] = 0x%02X, want 0x%02X", i, f.Payload[i], b)
+		}
+	}
+
+	f, err = ParseCommand([]string{"closedloop", "1"}, 2)
+	if err != nil {
+		t.Fatalf("closedloop: %v", err)
+	}
+	if f.Cmd != protocol.CmdChassisSetClosedLoop || f.Len != 1 || f.Payload[0] != 1 {
+		t.Fatalf("closedloop frame = %+v", f)
+	}
+	f, _ = ParseCommand([]string{"closedloop", "0"}, 2)
+	if f.Payload[0] != 0 {
+		t.Fatalf("closedloop 0 payload = %d", f.Payload[0])
+	}
+
+	f, err = ParseCommand([]string{"maxpulses", "400", "380"}, 3)
+	if err != nil {
+		t.Fatalf("maxpulses: %v", err)
+	}
+	if f.Cmd != protocol.CmdChassisSetMaxPulses || f.Len != 4 {
+		t.Fatalf("maxpulses frame = %+v", f)
+	}
+	wantP := []byte{0x01, 0x90, 0x01, 0x7C}
+	for i, b := range wantP {
+		if f.Payload[i] != b {
+			t.Fatalf("maxpulses payload[%d] = 0x%02X, want 0x%02X", i, f.Payload[i], b)
+		}
+	}
+}
+
+// TestParseSpeedLoopRejectsBadInputs 锁定本地参数校验：非法开关、0 量程、
+// 越界增益/量程都在发帧前报错，不占用串口。
+func TestParseSpeedLoopRejectsBadInputs(t *testing.T) {
+	bad := [][]string{
+		{"speedpid", "1", "2"},
+		{"speedpid", "1", "2", "40000"},
+		{"closedloop", "2"},
+		{"closedloop"},
+		{"maxpulses", "0", "370"},
+		{"maxpulses", "370", "0"},
+		{"maxpulses", "370", "65536"},
+	}
+	for _, words := range bad {
+		if _, err := ParseCommand(words, 1); err == nil {
+			t.Fatalf("ParseCommand(%v) succeeded, want error", words)
+		}
+	}
+}

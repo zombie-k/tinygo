@@ -2,8 +2,9 @@
 // 数据流：firmware/akeman 与 firmware/arcade 启动时选取 Akeman / Arcade，
 // 把 Pins 交给硬件驱动；驱动层不硬编码引脚号。两车唯一差异是 Tracking5
 // （AkeMan=PC1，Arcade=PC14）。
-// 单位/配置：本包只描述引脚与定时器归属；电机 TIM4 PWM 为 100Hz、I2C1 为
-// 400kHz，由驱动层设置；Pins 初始化后只读，引脚复用只在初始化阶段完成。
+// 单位/配置：本包只描述引脚与定时器归属；TB6612 电机 PWM 由 TIM4 产生，
+// 默认 20kHz；I2C1 为 400kHz，均由驱动层设置；Pins 初始化后只读，引脚复用
+// 只在初始化阶段完成。
 // 安全边界：PA15/PB3/PB4 用作 Tracking1..3 前必须先调用 DisableJTAG；I2C1
 // 是 OLED/PCA9685/MPU6050 的共享总线。
 package board
@@ -18,11 +19,15 @@ type Pins struct {
 	// 板载 LED，PC13，低电平点亮（Blue Pill）
 	LED machine.Pin
 
-	// L298N/TB6612 类双路电机：PWM 由 TIM4 产生（PB8/PB9），
-	// AIN1/AIN2 控制左轮方向，BIN1/BIN2 控制右轮方向
+	// TB6612FNG 双路电机：PWM 由 TIM4 产生（PB8/PB9，默认 20kHz），
+	// AIN1/AIN2 控制左轮方向，BIN1/BIN2 控制右轮方向。
 	PWMA, PWMB machine.Pin
 	AIN1, AIN2 machine.Pin
 	BIN1, BIN2 machine.Pin
+	// STBY 是 TB6612 的使能脚（高有效）。PCB V2 默认把 STBY 硬件上拉到
+	// 3.3V，因此构造驱动时 HasSTBY=false，不配置也不驱动该脚；若模块改接
+	// GPIO，把 HasSTBY 置 true 即可使用 PB0。
+	STBY machine.Pin
 
 	// 增量编码器 A/B 相（正交解码）：左轮 TIM3（PA6/PA7），
 	// 右轮 TIM2（PA1/PA0）；驱动层按硬件定时器计数
@@ -57,6 +62,7 @@ var Akeman = Pins{
 	AIN2: machine.PB14,
 	BIN1: machine.PB13,
 	BIN2: machine.PB12,
+	STBY: machine.PB0,
 
 	EncLA: machine.PA6,
 	EncLB: machine.PA7,
@@ -95,6 +101,7 @@ var Arcade = Pins{
 	AIN2: machine.PB14,
 	BIN1: machine.PB13,
 	BIN2: machine.PB12,
+	STBY: machine.PB0,
 
 	EncLA: machine.PA6,
 	EncLB: machine.PA7,
@@ -123,5 +130,5 @@ var Arcade = Pins{
 }
 
 // MotorPWMTimer 是双车电机 PWM 定时器：TIM4，通道映射到 PB8/PB9
-// （PWMA/PWMB）；PWM 周期由电机驱动配置为 100Hz。两车一致。
+// （PWMA/PWMB）；PWM 周期由 TB6612 驱动配置，默认 20kHz。两车一致。
 var MotorPWMTimer = machine.TIM4

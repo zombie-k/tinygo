@@ -57,6 +57,7 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 			st.PID.Reset()
 			st.Line = LineState{}
 			st.Avoid = AvoidState{}
+			st.Speed.Reset()
 			return
 		}
 		st.HostOK = true
@@ -103,6 +104,8 @@ func Stop(st *State, nowMs int64) {
 	st.Armed = false
 	st.Failsafe = true
 	st.Reason = FailsafeDisarmed
+	// 停车立即清空速度环目标/误差/锁存，保证下一次武装从零开始。
+	st.Speed.Reset()
 	if st.Mode == ModeLink {
 		st.LinkStartMs = nowMs
 		st.HostOK = true
@@ -131,6 +134,7 @@ func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
 	st.PID.Reset()
 	st.Line = LineState{}
 	st.Avoid = AvoidState{}
+	st.Speed.Reset()
 
 	switch {
 	case enteringLink:
@@ -171,9 +175,9 @@ func HostAllows(st *State, p HostPermission) bool {
 }
 
 // ApplySafety 是最终执行器门控。只有已武装且无锁存故障时原样放行；否则
-// 清零全部运动输出（油门、转向、轮速、舵机转向）并把声呐舵机送回中位。
-// Mode 与 Flags 保留，便于显示本 tick 实际所处的模式，并让 FlagStopped
-// 等事件标志穿过门控到达应用层。
+// 清零全部运动输出（油门、转向、轮速目标、速度环 PWM、舵机转向）并把声呐
+// 舵机送回中位。Mode 与 Flags 保留，便于显示本 tick 实际所处的模式，并让
+// FlagStopped 等事件标志穿过门控到达应用层。
 func ApplySafety(st *State, f DriveFrame) DriveFrame {
 	if st.Armed && !st.Failsafe {
 		return f
@@ -182,6 +186,8 @@ func ApplySafety(st *State, f DriveFrame) DriveFrame {
 	f.Turn = 0
 	f.Left = 0
 	f.Right = 0
+	f.PWML = 0
+	f.PWMR = 0
 	f.Steering = 0
 	f.SonarAngle = sonarCenterDeg
 	return f

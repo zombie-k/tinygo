@@ -109,6 +109,12 @@ func (b *Buffer) Page(page int) []byte {
 	return b.pix[page*Width : (page+1)*Width]
 }
 
+// Bytes 返回完整 1024 字节显存的只读视图，按页连续排列（page*128+x）。
+// 供整帧 DMA/阻塞刷新直接拷贝；调用方不得修改。返回切片不分配内存。
+func (b *Buffer) Bytes() []byte {
+	return b.pix[:]
+}
+
 // Dirty 报告该页自上次成功刷新后是否发生过变化。页号越界返回 false。
 func (b *Buffer) Dirty(page int) bool {
 	if page < 0 || page >= Pages {

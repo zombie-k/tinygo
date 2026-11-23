@@ -9,9 +9,10 @@ tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
 tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 ```
 
-预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 34,936/4,316（Flash
-余量 28,064）；Arcade 31,144/4,316（余量 31,856）。两车均用 `Sleep` 10ms
-网格（OI-10 已关闭）。
+预算：Flash ≤63,000B、RAM ≤12,288B。最终实测：AkeMan 37,368/4,316（Flash
+余量 25,632）；Arcade 33,864/4,316（余量 29,136）。`-size short` 不计
+TinyGo 堆上的 OLED `Device`（约 2.1KB）；实际 RAM 估算约 6.4KB。两车均用
+`Sleep` 10ms 网格（OI-10 已关闭）。
 
 ## Host 单元测试
 
@@ -21,6 +22,7 @@ go test -count=1 \
   ./firmware/internal/comm \
   ./pkg/protocol \
   ./pkg/textfmt \
+  ./firmware/internal/drivers/motor \
   ./firmware/internal/drivers/oled \
   ./firmware/internal/drivers/oled/fb \
   ./firmware/internal/drivers/servo \
@@ -29,11 +31,13 @@ go test -count=1 \
   ./host/internal/link
 ```
 
+基线：207 个 Go 测试。
+
 ## 上位机
 
 ```bash
 go build ./host/ioctl ./host/pi4b ./host/gamepad
-python3 -m unittest discover -s host/gui -p 'test_*.py'
+python3 -m unittest discover -s host/gui -p 'test_*.py'   # 23 项
 ```
 
 ## 烧录（SWD，一次一辆车）
