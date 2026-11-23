@@ -126,12 +126,14 @@ func main() {
 		//    回到安全姿态，不能因为本拍没有状态迁移而保留之前调过的舵机角度。
 		//    若本拍刚 disarm 或切换模式（SELECT、模式键、Link 超时），整批
 		//    动作丢弃：它们是在状态迁移前被接受的，执行会在安全回中之后再次
-		//    转动舵机。
-		if batch.Stop || frame.Flags&control.FlagStopped != 0 {
+		//    转动舵机。重复 Stop/SELECT（无状态迁移）同样丢弃本批动作：停车
+		//    意图优先于同拍早先接受的调参动作。
+		stopped := batch.Stop || frame.Flags&control.FlagStopped != 0
+		if stopped {
 			hw.clearHostOverrides()
 		}
 		hw.ApplyDrive(&st, frame)
-		if !(prevArmed && !st.Armed) && st.Mode == prevMode {
+		if !stopped && !(prevArmed && !st.Armed) && st.Mode == prevMode {
 			for i := 0; i < batch.ActionN; i++ {
 				hw.ApplyAction(batch.Actions[i])
 			}

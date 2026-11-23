@@ -130,11 +130,14 @@ func main() {
 		//    若本拍刚 disarm 或切换模式（SELECT、模式键、Link 超时），整批
 		//    动作丢弃：它们是在状态迁移前被接受的，执行会在安全回中之后再次
 		//    转动舵机；转向动作还会在已 disarm 的车上重新锁存持久的主机覆盖。
-		if batch.Stop || frame.Flags&control.FlagStopped != 0 {
+		//    重复 Stop/SELECT（无状态迁移）同样丢弃本批动作：停车意图优先于
+		//    同拍早先接受的调参动作。
+		stopped := batch.Stop || frame.Flags&control.FlagStopped != 0
+		if stopped {
 			hw.clearHostOverrides()
 		}
 		hw.ApplyDrive(&st, frame)
-		if !(prevArmed && !st.Armed) && st.Mode == prevMode {
+		if !stopped && !(prevArmed && !st.Armed) && st.Mode == prevMode {
 			for i := 0; i < batch.ActionN; i++ {
 				hw.ApplyAction(batch.Actions[i])
 			}
