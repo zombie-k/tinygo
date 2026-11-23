@@ -393,3 +393,13 @@ func hex(b byte) string {
 	const table = "0123456789ABCDEF"
 	return string([]byte{table[b>>4], table[b&0x0F]})
 }
+
+// ReadGamepadFast 是主循环 50ms 快读：无震动、沿用 bak 已测 ReadGamepad 时序。
+func (p *PlayStation) ReadGamepadFast() bool {
+	return p.ReadGamepad(false, 0)
+}
+
+// Reconfigure 再次握手到红灯模拟模式；返回码与 ConfigGamepad 相同。
+func (p *PlayStation) Reconfigure() int {
+	return p.ConfigGamepad(false, false)
+}

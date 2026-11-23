@@ -23,6 +23,7 @@ type TB6612 struct {
 	pwm      machine.TIM
 	chA, chB uint8  // 左、右 PWM 通道号
 	top      uint32 // 构造时缓存的周期计数上限
+	calib    Calib
 }
 
 // Config 是 TB6612 的板级连接。PeriodNs 单位纳秒，0 表示默认 20 kHz。
@@ -39,6 +40,7 @@ type Config struct {
 	STBY     machine.Pin
 	HasSTBY  bool
 	PeriodNs uint64
+	Calib    Calib // 接线极性；见 docs/motor-calibration.md
 }
 
 // NewTB6612 配置方向脚、STBY 与 PWM 定时器，并立即滑行停车。
@@ -73,14 +75,15 @@ func NewTB6612(cfg Config) *TB6612 {
 	}
 
 	m := &TB6612{
-		ain1: cfg.AIN1,
-		ain2: cfg.AIN2,
-		bin1: cfg.BIN1,
-		bin2: cfg.BIN2,
-		pwm:  cfg.PWM,
-		chA:  chA,
-		chB:  chB,
-		top:  cfg.PWM.Top(),
+		ain1:  cfg.AIN1,
+		ain2:  cfg.AIN2,
+		bin1:  cfg.BIN1,
+		bin2:  cfg.BIN2,
+		pwm:   cfg.PWM,
+		chA:   chA,
+		chB:   chB,
+		top:   cfg.PWM.Top(),
+		calib: cfg.Calib,
 	}
 	m.SetSpeed(0, 0)
 	return m
@@ -99,6 +102,7 @@ func pinName(p machine.Pin) string {
 
 // SetSpeed 同时设置左右轮速度，单位百分比；越界值夹到 ±100。
 func (m *TB6612) SetSpeed(left, right int16) {
+	left, right = ApplyCalib(left, right, m.calib)
 	m.set(m.ain1, m.ain2, m.chA, left)
 	m.set(m.bin1, m.bin2, m.chB, right)
 }

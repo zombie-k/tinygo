@@ -1,0 +1,86 @@
+// 本文件把五路循迹采样转成转向误差，并维护丢线记忆。
+// 误差量纲与转向一致：正=线在右；单路权重 [-200,-100,0,100,200]；
+// 丢线时保持上次误差符号并用 ±300 继续朝该方向搜索。
+// 输入 pins 已是逻辑有效（true=压线），低有效取反由应用层采样时完成。
+package control
+
+// lineWeights 把传感器下标 0..4（左到右）映射为误差权重；
+// 正值表示线在右侧。Tracking1 在最右时由 LineError 整体取反。
+var lineWeights = [5]int32{-200, -100, 0, 100, 200}
+
+// lostLineError 是丢线后继续搜索时的误差幅值，方向沿用上次有效误差的符号。
+const lostLineError int32 = 300
+
+// lineSensorActive 报告五路采样中是否有任一路看到线。用于与模式无关地
+// 刷新 LineState.Active（状态/遥测的在线位）。
+func lineSensorActive(pins [5]bool) bool {
+	for _, on := range pins {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
+// LineError 把五路采样转换成循迹误差。pins[i] 为 true 表示第 i 路看到线
+// （低有效取反在应用层采样时完成），因此这里不做任何取反。多路同时有效时
+// 取权重平均；同时返回有效路数，便于区分“线在中间”（err 0, active 1）与
+// “完全丢线”（active 0）。
+func LineError(pins [5]bool, order LineOrder) (err int32, active int) {
+	var sum int32
+	var count int32
+	for i := range pins {
+		if !pins[i] {
+			continue
+		}
+		w := lineWeights[i]
+		// 传感器顺序镜像时权重取反，保持正误差始终表示线在右侧。
+		if order == LineTracking1Rightmost {
+			w = -w
+		}
+		sum += w
+		count++
+	}
+	if count == 0 {
+		return 0, 0
+	}
+	return sum / count, int(count)
+}
+
+// UpdateLine 用一帧采样更新循迹器记忆。看到线时返回实测误差并清除丢线
+// 状态；丢线后保持上次误差的符号，向外扩大为 ±lostLineError 继续搜索，
+// 同时返回已丢线时长（ms），供调用方应用 LostLinePolicy。
+// 上次误差恰为 0 时没有方向信息，丢线误差保持 0。
+func UpdateLine(st *LineState, pins [5]bool, order LineOrder, nowMs int64) (err int32, active bool, lostMs int64) {
+	e, n := LineError(pins, order)
+	if n > 0 {
+		st.LastError = e
+		st.Lost = false
+		st.LostSinceMs = 0
+		st.Active = true
+		return e, true, 0
+	}
+
+	// 只记录第一次丢线的时刻，后续 tick 保持同一计时起点。
+	if !st.Lost {
+		st.Lost = true
+		st.LostSinceMs = nowMs
+	}
+	st.Active = false
+
+	switch {
+	case st.LastError > 0:
+		e = lostLineError
+	case st.LastError < 0:
+		e = -lostLineError
+	default:
+		e = 0
+	}
+
+	lost := nowMs - st.LostSinceMs
+	// 时间戳回绕或乱序时不让负的丢线时长传播出去。
+	if lost < 0 {
+		lost = 0
+	}
+	return e, false, lost
+}

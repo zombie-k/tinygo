@@ -1,129 +1,120 @@
-package gamepad
+// Command gamepad 用 Switch/Xbox 手柄在 Link 模式下以 20Hz 驱动小车。
+//
+// 串口默认 /dev/rfcomm0 @115200；使用前必须先用 host/ioctl 进入 Link 并
+// 武装（ioctl -port /dev/rfcomm0 mode link；ioctl ... arm 1）。
+// 之后每个 50ms tick 都发一帧 Chassis.SetDrive（摇杆不动也发），固件锁存
+// 最后驱动并在 500ms 无新帧时超时停车，因此本程序退出或蓝牙掉线都会自动
+// 停车；退出前还会尽力补发 System.Stop。未满足 Link+armed 时固件返回
+// NOT_ARMED/UNSUPPORTED，车不会动。
+package main
 
 import (
-	"encoding/binary"
-	"github.com/simulatedsimian/joystick"
-	"github.com/zombie-k/tinygo/pkg/ioctrl"
-	"go.bug.st/serial"
+	"flag"
+	"fmt"
 	"log"
 	"math"
 	"time"
+
+	"github.com/simulatedsimian/joystick"
+	"github.com/zombie-k/tinygo/host/internal/link"
 )
 
 const (
-	PortName = "/dev/rfcomm0"
-	BaudRate = 115200
+	// 轴编号（Switch Joy-Con / Pro Controller / Xbox 一般相同）。
+	AxisY = 1 // 左摇杆 Y：前后油门
+	AxisX = 2 // 右摇杆 X：左右转向
 
-	// 手柄轴 ID (Switch Joy-Con / Pro Controller / Xbox 通常如下)
-	AxisY = 1 // 左摇杆 Y轴 (通常控制前后)
-	AxisX = 2 // 右摇杆 X轴 (通常控制转向，或者用 0 左摇杆 X轴)
-
-	// 死区 (防止摇杆回中时微小抖动)
+	// DeadZone 是摇杆回中附近的死区，用来滤掉抖动；小于该值一律映射为 0。
 	DeadZone = 4000
 )
 
 func main() {
-	// 1. 连接手柄
-	// Open(0) 打开第一个发现的手柄
+	port := flag.String("port", "/dev/rfcomm0", "serial port")
+	baud := flag.Int("baud", 115200, "baud rate")
+	flag.Parse()
+
 	js, err := joystick.Open(0)
 	if err != nil {
 		log.Fatalf("未找到手柄: %v\n请先在系统蓝牙设置中配对并连接 Switch/Xbox 手柄。", err)
 	}
 	defer js.Close()
-
-	log.Printf("已连接手柄: %s\n", js.Name())
-	log.Printf("轴数: %d, 按键数: %d\n", js.AxisCount(), js.ButtonCount())
-
-	// 2. 连接串口 (小车)
-	mode := &serial.Mode{BaudRate: BaudRate}
-	port, err := serial.Open(PortName, mode)
-	if err != nil {
-		log.Fatalf("无法连接小车 (%s): %v", PortName, err)
+	log.Printf("已连接手柄: %s", js.Name())
+	log.Printf("轴数: %d, 按键数: %d", js.AxisCount(), js.ButtonCount())
+	if js.AxisCount() <= AxisX {
+		log.Fatalf("手柄轴数不足: 需要轴 %d，实际 %d", AxisX, js.AxisCount())
 	}
-	defer port.Close()
 
-	log.Println("开始控制! 按 Ctrl+C 退出...")
+	conn, err := link.Open(*port, *baud, time.Second)
+	if err != nil {
+		log.Fatalf("无法连接小车 (%s): %v", *port, err)
+	}
+	defer conn.Close()
 
+	// 小车对每个驱动帧都会回响应。后台持续读掉这些响应，避免主机侧串口
+	// 缓冲越积越多；手柄逻辑本身不关心结果码（拒绝原因可用 ioctl 排查）。
+	go func() {
+		for {
+			if _, _, err := conn.Poll(100 * time.Millisecond); err != nil {
+				return
+			}
+		}
+	}()
+
+	log.Println("开始控制! 请先用 ioctl 进入 Link 并 arm。按 Ctrl+C 退出...")
+
+	// 初值取 1：摇杆回中映射为 0，首轮一般会打印一行初始状态。注意帧是
+	// 每 tick 都发的，这两个变量只影响日志是否刷新，不影响控制。
 	var lastThrottle, lastTurn int16
-
-	// 3. 主循环 (20Hz / 50ms)
+	lastThrottle, lastTurn = 1, 1
 	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
 
-	for {
-		<-ticker.C
-		// 读取手柄状态
+	for range ticker.C {
 		state, err := js.Read()
 		if err != nil {
 			log.Printf("手柄读取错误: %v", err)
 			break
 		}
-		// --- 摇杆数据映射 ---
-		// state.AxisData 返回的是 int16 (-32767 ~ 32767)
-		rawY := state.AxisData[AxisY]
-		rawX := state.AxisData[AxisX]
 
-		// 1. 处理 Y 轴 (油门)
-		// 注意: 摇杆推上去通常是负数，拉下来是正数，所以要取反
-		// Switch Pro/Xbox: Up=-32767, Down=32767
-		throttle := mapping(-rawY)
+		// AxisData 为 int16（-32767..32767），摇杆上推是负值，因此 Y 取反后
+		// 再映射为“前进为正”的百分比；X 直接映射为转向。
+		throttle := mapping(-int(state.AxisData[AxisY]))
+		turn := mapping(int(state.AxisData[AxisX]))
 
-		// 2. 处理 X 轴 (转向)
-		// Right=32767, Left=-32767
-		turn := mapping(rawX)
-
+		// 每 tick 都发，即使数值未变：固件 Link 超时是 500ms，“仅变化时发送”
+		// 会让车在摇杆保持不动时误判掉线而停车。
+		frame := link.DriveFrame(conn.NextSeq(), int8(throttle), int8(turn))
+		if err := conn.Send(frame); err != nil {
+			log.Printf("发送失败: %v", err)
+			break
+		}
 		if throttle != lastThrottle || turn != lastTurn {
-			// send
-			sendArcadeCommand(port, throttle, turn)
-
-			lastThrottle = throttle
-			lastTurn = turn
+			lastThrottle, lastTurn = throttle, turn
 			log.Printf("\r油门：%-4d 转向：%-4d   ", throttle, turn)
 		}
 	}
+
+	// 退出前尽力补一帧急停（固件收到后停车并 disarm）；发送失败也不阻塞退出，
+	// 因为 500ms Link 超时是最终兜底。
+	_ = conn.Send(link.StopFrame(conn.NextSeq()))
+	fmt.Println()
 }
 
-func sendArcadeCommand(uart serial.Port, throttle, turn int16) {
-	pkt := make([]byte, ioctrl.PacketLen)
-
-	pkt[0] = ioctrl.Magic0
-	pkt[1] = ioctrl.Magic1
-	pkt[2] = ioctrl.DevMotor
-	pkt[3] = ioctrl.MotorCmdSetArcadeDrive
-	binary.BigEndian.PutUint16(pkt[4:6], uint16(throttle))
-	binary.BigEndian.PutUint16(pkt[6:8], uint16(turn))
-	pkt[ioctrl.PacketLen-2] = checksum(pkt)
-	pkt[ioctrl.PacketLen-1] = ioctrl.EOF
-	_, err := uart.Write(pkt)
-	if err != nil {
-		//log.Fatal(err)
-	}
-	time.Sleep(time.Millisecond * 10)
-	log.Printf("send packet: %b", pkt)
-}
-
+// mapping 把 int 摇杆值映射为 -100..100 的百分比：死区内归零，按满量程
+// 32767 线性缩放，结果夹紧到 ±100。
 func mapping(val int) int16 {
-	if int(math.Abs(float64(val))) < DeadZone {
+	if math.Abs(float64(val)) < DeadZone {
 		return 0
 	}
 
 	const MaxAxis = 32767.0
 	res := int16(float64(val) / MaxAxis * 100)
 
-	// 限幅
 	if res > 100 {
 		res = 100
 	}
 	if res < -100 {
 		res = -100
 	}
-
 	return res
-}
-
-func checksum(pkt []byte) byte {
-	var xor byte
-	for i := 2; i < ioctrl.PacketLen-2; i++ {
-		xor ^= pkt[i]
-	}
-	return xor
 }

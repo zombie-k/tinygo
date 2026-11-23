@@ -1,328 +1,189 @@
-// AkeMan 正式固件：Manual / Tracker / Auto / Link + TB6612 + PS2 + oleddma + DWT。
-//
-//	tinygo build -target=bluepill -o /tmp/akeman.elf ./firmware/akeman
-//	./scripts/flash.sh ./firmware/akeman
+// Command akeman 是 AkeMan（PCB V2 完整版）固件入口：阿克曼底盘 + PCA9685
+// 转向舵机、五路循迹、前向红外、扫描式 HC-SR04 声呐、MPU6050 偏航陀螺和
+// PS2 手柄。
+// 时序：全部工作跑在单一 10ms 主循环里；唯一额外的 goroutine 只把 UART 字节
+// 解码成协议帧，I2C/UART 写都发生在主循环。
+// 单位：控制量 [-100,100]，舵机脉宽 ns，距离 mm，yaw 0.01°，时间 ms。
+// 安全边界：电机输出经 Armed && !Failsafe 门控；未武装/失锁时转向与声呐回到
+// 安全中位，上位机舵机覆盖只在允许调参时生效，且 Stop/SELECT 总是清除覆盖。
 package main
 
 import (
 	"machine"
-	"strconv"
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/internal/board"
 	"github.com/zombie-k/tinygo/firmware/internal/comm"
 	"github.com/zombie-k/tinygo/firmware/internal/control"
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/encoder"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/motor"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/mpu6050"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/oleddma"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/ps2"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/servo"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/tool"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/tracking"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/ultrasonic"
 	"github.com/zombie-k/tinygo/pkg/protocol"
-	"tinygo.org/x/drivers/pca9685"
-)
-
-const (
-	BitIrLeft  = 0
-	BitIrRight = 1
 )
 
 var (
-	pins = board.Akeman
+	// hw 同时被 ui.Draw 读取；Draw 只读快照，绝不直接访问 I2C。
+	hw *hardware
+
 	uart = pins.UART
 	led  = pins.LED
-
-	driver   *motor.TB6612
-	oled     *oleddma.Device
-	servoCtl *servo.Controller
-	mpu      *mpu6050.Dev
-	mailbox  protocol.Mailbox
-
-	level       int16
-	ready       bool
-	teleOn      = true
-	operateMode = control.ModeManual
-	mpuYawDeg   int32
-	irMask      uint32
-	teleSeq     uint8
 )
 
+// init 在 main 之前释放 JTAG 引脚（PA15/PB3/PB4 给循迹用）、配置 UART1
+// 115200 8N1 与板载 LED，并先点亮 LED 作为上电指示。
 func init() {
 	board.DisableJTAG()
+
 	uart.Configure(machine.UARTConfig{BaudRate: 115200})
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
 }
 
+// main 完成上电指示、DWT 时基、外设构造、PS2 握手与 MPU 校准，然后进入
+// 固定 10ms 的控制循环。每拍顺序固定：ReadInputs → 最多取 4 帧 →
+// comm.HandleBatch → control.Update → ApplyDrive → Actions → 回复 →
+// PS2 慢恢复 → 100ms 遥测 → 显示。
 func main() {
+	// 等电源与串口稳定，确保复位后的第一行启动日志能被抓到。
 	time.Sleep(time.Second)
+	// 六次翻转 = 3 个完整闪烁，表示固件已启动；无串口时也可目视确认。
 	for i := 0; i < 6; i++ {
 		led.Set(!led.Get())
 		time.Sleep(100 * time.Millisecond)
 	}
-	uart.Write([]byte("\r\n[AkeMan] boot (refactor)\r\n"))
+	uart.Write([]byte("\r\n[STM32] AkeMan firmware booting\r\n"))
 
+	// DWT 是超声回波计时和 PS2 位操作的时基。启用失败只记录、不阻断启动：
+	// 超声会退化为无数据，PS2 快读也不会有有效时序。
 	if dwt.Enable() {
-		uart.Write([]byte("[AkeMan] DWT on\r\n"))
+		uart.Write([]byte("[STM32] DWT enabled\r\n"))
 	}
-	go uartRX()
 
-	machine.I2C1.Configure(machine.I2CConfig{
-		Frequency: 100_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	time.Sleep(50 * time.Millisecond)
+	hw = newHardware()
+	// 手柄缺失不致命：车辆保持未武装，慢路径会每秒重试握手。
+	hw.configurePS2()
+	// MPU 校准会阻塞约 2 秒并要求车体静止；失败则本次上电放弃 IMU。
+	hw.calibrateMPU()
 
-	oled = oleddma.New(machine.I2C1, 0x3C)
-	oled.Init()
-	oled.Clear()
-	oled.ShowLine(0, "AkeMan boot")
-	oled.Flush()
+	// 纯控制状态：未武装、速度档 0、遥测默认开启。
+	st := control.NewState(cfg)
 
-	mpu = mpu6050.New(machine.I2C1)
-	mpu.SetYawAxis(mpu6050.YawAxisY, 1)
-	time.Sleep(2 * time.Second)
-	mpu.Calibrate()
+	// SPSC 邮箱：UART 接收 goroutine 是唯一生产者，主循环是唯一消费者。
+	var mailbox protocol.Mailbox
+	// 命令处理器保存 Link 心跳与锁存驾驶命令，仅主循环调用。
+	handler := comm.NewHandler()
+	// 唯一的额外 goroutine：只解码与入队，见 uartReceiverTask。
+	go uartReceiverTask(&mailbox)
 
-	driver = motor.NewTB6612(motor.Config{
-		PWM: board.MotorPWMTimer, PWMA: pins.PWMA, PWMB: pins.PWMB,
-		AIN1: pins.AIN1, AIN2: pins.AIN2, BIN1: pins.BIN1, BIN2: pins.BIN2,
-		HasSTBY: false, PeriodNs: motor.Period20kHz,
-	})
-	driver.Stop()
+	// 用 time.Sleep 截止时间网格实现固定 10ms 节拍，而不是 time.Ticker：
+	// Ticker 的 time.Time 通道会拉入 zoneinfo/格式化运行时，在本目标上超出
+	// flash 预算。落后超过一个周期时丢弃错过的拍并从当前时刻重建网格（等价于
+	// 容量为 1 的 ticker 只保留一个待处理 tick），循环绝不突发补拍。
+	start := time.Now()
+	period := 10 * time.Millisecond
+	next := start
 
-	encL := encoder.NewHardwareEncoder(3, pins.EncLA, pins.EncLB)
-	encR := encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
-
-	servos := pca9685.New(machine.I2C1, 0x40)
-	servos.Configure(pca9685.PWMConfig{Period: servo.PeriodNs})
-	servoCtl = servo.New(&servos)
-
-	ultrasonic.Register(pins.Trig, pins.Echo)
-	ultrasonic.Trigger()
-
-	pins.IRLeft.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
-	pins.IRRight.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
-
-	tracker := tracking.NewTracker(pins.Tracking1, pins.Tracking2, pins.Tracking3, pins.Tracking4, pins.Tracking5)
-	trackerPID := control.New(300, 0, 800)
-	trackerPID.SetMaxIntegral(100_000)
-
-	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-	initPS2(pad)
-
-	servoCtl.SetAngle(servo.TurnChannel, 90)
-	servoCtl.SetAngle(servo.UltrasonicChannel, 90)
-
-	tickUI := time.NewTicker(100 * time.Millisecond)
-	tickAvoid := time.NewTicker(AvoidLoopInterval)
-	tickPS2 := time.NewTicker(50 * time.Millisecond)
-	tickTrk := time.NewTicker(10 * time.Millisecond)
-	tickMPU := time.NewTicker(100 * time.Millisecond)
-	defer tickUI.Stop()
-	defer tickAvoid.Stop()
-	defer tickPS2.Stop()
-	defer tickTrk.Stop()
-	defer tickMPU.Stop()
-
-	var (
-		conn, throttle, turn int16
-		trkErr, raw          int32
-		dist                 = int32(-1)
-		lastTrig             = time.Now()
-	)
-	const preTrig = 47 * time.Millisecond
+	var tick uint32                                // 10ms 拍计数，用于取模分频；回绕只让采样相位错一拍
+	lastTelemetryMs := int64(-telemetryIntervalMs) // 负初值让首拍就发一次遥测
 
 	for {
-		next := lastTrig.Add(AvoidLoopInterval)
-		if !isTriggered && time.Until(next) <= preTrig {
-			ultrasonic.Trigger()
-			isTriggered = true
+		// 先推进到下一网格点；若已落后超过一拍，直接从当前时刻重开网格。
+		next = next.Add(period)
+		if d := next.Sub(time.Now()); d > 0 {
+			time.Sleep(d)
+		} else if d <= -period {
+			next = time.Now().Add(period)
 		}
-		drainLink()
+		nowMs := time.Now().Sub(start).Milliseconds()
 
-		select {
-		case <-tickUI.C:
-			irMask = readIR()
-			snap := protocol.Telemetry{
-				Mode:       operateMode,
-				Flags:      teleFlags(conn != 0),
-				Throttle:   int8(throttle),
-				Turn:       int8(turn),
-				DistanceMM: distU16(dist),
-				IRMask:     uint16(irMask),
-				LineMask:   tracker.Mask() & 0x1F,
-				YawCenti:   int16(mpu.GetYawCentiDeg()),
-				EncL:       int16(encL.Get()),
-				EncR:       int16(encR.Get()),
+		// 1) 采样：按 tick 分频读取 PS2/IR/声呐/MPU/编码器，并取本次快照。
+		//    周期：PS2/IR/超声/编码器 50ms，循迹每拍（10ms），MPU 20ms；
+		//    编码器增量供 50ms 速度环。分频常量见 config.go。
+		in := hw.ReadInputs(tick, nowMs)
+
+		// 2) 命令：固定 4 槽数组避免分配，多余帧留在邮箱下一拍处理。
+		//    HandleBatch 只通过 control API 修改 st，并给出本拍 Host 快照，
+		//    供 UpdateSafety 判定 Link 心跳与锁存驾驶。
+		var frames [4]protocol.Frame
+		n := 0
+		for n < len(frames) {
+			f, ok := mailbox.Pop()
+			if !ok {
+				break
 			}
-			if teleOn {
-				teleSeq++
-				sendFrame(protocol.EncodeTelemetry(snap, teleSeq))
+			frames[n] = f
+			n++
+		}
+		// 记下“本拍开始”的武装/模式，必须在 comm 处理之前：上位机 SetMode/
+		// SetReady 与 PS2 SELECT/START/模式键都算状态迁移，同批动作若在迁移
+		// 前被接受，就不能在迁移后执行。
+		prevArmed, prevMode := st.Armed, st.Mode
+
+		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
+		in.Host = batch.Host
+		// 上位机 Stop 是本拍最终语义：同拍 START 不得重新武装。
+		in.SuppressStart = batch.Stop
+
+		// 3) 控制：先跑安全状态机，再处理 PS2 按键/模式；SELECT、模式键或
+		//    Link 超时可能在同一拍内 disarm/切模式。
+		frame := control.Update(&st, in, cfg, nowMs)
+
+		// 4) 执行器：先处理操作员的停车意图，再写驾驶帧，最后执行本批延迟
+		//    动作，让上位机舵机命令覆盖本拍的安全回中。
+		//
+		//    上位机 Stop 与 PS2 SELECT 总是让主机舵机覆盖失效，包括车辆已处于
+		//    FailsafeDisarmed 时的重复 Stop/重复 SELECT：操作员按停车就是要求
+		//    回到安全姿态，不能因为本拍没有状态迁移而保留之前调过的位置。
+		//    只要本拍武装状态或模式发生变化（任一方向：SELECT/模式键/Link
+		//    超时导致的 disarm，START/SetReady 导致的 arm，模式切换），整批
+		//    动作丢弃：它们是在状态迁移前被接受的，执行会在安全回中之后再次
+		//    转动舵机，或在刚武装的车上留下潜在的主机覆盖；未武装时接受的
+		//    调参动作尤其不能在同拍 START 之后执行。转向动作还会在已 disarm
+		//    的车上重新锁存持久的主机覆盖。重复 Stop/SELECT（无状态迁移）
+		//    同样丢弃本批动作：停车意图优先于同拍接受的调参动作。
+		stopped := batch.Stop || frame.Flags&control.FlagStopped != 0
+		if stopped {
+			hw.clearHostOverrides()
+		}
+		hw.ApplyDrive(&st, frame)
+		if !stopped && st.Armed == prevArmed && st.Mode == prevMode {
+			for i := 0; i < batch.ActionN; i++ {
+				hw.ApplyAction(batch.Actions[i])
 			}
-			oled.Clear()
-			oled.ShowLine(0, "AkeMan M:"+tool.Itoa(int(operateMode)))
-			oled.ShowLine(1, "Rdy:"+strconv.FormatBool(ready)+" C:"+tool.Itoa(int(conn)))
-			oled.ShowLine(2, "D:"+strconv.Itoa(int(dist))+" Y:"+strconv.Itoa(int(mpuYawDeg)))
-			oled.ShowLine(3, "T:"+strconv.Itoa(int(throttle))+" U:"+strconv.Itoa(int(turn)))
-			_ = oled.FlushAsync()
-			oled.WaitIdle()
+		}
 
-		case t := <-tickAvoid.C:
-			lastTrig = t
-			isTriggered = false
-			dist = ultrasonic.GetDistance()
-			irMask = readIR()
-			handleModeAuto(int(conn), &throttle, irMask, dist, t)
-			applyDrive(throttle, turn)
-
-		case <-tickPS2.C:
-			handlePS2(pad, &conn)
-			irMask = readIR()
-			handleManual(int(conn), pad, &throttle, &turn, irMask)
-			applyDrive(throttle, turn)
-
-		case <-tickTrk.C:
-			handleTracker(tracker, &trkErr, trackerPID, &raw, &throttle, &turn)
-			applyDrive(throttle, turn)
-
-		case <-tickMPU.C:
-			if mpu != nil {
-				yaw, _, _, _, _, _, _ := mpu.Update()
-				mpuYawDeg = yaw
+		// 5) 回复：主循环是唯一 UART 写者，接收 goroutine 只读。
+		for i := 0; i < batch.ReplyN; i++ {
+			if batch.Replies[i].Valid {
+				hw.writeFrame(batch.Replies[i].Frame)
 			}
 		}
-	}
-}
 
-func applyDrive(throttle, turn int16) {
-	if !ready && operateMode != control.ModeLink {
-		driver.Stop()
-		servoCtl.SetAngle(servo.TurnChannel, 90)
-		return
-	}
-	left, right := control.AckermannMix(throttle, turn)
-	driver.SetSpeed(left, right)
-	// 前轮：turn -100..100 → 约 60..120°
-	ang := 90 + int(turn)*30/100
-	if ang < 60 {
-		ang = 60
-	}
-	if ang > 120 {
-		ang = 120
-	}
-	servoCtl.SetAngle(servo.TurnChannel, ang)
-}
+		// 6) PS2 慢恢复：仅在未武装时、最多每秒一次重跑握手，不打断
+		//    50ms 快读路径。
+		hw.servicePS2Recovery(nowMs, st.Armed)
 
-func readIR() uint32 {
-	var m uint32
-	if !pins.IRLeft.Get() {
-		m |= 1 << BitIrLeft
-	}
-	if !pins.IRRight.Get() {
-		m |= 1 << BitIrRight
-	}
-	return m
-}
-
-func distU16(d int32) uint16 {
-	if d < 0 {
-		return 0xFFFF
-	}
-	if d > 65534 {
-		return 65534
-	}
-	return uint16(d)
-}
-
-func teleFlags(ps2OK bool) uint8 {
-	var f uint8
-	if ready {
-		f |= 1 << 0
-	}
-	if ps2OK {
-		f |= 1 << 1
-	}
-	if avoidState != avoidNone {
-		f |= 1 << 2
-	}
-	if mpu != nil {
-		f |= 1 << 4
-	}
-	if operateMode == control.ModeLink {
-		f |= 1 << 6
-	}
-	return f
-}
-
-func handlePS2(pad *ps2.PlayStation, conn *int16) {
-	if !pad.ReadGamepad(false, 0) {
-		return
-	}
-	*conn = 1
-	led.Low()
-	if pad.Button(ps2.PSB_L1) {
-		operateMode = control.ModeManual
-	}
-	if pad.Button(ps2.PSB_L2) {
-		operateMode = control.ModeTracker
-	}
-	if pad.Button(ps2.PSB_SQUARE) {
-		operateMode = control.ModeAuto
-	}
-	if pad.Button(ps2.PSB_START) {
-		ready = !ready
-	}
-	if pad.ButtonPressed(ps2.PSB_PAD_UP) {
-		level += 10
-		if level > 90 {
-			level = 90
+		// 7) 遥测：每 100ms 一帧；seq 是 uint8，自然回绕。
+		if nowMs-lastTelemetryMs >= telemetryIntervalMs {
+			lastTelemetryMs = nowMs
+			if st.TelemetryEnabled {
+				hw.SendTelemetry(&st, hw.telemetrySeq)
+				hw.telemetrySeq++
+			}
 		}
-	}
-	if pad.ButtonPressed(ps2.PSB_PAD_DOWN) {
-		level -= 10
-		if level < 0 {
-			level = 0
-		}
+
+		// 8) 显示：放在控制与通信之后，避免慢 I2C 拖延本拍输入/执行器。
+		//    每 250ms 重绘整屏，每 20ms 最多刷新一个脏页。
+		hw.ServiceDisplay(nowMs, &st)
+
+		// tick 自增放在最后；uint32 回绕只会让分频相位错开一拍。
+		tick++
 	}
 }
 
-func handleManual(conn int, pad *ps2.PlayStation, throttle, turn *int16, mask uint32) {
-	if operateMode != control.ModeManual || conn == 0 {
-		return
-	}
-	*throttle = -control.StickFromAxis(pad.Analog(ps2.PSS_LY)) * level / 100
-	*turn = control.StickFromAxis(pad.Analog(ps2.PSS_RX))
-	_ = mask
-}
-
-func handleTracker(tr *tracking.Tracker, errp *int32, pid *control.Controller, raw *int32, throttle, turn *int16) {
-	if operateMode != control.ModeTracker || !ready {
-		return
-	}
-	*raw = tr.GetErrors()
-	*errp = pid.Compute(0, *raw)
-	*throttle = level
-	*turn = int16(*errp / 100)
-	if *turn > 100 {
-		*turn = 100
-	}
-	if *turn < -100 {
-		*turn = -100
-	}
-}
-
-func setServoAngle(ch uint8, angle int) {
-	servoCtl.SetAngle(ch, angle)
-}
-
-func uartRX() {
-	dec := protocol.NewDecoder()
+// uartReceiverTask 是唯一的 UART 读者，也是邮箱的唯一生产者。它只做
+// Decoder.Feed 与 Mailbox.Push：不碰硬件、不写 UART、不读控制状态，从而
+// 与主循环没有共享可变状态。没有字节时睡 1ms，避免忙等。
+func uartReceiverTask(mailbox *protocol.Mailbox) {
+	decoder := protocol.NewDecoder()
 	for {
 		if uart.Buffered() == 0 {
 			time.Sleep(time.Millisecond)
@@ -330,75 +191,11 @@ func uartRX() {
 		}
 		b, err := uart.ReadByte()
 		if err != nil {
+			time.Sleep(time.Millisecond)
 			continue
 		}
-		if f, ok := dec.Feed(b); ok {
+		if f, ok := decoder.Feed(b); ok {
 			mailbox.Push(f)
 		}
 	}
-}
-
-func drainLink() {
-	for {
-		f, ok := mailbox.Pop()
-		if !ok {
-			return
-		}
-		act, rsp, has := comm.Handle(f)
-		if has {
-			sendFrame(rsp)
-		}
-		applyAction(act)
-	}
-}
-
-func applyAction(a comm.Action) {
-	switch a.Kind {
-	case comm.ActStop:
-		ready = false
-		driver.Stop()
-	case comm.ActDrive:
-		operateMode = control.ModeLink
-		applyDrive(a.Throttle, a.Turn)
-	case comm.ActWheel:
-		operateMode = control.ModeLink
-		driver.SetSpeed(a.Left, a.Right)
-	case comm.ActSteerAngle:
-		servoCtl.SetAngle(a.Channel, int(a.Angle))
-	case comm.ActSonarServo:
-		servoCtl.SetAngle(servo.UltrasonicChannel, int(a.Angle))
-	case comm.ActSetMode:
-		operateMode = a.Mode
-	case comm.ActSetReady:
-		if a.HasReady {
-			ready = a.Ready
-		}
-	case comm.ActSetTelemetry:
-		if a.HasTele {
-			teleOn = a.TeleOn
-		}
-	}
-}
-
-func sendFrame(f protocol.Frame) {
-	var buf [protocol.MaxFrame]byte
-	n := protocol.Encode(f, buf[:])
-	if n > 0 {
-		_, _ = uart.Write(buf[:n])
-	}
-}
-
-func initPS2(pad *ps2.PlayStation) {
-	oled.ShowLine(1, "PS2 find...")
-	oled.Flush()
-	for i := 0; i < 6; i++ {
-		if pad.ReadGamepad(false, 0) {
-			oled.ShowLine(1, "PS2 OK")
-			oled.Flush()
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	oled.ShowLine(1, "PS2 miss")
-	oled.Flush()
 }

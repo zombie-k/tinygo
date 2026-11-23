@@ -1,0 +1,114 @@
+# firmware/examples — STM32 外设实机示例
+
+本目录是**可直接 `tinygo flash` 到 Blue Pill 的单外设示例**，用于接线确认、
+方向/极性标定和驱动冒烟测试；它们不是生产入口，也不参与两车固件构建。
+所有示例使用 `firmware/internal/drivers/*` 与 `board.Akeman` 引脚，默认
+AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
+`board.Arcade`（仅 Tracking5 不同）。
+
+> **安全**：`motor` 和 `servo` 会真实驱动执行器。首次运行必须架起车轮、
+> 确认连杆/机械端点；`motor` 不要在有人的桌面上直接运行。
+
+## 示例一览
+
+| 目录 | 外设 | 接线/要点 | 输出 |
+|------|------|-----------|------|
+| `oled` | SSD1306 128×64 | I2C1 PB6/PB7，0x3C，400kHz | 8 行文本 + 帧计数，DMA 刷屏 |
+| `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
+| `motor` | TB6612FNG | PB8/PB9 20kHz，方向 PB15..PB12，STBY 默认上拉 | 正转/滑行/反转/刹车循环 |
+| `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
+| `tracking` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
+| `mpu6050` | MPU6050 | I2C1 PB6/PB7，0x68；启动静止 2s 校准 | yaw 0.01° + healthy |
+| `servo` | PCA9685 舵机 | I2C1 PB6/PB7，0x40；ch0 转向/ch1 云台 | 角度循环 |
+| `encoder` | TIM2/TIM3 编码器 | PA6/PA7、PA1/PA0，4 倍频 | 50ms 增量 + counts/s |
+
+`internal/demo` 只是共用 UART 输出，不是示例入口，不要直接烧录。
+
+## 构建 / 烧录
+
+单个示例：
+
+```bash
+tinygo build -target=bluepill -size short -o /tmp/oled_example.elf ./firmware/examples/oled
+tinygo flash -target=bluepill ./firmware/examples/oled
+```
+
+全部示例构建（输出只到 `/tmp`）：
+
+```bash
+scripts/build-examples.sh
+```
+
+串口日志统一 115200 8N1，可用：
+
+```bash
+python3 host/desktop/main.py --list-ports
+python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
+```
+
+> `pyserial` 的 `miniterm` 需要安装 pyserial；没有串口工具时也可以只看
+> OLED/LED 现象。
+
+## 各示例的实车判据
+
+### oled
+
+- 屏幕亮起并显示 `OLED demo`/`frame counter`；计数每 250ms 增加。
+- 若全黑：查 0x3C、PB6/PB7 上拉、共地、3.3V；串口会打印
+  `Init failed`。重新烧录后 Init 失败通常是上一帧中途复位导致 OLED 拉住
+  SDA；示例会先执行 9 时钟 `oled.RecoverI2C` 并重试一次。
+- 若刷新明显变慢：DMA 初始化失败会回退阻塞（约 23ms/帧），查
+  I2C1/DMA1_Channel6；正常路径不应阻塞。
+
+### ps2
+
+- 上电打印 `config ok` 和手柄类型；按 SELECT/START/L1/R1 等看 `btn=...`。
+- 摇杆中心约 0，范围约 ±90；若方向相反，交换对应 `GetStick` 符号前先
+  核对接线（驱动已按硬件约定归一化）。
+- 读失败会打印 `read failed` 并保留上一状态；反复失败查 3.3V/接线/接收器
+  模式。
+
+### motor
+
+- **架起车轮**；串口打印 `forward 20/40/60`、`coast/stop`、`reverse -40`、
+  `brake 1s`。
+- 正转/反转方向由电机线/方向脚决定；一侧反向时交换该电机两根线。
+- 若电机不转：先查 TB6612 STBY 是否高、电池、PB8/PB9 是否 TIM4 通道；
+  旧 L298N 的 `-1` 哨兵逻辑不适用于本驱动。
+
+### sonar
+
+- 卷尺对比 0.2/0.5/1/2m；有效时打印 `mm=...`，无回波打印 `no echo`。
+- 4m 外无回波正常；持续 `no echo` 查 DWT、5V、Trig/Echo 交叉。
+
+### tracking
+
+- 白底时 `raw=11111`、`line=00000`；压黑线对应位 `raw=0`、`line=1`。
+- T1..T3 恒 0：忘了 `board.DisableJTAG()` 或 JTAG 未释放。
+- 线序与车体方向不符：记录实际位序，再改生产配置的 `LineOrder`。
+
+### mpu6050
+
+- 上电保持静止 2s；成功后打印 `calibrated`，转动板子看 yaw 变化。
+- `Healthy=0`/`New failed`：查 0x68、I2C 上拉、3.3V；未校准的 yaw
+  不得用于转向终止。
+
+### servo
+
+- ch1 云台在 45°/90°/135° 间摆动；ch0 仅 AkeMan，60°/90°/120°。
+- 舵机嗡嗡响/电流大：立即断电，检查机械端点/连杆；不要靠改
+  `Min/MaxPulseNs` 硬顶。舵机用 5V 独立供电并共地。
+
+### encoder
+
+- 手推前进时 `dL/dR` 同号；反号时记录并改 `EncoderSign`。
+- 架起车轮、开环满速直行 50ms 的增量就是 `MaxPulsesL/R` 标定值；把
+  该值填入 `config.go` 或通过 `maxpulses` 命令下发。
+- 永远为 0：查 PA6/PA7、PA1/PA0、定时器/上拉；首个 50ms 窗口会被丢弃。
+
+## 限制
+
+- 示例只验证单个外设，不包含安全状态机、Link、模式仲裁；不能替代两车
+  固件或实车清单。
+- 所有示例均未在实车回填结果；`docs/verification.md` 的 A1–A10 仍需执行。
+- 示例不修改生产 `config.go`，参数掉电不保存。

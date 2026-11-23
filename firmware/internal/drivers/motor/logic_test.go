@@ -63,3 +63,26 @@ func TestDuty(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyCalib(t *testing.T) {
+	l, r := ApplyCalib(40, 80, Calib{})
+	if l != 40 || r != 80 {
+		t.Fatalf("identity %d %d", l, r)
+	}
+	l, r = ApplyCalib(40, 80, Calib{SwapLR: true})
+	if l != 80 || r != 40 {
+		t.Fatalf("swap %d %d", l, r)
+	}
+	l, r = ApplyCalib(40, 80, Calib{InvertLeft: true, InvertRight: true})
+	if l != -40 || r != -80 {
+		t.Fatalf("invert %d %d", l, r)
+	}
+	l, r = ApplyCalib(3, 50, Calib{Deadzone: 5})
+	if l != 0 || r != 50 {
+		t.Fatalf("deadzone %d %d", l, r)
+	}
+	l, r = ApplyCalib(40, 80, Calib{SwapLR: true, InvertLeft: true})
+	if l != -80 || r != 40 {
+		t.Fatalf("swap then invert-left %d %d", l, r)
+	}
+}

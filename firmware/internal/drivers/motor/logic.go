@@ -79,3 +79,36 @@ func Duty(magnitude int16, top uint32) uint32 {
 	}
 	return uint32(magnitude) * top / 100
 }
+
+// Calib 是 TB6612 接线/机械极性标定。固件默认全 false/0；实车若左轮反转、
+// 左右对调或低速爬行，只改这里，不必改控制层混控符号。
+type Calib struct {
+	InvertLeft  bool  // 左轮前进方向与约定相反
+	InvertRight bool  // 右轮前进方向与约定相反
+	SwapLR      bool  // 左右电机接线对调
+	Deadzone    int16 // |v|<Deadzone 当作 0，抑制爬行
+}
+
+// ApplyCalib 先可选对调左右，再按轮取反，最后加死区并限幅。
+func ApplyCalib(left, right int16, c Calib) (int16, int16) {
+	if c.SwapLR {
+		left, right = right, left
+	}
+	if c.InvertLeft {
+		left = -left
+	}
+	if c.InvertRight {
+		right = -right
+	}
+	return applyDeadzone(left, c.Deadzone), applyDeadzone(right, c.Deadzone)
+}
+
+func applyDeadzone(v, dz int16) int16 {
+	if dz <= 0 {
+		return Normalize(v)
+	}
+	if v > -dz && v < dz {
+		return 0
+	}
+	return Normalize(v)
+}

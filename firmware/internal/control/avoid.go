@@ -1,0 +1,329 @@
+// 本文件实现非阻塞自动避障 FSM：
+// Idle → Stopping(100ms) → 四个扇区 [180°,135°,45°,0°] 依次
+// ScanSet → ScanSettle(ScanSettleMs，默认 250ms) → ScanSample
+// → Choose → Turn → Cooldown(AvoidCooldownMs，默认 300ms) → Idle。
+// 声呐中位为 90°；无效回波按 0mm（阻塞）记录，绝不把缺失读数当成通畅。
+// IR 会否决整侧扇区；45° 扇区带滞回优先；全部阻塞时转 180°；
+// 转向由 yaw 到达判据或时间兜底结束；disarm 立即复位回 Idle。
+package control
+
+const (
+	// avoidStoppingMs 是扫描前的刹车时间，先让车身停稳，避免声呐首读被
+	// 自身运动污染。
+	avoidStoppingMs int64 = 100
+	// avoidInvalidDistanceMM 是无效回波的占位：记为 0（完全阻塞），
+	// 选择方向时不会把“没测到”当成最通畅扇区。旧实现用 999mm，
+	// 会在全无效扫描时朝未知方向转向。
+	avoidInvalidDistanceMM int32 = 0
+	// avoidMinEchoWaitMs 是舵机到位后再等一帧超声的下限（板上 50ms 触发）。
+	avoidMinEchoWaitMs int64 = 50
+
+	// 转向目标角，单位 0.01°。
+	avoidTarget45CentiDeg  int32 = 4500
+	avoidTarget90CentiDeg  int32 = 9000
+	avoidTarget180CentiDeg int32 = 18000
+)
+
+// avoidScanAngles 是扫描顺序下的声呐舵机角度 180°/135°/45°/0°，对应车体
+// 左侧 90°、左前 45°、右前 45°、右侧 90°；舵机正前方为 90°。
+var avoidScanAngles = [4]int16{180, 135, 45, 0}
+
+// AvoidInput 是一个避障 tick 的完整、硬件无关快照。DistValid 表示 DistMM
+// 是否足够新（SonarValidWindowMs 由调用方判定）；FSM 把所有无效采样按
+// 0mm（阻塞）处理。
+type AvoidInput struct {
+	NowMs          int64
+	DistMM         int32
+	DistValid      bool
+	IRLeft         bool // 左前 IR 见障碍
+	IRRight        bool // 右前 IR 见障碍
+	YawCentiDeg    int32
+	IMUOK          bool
+	Armed          bool
+	CruiseThrottle int16 // Idle 巡航油门（来自操作员速度档）
+	Config         Config
+}
+
+// AvoidOutput 是一个避障 tick 的执行器命令。Avoiding 仅在 FSM 为 Idle 且
+// 把控制权交还 Auto 巡航时为 false；Left/Right 是最终轮速。
+type AvoidOutput struct {
+	Throttle   int16
+	Turn       int16
+	Left       int16
+	Right      int16
+	Steering   int16
+	SonarAngle int16
+	Avoiding   bool
+}
+
+// ResetAvoid 把避障 FSM 复位回 Idle 并清空所有扫描/转向记忆。
+func ResetAvoid(st *AvoidState) {
+	*st = AvoidState{}
+}
+
+// UpdateAvoid 推进非阻塞避障 FSM 一个 tick。
+//
+// 相位顺序：Idle → Stopping(100ms) → 每个扫描角 ScanSet → ScanSettle
+// (ScanSettleMs) → ScanSample → Choose → Turn → Cooldown(AvoidCooldownMs)
+// → Idle。Idle 时按 CruiseThrottle 巡航；其他相位由 FSM 独占轮子。
+//
+// 函数是纯的：时间只来自 in.NowMs。disarm 会立刻复位 FSM 并返回零运动，
+// 即使正在坦克转向中也不例外。
+func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
+	cfg := in.Config
+
+	// 没有武装的操作员时绝不继续转向。ApplySafety 是最终门控，但这里必须
+	// 主动停止，确保重新武装时从 Idle 干净起步。
+	if !in.Armed {
+		ResetAvoid(st)
+		return AvoidOutput{SonarAngle: sonarCenterDeg}
+	}
+
+	out := AvoidOutput{SonarAngle: sonarCenterDeg}
+
+	switch st.Phase {
+	case AvoidIdle:
+		if avoidTriggered(in, cfg) {
+			st.Phase = AvoidStopping
+			st.PhaseStartMs = in.NowMs
+			st.AngleIndex = 0
+			st.Dists = [4]int32{}
+			out.Avoiding = true
+			break
+		}
+		// 无障碍：把巡航控制权交还调用方（定速直行）。
+		cruise := Clamp100(int32(in.CruiseThrottle))
+		out.Throttle = cruise
+		out.Left = cruise
+		out.Right = cruise
+
+	case AvoidStopping:
+		out.Avoiding = true
+		if in.NowMs-st.PhaseStartMs >= avoidStoppingMs {
+			st.Phase = AvoidScanSet
+			st.AngleIndex = 0
+			st.PhaseStartMs = in.NowMs
+			out.SonarAngle = avoidScanAngles[0]
+		}
+
+	case AvoidScanSet:
+		// 进入本相位时已经下发角度，这里只启动稳定计时，保证舵机获得
+		// 完整的 ScanSettleMs。
+		out.Avoiding = true
+		out.SonarAngle = avoidScanAngle(st.AngleIndex)
+		st.Phase = AvoidScanSettle
+		st.PhaseStartMs = in.NowMs
+
+	case AvoidScanSettle:
+		out.Avoiding = true
+		idx := avoidScanIndex(st)
+		out.SonarAngle = avoidScanAngles[idx]
+		elapsed := in.NowMs - st.PhaseStartMs
+		if elapsed < cfg.ScanSettleMs {
+			break
+		}
+		// 舵机到位后还要等至少一帧超声；否则 Take 的可能是上一角度的回波。
+		if !in.DistValid && elapsed < cfg.ScanSettleMs+avoidEchoGrace(cfg) {
+			break
+		}
+		st.Dists[idx] = avoidSample(in)
+		st.Phase = AvoidScanSample
+		st.PhaseStartMs = in.NowMs
+
+	case AvoidScanSample:
+		out.Avoiding = true
+		st.AngleIndex = avoidScanIndexValue(st.AngleIndex) + 1
+		st.PhaseStartMs = in.NowMs
+		if st.AngleIndex < len(avoidScanAngles) {
+			st.Phase = AvoidScanSet
+			out.SonarAngle = avoidScanAngles[st.AngleIndex]
+		} else {
+			st.Phase = AvoidChoose
+			out.SonarAngle = sonarCenterDeg
+		}
+
+	case AvoidChoose:
+		out.Avoiding = true
+		out.SonarAngle = sonarCenterDeg
+		avoidChoose(st, in, cfg)
+
+	case AvoidTurn:
+		out.Avoiding = true
+		out.SonarAngle = sonarCenterDeg
+		if avoidTurnDone(st, in, cfg) {
+			// 结束转向的这一 tick 直接刹车；随后 Cooldown 让声呐稳定，
+			// 避免回到 Idle 后立刻再次触发。
+			st.Phase = AvoidCooldown
+			st.PhaseStartMs = in.NowMs
+			st.CooldownStartMs = in.NowMs
+			break
+		}
+		avoidDriveTurn(st, &out, cfg)
+
+	case AvoidCooldown:
+		out.SonarAngle = sonarCenterDeg
+		if in.NowMs-st.CooldownStartMs >= cfg.AvoidCooldownMs {
+			ResetAvoid(st)
+			break
+		}
+		out.Avoiding = true
+
+	default:
+		// 相位被破坏时绝不能继续驱动轮子。
+		ResetAvoid(st)
+	}
+
+	return out
+}
+
+// avoidTriggered 判断 Auto 是否应启动避障：声呐有效且距离小于阈值，或任一
+// 前向 IR 见障碍。距离等于阈值仍视为可通行。
+func avoidTriggered(in AvoidInput, cfg Config) bool {
+	if in.IRLeft || in.IRRight {
+		return true
+	}
+	return in.DistValid && in.DistMM >= 0 && in.DistMM < cfg.ObstacleDistThresholdMM
+}
+
+// avoidScanAngle 返回扫描索引对应的舵机角度；损坏的索引防御性夹回首个扇区。
+func avoidScanAngle(idx int) int16 {
+	return avoidScanAngles[avoidScanIndexValue(idx)]
+}
+
+// avoidScanIndex 就地夹紧 st.AngleIndex，保证损坏状态不会越界访问四个扇区。
+func avoidScanIndex(st *AvoidState) int {
+	st.AngleIndex = avoidScanIndexValue(st.AngleIndex)
+	return st.AngleIndex
+}
+
+// avoidScanIndexValue 把任意索引夹到 [0,len(avoidScanAngles))。
+func avoidScanIndexValue(idx int) int {
+	if idx < 0 || idx >= len(avoidScanAngles) {
+		return 0
+	}
+	return idx
+}
+
+// avoidEchoGrace 是到位后再等回波的时间。优先用配置的有效窗，至少 50ms。
+func avoidEchoGrace(cfg Config) int64 {
+	if cfg.SonarValidWindowMs > avoidMinEchoWaitMs {
+		return cfg.SonarValidWindowMs
+	}
+	return avoidMinEchoWaitMs
+}
+
+// avoidSample 把一次声呐读数转成存入扫描表的距离；无效/负值记 0（阻塞）。
+func avoidSample(in AvoidInput) int32 {
+	if !in.DistValid || in.DistMM < 0 {
+		return avoidInvalidDistanceMM
+	}
+	return in.DistMM
+}
+
+// avoidChoose 把 IR 结果融合进扫描结果，选出最通畅的方向，并启动转向相位。
+func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
+	dists := &st.Dists
+	// IR 触发会否决整侧扇区：声呐锥形波束可能漏掉低矮或细窄障碍，而 IR
+	// 看到了。融合后的 0 会保留在状态里，便于遥测解释为何否决该侧。
+	if in.IRLeft {
+		dists[0] = 0
+		dists[1] = 0
+	}
+	if in.IRRight {
+		dists[2] = 0
+		dists[3] = 0
+	}
+
+	best := 0
+	for i := 1; i < len(dists); i++ {
+		if dists[i] > dists[best] {
+			best = i
+		}
+	}
+
+	st.StartYaw = in.YawCentiDeg
+	st.PhaseStartMs = in.NowMs
+	st.Phase = AvoidTurn
+
+	// 四个扇区全部阻塞：转 180°。默认向左；若只有右侧 IR 触发则改为向右。
+	if dists[best] < cfg.ObstacleDistThresholdMM {
+		st.TurnLeft = !(in.IRRight && !in.IRLeft)
+		st.TargetCentiDeg = avoidTarget180CentiDeg
+		st.TurnTimeoutMs = cfg.Turn180TimeoutMs
+		return
+	}
+
+	// 当 45° 扇区与最佳 90° 扇区差距在滞回范围内时优先 45°：短转欠调小、
+	// 回正更快。
+	switch best {
+	case 0:
+		if dists[1] >= dists[0]-cfg.AvoidPrefer45HysteresisMM {
+			best = 1
+		}
+	case 3:
+		if dists[2] >= dists[3]-cfg.AvoidPrefer45HysteresisMM {
+			best = 2
+		}
+	}
+
+	st.TurnLeft = best <= 1
+	switch best {
+	case 1, 2:
+		st.TargetCentiDeg = avoidTarget45CentiDeg
+		st.TurnTimeoutMs = cfg.Turn45TimeoutMs
+	default:
+		st.TargetCentiDeg = avoidTarget90CentiDeg
+		st.TurnTimeoutMs = cfg.Turn90TimeoutMs
+	}
+}
+
+// avoidTurnDone 判断转向是否到达 yaw 目标（IMU 健康时）或时间兜底。
+// 时间兜底在 IMUOK=false 时也必须生效，否则缺失 MPU 会一直旋转。
+// YawSign=0 等于关闭 yaw 判据，只依赖超时。
+// yaw 是驱动累计角（不是 ±180° 归一化角）：跨越 180°/360° 不清零，delta
+// 直接相减仍然连续；只有在累计角达到 int32 饱和极限时才可能失真，时间兜底
+// 仍会结束转向。这里刻意不做最短角差归一化，否则 180° 目标会被折叠。
+func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
+	if in.IMUOK && cfg.YawSign != 0 {
+		// 统一到“左转 delta 为负、右转 delta 为正”的约定。
+		delta := (in.YawCentiDeg - st.StartYaw) * cfg.YawSign
+		tolerance := cfg.TurnToleranceCentiDeg
+		if tolerance < 0 {
+			tolerance = 0
+		}
+		reach := st.TargetCentiDeg - tolerance
+		if reach < 0 {
+			reach = 0
+		}
+		if st.TurnLeft {
+			if delta <= -reach {
+				return true
+			}
+		} else if delta >= reach {
+			return true
+		}
+	}
+	return in.NowMs-st.PhaseStartMs >= st.TurnTimeoutMs
+}
+
+// avoidDriveTurn 填充当前转向的轮速/舵机命令。坦克模式原地反向旋转、舵机
+// 保持中位；弧线模式打前轮并按阿克曼混控前进。
+func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
+	if cfg.AvoidTurnMode == AvoidTurnArc {
+		turn := int16(100)
+		if st.TurnLeft {
+			turn = -100
+		}
+		out.Throttle = Clamp100(int32(cfg.ArcTurnThrottlePct))
+		out.Turn = turn
+		out.Steering = turn
+		out.Left, out.Right = AckermannMix(cfg.ArcTurnThrottlePct, turn)
+		return
+	}
+
+	// 坦克转向（默认）：前轮保持中位，左右轮反向等速。
+	out.Throttle = 0
+	out.Turn = 0
+	out.Steering = 0
+	out.Left, out.Right = TankMix(cfg.TankTurnSpeedPct, st.TurnLeft)
+}

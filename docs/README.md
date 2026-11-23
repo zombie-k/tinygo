@@ -1,0 +1,62 @@
+# 文档索引（唯一真相）
+
+> **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。** 2026-11-23 已同步 TB6612FNG、编码器闭环与 OLED 整帧 DMA；实车验证状态以 `verification.md` 为准。
+> 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
+> `docs/superpowers/` 是设计与实施过程记录，`docs/archive/` 是历史快照；两者只用于追溯，**不得作为修改代码的依据**。
+
+## Canonical 文档
+
+| 文档 | 状态 | 内容 |
+|------|------|------|
+| [`analysis.md`](analysis.md) | ✅ 当前 | 架构、包职责、P0/P1/P2 发现、资源基线、风险与验证边界（TB6612/速度环/DMA 后复核） |
+| [`requirements.md`](requirements.md) | ✅ 当前 | 可作为重新设计唯一输入的需求基线：HR/FR/NFR/IF 编号、用例、状态机、配置默认值、验收标准、追溯矩阵、开放问题 |
+| [`implementation.md`](implementation.md) | ✅ 当前 | 目录职责、启动顺序、10ms `Sleep` 网格、模式/避障/速度环算法、协议调用链、OLED 整帧 DMA、驱动加固、调参、故障排查、扩展方法 |
+| [`protocol.md`](protocol.md) | ✅ 当前 | 帧格式、CRC-8、命令/结果码、速度环 0x05–0x07、遥测布局、golden 帧、时序、权限矩阵、上位机映射、错误重同步 |
+| [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/DMA 互斥、TB6612/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
+| [`verification.md`](verification.md) | ✅ 当前（未实车验证） | 编译/测试命令、资源表（含堆估算）、单元测试摘要、实车清单 + TB6612/速度环/DMA 检查（待填）、回归模板 |
+| [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环风险与关闭条件 |
+| [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器实机示例 |
+| [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
+| [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |
+
+状态含义：✅ 已创建并与当前代码核对。`verification.md` 中的实车项仍全部
+为“未执行”，在回填之前不得视为通过。
+
+## 过程文档（设计 / 计划）
+
+| 路径 | 性质 |
+|------|------|
+| [`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md) | 已批准的分层重写设计（本目录需求与分析的输入） |
+| [`superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md`](superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md) | 分阶段实施计划（Task 1–21） |
+| `superpowers/specs/2026-11-20-stm32-cars-refactor-design.md` | 上一版整体规格，**历史** |
+| `superpowers/plans/2026-11-20-*.md` | 上一版计划，**历史** |
+
+过程文档记录“为什么这样改”和当时的取舍；与当前代码不一致时，以 canonical 文档和代码为准。
+
+## 历史归档
+
+| 路径 | 性质 |
+|------|------|
+| [`archive/stm32-project/`](archive/stm32-project/) | 原 `docs/stm32-project/` 的 01–10 号分析/需求/实现文档，**历史/已归档，不再维护** |
+| `legacy/`（仓库根） | 2026-11 分层重写前的实验目录、旧 `pkg/*`/`sensor/*` 包与 AkeMan 备份；不参与正式构建，不保证可编译 |
+
+历史文档中的迁移前入口路径、22 字节 `pkg/ioctrl` 协议、旧 `pkg/oleddma` 的
+寄存器/中断方案、5 ticker 调度等均已过时。当前 OLED 使用 `drivers/oled`
+的水平寻址整帧 DMA（DMA1_Channel6/I2C1_TX + 阻塞回退）；当前唯一入口是
+`firmware/akeman` 与 `firmware/arcade`。
+
+## 阅读顺序
+
+1. 新读者：`analysis.md`（现状）→ `requirements.md`（需求与验收）→ `implementation.md`（怎么实现/调参）。
+2. 改协议：`protocol.md` + `pkg/protocol` + `firmware/internal/comm`。
+3. 接线/烧录：`hardware.md` + `firmware/internal/board`。
+4. 验证/回归：`verification.md` + `requirements.md` 的验收标准与追溯矩阵。
+5. 未标定/风险：`known-limitations.md`。
+6. 追溯设计动机：`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`。
+
+## 文档维护规则
+
+- 代码、协议、引脚、默认参数任一变化，必须同步更新对应 canonical 文档；过程文档不要求回填。
+- 需求条目使用稳定 ID（`HR-*`、`FR-*`、`NFR-*`、`IF-*`、`AC-*`、`OI-*`）；新增需求追加新编号，不复用已删除编号。
+- `requirements.md` 是重新设计的需求输入；实现细节、代码路径与测试名放在追溯矩阵和 `implementation.md`，不要把两者混成一份。
+- 文档中的路径一律使用当前路径；只有明确标注“迁移前/历史”时才允许出现旧路径。

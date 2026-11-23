@@ -1,0 +1,82 @@
+# 已知限制与待实车验证项
+
+> 本文件是“不能声称已完成”的总表。代码通过编译/单测不等于实车通过。
+> 任何实车结果只能回填到 [`verification.md`](verification.md)，不得在本表
+> 里凭代码审查写“通过”。
+
+## 1. 状态声明
+
+- 固件：AkeMan 37,940B Flash / bss 4,312B；Arcade 34,420B / 4,312B；
+  OLED `Device` 另有约 2.1KB 在 TinyGo 堆上（实际 RAM 估算约 6.4KB）。
+- 测试：207 个 Go 测试 + 23 个 Python 协议测试通过。
+- 实车：**0 项**通过。所有方向、PID、舵机 trim、`YawSign`、`LineOrder`、
+  阈值、`MaxPulses`、TB6612 20kHz/STBY、OLED DMA 与长稳均未验证。
+
+## 2. 未标定的参数（必须实车测量）
+
+| 参数 | 默认 | 风险 | 标定方法 |
+|------|------|------|----------|
+| `Speed.MaxPulsesL/R` | 370 | 闭环目标速度偏差大、堵转误判 | 开环满速直行，读 50ms 增量；左右分开填 |
+| `Speed.EncoderSignL/R` | 1 | 正反馈、飞车或堵转锁存 | 手推前进看计数符号；反向填 -1 |
+| `Speed.Kp/Ki/Kd` | 500/800/0 | 振荡、过冲、稳态误差 | 先 Kp 到轻微振荡再回退，Ki 消静差 |
+| `Speed.MinPWM/SlewLimit` | 5/30 | 低速不转或换向冲击 | 从小目标起步；按电池/机械调整 |
+| `Speed.StallPWM/Cycles` | 60/20 | 正常起步误锁或真堵转不锁 | 架起/堵住车轮分别验证 |
+| `Servo.TrimNs` | 50,000 | 直线跑偏 | disarm 下 `servo 0 90`，10–20µs 步长 |
+| `YawSign` | 1 | Auto 转向过大/反向 | 手动右转看 yaw 增减 |
+| `LineOrder` | Tracking1Leftmost | 循迹反向修正 | 线放 Tracking1 下看 `E:`/`Trk:` 符号 |
+| 避障阈值/超时 | 350mm/250ms 等 | 误触发或反应慢 | 卷尺/秒表逐项验证 |
+
+## 3. 新能力专项风险
+
+| 项 | 风险 | 当前缓解 | 关闭/降级条件 |
+|----|------|----------|----------------|
+| TB6612 20kHz PWM | 模块/驱动板不支持或发热 | 默认 20kHz + 构造期通道校验 | 实车异常时改 `PeriodNs`（需重新标定噪声/发热） |
+| STBY 配置 | `HasSTBY=false` 但模块 STBY 未上拉 → 电机不转 | PCB 默认硬件上拉；文档标注 | 实测不转先查 STBY；接 GPIO 时置 true/PB0 |
+| 编码器闭环 | `MaxPulses`/PID 未标定 → 振荡或堵转锁存 | 默认开启；可 `closedloop 0`；堵转撤销武装 | 未标定前不得载人/高速；先架起车轮 |
+| 编码器方向 | `EncoderSign` 错 → 正反馈 | 可运行时 `speedpid`/重编译修正 | 首次闭环前必须手推确认 |
+| 堵转锁存 | 误判导致中途停车 | `FailsafeStall` 锁存，需重新 arm；目标清零复位控制器 | 排查机械/编码器后再 arm；可调大 `StallCycles` |
+| OLED 整帧 DMA | 与 PCA9685/MPU 抢 I2C；DMA 异常卡住 | 上电 `RecoverI2C` 9 时钟；启动 100ms 超时 abort、阻塞回退、所有 I2C 访问先查 `hw.i2cBusy()` | 实车 I2C 异常时 `SetDMA(false)` 或改回页级路径 |
+| 重烧后 OLED Init 失败 | 上一帧中途复位，OLED 拉住 SDA | 两车/示例在 I2C Configure 前 `RecoverI2C`；示例重试一次 | 仍失败查 0x3C/PB6/PB7/上拉/共地 |
+| DMA 帧率 | 400kHz 下约 23ms/帧，20Hz 理论值受丢帧限制 | 250ms 重绘 + 50ms 最小间隔；忙则丢帧 | 显示不是控制路径；必要时降低重绘频率 |
+| 堆内存 | `-size short` 不统计 OLED `Device` | `TestDeviceSizeBudget` ≤2100B；实际估算约 6.4KB | 新增堆对象前重新估算 RAM |
+| 闭环遥测语义 | `encL/encR` 是 50ms counts/s，不是累计 | 文档/协议已注明 | 上位机不得把它当累计里程 |
+
+## 4. 原有未验证项（仍然有效）
+
+- 实车电源/电池内阻、双电机+双舵机堵转、连续 10 分钟稳定性。
+- I2C 400kHz 在长线/强干扰下的可靠性；必要时降 100kHz。
+- PS2 电气时序、接收器兼容性、失联 150ms 停车与恢复后不自动 arm。
+- 超声 4m/无效回波、扫描舵机机械到位与角度标定。
+- 转向舵机机械端点/trim、声呐舵机 0/90/180 与车头方向。
+- 避障 FSM 实际转向角度、扫描时间（约 1.1–1.2s）与地面摩擦。
+- 无硬件看门狗：主循环卡死只能复位。
+- 参数不持久化：所有主机调参重启回默认值。
+
+## 5. 上位机、蓝牙与示例
+
+- `host/desktop` 只通过协议自检/单元测试；尚未在真实 STM32 + HC-05 链路上
+  做长时间驾驶/调参验证。`host/gui` 是 legacy，不作为新功能依据。
+- `host/bluetooth/btctl.py` 的 AT 扫描/配置/rfcomm/Ping 尚未在真实 HC-05
+  上逐项验证；`configure` 会持久化模块参数，必须先 dry-run 再 `--apply`。
+- `firmware/examples` 的 8 个示例只通过 TinyGo 构建；OLED/PS2/电机/超声/
+  循迹/MPU/舵机/编码器的接线、方向、极性和机械端点仍需逐个实机确认。
+- 示例不是生产固件：不包含安全状态机、Link/权限、模式仲裁；不能替代
+  HW-01..HW-17 或 A1–A10。
+
+## 6. 不得声称的内容
+
+在 `verification.md` 的实车项（含 A6–A10）回填前，不得写：
+
+- “闭环速度已调好/速度稳定”；
+- “TB6612 20kHz/STBY 已验证”；
+- “OLED DMA 无冲突/不卡顿”；
+- “实车验证通过”或“全部验收通过”。
+
+只能写“编译/单测通过”和“待实车验证”。
+
+## 7. 相关文档
+
+- 实车清单与结果：[`verification.md`](verification.md)
+- 硬件接线与故障：[`hardware.md`](hardware.md)
+- 速度环算法：[`implementation.md`](implementation.md) §6.7、§11.2
+- 协议命令：[`protocol.md`](protocol.md) §3.2

@@ -1,197 +1,185 @@
-// Arcade 正式固件：Manual / Tracker / Link，差速混控，无转向舵机/无 MPU。
-//
-//	tinygo build -target=bluepill -o /tmp/arcade.elf ./firmware/arcade
-//	./scripts/flash.sh ./firmware/arcade
+// Command arcade 是 Arcade（PCB V2 简化版）固件入口：差速混控、五路循迹、
+// HC-SR04 声呐和 PS2 手柄，没有 IMU、前向 IR 与转向舵机。
+// 时序：全部工作跑在单一 10ms 主循环里；唯一额外的 goroutine 只把 UART 字节
+// 解码成协议帧，I2C/UART 写都发生在主循环。
+// 单位：控制量 [-100,100]，声呐距离 mm，时间 ms。
+// 安全边界：电机输出经 Armed && !Failsafe 门控；未武装/失锁时声呐舵机回中；
+// 上位机声呐覆盖只在允许调参时生效，且 Stop/SELECT 总是清除覆盖。
 package main
 
 import (
 	"machine"
-	"strconv"
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/internal/board"
 	"github.com/zombie-k/tinygo/firmware/internal/comm"
 	"github.com/zombie-k/tinygo/firmware/internal/control"
 	"github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/motor"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/oleddma"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/ps2"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/servo"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/tool"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/tracking"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/ultrasonic"
 	"github.com/zombie-k/tinygo/pkg/protocol"
-	"tinygo.org/x/drivers/pca9685"
 )
 
 var (
-	pins = board.Arcade
+	// hw 同时被 ui.Draw 读取；Draw 只读快照，绝不直接访问 I2C。
+	hw *hardware
+
 	uart = pins.UART
 	led  = pins.LED
-
-	driver   *motor.TB6612
-	oled     *oleddma.Device
-	servoCtl *servo.Controller
-	mailbox  protocol.Mailbox
-
-	level       int16 = 40
-	ready       bool
-	teleOn      = true
-	operateMode = control.ModeTracker
-	teleSeq     uint8
 )
 
+// init 在 main 之前释放 JTAG 引脚（PA15/PB3/PB4 给循迹用）、配置 UART1
+// 115200 8N1 与板载 LED，并先点亮 LED 作为上电指示。
 func init() {
 	board.DisableJTAG()
+
 	uart.Configure(machine.UARTConfig{BaudRate: 115200})
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
 }
 
+// main 完成上电指示、DWT 时基、外设构造与 PS2 握手，然后进入固定 10ms 的
+// 控制循环。每拍顺序固定：ReadInputs → 最多取 4 帧 → comm.HandleBatch →
+// control.Update → ApplyDrive → Actions → 回复 → PS2 慢恢复 → 100ms 遥测 →
+// 显示。
 func main() {
+	// 等电源与串口稳定，确保复位后的第一行启动日志能被抓到。
 	time.Sleep(time.Second)
-	uart.Write([]byte("\r\n[Arcade] boot (refactor)\r\n"))
-	if dwt.Enable() {
-		uart.Write([]byte("[Arcade] DWT on\r\n"))
+	// 六次翻转 = 3 个完整闪烁，表示固件已启动；无串口时也可目视确认。
+	for i := 0; i < 6; i++ {
+		led.Set(!led.Get())
+		time.Sleep(100 * time.Millisecond)
 	}
-	go uartRX()
+	uart.Write([]byte("\r\n[STM32] Arcade firmware booting\r\n"))
 
-	machine.I2C1.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	time.Sleep(50 * time.Millisecond)
+	// DWT 是超声回波计时和 PS2 位操作的时基。启用失败只记录、不阻断启动：
+	// 超声会退化为无数据，PS2 快读也不会有有效时序。
+	if dwt.Enable() {
+		uart.Write([]byte("[STM32] DWT enabled\r\n"))
+	}
 
-	oled = oleddma.New(machine.I2C1, 0x3C)
-	oled.Init()
-	oled.Clear()
-	oled.ShowLine(0, "Arcade boot")
-	oled.Flush()
+	hw = newHardware()
+	// 手柄缺失不致命：车辆保持未武装，慢路径会每秒重试握手。
+	hw.configurePS2()
 
-	driver = motor.NewTB6612(motor.Config{
-		PWM: board.MotorPWMTimer, PWMA: pins.PWMA, PWMB: pins.PWMB,
-		AIN1: pins.AIN1, AIN2: pins.AIN2, BIN1: pins.BIN1, BIN2: pins.BIN2,
-		HasSTBY: false, PeriodNs: motor.Period20kHz,
-	})
-	driver.Stop()
+	// 纯控制状态：未武装、速度档 0、遥测默认开启。
+	st := control.NewState(cfg)
 
-	servos := pca9685.New(machine.I2C1, 0x40)
-	servos.Configure(pca9685.PWMConfig{Period: servo.PeriodNs})
-	servoCtl = servo.New(&servos)
-	servoCtl.SetAngle(servo.UltrasonicChannel, 90)
+	// SPSC 邮箱：UART 接收 goroutine 是唯一生产者，主循环是唯一消费者。
+	var mailbox protocol.Mailbox
+	// 命令处理器保存 Link 心跳与锁存驾驶命令，仅主循环调用。
+	handler := comm.NewHandler()
+	// 唯一的额外 goroutine：只解码与入队，见 uartReceiverTask。
+	go uartReceiverTask(&mailbox)
 
-	ultrasonic.Register(pins.Trig, pins.Echo)
-	tracker := tracking.NewTracker(pins.Tracking1, pins.Tracking2, pins.Tracking3, pins.Tracking4, pins.Tracking5)
-	pid := control.New(300, 0, 800)
-	pid.SetMaxIntegral(100_000)
+	// 用 time.Sleep 截止时间网格实现固定 10ms 节拍，而不是 time.Ticker：
+	// Ticker 的 time.Time 通道会拉入 zoneinfo/格式化运行时，在本目标上占用
+	// 约 33KB flash。落后超过一个周期时丢弃错过的拍并从当前时刻重建网格
+	// （等价于容量为 1 的 ticker 只保留一个待处理 tick），循环绝不突发补拍。
+	start := time.Now()
+	period := 10 * time.Millisecond
+	next := start
 
-	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-
-	tickUI := time.NewTicker(100 * time.Millisecond)
-	tickPS2 := time.NewTicker(50 * time.Millisecond)
-	tickTrk := time.NewTicker(10 * time.Millisecond)
-	defer tickUI.Stop()
-	defer tickPS2.Stop()
-	defer tickTrk.Stop()
-
-	var conn, throttle, turn int16
-	var trkErr, raw int32
-	dist := int32(-1)
+	var tick uint32                                // 10ms 拍计数，用于取模分频；回绕只让采样相位错一拍
+	lastTelemetryMs := int64(-telemetryIntervalMs) // 负初值让首拍就发一次遥测
 
 	for {
-		drainLink()
-		select {
-		case <-tickUI.C:
-			dist = ultrasonic.GetDistance()
-			if teleOn {
-				teleSeq++
-				t := protocol.Telemetry{
-					Mode: operateMode, Flags: flags(conn != 0),
-					Throttle: int8(throttle), Turn: int8(turn),
-					DistanceMM: distU16(dist), LineMask: tracker.Mask() & 0x1F,
-				}
-				sendFrame(protocol.EncodeTelemetry(t, teleSeq))
-			}
-			oled.Clear()
-			oled.ShowLine(0, "Arcade M:"+tool.Itoa(int(operateMode)))
-			oled.ShowLine(1, "R:"+strconv.FormatBool(ready)+" D:"+strconv.Itoa(int(dist)))
-			oled.ShowLine(2, "Th:"+strconv.Itoa(int(throttle))+" Tu:"+strconv.Itoa(int(turn)))
-			_ = oled.FlushAsync()
-			oled.WaitIdle()
+		// 先推进到下一网格点；若已落后超过一拍，直接从当前时刻重开网格。
+		next = next.Add(period)
+		if d := next.Sub(time.Now()); d > 0 {
+			time.Sleep(d)
+		} else if d <= -period {
+			next = time.Now().Add(period)
+		}
+		nowMs := time.Now().Sub(start).Milliseconds()
 
-		case <-tickPS2.C:
-			if pad.ReadGamepad(false, 0) {
-				conn = 1
-				if pad.Button(ps2.PSB_L1) {
-					operateMode = control.ModeManual
-				}
-				if pad.Button(ps2.PSB_L2) {
-					operateMode = control.ModeTracker
-				}
-				if pad.Button(ps2.PSB_START) {
-					ready = !ready
-				}
-				if operateMode == control.ModeManual {
-					throttle = -control.StickFromAxis(pad.Analog(ps2.PSS_LY)) * level / 100
-					turn = control.StickFromAxis(pad.Analog(ps2.PSS_RX))
-					apply(throttle, turn)
-				}
-			}
+		// 1) 采样：按 tick 分频读取 PS2/声呐/编码器，并取本次快照。
+		//    周期：PS2/超声/编码器 50ms，循迹每拍（10ms）；编码器增量供
+		//    50ms 速度环。分频常量见 config.go。
+		in := hw.ReadInputs(tick, nowMs)
 
-		case <-tickTrk.C:
-			if operateMode == control.ModeTracker && ready {
-				raw = tracker.GetErrors()
-				trkErr = pid.Compute(0, raw)
-				throttle = level
-				turn = int16(trkErr / 100)
-				if turn > 100 {
-					turn = 100
-				}
-				if turn < -100 {
-					turn = -100
-				}
-				apply(throttle, turn)
+		// 2) 命令：固定 4 槽数组避免分配，多余帧留在邮箱下一拍处理。
+		//    HandleBatch 只通过 control API 修改 st，并给出本拍 Host 快照，
+		//    供 UpdateSafety 判定 Link 心跳与锁存驾驶。
+		var frames [4]protocol.Frame
+		n := 0
+		for n < len(frames) {
+			f, ok := mailbox.Pop()
+			if !ok {
+				break
+			}
+			frames[n] = f
+			n++
+		}
+		// 记下“本拍开始”的武装/模式，必须在 comm 处理之前：上位机 SetMode/
+		// SetReady 与 PS2 SELECT/START/模式键都算状态迁移，同批动作若在迁移
+		// 前被接受，就不能在迁移后执行。
+		prevArmed, prevMode := st.Armed, st.Mode
+
+		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
+		in.Host = batch.Host
+		// 上位机 Stop 是本拍最终语义：同拍 START 不得重新武装。
+		in.SuppressStart = batch.Stop
+
+		// 3) 控制：先跑安全状态机，再处理 PS2 按键/模式；SELECT、模式键或
+		//    Link 超时可能在同一拍内 disarm/切模式。
+		frame := control.Update(&st, in, cfg, nowMs)
+
+		// 4) 执行器：先处理操作员的停车意图，再写驾驶帧，最后执行本批延迟
+		//    动作，让上位机声呐命令覆盖本拍的安全回中。
+		//
+		//    上位机 Stop 与 PS2 SELECT 总是让主机声呐覆盖失效，包括车辆已处于
+		//    FailsafeDisarmed 时的重复 Stop/重复 SELECT：操作员按停车就是要求
+		//    回到安全姿态，不能因为本拍没有状态迁移而保留之前调过的舵机角度。
+		//    只要本拍武装状态或模式发生变化（任一方向：SELECT/模式键/Link
+		//    超时导致的 disarm，START/SetReady 导致的 arm，模式切换），整批
+		//    动作丢弃：它们是在状态迁移前被接受的，执行会在安全回中之后再次
+		//    转动舵机，或在刚武装的车上留下潜在的主机覆盖；未武装时接受的
+		//    调参动作尤其不能在同拍 START 之后执行。重复 Stop/SELECT（无
+		//    状态迁移）同样丢弃本批动作：停车意图优先于同拍接受的调参动作。
+		stopped := batch.Stop || frame.Flags&control.FlagStopped != 0
+		if stopped {
+			hw.clearHostOverrides()
+		}
+		hw.ApplyDrive(&st, frame)
+		if !stopped && st.Armed == prevArmed && st.Mode == prevMode {
+			for i := 0; i < batch.ActionN; i++ {
+				hw.ApplyAction(batch.Actions[i])
 			}
 		}
+
+		// 5) 回复：主循环是唯一 UART 写者，接收 goroutine 只读。
+		for i := 0; i < batch.ReplyN; i++ {
+			if batch.Replies[i].Valid {
+				hw.writeFrame(batch.Replies[i].Frame)
+			}
+		}
+
+		// 6) PS2 慢恢复：仅在未武装时、最多每秒一次重跑握手，不打断
+		//    50ms 快读路径。
+		hw.servicePS2Recovery(nowMs, st.Armed)
+
+		// 7) 遥测：每 100ms 一帧；seq 是 uint8，自然回绕。
+		if nowMs-lastTelemetryMs >= telemetryIntervalMs {
+			lastTelemetryMs = nowMs
+			if st.TelemetryEnabled {
+				hw.SendTelemetry(&st, hw.telemetrySeq)
+				hw.telemetrySeq++
+			}
+		}
+
+		// 8) 显示：放在控制与通信之后，避免慢 I2C 拖延本拍输入/执行器。
+		//    每 250ms 重绘整屏，每 20ms 最多刷新一个脏页。
+		hw.ServiceDisplay(nowMs, &st)
+
+		// tick 自增放在最后；uint32 回绕只会让分频相位错开一拍。
+		tick++
 	}
 }
 
-func apply(throttle, turn int16) {
-	if !ready && operateMode != control.ModeLink {
-		driver.Stop()
-		return
-	}
-	l, r := control.ArcadeMix(throttle, turn)
-	driver.SetSpeed(l, r)
-}
-
-func flags(ps2OK bool) uint8 {
-	var f uint8
-	if ready {
-		f |= 1
-	}
-	if ps2OK {
-		f |= 2
-	}
-	if operateMode == control.ModeLink {
-		f |= 1 << 6
-	}
-	return f
-}
-
-func distU16(d int32) uint16 {
-	if d < 0 {
-		return 0xFFFF
-	}
-	if d > 65534 {
-		return 65534
-	}
-	return uint16(d)
-}
-
-func uartRX() {
-	dec := protocol.NewDecoder()
+// uartReceiverTask 是唯一的 UART 读者，也是邮箱的唯一生产者。它只做
+// Decoder.Feed 与 Mailbox.Push：不碰硬件、不写 UART、不读控制状态，从而
+// 与主循环没有共享可变状态。没有字节时睡 1ms，避免忙等。
+func uartReceiverTask(mailbox *protocol.Mailbox) {
+	decoder := protocol.NewDecoder()
 	for {
 		if uart.Buffered() == 0 {
 			time.Sleep(time.Millisecond)
@@ -199,54 +187,11 @@ func uartRX() {
 		}
 		b, err := uart.ReadByte()
 		if err != nil {
+			time.Sleep(time.Millisecond)
 			continue
 		}
-		if f, ok := dec.Feed(b); ok {
+		if f, ok := decoder.Feed(b); ok {
 			mailbox.Push(f)
 		}
-	}
-}
-
-func drainLink() {
-	for {
-		f, ok := mailbox.Pop()
-		if !ok {
-			return
-		}
-		act, rsp, has := comm.Handle(f)
-		if has {
-			sendFrame(rsp)
-		}
-		switch act.Kind {
-		case comm.ActStop:
-			ready = false
-			driver.Stop()
-		case comm.ActDrive:
-			operateMode = control.ModeLink
-			apply(act.Throttle, act.Turn)
-		case comm.ActWheel:
-			operateMode = control.ModeLink
-			driver.SetSpeed(act.Left, act.Right)
-		case comm.ActSonarServo:
-			servoCtl.SetAngle(servo.UltrasonicChannel, int(act.Angle))
-		case comm.ActSetMode:
-			operateMode = act.Mode
-		case comm.ActSetReady:
-			if act.HasReady {
-				ready = act.Ready
-			}
-		case comm.ActSetTelemetry:
-			if act.HasTele {
-				teleOn = act.TeleOn
-			}
-		}
-	}
-}
-
-func sendFrame(f protocol.Frame) {
-	var buf [protocol.MaxFrame]byte
-	n := protocol.Encode(f, buf[:])
-	if n > 0 {
-		_, _ = uart.Write(buf[:n])
 	}
 }
