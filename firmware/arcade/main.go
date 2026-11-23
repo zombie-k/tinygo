@@ -69,17 +69,26 @@ func main() {
 	// 唯一的额外 goroutine：只解码与入队，见 uartReceiverTask。
 	go uartReceiverTask(&mailbox)
 
-	// Arcade 的 flash 预算足够，直接用 time.Ticker 获得固定 10ms 节拍；
-	// 通道容量为 1，错过多个周期时只保留一个待处理 tick，不会突发补拍。
+	// 用 time.Sleep 截止时间网格实现固定 10ms 节拍，而不是 time.Ticker：
+	// Ticker 的 time.Time 通道会拉入 zoneinfo/格式化运行时，在本目标上占用
+	// 约 33KB flash。落后超过一个周期时丢弃错过的拍并从当前时刻重建网格
+	// （等价于容量为 1 的 ticker 只保留一个待处理 tick），循环绝不突发补拍。
 	start := time.Now()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop() // main 永不返回；保留 Stop 表示资源归属
+	period := 10 * time.Millisecond
+	next := start
 
 	var tick uint32                                // 10ms 拍计数，用于取模分频；回绕只让采样相位错一拍
 	lastTelemetryMs := int64(-telemetryIntervalMs) // 负初值让首拍就发一次遥测
 
-	for now := range ticker.C {
-		nowMs := now.Sub(start).Milliseconds()
+	for {
+		// 先推进到下一网格点；若已落后超过一拍，直接从当前时刻重开网格。
+		next = next.Add(period)
+		if d := next.Sub(time.Now()); d > 0 {
+			time.Sleep(d)
+		} else if d <= -period {
+			next = time.Now().Add(period)
+		}
+		nowMs := time.Now().Sub(start).Milliseconds()
 
 		// 1) 采样：按 tick 分频读取 PS2/声呐/编码器，并取本次快照。
 		//    周期：PS2/超声 50ms，循迹每拍（10ms），编码器 100ms；分频常量
