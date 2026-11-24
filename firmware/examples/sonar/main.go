@@ -1,8 +1,8 @@
 // Command sonar 是 HC-SR04 超声测距的实机示例。
 //
-// 接线（PCB V2）：Trig=PB10（输出）、Echo=PB11（下拉输入，双沿中断）。
-// 时序：本例用 Measure 同步阻塞测距（Trigger + 等回波，默认 30ms 超时）；
-// 车上主循环仍用非阻塞 Trigger/Take。无效回波打印 "no echo"。
+// 接线（PCB V2）：Trig=PB10（输出）、Echo=PB11（下拉输入）。
+// 时序：本例用 Read 阻塞测距（发 Trig + 轮询 Echo，默认 30ms 超时）；
+// 车上主循环仍用非阻塞 Trigger/TryRead。无效回波打印 "no echo"。
 //
 // 构建/烧录：
 //
@@ -28,7 +28,7 @@ func main() {
 	demo.InitUART()
 	demo.WriteLine("[sonar] boot")
 
-	// Register 只配引脚+DWT；本例用 Measure 轮询，不挂 Echo 中断。
+	// Register 只配引脚+DWT；本例用 Read 轮询，不挂 Echo 中断。
 	ultrasonic.Register(pins.Trig, pins.Echo)
 	if dwt.IsEnabled() {
 		demo.WriteLine("[sonar] DWT enabled")
@@ -37,7 +37,7 @@ func main() {
 	}
 
 	for {
-		if mm := ultrasonic.Measure(); mm >= 0 {
+		if mm := ultrasonic.Read(); mm >= 0 {
 			demo.WriteKV("[sonar] mm", int(mm))
 			pins.LED.Set(!pins.LED.Get())
 		} else {

@@ -124,7 +124,7 @@ func setup() {
 
 	// 注册回波中断并触发第一次测距；DWT 未启用时 Trigger 为空操作。
 	ultrasonic.Register(pins.Trig, pins.Echo)
-	ultrasonic.EnableIRQ() // 非阻塞 Trigger/Take
+	ultrasonic.EnableIRQ() // 非阻塞 Trigger/TryRead
 	ultrasonic.Trigger()
 
 	// 前向 IR 低有效，配置上拉输入；读取时再取反为逻辑值。
@@ -257,7 +257,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 
 	// 先取走上一次回波，再触发下一次；两次触发间隔 50ms。
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := ultrasonic.Take(); mm >= 0 {
+		if mm := ultrasonic.TryRead(); mm >= 0 {
 			sonarMM = mm
 			sonarMs = nowMs
 		}
