@@ -18,6 +18,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612 经 `driver/motor` | 对齐已测直驱：1kHz、±50%、Sleep+LED，无 OLED | FWD/coast/REV 循环 |
+| `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
 | `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |

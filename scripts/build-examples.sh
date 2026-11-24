@@ -12,6 +12,7 @@ examples=(
   ps2
   motor
   motor_calib
+  motor_bisect
   sonar
   line
   mpu6050
