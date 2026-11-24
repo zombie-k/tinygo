@@ -1,7 +1,12 @@
-# 电机标定（TB6612）
+# 电机标定（TB6612 / L298N）
 
 控制层输出的轮速约定：**正数前进、负数后退、0 滑行**，范围 `[-100, 100]`。
-接线或减速箱装反时，只改 `firmware/akeman/config.go` / `firmware/arcade/config.go` 里的 `motorCalib`，不要改混控符号。
+接线或减速箱装反时，只改 `motor.Calib`（整车在 `firmware/akeman/config.go` /
+`firmware/arcade/config.go` 的 `motorCalib`；示例在 `NewTB6612`/`NewL298N` 参数里），
+不要改混控符号。
+
+驱动选择：PCB V2 默认 TB6612（`NewTB6612`，PWM 20 kHz）；L298N 用 `NewL298N`
+（PWM 默认 1 kHz，过钝可改 `PERIOD_100HZ`）。二者共用 `Direction`/`Duty`/`Calib`。
 
 ```go
 var motorCalib = motor.Calib{
@@ -16,7 +21,7 @@ var motorCalib = motor.Calib{
 
 ## 实车步骤（必须架起车轮）
 
-1. 烧录 `firmware/examples/motor`。确认 STBY：PCB V2 默认硬件上拉，`HasSTBY=false`；电机完全不转时先查 STBY 是否接到 GPIO。
+1. TB6612 烧录 `firmware/examples/motor`；L298N 烧录 `firmware/examples/motor_l298n`（按实际改 ENA/ENB/INx）。TB6612 确认 STBY：PCB V2 默认硬件上拉，`HasSTBY=false`。
 2. 示例会正转 → 滑行 → 反转 → 刹车。面对车头：
    - 左轮转错方向 → `InvertLeft=true`
    - 右轮转错方向 → `InvertRight=true`
