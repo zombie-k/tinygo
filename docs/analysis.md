@@ -22,7 +22,7 @@
 | 共享层 | `firmware/{board,car,comm,driver}` | `car`/`comm` 为纯包；`driver` 为外设（单数包名） |
 | 共享纯包 | `pkg/protocol`、`pkg/textfmt` | 固件与上位机共用，可 host 测试 |
 | 上位机 | `host/desktop`（canonical）、`host/{ioctl,pi4b,gamepad}`、`host/bluetooth/btctl.py`、legacy `host/gui` | 默认串口 `/dev/rfcomm0` 或 `/dev/serial0` |
-| 外设示例 | `firmware/examples/{oled,oled_demo,bluetooth,ps2,motor,sonar,line,mpu6050,servo,servo_ps2,encoder}` | 单外设实机冒烟/标定，不参与生产构建 |
+| 外设示例 | `firmware/examples/{oled,oled_demo,bluetooth,ps2,motor,motor_calib,sonar,line,mpu6050,servo,servo_ps2,encoder}` | 单外设实机冒烟/标定，不参与生产构建 |
 | 历史归档 | `legacy/**`、`docs/stm32-project/**` | 冻结快照，不参与正式构建，不保证可编译；生产禁止导入 |
 
 迁移前的旧固件入口目录（历史）只出现在归档与旧提交中。当前构建命令：
