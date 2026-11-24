@@ -18,7 +18,7 @@
 |------|------|------|----------|
 | `Speed.MaxPulsesL/R` | 370 | 闭环目标速度偏差大、堵转误判 | 开环满速直行，读 50ms 增量；左右分开填 |
 | `Speed.EncoderSignL/R` | 1 | 正反馈、飞车或堵转锁存 | 手推前进看计数符号；反向填 -1 |
-| `Speed.Kp/Ki/Kd` | 500/800/0 | 振荡、过冲、稳态误差 | 先 Kp 到轻微振荡再回退，Ki 消静差 |
+| `Speed.Kp/Ki/Kd` | 500/800/0 | 振荡、过冲、稳态误差 | 见 `docs/speed-pid-tuning.md`；可用 `examples/speed_pid_tune` 自动扫描 |
 | `Speed.MinPWM/SlewLimit` | 5/30 | 低速不转或换向冲击 | 从小目标起步；按电池/机械调整 |
 | `Speed.StallPWM/Cycles` | 60/20 | 正常起步误锁或真堵转不锁 | 架起/堵住车轮分别验证 |
 | `Servo.TrimNs` | 50,000 | 直线跑偏 | disarm 下 `servo 0 90`，10–20µs 步长 |

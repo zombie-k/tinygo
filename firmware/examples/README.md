@@ -6,8 +6,8 @@
 AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 `board.Arcade`（仅 Tracking5 不同）。
 
-> **安全**：`motor`、`motor_calib`、`servo`、`servo_ps2` 会真实驱动执行器。
-> 首次运行必须架起车轮、确认连杆/机械端点；`motor` 须先按 START 解锁，失联会 Stop。
+> **安全**：`motor`、`motor_calib`、`speed_pid_tune`、`servo`、`servo_ps2` 会真实驱动执行器。
+> 首次运行必须架起车轮；`motor` 须 START 解锁；`speed_pid_tune` 含满速开环与多次阶跃。
 
 ## 示例一览
 
@@ -20,6 +20,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `motor` | TB6612 + PS2 + OLED | TIM4 20kHz PWM；PS2 PA5..PA2；OLED 0x3C；须 TIM1 节拍补丁 | START 解锁；RY 油门 / LX 差速；○ 上锁；× 刹车 |
 | `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
+| `speed_pid_tune` | 速度环自动调参 | 电机+编码器+OLED；须架起车轮；TIM1 节拍补丁 | Sign/MaxPulses/MinPWM → Kp/Ki 扫描；UART 出 SpeedConfig |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
 | `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
 | `mpu6050` | MPU6050 | I2C1 PB6/PB7，0x68；启动静止 2s 校准 | yaw 0.01° + healthy |
