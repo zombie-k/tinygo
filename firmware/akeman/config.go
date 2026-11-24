@@ -115,7 +115,7 @@ const (
 	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
 	PS2_READ_TICKS      uint32 = 5 // 50ms：PS2 快读
 	IR_READ_TICKS       uint32 = 5 // 50ms：IR 直接轮询 GPIO
-	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：Take 上次回波，Trigger 下次
+	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：TryRead 上次回波，Trigger 下次
 	MPU_UPDATE_TICKS    uint32 = 2 // 20ms：MPU6050 采样与 yaw 积分
 	ENCODER_READ_TICKS  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
 
