@@ -5,7 +5,7 @@ package ps2
 import (
 	"machine"
 
-	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
+	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 )
 
 // https://github.com/madsci1016/Arduino-PS2X

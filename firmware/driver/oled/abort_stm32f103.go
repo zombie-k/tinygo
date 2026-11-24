@@ -4,7 +4,7 @@ package oled
 
 import (
 	"device/stm32"
-	"github.com/zombie-k/tinygo/firmware/drivers/i2cbus"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 )
 
 // AbortDMA —— 控制路径（舵机/MPU）抢占显示时调用。

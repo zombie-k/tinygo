@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/drivers/motor"
+	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 

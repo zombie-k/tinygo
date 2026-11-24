@@ -4,7 +4,7 @@ package oled
 
 import (
 	"device/stm32"
-	"github.com/zombie-k/tinygo/firmware/drivers/i2cbus"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"runtime/interrupt"
 	"unsafe"
 )

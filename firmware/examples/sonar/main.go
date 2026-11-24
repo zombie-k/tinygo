@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
-	"github.com/zombie-k/tinygo/firmware/drivers/sonar"
+	"github.com/zombie-k/tinygo/firmware/driver/dwt"
+	"github.com/zombie-k/tinygo/firmware/driver/sonar"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 

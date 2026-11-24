@@ -1,7 +1,7 @@
 package oled
 
 import (
-	"github.com/zombie-k/tinygo/firmware/drivers/i2cbus"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"machine"
 	"runtime/volatile"
 )

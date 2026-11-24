@@ -40,7 +40,7 @@ type Pins struct {
 	// 红外避障（低有效）：遮挡时输出低电平，故配置为上拉输入
 	IRLeft, IRRight machine.Pin
 
-	// PS2 手柄四线串行接口（CLK/SEL/CMD/DAT），使用 firmware/internal/drivers/ps2
+	// PS2 手柄四线串行接口（CLK/SEL/CMD/DAT），使用 firmware/driver/ps2
 	PS2CLK, PS2SEL, PS2CMD, PS2DAT machine.Pin
 
 	// 5 路循迹（低有效，压线=低电平），配置为上拉输入；Tracking5 两车不同

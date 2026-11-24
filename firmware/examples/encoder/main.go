@@ -15,7 +15,7 @@ import (
 	"machine"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/drivers/encoder"
+	"github.com/zombie-k/tinygo/firmware/driver/encoder"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 

@@ -4,7 +4,7 @@
 //
 // 字节含义、控制字节 0x00/0x40、显存布局、Init 命令、DMA 时序：
 //
-//	firmware/drivers/oled/PROTOCOL.md
+//	firmware/driver/oled/PROTOCOL.md
 //
 // # 一句话流程
 //

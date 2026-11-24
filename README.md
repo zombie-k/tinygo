@@ -17,7 +17,7 @@ firmware/{akeman,arcade}          装配 + 主循环
 firmware/internal/board           引脚 + DisableJTAG
 firmware/internal/control         混控/PID（纯包）
 firmware/internal/comm            协议 → Action
-firmware/internal/drivers/*       ps2 / oled / dwt / motor(TB6612) / …
+firmware/driver/*       ps2 / oled / dwt / motor(TB6612) / …
 pkg/protocol                      帧/CRC/遥测（固件+主机共用）
 host/ioctl                        命令行上位机
 firmware/examples/{ps2,oled}   已测驱动冒烟（不是生产入口）
@@ -37,7 +37,7 @@ legacy/                           旧 app/pkg/sensor 快照
 ```
 
 ```bash
-go test ./pkg/protocol ./pkg/textfmt ./firmware/internal/control ./firmware/internal/comm ./firmware/internal/drivers/motor
+go test ./pkg/protocol ./pkg/textfmt ./firmware/internal/control ./firmware/internal/comm ./firmware/driver/motor
 go run ./host/ioctl -port /dev/ttyUSB0 -ping -listen 3s
 ```
 

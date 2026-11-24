@@ -15,7 +15,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/car"
 	"github.com/zombie-k/tinygo/firmware/comm"
-	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
+	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 

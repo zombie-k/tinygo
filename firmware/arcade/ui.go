@@ -7,7 +7,7 @@ package main
 
 import (
 	"github.com/zombie-k/tinygo/firmware/car"
-	"github.com/zombie-k/tinygo/firmware/drivers/oled"
+	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 

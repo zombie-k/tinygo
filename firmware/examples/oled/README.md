@@ -1,6 +1,6 @@
 # examples/oled — DMA OLED 板级回归
 
-驱动：`firmware/drivers/oled` + `firmware/drivers/i2cbus`。
+驱动：`firmware/driver/oled` + `firmware/driver/i2cbus`。
 
 在主仓 `examples/oled` 三阶段（纯刷 / 持续刷 / RunControl 抢占）基础上，补了文字行、像素、Busy 丢帧、占锁失败等断言，用来抓回归。
 

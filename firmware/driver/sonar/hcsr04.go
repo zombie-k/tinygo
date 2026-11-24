@@ -18,7 +18,7 @@ import (
 
 	"machine"
 
-	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
+	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 )
 
 var (

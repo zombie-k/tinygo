@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/drivers/mpu6050"
+	"github.com/zombie-k/tinygo/firmware/driver/mpu6050"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 

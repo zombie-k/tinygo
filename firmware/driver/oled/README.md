@@ -1,4 +1,4 @@
-# firmware/drivers/oled
+# firmware/driver/oled
 
 **先读字节与时序原理：** [`PROTOCOL.md`](./PROTOCOL.md)
 

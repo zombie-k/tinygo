@@ -25,10 +25,10 @@ go test -count=1 \
 # 3) 驱动中可主机测试的部分（纯算法/编解码，不碰硬件寄存器）。
 echo "== go test: host-testable drivers =="
 go test -count=1 \
-  ./firmware/drivers/motor \
-  ./firmware/drivers/servo \
-  ./firmware/drivers/mpu6050 \
-  ./firmware/drivers/ps2
+  ./firmware/driver/motor \
+  ./firmware/driver/servo \
+  ./firmware/driver/mpu6050 \
+  ./firmware/driver/ps2
 
 # 3b) 上位机共享串口/帧队列的单元测试（fake serial port）。
 echo "== go test: host link =="

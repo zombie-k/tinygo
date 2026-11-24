@@ -1,4 +1,4 @@
-// OLED 板级回归：firmware/drivers/oled（DMA + 双缓冲）+ i2cbus 控制优先。
+// OLED 板级回归：firmware/driver/oled（DMA + 双缓冲）+ i2cbus 控制优先。
 //
 // 接线：I2C1 PB6/PB7，SSD1306 0x3C，UART1@115200，LED=PC13
 //
@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/drivers/i2cbus"
-	"github.com/zombie-k/tinygo/firmware/drivers/oled"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
+	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 

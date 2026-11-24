@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/drivers/servo"
+	"github.com/zombie-k/tinygo/firmware/driver/servo"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"tinygo.org/x/drivers/pca9685"
 )

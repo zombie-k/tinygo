@@ -8,7 +8,7 @@ package main
 import (
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/car"
-	"github.com/zombie-k/tinygo/firmware/drivers/motor"
+	"github.com/zombie-k/tinygo/firmware/driver/motor"
 )
 
 // cfg 是 AkeMan 的整车标定。它是一个纯值：control 包不猜默认值，下列字段

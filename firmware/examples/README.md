@@ -2,7 +2,7 @@
 
 本目录是**可直接 `tinygo flash` 到 Blue Pill 的单外设示例**，用于接线确认、
 方向/极性标定和驱动冒烟测试；它们不是生产入口，也不参与两车固件构建。
-所有示例使用 `firmware/internal/drivers/*` 与 `board.Akeman` 引脚，默认
+所有示例使用 `firmware/driver/*` 与 `board.Akeman` 引脚，默认
 AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 `board.Arcade`（仅 Tracking5 不同）。
 

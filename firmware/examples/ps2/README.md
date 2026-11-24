@@ -1,6 +1,6 @@
 # examples/ps2 — PS2 手柄 + DMA OLED 调试
 
-驱动：`firmware/drivers/ps2`（PS2X 移植）+ `firmware/drivers/oled`。
+驱动：`firmware/driver/ps2`（PS2X 移植）+ `firmware/driver/oled`。
 
 内容对齐主仓已板测的 `examples/ps2`：握手 / 轮询 / 按键摘要（含 L3!/R3! 边沿）/
 摇杆 / READ FAIL→RECONFIG / FlushAsync + 偶发 `i2cbus.RunControl`。
