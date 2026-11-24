@@ -28,7 +28,10 @@ go test -count=1 \
   ./firmware/driver/motor \
   ./firmware/driver/servo \
   ./firmware/driver/mpu6050 \
-  ./firmware/driver/ps2
+  ./firmware/driver/ps2 \
+  ./firmware/driver/sonar \
+  ./firmware/driver/line \
+  ./firmware/driver/i2cbus
 
 # 3b) 上位机共享串口/帧队列的单元测试（fake serial port）。
 echo "== go test: host link =="

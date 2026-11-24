@@ -27,7 +27,7 @@
 
 其余引脚、电机、编码器、超声、PS2、OLED、I2C、UART 相同。若 Arcade 实物
 确实安装了 ch0 转向舵机，需要改 `firmware/arcade/config.go` 的
-`HasSteeringServo`/`Chassis` 并在 `hardware.go` 增加 ch0 写入（开放问题
+`HasSteeringServo`/`Chassis` 并在 `io.go` 增加 ch0 写入（开放问题
 OI-01）；当前固件不会驱动它。
 
 ## 2. MCU、调试与启动指示
@@ -91,7 +91,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | 两车都用 |
 
 注意：`board.Arcade` 结构体里仍保留 `IRLeft/IRRight` 字段（同一 PCB
-布局），但 `firmware/arcade/hardware.go` 不配置也不读取它们，遥测 IR
+布局），但 `firmware/arcade/io.go` 不配置也不读取它们，遥测 IR
 掩码恒 0。不要因为看到引脚定义就认为 Arcade 有 IR。
 
 ## 4. I2C1 总线
@@ -99,7 +99,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | 项目 | 值 |
 |------|----|
 | 引脚 | SCL=PB6，SDA=PB7 |
-| 频率 | 400kHz（`hardware.go` 配置） |
+| 频率 | 400kHz（`io.go` 配置） |
 | 地址（7 位） | SSD1306 OLED `0x3C`；PCA9685 `0x40`；MPU6050 `0x68`（仅 AkeMan） |
 | 上拉 | 必须有上拉（板载或外置，常见 4.7kΩ 到 3.3V）；所有器件共地 |
 | 所有者 | 只有主循环访问；RX goroutine 不碰 I2C |
@@ -246,14 +246,14 @@ goroutine 只解析字节并入 mailbox。
 | 测宽 | Echo 上升沿记录 DWT 周期，下降沿发布脉宽；DWT 中断 |
 | 距离 | `pulseNs * 1715 / 10_000_000` mm（声速≈343m/s，往返/2） |
 | 最小脉宽 | >500 周期才记录（滤毛刺） |
-| 采样 | 每 50ms：先 `Take()` 上次结果，再 `Trigger()` 下一次 |
+| 采样 | 每 50ms：先 `TryRead()` 上次结果，再 `Trigger()` 下一次 |
 | 有效窗 | 最近一次有效距离保持 150ms；超窗编码 `0xFFFF`/UI `--` |
 | 4m 回波 | 约 23ms，小于 50ms 周期 |
 
-- 超声无效（无回波/超时）**不能覆盖**最近有效距离；`Take()` 在关中断
+- 超声无效（无回波/超时）**不能覆盖**最近有效距离；`TryRead()` 在关中断
   临界区内读取并清除新数据标志，保证每份回波恰好消费一次（exactly-once）。
 - Auto 扫描时无效扇区记 `999mm`，不会让“无回波方向”看起来安全。
-- DWT 未启用时 `Trigger()` 直接返回，`Take()` 不会产生新数据；先看启动
+- DWT 未启用时 `Trigger()` 直接返回，`TryRead()` 不会产生新数据；先看启动
   日志的 DWT 状态。DWT 解锁写 `DWT_LAR=0xE0001FB0`；Cortex-M3 通常未
   实现 LAR，写入被忽略属正常。
 
@@ -379,8 +379,8 @@ goroutine 只解析字节并入 mailbox。
 
 - 引脚：`firmware/board/board.go`
 - 板级初始化：`firmware/board/jtag.go`
-- 外设构造/采样/执行器：`firmware/akeman/hardware.go`、`firmware/arcade/hardware.go`
-- 驱动：`firmware/drivers/*`
+- 外设构造/采样/执行器：`firmware/akeman/io.go`、`firmware/arcade/io.go`
+- 驱动：`firmware/driver/*`
 - 协议：[`protocol.md`](protocol.md)
 - 外设示例：[`../firmware/examples/README.md`](../firmware/examples/README.md)
 - 蓝牙工具：[`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md)

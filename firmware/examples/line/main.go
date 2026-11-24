@@ -1,4 +1,4 @@
-// 五路循迹传感器实机示例（drivers/line）。
+// 五路循迹传感器实机示例（driver/line）。
 //
 // 接线（PCB V2）：T1..T5=PA15/PB3/PB4/PB5/PC1（AkeMan）或 PC14（Arcade）。
 // T1..T3 是 JTAG 引脚，main 开头必须 board.DisableJTAG()，否则永远读不到。

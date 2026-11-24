@@ -67,7 +67,7 @@ var cfg = car.Config{
 }
 
 // pins 是 Arcade 板级布局：Tracking5 在 PC14，不同于 AkeMan 的 PC1。
-// 详见 firmware/internal/board。
+// 详见 firmware/board。
 var pins = board.Arcade
 
 const (

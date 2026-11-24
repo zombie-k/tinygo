@@ -21,7 +21,7 @@ import (
 	"go.bug.st/serial"
 )
 
-// 线上模式字节，镜像 firmware/internal/car.Mode。host 无法 import 固件
+// 线上模式字节，镜像 firmware/car.Mode。host 无法 import 固件
 // 内部包，因此数值在此重复声明，改动时必须与固件保持同步。
 const (
 	// MODE_MANUAL 是手动模式（PS2/手柄直接驱动）。
@@ -199,7 +199,7 @@ func (c *Conn) takeMatching(req protocol.Frame) (protocol.Frame, bool) {
 	return protocol.Frame{}, false
 }
 
-// 以下帧构造函数；载荷布局全部镜像固件 firmware/internal/comm 的约定。
+// 以下帧构造函数；载荷布局全部镜像固件 firmware/comm 的约定。
 
 // StopFrame 构造 System.Stop：永远受理的急停，固件停车并 disarm。
 func StopFrame(seq uint8) protocol.Frame {

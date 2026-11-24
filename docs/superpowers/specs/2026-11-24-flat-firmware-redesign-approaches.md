@@ -15,15 +15,18 @@
 | `firmware/internal/control` | ~19 文件 / ~3900 行 | mode/safety/link/manual/tracker/line/speed/avoid 切太碎 |
 | `firmware/akeman` | main + config + hardware(708) + ui | hardware 成上帝对象，嵌套 control+comm |
 | `firmware/internal/comm` | commander ~765 + 测试 1290 | 命令表过厚 |
-| drivers | oled + oleddma + fb；ps2/buttons 子包 | 双 OLED 路径、子包偏多 |
+| drivers（历史） | 曾：oled + oleddma + fb；ps2/buttons 子包 | 双 OLED 路径、子包偏多；**落地见 2026-11-24 设计 As-built：仅 `driver/oled`，`ButtonState` 并入 ps2** |
 
-已验证要保留的能力：TB6612、PS2 时序、oleddma/DWT、避障语义修复、电机 Calib、`tinygo build -target=bluepill`。
+已验证要保留的能力：TB6612、PS2 时序、oled/DWT、避障语义修复、电机 Calib、`tinygo build -target=bluepill`。
+
+> **落地说明（2026-11-24）：** 选型 B 已实现；包名为 `firmware/driver`（单数），
+> OLED 仅 DMA 路径，超声/循迹为 `sonar`/`line`。详见同目录设计稿 **As-built**。
 
 ## 方案
 
 ### A — 两车几乎独立（最扁）
 
-每车一个目录（`firmware/akeman`、`firmware/arcade`），逻辑主要在 `main.go` + `avoid.go`；共享只留 `pkg/protocol` 与扁平 `firmware/drivers/*`。
+每车一个目录（`firmware/akeman`、`firmware/arcade`），逻辑主要在 `main.go` + 薄 IO；共享 `pkg/protocol` 与扁平 `firmware/driver/*`。
 
 - 优点：读一条调用链就能懂一辆车；改行为不绕包。
 - 缺点：两车重复（安全武装、UART、OLED）会变多；协议/驱动仍可共享。

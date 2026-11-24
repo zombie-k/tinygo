@@ -1,8 +1,11 @@
 # CLAUDE.md — TinyGo 双车（refactor）
 
 - 入口：`firmware/akeman`、`firmware/arcade`
-- 已测驱动勿乱改协议时序：`firmware/internal/drivers/ps2`、`oleddma`、`dwt`
+- 已测驱动勿乱改协议时序：`firmware/driver/ps2`、`oled`、`dwt`
+- 驱动根目录是 `firmware/driver`（单数）；超声=`sonar`，循迹=`line`
+- PS2：`ButtonState` 嵌入 `PlayStation`；`Down`/`Pressed`/`Released`
 - 协议：`pkg/protocol`（AA 55 … CRC ED）；遥测见 `telemetry.go`
-- 电机：TB6612，`firmware/internal/drivers/motor`
+- 电机：TB6612，`firmware/driver/motor`
 - 构建：`./scripts/build.sh`；烧录：`./scripts/flash.sh ./firmware/akeman`
+- 文档：`docs/README.md` 为 canonical 索引
 - 旧代码在 `legacy/`，禁止当权威实现

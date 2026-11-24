@@ -1,7 +1,7 @@
 # 实现说明（AkeMan / Arcade）
 
-- 日期：2026-11-23
-- 适用代码：`firmware/akeman`、`firmware/arcade`、`firmware/internal/*`、`firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`
+- 日期：2026-11-24（扁平重构文档同步）
+- 适用代码：`firmware/akeman`、`firmware/arcade`、`firmware/{board,car,comm,driver,examples}`、`pkg/protocol`、`pkg/textfmt`、`host/*`
 - 状态：与当前工作树核对；**未实车验证**（见 [`verification.md`](verification.md)）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
@@ -20,48 +20,49 @@
 
 | 路径 | 职责 | 为什么这样分层 |
 |------|------|----------------|
-| `firmware/akeman/main.go` | 启动、固定 10ms `time.Sleep` 网格、唯一 UART RX goroutine、主循环编排 | 入口只做“装配 + 调度”，不实现算法；出问题时可先判断是调度还是控制 |
-| `firmware/akeman/config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 | 参数集中且是纯值；控制包不猜默认值，实车调参只改这里 |
-| `firmware/akeman/hardware.go` | 外设构造、MPU 校准、`ReadInputs`、`ApplyDrive`、`ApplyAction`、`SendTelemetry`、`ServiceDisplay` | **唯一硬件所有者**：I2C/UART 写只在主循环进入本文件；除 RX goroutine 外没有并发硬件访问 |
-| `firmware/akeman/ui.go` | 8 行 OLED 画面 | 只写 framebuffer，绝不直接碰 I2C；绘制与刷新解耦 |
-| `firmware/arcade/{main,config,hardware,ui}.go` | 同上，Arcade 差异见下 | 两车共享纯控制核心，但不合并底盘算法 |
-| `firmware/car` | 模式仲裁、安全状态机、Manual/Tracker/Auto/Link、避障 FSM、PID、混控、权限判断 | **纯包**：不导入 `machine`、驱动或 `time`；可在电脑上 `go test`，算法错误不用烧车 |
-| `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 纯包，只依赖 `control` 与 `pkg/protocol`；命令语义集中一处，两车共用 |
-| `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG` | 引脚真相只有一份；JTAG 释放 PA15/PB3/PB4 属于板级初始化 |
-| `firmware/drivers/motor` | TB6612FNG 双 H 桥，20kHz、STBY 可选、Stop/Brake | 纯 `Direction/Duty` 可 host 测试；没有 `-1` 哨兵，混控在纯层 |
-| `firmware/drivers/tracking` | 5 路循迹原始电平 | 驱动只读 GPIO；低有效取反和误差计算在应用/纯层 |
-| `firmware/drivers/ultrasonic` | HC-SR04 触发、DWT 中断测宽、`Take()` 单次消费 | 中断只记录脉宽；主环消费一次，避免 `-1` 覆盖历史有效值 |
-| `firmware/drivers/mpu6050` | MPU6050 读取、int64 偏航积分、`Healthy()` | 传感器可缺失；无零偏校准时不让控制层误信 yaw |
-| `firmware/drivers/encoder` | TIM2/TIM3 四倍频编码器 | 硬件计数与“速度”语义分离；两车每 50ms 取一次增量，供闭环与 counts/s |
-| `firmware/drivers/ps2` | PS2 快速读、示例用 `ReadGamepad` 重试/重配、按键边沿、摇杆 ±90 | 快路径单次、不重试；`ReadGamepad` 只给启动自检/示例，不进控制热路径 |
-| `firmware/drivers/oled` + `oled/fb` | SSD1306 整帧 DMA（DMA1_Channel6/I2C1_TX）+ 阻塞回退 + 纯 128×64 framebuffer/5×7 字体 | 显示与绘图解耦；DMA 在途时其他 I2C 事务必须先查 `Busy()` |
-| `firmware/drivers/servo` | PCA9685 通道校验、脉宽→tick | 电气换算集中；通道越界直接忽略 |
-| `firmware/drivers/dwt` | Cortex-M DWT 周期计数、冷启动修复 | PS2/超声都依赖 µs 级延时；DWT 失败只降级，不阻塞启动 |
-| `pkg/protocol` | 帧编解码、CRC-8、命令常量、16B 遥测、SPSC mailbox | 固件与上位机唯一共享协议；纯包，host 可测 |
-| `pkg/textfmt` | `Itoa`（支持负数/最小 int）、`HexString`、`Clamp16` | 避免 `strconv`/`fmt` 进固件 Flash；host 也复用 |
-| `host/ioctl` | 单条命令 CLI：发一帧 REQ，打印结果码/载荷 | 只用 `pkg/protocol`；默认 `/dev/rfcomm0` |
+| `firmware/akeman/main.go` | 启动、固定 10ms `time.Sleep` 网格、唯一 UART RX goroutine、主循环编排 | 入口只做“装配 + 调度”，不实现算法 |
+| `firmware/akeman/config.go` | `car.Config` 参数、`board.Akeman` 引脚、周期/通道常量 | 参数集中且是纯值；实车调参只改这里 |
+| `firmware/akeman/io.go` | 外设构造、MPU 校准、读传感器、写执行器、遥测/显示调度 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本文件 |
+| `firmware/akeman/ui.go` | 8 行 OLED 画面 | 只写 framebuffer，绝不直接碰 I2C |
+| `firmware/akeman/uart.go` | 收包 mailbox + 少量命令辅助 | 与 `comm` 配合，避免入口膨胀 |
+| `firmware/arcade/{main,config,io,ui,uart}.go` | 同上，Arcade 差异见下 | 两车共享纯控制核心，但不合并底盘算法 |
+| `firmware/car` | 模式仲裁、安全状态机、Manual/Tracker/Auto/Link、避障 FSM、PID、混控 | **纯包**：不导入 `machine`、驱动或 `time`；可 `go test` |
+| `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 纯包，只依赖 `car` 与 `pkg/protocol` |
+| `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG` | 引脚真相只有一份 |
+| `firmware/driver/motor` | TB6612FNG 双 H 桥，20kHz、STBY 可选、Stop/Brake | 纯 `Direction/Duty` 可 host 测试 |
+| `firmware/driver/line` | 5 路循迹原始电平 | 驱动只读 GPIO；误差在 `car` |
+| `firmware/driver/sonar` | HC-SR04 触发、DWT 中断测宽、`TryRead()` 单次消费 | 中断只记录脉宽；主环消费一次 |
+| `firmware/driver/mpu6050` | MPU6050 读取、int64 偏航积分、`Healthy()` | 无零偏校准时不让控制层误信 yaw |
+| `firmware/driver/encoder` | TIM2/TIM3 四倍频编码器 | 硬件计数与“速度”语义分离 |
+| `firmware/driver/ps2` | PS2 读/配置；嵌入 `ButtonState`（`Down`/`Pressed`/`Released`） | 快路径单次；`ReadGamepad` 给启动/示例 |
+| `firmware/driver/oled` | SSD1306 双缓冲 + 整帧 DMA；`Flush`/`FlushAsync`/`WaitIdle` | 控制路径经 `i2cbus.RunControl` 可抢占显示 |
+| `firmware/driver/i2cbus` | I2C 总线控制优先锁 | 显示 DMA 与舵机/MPU 互斥 |
+| `firmware/driver/servo` | PCA9685 通道校验、脉宽→tick | 通道越界直接忽略 |
+| `firmware/driver/dwt` | Cortex-M DWT 周期计数 | PS2/超声依赖 µs 级延时 |
+| `pkg/protocol` | 帧编解码、CRC-8、命令常量、16B 遥测、SPSC mailbox | 固件与上位机唯一共享协议 |
+| `pkg/textfmt` | `Itoa`（支持负数）、`HexString`、`Clamp16` | 避免 `strconv`/`fmt` 进固件 Flash |
+| `host/ioctl` | 单条命令 CLI | 只用 `pkg/protocol`；默认 `/dev/rfcomm0` |
 | `host/pi4b` | 树莓派交互控制台 | 同一帧格式；默认 `/dev/serial0` |
-| `host/internal/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用的传输层；不能导入 `firmware/*` |
-| `host/desktop` | canonical Tkinter 上位机：连接/驾驶/调参/舵机/日志/CSV/曲线；`--self-test` | 显式 Link+Armed、150ms 续期、NOT_ARMED/离开 Link 自动退出；协议常量与固件一致 |
-| `host/bluetooth` | `btctl.py`：串口/AT 扫描/配置/rfcomm/Ping；`legacy/` 旧脚本 | 配置/绑定默认 dry-run，`--apply` 才写；`link-test` 只发 Ping |
-| `firmware/examples` | 8 个单外设实机示例（OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器） | 不是生产入口；单独 `tinygo flash`，不参与两车构建 |
+| `host/internal/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用传输层 |
+| `host/desktop` | canonical Tkinter 上位机 | 显式 Link+Armed、150ms 续期 |
+| `host/bluetooth` | `btctl.py`：扫描/配置/rfcomm/`link-test` | 配置默认 dry-run，`--apply` 才写 |
+| `firmware/examples` | 单外设实机示例（含 `oled`/`oled_demo`/`bluetooth`/`servo_ps2` 等） | 不是生产入口；`scripts/build-examples.sh` |
 | `host/gui` | legacy Tk 调参界面 | 保留参考，不再新增功能 |
 | `host/gamepad` | 蓝牙手柄，20Hz 发 `Chassis.SetDrive` | 只在 Link + armed 时能驱动 |
-| `legacy/` | 历史快照（含旧 `pkg/*`、`sensor/*` 与实验入口） | **生产固件不导入**；不得当作权威实现；不保证可编译 |
+| `legacy/` | 历史快照 | **生产固件不导入** |
 
 **依赖方向（单向）**
 
 ```
 host/* ───────────────> pkg/protocol, pkg/textfmt
-firmware/akeman, arcade ─> firmware/internal/* ─> machine / 第三方驱动
-                              ├─ control  (纯)
-                              ├─ comm     (纯) ─> control, pkg/protocol
-                              └─ drivers  (machine)
+firmware/akeman, arcade ─> board / car / comm / driver ─> machine
+                              ├─ car   (纯)
+                              ├─ comm  (纯) ─> car, pkg/protocol
+                              └─ driver (machine)
 ```
 
 `firmware/car`、`firmware/comm`、`pkg/protocol`、`pkg/textfmt`
-都不导入 `machine` 或 `time`；时间以 `nowMs int64` 注入。这样控制/协议可在
-电脑上完整回归，也避免 TinyGo 目标上的运行时依赖。
+都不导入 `machine` 或 `time`；时间以 `nowMs int64` 注入。
 
 ### 1.2 两车差异（实现层）
 
@@ -111,7 +112,7 @@ RAM 估算 = 4,312 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.S
 | 8 | `newHardware()` | OLED 0x3C 初始化 | 失败只关闭显示，不阻塞控制 |
 | 9 | `main()` | `configurePS2()`：一次 `ConfigGamepad(false,false)` | 手柄缺失不致命；失败保持 disarmed，之后慢路径重试 |
 | 10 | `main()`（AkeMan） | `calibrateMPU()`：先 `Update()` 探测，健康则提示并**阻塞 2s**，再 `Calibrate()` | 零偏必须在静止时标定；只有校准成功才锁存 `mpuCalibrated`，之后 `IMUOK = 存在 && 已校准 && Healthy` |
-| 11 | `main()` | `control.NewState(cfg)` | 状态：`DefaultMode`、level 0、disarmed、遥测开启、循迹 PID 与速度环标定载入 |
+| 11 | `main()` | `car.NewState(cfg)` | 状态：`DefaultMode`、level 0、disarmed、遥测开启、循迹 PID 与速度环标定载入 |
 | 12 | `main()` | 创建 `protocol.Mailbox`、`comm.NewHandler()`，启动唯一 UART RX goroutine | 硬件已构造完成，RX 线程只解析字节；不会 nil panic，也不碰 I2C |
 | 13 | `main()` | 进入 10ms 主循环 | 所有控制/执行/通信/显示都在这里 |
 
@@ -123,7 +124,7 @@ RAM 估算 = 4,312 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.S
   （0 起，物理第 7 行）的 `I:0`、遥测 bit4 为 0。
 - 无 OLED：`displayOK=false`，主环继续；已有显示页连续失败 5 次也关闭。
 - DWT 失败：PS2/超声时序不可靠，但主环仍运行（超声 `Trigger()` 在
-  `!dwt.IsEnabled()` 时直接返回，`Take()` 不会产生新数据）。
+  `!dwt.IsEnabled()` 时直接返回，`TryRead()` 不会产生新数据）。
 
 ---
 
@@ -168,7 +169,7 @@ TB6612/速度环/DMA 后为 34,420B（余量 28,580B）。固定网格的语义�
 | UART 命令 drain | 10ms | 每拍最多 4 帧 | `main.go` 的 `frames [4]Frame` | 防止命令风暴饿死控制 |
 | PS2 快速读 | 50ms | `tick%5==0` | `ps2ReadTicks` | 单次 0x42，不重试、不 reconfig；目标 ≤5ms |
 | 前向 IR（AkeMan） | 50ms | `tick%5==0` | `irReadTicks` | 直接轮询 2 路 GPIO；低有效 |
-| 超声 | 50ms | `tick%5==0` | `sonarTriggerTicks` | 先 `Take()` 上次结果，再 `Trigger()` 下一次；4m 回波约 23ms |
+| 超声 | 50ms | `tick%5==0` | `sonarTriggerTicks` | 先 `TryRead()` 上次结果，再 `Trigger()` 下一次；4m 回波约 23ms |
 | MPU（AkeMan） | 20ms | `tick%2==0` | `mpuUpdateTicks` | 一次 14B I2C 读；OLED DMA 在途时跳过本拍 |
 | 编码器 + 速度环 | 50ms | `tick%5==0` | `encoderReadTicks` | 16 位增量**只读一次**：供闭环与 counts/s 遥测；`EncValid` 标记新样本 |
 | PS2 慢速重连 | ≤1 次/秒 | 时间比较 | `ps2ReconfigIntervalMs` | **仅 `Armed=false`**；armed 时绝不 reconfig |
@@ -203,7 +204,7 @@ TB6612/速度环/DMA 后为 34,420B（余量 28,580B）。固定网格的语义�
 PS2 / 循迹 / IR / 超声 / MPU / 编码器
               │
               ▼
-        hw.ReadInputs(tick, nowMs) ──> control.Inputs
+        hw.ReadInputs(tick, nowMs) ──> car.Inputs
                                           │
 UART RX goroutine                         │
   uart.Buffered/ReadByte                  │
@@ -215,14 +216,14 @@ UART RX goroutine                         │
         │                                 │
         ▼                                 │
 comm.HandleBatch(frames, &st, cfg, nowMs) │
-  ├─ 修改 control.State（模式/arm/PID/level）
+  ├─ 修改 car.State（模式/arm/PID/level）
   ├─ 生成 Replies（应答帧）
   ├─ 生成 Actions（舵机/MPU 延迟动作）
   └─ 返回 HostInput 快照
         │                                 │
         └──────────────┬──────────────────┘
                        ▼
-        control.Update(&st, in, cfg, nowMs)
+        car.Update(&st, in, cfg, nowMs)
           1. UpdateSafety      （失联/超时/arm 门）
           2. handleButtons    （SELECT/START/模式/level）
           3. 当前模式算法      （Manual/Tracker/Auto/Link）
@@ -257,7 +258,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 **为什么命令在控制之前**：主机 `SetMode`/`SetReady`/`SetDrive` 必须在同一控制拍
 进入 `State`/`in.Host`，否则安全层会用上一拍的 arm 状态或链路时间戳做判断，
 导致模式切换慢一拍、Link 保活抖动。真正的“安全先于控制”发生在
-`control.Update` 内部：`UpdateSafety` 永远先跑，然后才是按键与模式算法；
+`car.Update` 内部：`UpdateSafety` 永远先跑，然后才是按键与模式算法；
 最后再经过 `ApplySafety` 和 `hw.ApplyDrive` 双重门。
 
 **为什么动作在驱动帧之后**：主机 `Steering.SetAngle`/`Sonar.SetServoAngle`
@@ -271,7 +272,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 
 ### 5.1 状态与锁存
 
-`control.Safety` 只有 `Armed`、`Failsafe`、`Reason`、`PS2OK`、`HostOK`；
+`car.Safety` 只有 `Armed`、`Failsafe`、`Reason`、`PS2OK`、`HostOK`；
 代码中没有独立的安全枚举。派生状态：
 
 | 状态 | 条件 | 执行器 |
@@ -325,7 +326,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 
 ### 5.4 `SetMode` 与主机路径
 
-`control.SetMode(st, cfg, mode, nowMs)` 是唯一的“模式回退”路径：
+`car.SetMode(st, cfg, mode, nowMs)` 是唯一的“模式回退”路径：
 
 - 非法模式号（>3）→ 回退 `Manual` 并锁存 `FailsafeModeChange`；合法但
   `Auto` 且 `AllowAuto=false`、`Link` 且 `AllowLink=false` → 只回退
@@ -341,11 +342,11 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 
 主机 `comm` 路径不调用“回退”：非法值返回 `BAD_PARAM`，不支持的模式返回
 `UNSUPPORTED`，非 Link armed 的 `SetMode(0/1/2)` 返回 `BUSY`，均不改变
-`control.State`。详见 [`protocol.md`](protocol.md) 的权限矩阵。
+`car.State`。详见 [`protocol.md`](protocol.md) 的权限矩阵。
 
 ### 5.5 最终安全门
 
-1. `control.ApplySafety(st, frame)`：若 `!Armed || Failsafe`，强制
+1. `car.ApplySafety(st, frame)`：若 `!Armed || Failsafe`，强制
    `Throttle/Turn/Left/Right/PWML/PWMR/Steering=0`、`SonarAngle=90`；
    保留 `Mode`、`Flags` 供 UI/遥测。
 2. 速度环在安全门之后运行：目标为已门控的 `Left/Right`，只有 50ms 新
@@ -360,7 +361,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 ### 5.6 主机舵机覆盖（AkeMan 特有）
 
 `ApplyAction` 写入的转向/声呐位置会保存为 `hostSteerActive` /
-`hostSonarActive` 覆盖。`control.HostAllows(st, PermTune)` 为真的拍
+`hostSonarActive` 覆盖。`car.HostAllows(st, PermTune)` 为真的拍
 （`!Armed` 或 Link）覆盖优先于驱动帧；`ApplyDrive` 在以下状态转换的
 那一拍清除覆盖一次：
 
@@ -547,9 +548,9 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
 
 | 入口 | 行为 |
 |------|------|
-| PS2 按键 | 调 `control.SetMode`，会回退 Manual、清 PID/Line/Avoid/速度环、disarm |
-| 主机 `System.SetMode` | 先校验权限/配置；拒绝时状态不变；接受时调 `control.SetMode` |
-| 未知/损坏 mode | `control.Update` 兜底 `SetMode(Manual)` 并 disarm |
+| PS2 按键 | 调 `car.SetMode`，会回退 Manual、清 PID/Line/Avoid/速度环、disarm |
+| 主机 `System.SetMode` | 先校验权限/配置；拒绝时状态不变；接受时调 `car.SetMode` |
+| 未知/损坏 mode | `car.Update` 兜底 `SetMode(Manual)` 并 disarm |
 
 ### 6.7 编码器闭环速度环（`control/speed.go`）
 
@@ -588,7 +589,7 @@ UART1 RX 中断/缓冲
   → mailbox.Push(frame)                    （8 槽 SPSC 环，满则丢新帧并置 overflow）
 ```
 
-RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `control.State`。
+RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `car.State`。
 这是为了避免旧版 Arcade 的“RX goroutine 直接写 PCA9685”竞态和 nil panic。
 
 ### 7.2 主环处理链
@@ -603,7 +604,7 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
        ├─ 生成 Action（舵机/声呐/ResetYaw 的延迟硬件动作）
        └─ 返回 Batch.Host（本拍 HostInput + 持久 LastDriveMs）
   → in.Host = batch.Host
-  → control.Update(...)  使用本拍 HostInput 做安全/Link 判断
+  → car.Update(...)  使用本拍 HostInput 做安全/Link 判断
   → hw.ApplyDrive(...)
   → 执行 Actions
   → 写 Replies（主环是唯一 UART 写者）
@@ -669,7 +670,7 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 
 ### 8.1 电机（TB6612FNG）
 
-`firmware/drivers/motor/{logic,tb6612}.go`
+`firmware/driver/motor/{logic,tb6612}.go`
 
 - `SetSpeed(left,right)`，范围 -100..100；`Direction` 按真值表给出
   `IN1/IN2`：正转 1/0、反转 0/1、零速 0/0（滑行）。`Duty(mag,top)` 做
@@ -684,11 +685,11 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
 - `hw.ApplyDrive` 只写 `frame.PWML/PWMR`；目标 `Left/Right` 由控制层保留
   给 UI/遥测，闭环关闭时两者相等。
 - 旧 L298N 实现已归档到
-  `legacy/firmware/drivers/motor/l298n.go`，不得在生产引用。
+  `legacy/firmware/driver/motor/l298n.go`，不得在生产引用。
 
 ### 8.2 转向舵机（AkeMan ch0）
 
-`control.TurnPulseNs(turn, cfg.Servo)`：
+`car.TurnPulseNs(turn, cfg.Servo)`：
 
 ```
 center = MidPulseNs + TrimNs
@@ -740,7 +741,7 @@ turn=0: pulse = center
 - **PS2**：0x45 查询得到的手柄类型按 `DS2_*` 原始编码映射
   （`0x03` DualShock2、`0x01` DualShock、`0x02` GuitarHero、
   `0x0C` legacy DualShock）。
-- **超声**：`Take()` 在 `interrupt.Disable()` 临界区内读取并清除新数据标志，
+- **超声**：`TryRead()` 在 `interrupt.Disable()` 临界区内读取并清除新数据标志，
   保证每份回波恰好消费一次；ISR 只记录脉宽。
 - **编码器/电机**：构造期校验引脚/定时器并在错误时 panic（见 §8.1/§8.4）。
 
@@ -750,7 +751,7 @@ turn=0: pulse = center
 
 ### 9.1 驱动与刷新
 
-`firmware/drivers/oled`、`oled/fb`
+`firmware/driver/oled`、`driver/oled`
 
 - 上电前 `oled.RecoverI2C(PB6, PB7)` 用 9 个 SCL 时钟 + STOP 解除从机
   SDA 死锁；两车 `newHardware` 在 I2C1 Configure 前调用。
@@ -817,19 +818,19 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `pkg/protocol/mailbox.go:34-56` | SPSC 8 槽 | RX 不阻塞控制；主环不阻塞 RX |
 | `firmware/comm/commander.go` `HandleBatch` | 请求→状态/应答/动作 + 锁存驱动回放 | 权限与命令语义集中；两车共用 |
 | `firmware/comm/commander.go` `chassis` | Drive/Wheel/PID/Level 权限与载荷 | 驱动只在 Link+armed；参数只在可调时 |
-| `firmware/akeman/hardware.go` `ReadInputs` | 周期采样/有效窗/PA 取反 | 所有硬件读在主循环；PS2/超声/IR/MPU 分频 |
-| `firmware/akeman/hardware.go` `ApplyDrive` | 唯一电机驱动写入点；同时写安全/控制舵机帧 | 安全门 + 主机覆盖 + 写入缓存；主机动作由 `ApplyAction`、初始化由构造写舵机 |
-| `firmware/akeman/hardware.go` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
-| `firmware/akeman/hardware.go` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
-| `firmware/arcade/hardware.go` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
-| `arcade/hardware.go` `ApplyDrive`/`ApplyAction` | 电机安全门 + 声呐缓存/主机覆盖 | 无转向舵机；`!Armed 或 Link` 下主机 `SetServoAngle` 持久覆盖；Link 下驱动帧声呐角为 -1 表示保持；disarm/failsafe 安全帧仍写 90°；相同角度跳过 I2C（OI-19 关闭） |
+| `firmware/akeman/io.go` `ReadInputs` | 周期采样/有效窗/PA 取反 | 所有硬件读在主循环；PS2/超声/IR/MPU 分频 |
+| `firmware/akeman/io.go` `ApplyDrive` | 唯一电机驱动写入点；同时写安全/控制舵机帧 | 安全门 + 主机覆盖 + 写入缓存；主机动作由 `ApplyAction`、初始化由构造写舵机 |
+| `firmware/akeman/io.go` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
+| `firmware/akeman/io.go` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
+| `firmware/arcade/io.go` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
+| `arcade/io.go` `ApplyDrive`/`ApplyAction` | 电机安全门 + 声呐缓存/主机覆盖 | 无转向舵机；`!Armed 或 Link` 下主机 `SetServoAngle` 持久覆盖；Link 下驱动帧声呐角为 -1 表示保持；disarm/failsafe 安全帧仍写 90°；相同角度跳过 I2C（OI-19 关闭） |
 | `comm/commander.go` `steering`/`imu` | 车型能力检查 | Arcade 的 `Steering.*`/`IMU.ResetYaw` 先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
 | `host/internal/link/link.go:41-48,140-196` | pending 帧队列（上限 32） | 同一次 Read 解出的多余帧供后续 Poll/Request；满时丢最旧，不无限增长 |
-| `drivers/motor/logic.go` `Direction/Duty` | TB6612 真值表/占空比 | `-1` 合法 1% 反转；越界 clamp；纯逻辑 host 测试 |
-| `drivers/ps2/playstation.go` `ReadGamepadFast`/`ReadGamepad` | 单次 0x42 / 最多 5 次重试+重配 | 50ms 快路径不拖垮 10ms 环；示例/自检用稳健路径 |
-| `drivers/ultrasonic/hcsr04.go:79-90` `Take` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
-| `drivers/oled/device.go` `Flush`/`Busy` | 整帧 DMA 非阻塞刷新 | `0x40+1024B`；DMA1_Channel6/I2C1_TX；忙丢帧、超时回退阻塞；`FlushPage` 仅调试 |
-| `drivers/servo/servo.go:38-50` `pulseToTick` | 脉宽→PCA tick | 夹到 0.5–2.5ms；12 位 off tick |
+| `driver/motor/logic.go` `Direction/Duty` | TB6612 真值表/占空比 | `-1` 合法 1% 反转；越界 clamp；纯逻辑 host 测试 |
+| `driver/ps2/playstation.go` `ReadGamepadFast`/`ReadGamepad` | 单次 0x42 / 最多 5 次重试+重配 | 50ms 快路径不拖垮 10ms 环；示例/自检用稳健路径 |
+| `driver/sonar/hcsr04.go` `TryRead` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
+| `driver/oled/device.go` `Flush`/`Busy` | 整帧 DMA 非阻塞刷新 | `0x40+1024B`；DMA1_Channel6/I2C1_TX；忙丢帧、超时回退阻塞；`FlushPage` 仅调试 |
+| `driver/servo/servo.go:38-50` `pulseToTick` | 脉宽→PCA tick | 夹到 0.5–2.5ms；12 位 off tick |
 
 ---
 
@@ -841,7 +842,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 ### 11.1 参数位置
 
 - 车型参数：`firmware/akeman/config.go`、`firmware/arcade/config.go` 的
-  `var cfg = control.Config{...}`。
+  `var cfg = car.Config{...}`。
 - 周期/通道常量：同文件底部 `const`。
 - 运行时可通过主机改 `PID`、`level`、舵机位置；只在 `!Armed` 或 Link 时
   允许；**不写 Flash**，重启回默认值。
@@ -963,7 +964,7 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
 | 随机复位/重启 | 电机/舵机堵转导致电源跌落 | 电池电压、5V/3.3V 纹波、共地 | 分开供电、加去耦/大电容；避免堵转 |
 | Arcade 编译接近 Flash | 余量 28,580B（AkeMan 25,060B） | `-size short` | 仍先精简代码/字符串；两车均已用 `Sleep` 网格（OI-10 关闭） |
 | 上电 panic（编码器/电机） | 编码器引脚与 TIM 不匹配，或 PWM Configure/Channel 失败 | 查 `firmware/board` 与接线；编码器只接受固定复用脚 | 修正引脚/定时器或接线；不要绕过构造校验 |
-| 超声 `Take()` 重复/丢事件 | ISR 与主环竞态 | 确认使用关中断临界区版本 | 当前实现 `interrupt.Disable()` 内单次消费（exactly-once） |
+| 超声 `TryRead()` 重复/丢事件 | ISR 与主环竞态 | 确认使用关中断临界区版本 | 当前实现 `interrupt.Disable()` 内单次消费（exactly-once） |
 | DWT 解锁无效 | M3 无 LAR | 启动日志 DWT 状态 | `DWT_LAR=0xE0001FB0` 在 M3 通常被忽略；失败只降级 PS2/超声时序 |
 | PS2 手柄类型识别错 | 未按 `DS2_*` 原始编码映射 | 启动日志/`GetControllerType` | 使用 0x45 查询原始字节映射；Arcade 连续 3 次坏包才拆本地 presence |
 | 显示局部花屏/撕裂 | 整帧 DMA 传输中的瞬态 | 正常调试现象 | 不需要逐页 dirty；不要在主控制路径 `Wait()` |
@@ -998,10 +999,10 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
 3. `firmware/comm/commander.go`：
    - 在对应 `system/chassis/steering/sonar/imu` 分支加 `case`；
    - 检查 `f.Len` 和取值范围，错误用 `ResultBadParam`；
-   - 权限用 `control.HostAllows(st, PermRead/PermStop/PermTune/PermDrive)`；
-   - 只改 `control.State` 或生成 `Action`；应答用 `b.reply(f, result)`。
+   - 权限用 `car.HostAllows(st, PermRead/PermStop/PermTune/PermDrive)`；
+   - 只改 `car.State` 或生成 `Action`；应答用 `b.reply(f, result)`。
 4. 若需要硬件动作：在 `comm.Action` 加 `ActionKind`，在
-   `firmware/akeman/hardware.go` 与 `firmware/arcade/hardware.go` 的
+   `firmware/akeman/io.go` 与 `firmware/arcade/io.go` 的
    `ApplyAction` 加 case；注意 action 在驱动帧之后执行，且两车能力不同
    （Arcade 无转向舵机/IMU）。
 5. 上位机：`host/internal/link` 加 builder + `ParseCommand`/`Usage`；
@@ -1015,9 +1016,9 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
 
 ### 13.3 新增传感器/驱动
 
-- 驱动放 `firmware/drivers/<name>`，只做电气读/写；纯算法放
+- 驱动放 `firmware/driver/<name>`，只做电气读/写；纯算法放
   `firmware/car`。
-- 在 `control.Inputs` 加字段；在 `ReadInputs` 按周期采样；保留“最近有效
+- 在 `car.Inputs` 加字段；在 `ReadInputs` 按周期采样；保留“最近有效
   值 + 有效窗”的模式，避免单次无效覆盖。
 - 安全相关传感器（IR/超声）必须进入 `obstacleDetected`/避障触发；**电机**
   仍只经 `ApplyDrive`，主机舵机定位只经 `ApplyAction`。

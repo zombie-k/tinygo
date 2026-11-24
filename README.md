@@ -1,7 +1,7 @@
 # TinyGo STM32 双车（`cursor/tinygo_refactor`）
 
-PCB V2 + STM32F103C8T6。本分支按 **tinygo-claude 分层** 重写入口/协议/上位机，
-同时**原样保留** bak 上已板测通过的 PS2、oled、DWT 实现。
+PCB V2 + STM32F103C8T6。扁平共享驱动 + 薄车入口；PS2 / OLED（DMA）/ DWT
+等已板测路径保留在 `firmware/driver/*`。
 
 ## 正式入口
 
@@ -13,15 +13,16 @@ PCB V2 + STM32F103C8T6。本分支按 **tinygo-claude 分层** 重写入口/协�
 ## 目录
 
 ```
-firmware/{akeman,arcade}          装配 + 主循环
-firmware/internal/board           引脚 + DisableJTAG
-firmware/internal/control         混控/PID（纯包）
-firmware/internal/comm            协议 → Action
-firmware/driver/*       ps2 / oled / dwt / motor(TB6612) / …
-pkg/protocol                      帧/CRC/遥测（固件+主机共用）
-host/ioctl                        命令行上位机
-firmware/examples/{ps2,oled}   已测驱动冒烟（不是生产入口）
-legacy/                           旧 app/pkg/sensor 快照
+firmware/{akeman,arcade}   装配 + 主循环（main/config/io/ui/uart）
+firmware/board             引脚 + DisableJTAG
+firmware/car               混控/PID/安全/模式（纯包，可 go test）
+firmware/comm              协议 → Action（纯包）
+firmware/driver/*          motor ps2 oled dwt servo sonar line …
+                           encoder mpu6050 i2cbus
+firmware/examples/*        单外设实机冒烟（非生产入口）
+pkg/protocol               帧/CRC/遥测（固件+主机共用）
+host/desktop               canonical 上位机；host/ioctl 等 CLI
+legacy/                    旧 app/pkg/sensor 快照
 ```
 
 ## 构建 / 烧录（TinyGo 0.44 + 清 CGO）
@@ -31,23 +32,29 @@ legacy/                           旧 app/pkg/sensor 快照
 ./scripts/flash.sh ./firmware/akeman
 ./scripts/flash.sh ./firmware/arcade
 
-# 冒烟
+# 冒烟示例（目录路径，不要指到 main.go）
 ./scripts/flash.sh ./firmware/examples/ps2
 ./scripts/flash.sh ./firmware/examples/oled
+./scripts/flash.sh ./firmware/examples/servo_ps2
 ```
 
 ```bash
-go test ./pkg/protocol ./pkg/textfmt ./firmware/internal/control ./firmware/internal/comm ./firmware/driver/motor
+go test ./pkg/protocol ./pkg/textfmt ./firmware/car ./firmware/comm \
+  ./firmware/driver/motor ./firmware/driver/ps2 ./firmware/driver/servo \
+  ./firmware/driver/sonar ./firmware/driver/line ./firmware/driver/i2cbus
 go run ./host/ioctl -port /dev/ttyUSB0 -ping -listen 3s
 ```
+
+文档索引见 [`docs/README.md`](docs/README.md)。
 
 ## 相对来源
 
 | 保留自 bak（`ps2-oled-example-184a`） | 参考自 tinygo-claude |
 |--------------------------------------|----------------------|
-| `drivers/ps2`（原 `pkg/remote/playstation.go`） | 目录分层、`pkg/protocol`、TB6612、host 思路 |
-| `drivers/oled` + `i2cbus` | 遥测 16B 语义、命令表 |
-| `drivers/dwt` + 超声 DWT 测距 | — |
-| AkeMan 避障状态机思路 | **未**照搬 `firmware/examples/*` |
+| `driver/ps2`（原 `pkg/remote/playstation.go`） | 目录分层、`pkg/protocol`、TB6612、host 思路 |
+| `driver/oled` + `i2cbus`（原 oleddma） | 遥测 16B 语义、命令表 |
+| `driver/dwt` + `driver/sonar` DWT 测距 | — |
+| AkeMan 避障状态机思路 | **未**照搬旧 `firmware/examples/*` 为生产入口 |
 
 电机统一 **TB6612FNG**（20kHz，STBY 硬件上拉）。
+OLED 仅 DMA 路径（`driver/oled`）；已删除会卡死的阻塞轮询实现。

@@ -1,6 +1,6 @@
 # 验证记录（AkeMan / Arcade）
 
-- 日期：2026-11-23（TB6612 / 编码器闭环 / OLED DMA 能力迁移后复测）
+- 日期：2026-11-24（扁平重构文档同步；电脑侧复测）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / Python 3（本机）
 - 目标：STM32F103C8T6（bluepill），PCB V2
 - 依据：设计 §13.3 的 14 项实车清单 + 新能力 A1–A10；需求 [`requirements.md`](requirements.md)
@@ -46,16 +46,18 @@ go test -count=1 \
   ./firmware/comm \
   ./pkg/protocol \
   ./pkg/textfmt \
-  ./firmware/drivers/motor \
-  ./firmware/drivers/oled \
-  ./firmware/drivers/oled/fb \
-  ./firmware/drivers/servo \
-  ./firmware/drivers/mpu6050 \
-  ./firmware/drivers/ps2/buttons \
+  ./firmware/driver/motor \
+  ./firmware/driver/servo \
+  ./firmware/driver/mpu6050 \
+  ./firmware/driver/ps2 \
+  ./firmware/driver/sonar \
+  ./firmware/driver/line \
+  ./firmware/driver/i2cbus \
   ./host/internal/link
 ```
 
-当前结果：11 个包全部 `ok`，207 个 Go 测试（见 §4）。
+当前结果：12 个包全部 `ok`，218 个 Go 测试（见 §4）。
+OLED/DWT/encoder 依赖 TinyGo/`machine`，不在 host `go test` 范围。
 
 ### 2.3 Host 构建与 Python 协议测试
 
@@ -84,8 +86,7 @@ Task 21 + 审计修复最终结果（2026-11-23）：
 
 - `gofmt -l firmware pkg host` **无输出**（`pkg/oleddma` 旧包已归档，例外消除）。
 - 两条 `grep` 均无输出：生产代码不导入旧 `pkg/`、`sensor/`、`legacy/`。
-  `firmware/drivers/oled/fb/font.go` 只有一句“字模来自旧包”的
-  注释，不是 import。
+  字模已并入 `firmware/driver/oled`；生产不导入 `legacy/pkg/oleddma`。
 
 ### 2.5 一键脚本与目录验收
 
@@ -141,7 +142,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 ### 3.1 外设示例（仅编译，未实机）
 
-`scripts/build-examples.sh` 的 8 个示例均通过 `tinygo build -size short`：
+`scripts/build-examples.sh` 的示例均通过（含 oled_demo/bluetooth/servo_ps2） `tinygo build -size short`：
 
 | 示例 | Flash | RAM |
 |------|------:|----:|
@@ -149,7 +150,8 @@ tinygo flash -target=bluepill ./firmware/arcade
 | `ps2` | 15,648 | 3,596 |
 | `motor` | 11,504 | 4,084 |
 | `sonar` | 9,048 | 3,604 |
-| `tracking` | 8,368 | 3,444 |
+| `line` | （见构建输出） | （见构建输出） |
+| `oled_demo` / `bluetooth` / `servo_ps2` | （见构建输出） | （见构建输出） |
 | `mpu6050` | 12,968 | 3,560 |
 | `servo` | 10,672 | 3,488 |
 | `encoder` | 8,532 | 3,444 |
@@ -158,25 +160,26 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 ## 4. 单元测试覆盖摘要
 
-本次实际运行（2026-11-23）：
+本次实际运行（2026-11-24 电脑侧复测）：
 
 | 包 | `Test*` 函数数 | 结果 | 主要覆盖 |
 |----|---------------:|------|----------|
-| `firmware/car` | 90 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Link；安全门/PS2 失联/Stop/SetMode；速度环开环/PID/斜率/死区/换向/堵转锁存/溢出；`FailsafeStall` |
-| `firmware/comm` | 47 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、速度环三条命令、增益/量程边界、舵机动作、坏长度/未知命令、同批清除、Link 驱动锁存、Status bit4、无分配 |
-| `pkg/protocol` | 24 | ok | golden 帧、CRC8、编解码往返、坏 CRC/Tail/VER/LEN 重同步、噪声/截断、遥测布局、mailbox FIFO/溢出/并发 |
+| `firmware/car` | 103 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Link；安全门/PS2 失联/Stop/SetMode；速度环开环/PID/斜率/死区/换向/堵转锁存/溢出；`FailsafeStall` |
+| `firmware/comm` | 57 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、速度环三条命令、增益/量程边界、舵机动作、坏长度/未知命令、同批清除、Link 驱动锁存、Status bit4、无分配 |
+| `pkg/protocol` | 27 | ok | golden 帧、CRC8、编解码往返、坏 CRC/Tail/VER/LEN 重同步、噪声/截断、遥测布局、mailbox FIFO/溢出/并发 |
 | `pkg/textfmt` | 5 | ok | Itoa/AppendItoa 正/负/0/最小 int、无分配；HexString；Clamp16 |
-| `firmware/drivers/motor` | 3 | ok | 限幅、TB6612 方向真值表、Duty 公式 |
-| `firmware/drivers/oled` | 9 | ok | 整帧线上格式、水平寻址初始化、阻塞失败重试、页回退、Device 内存预算 |
-| `firmware/drivers/oled/fb` | 12 | ok | 页布局、像素裁剪、ShowLine/ShowLineBytes 字模/边界、dirty、Page/Bytes 切片、无分配 |
-| `firmware/drivers/servo` | 1 | ok | 脉宽→tick 钳位 |
-| `firmware/drivers/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw 重置时间基线 |
-| `firmware/drivers/ps2/buttons` | 4 | ok | 按键边沿、首次包基线、无幻影按键、低有效 |
-| `host/internal/link` | 8 | ok | 多帧入队、Request 跳过非匹配、pending 优先、队列上限、超时；速度环 CLI 载荷/边界；Status bit4 |
-| `host/desktop/test_protocol.py` | 6（Python） | ok | SetReady/SetTelemetry 编号、Steering 单字节载荷、遥测/flags、重同步 |
+| `firmware/driver/motor` | 4 | ok | 限幅、TB6612 方向真值表、Duty/Calib |
+| `firmware/driver/servo` | 1 | ok | 脉宽→tick 钳位 |
+| `firmware/driver/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw |
+| `firmware/driver/ps2` | 5 | ok | `ButtonState` 边沿、首次包基线、无幻影按键、低有效 |
+| `firmware/driver/sonar` | 1 | ok | 脉宽→距离换算 |
+| `firmware/driver/line` | 1 | ok | 循迹位格式化/读取辅助 |
+| `firmware/driver/i2cbus` | 2 | ok | 控制优先锁 / 抢占语义 |
+| `host/internal/link` | 8 | ok | 多帧入队、Request 匹配、队列上限、超时；速度环 CLI |
+| `host/desktop/test_protocol.py` | 6（Python） | ok | SetReady/SetTelemetry、Steering、遥测/flags、重同步 |
 | `host/bluetooth/test_btctl.py` | 4（Python） | ok | MAC 校验、rfcomm 计划、desktop 协议路径 |
 | `host/gui/test_protocol.py` | 23（Python） | ok | legacy GUI 的 golden/CRC/帧/遥测往返 |
-| **合计** | **207 Go + 33 Python** | **全部 ok** | 未统计语句覆盖率；以行为/边界测试为主 |
+| **合计** | **218 Go + 33 Python** | **全部 ok** | OLED/DWT/encoder 需 TinyGo，不在 host 表内 |
 
 未覆盖/仅代码审查：
 
@@ -190,7 +193,7 @@ tinygo flash -target=bluepill ./firmware/arcade
 | 检查 | 结果 | 证据/备注 |
 |------|------|-----------|
 | 两车 `tinygo build` | ✅ 通过 | 2026-11-23，尺寸见 §3 |
-| Host 单元测试 | ✅ 通过 | 11 包 207 个 Go 测试 |
+| Host 单元测试 | ✅ 通过 | 12 包 218 个 Go 测试 |
 | Host CLI 构建 | ✅ 通过 | `ioctl`/`pi4b`/`gamepad` |
 | 桌面/蓝牙自检 | ✅ 通过 | `desktop/main.py --self-test`、`btctl.py --self-test` |
 | 外设示例构建 | ✅ 通过 | 8 个示例，尺寸见 §3.1；**未实机** |
@@ -248,7 +251,7 @@ A1–A5 为审计修复引入的判据，A6–A10 为 TB6612/编码器闭环/OLE
 | A2 | DWT 解锁与计时 | 启动日志 `DWT enabled`；示波器测 Trig 10µs 与 Echo 回波；M3 未实现 `DWT_LAR=0xE0001FB0` 时写入被忽略属正常 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A3 | 编码器引脚校验 | 按 TIM3=PA6/PA7、TIM2=PA0/PA1 接线；交换 A/B 只改计数方向；接错应在构造期 panic 而不是恒 0 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A4 | PS2 控制器类型 | 0x45 查询类型字节按 `DS2_*` 显示；模拟/数字模式与按键一致；Arcade 连续 3 次坏包才拆本地 presence | ☐ 通过 ☐ 失败 ☐ 未执行 |
-| A5 | 超声 exactly-once | 每 50ms 先 `Take()` 再 `Trigger()`；无重复消费/丢事件；无效回波不覆盖最近有效值 | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A5 | 超声 exactly-once | 每 50ms 先 `TryRead()` 再 `Trigger()`；无重复消费/丢事件；无效回波不覆盖最近有效值 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A6 | TB6612 20kHz/STBY | 示波器测 PB8/PB9 20kHz；STBY 高；IN1/IN2 真值表；Stop=滑行、Brake=短路 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A7 | 编码器方向/量程 | 手动前进时两轮 `encL/encR` 同号；开环满速实测 50ms 脉冲数，填入 `MaxPulses` | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A8 | 闭环首次运行 | 架起车轮，`closedloop 0` 验证方向；`closedloop 1` 后小目标起步；急停/断编码器应锁存 `Stall` | ☐ 通过 ☐ 失败 ☐ 未执行 |

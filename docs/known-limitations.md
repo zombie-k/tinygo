@@ -58,8 +58,9 @@
   做长时间驾驶/调参验证。`host/gui` 是 legacy，不作为新功能依据。
 - `host/bluetooth/btctl.py` 的 AT 扫描/配置/rfcomm/Ping 尚未在真实 HC-05
   上逐项验证；`configure` 会持久化模块参数，必须先 dry-run 再 `--apply`。
-- `firmware/examples` 的 8 个示例只通过 TinyGo 构建；OLED/PS2/电机/超声/
-  循迹/MPU/舵机/编码器的接线、方向、极性和机械端点仍需逐个实机确认。
+- `firmware/examples`（含 `oled`/`oled_demo`/`bluetooth`/`servo_ps2` 等）只通过
+  TinyGo 构建；OLED/PS2/电机/超声/循迹/MPU/舵机/编码器的接线、方向、极性
+  和机械端点仍需逐个实机确认。
 - 示例不是生产固件：不包含安全状态机、Link/权限、模式仲裁；不能替代
   HW-01..HW-17 或 A1–A10。
 
