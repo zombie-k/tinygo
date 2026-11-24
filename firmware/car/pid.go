@@ -1,0 +1,59 @@
+// 增量式 PID（循迹等共用）。
+package car
+
+// 本文件是整数 PID：u = Kp·e + Ki·Σe + Kd·(e-e_prev)。
+// 增益约定 ×1000，输出同样 ×1000，调用方除回 1000；积分项按绝对值限幅
+// 做抗饱和。控制器无时间步长参数，默认按固定 tick 调用。
+
+// PID 是带积分抗饱和的整数 PID 控制器。
+// 增益按约定 ×1000：ComputeError 的输出也按同样比例缩放。
+type PID struct {
+	// Kp、Ki、Kd 是 PID 系数（×1000）。
+	Kp, Ki, Kd int32
+
+	integral    int32 // 误差累加和 Σe
+	maxIntegral int32 // 积分项绝对值限幅
+	prevError   int32 // 上一次 ComputeError 的误差
+}
+
+// NewPID 构造 PID 控制器。增益 ×1000；maxIntegral 是积分累加和的绝对值
+// 上限（抗饱和）。
+func NewPID(kp, ki, kd, maxIntegral int32) PID {
+	return PID{
+		Kp:          kp,
+		Ki:          ki,
+		Kd:          kd,
+		maxIntegral: maxIntegral,
+	}
+}
+
+// SetPID 更新增益并清空积分与上次误差历史。
+func SetPID(p *PID, kp, ki, kd int32) {
+	p.Kp = kp
+	p.Ki = ki
+	p.Kd = kd
+	p.Reset()
+}
+
+// Reset 清空积分和上次误差，不改变增益。模式切换/进入 Link 时调用。
+func (p *PID) Reset() {
+	p.integral = 0
+	p.prevError = 0
+}
+
+// ComputeError 对已算好的误差执行一步 PID（调用方已完成 target-current，
+// 正误差对应正修正）。返回值为 Kp·e + Ki·Σe + Kd·(e-e_prev)，整体 ×1000。
+// 每步先把误差累加进积分，再夹到 ±maxIntegral，防止积分饱和。
+func (p *PID) ComputeError(err int32) int32 {
+	p.integral += err
+	if p.integral > p.maxIntegral {
+		p.integral = p.maxIntegral
+	} else if p.integral < -p.maxIntegral {
+		p.integral = -p.maxIntegral
+	}
+
+	derivative := err - p.prevError
+	p.prevError = err
+
+	return p.Kp*err + p.Ki*p.integral + p.Kd*derivative
+}
