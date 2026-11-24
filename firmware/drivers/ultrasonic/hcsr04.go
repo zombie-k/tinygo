@@ -12,8 +12,8 @@
 // Trigger 空转。
 //
 // 两种用法：
-//   - 非阻塞：Trigger → 稍后 Take（车上 50ms 节拍用这个）
-//   - 同步阻塞：Measure 内部 Trigger 并自旋等到回波或超时（示例/调试用）
+//   - 非阻塞：Trigger → 稍后 Take（车上 50ms 节拍；依赖 Echo 双沿中断）
+//   - 同步阻塞：Measure 轮询 Echo 电平计时，不走中断路径（示例/调试用）
 package ultrasonic
 
 import (
@@ -27,6 +27,9 @@ var (
 	trigger = machine.PB12
 	echo    = machine.PB13
 
+	// echoIRQ 表示 Register 已为 Echo 挂上双沿中断（非阻塞路径）。
+	echoIRQ bool
+
 	// startCycle 是 Echo 上升沿的周期数。主循环 Trigger 会清零它，ISR 会
 	// 写它；竞态最多丢掉一次半程测量，不会产出错误距离。
 	startCycle uint32 // Echo 上升沿的 cycle 计数
@@ -39,15 +42,18 @@ var (
 // Register 配置 Trig/Echo 引脚并使能 Echo 中断。
 // Echo 用下拉输入，避免模块未接时引脚悬空误触发。DWT 是计时基准，所以在这里
 // 一并启用；DWT 启用失败则不挂中断，后续 Trigger/Take 都不会产生数据。
+// Measure 同步路径不依赖这里挂的中断，但同样需要 DWT。
 func Register(_trigger, _echo machine.Pin) {
 	trigger = _trigger
 	echo = _echo
+	echoIRQ = false
 
 	echo.Configure(machine.PinConfig{Mode: machine.PinInputPulldown})
 	trigger.Configure(machine.PinConfig{Mode: machine.PinOutput})
 
 	if dwt.Enable() {
 		echo.SetInterrupt(machine.PinToggle, echoISP) // 上升、下降沿都进中断
+		echoIRQ = true
 	}
 }
 
@@ -114,11 +120,13 @@ func Take() (mm int32, ok bool) {
 // HC-SR04 手册常见最大 Echo 约 38 ms；30 ms 约覆盖 5 m 往返，超时即视为无回波。
 const DEFAULT_MEASURE_TIMEOUT_NS uint32 = 30_000_000
 
-// Measure 同步阻塞测距：先丢弃未消费结果，再 Trigger，然后自旋等待 Echo
-// 下降沿发布数据并 Take。timeoutNs≤0 时用 DEFAULT_MEASURE_TIMEOUT_NS。
+// Measure 同步阻塞测距：发 Trig 后轮询 Echo 高低电平，用 DWT 量脉宽。
+// 不经过 Echo ISR，也不调用 Take/interrupt.Disable。timeoutNs≤0 时用
+// DEFAULT_MEASURE_TIMEOUT_NS。
 //
-// 等待期间保持开中断，Echo ISR 才能写 lastPulse/hasNewData；这里只做忙等，
-// 不调用 Delay/Sleep。DWT 未启用或超时返回 (0, false)。
+// 若 Register 已挂 Echo 中断，测量期间会暂时摘掉该脚回调，测完再挂回，
+// 避免 ISR 与轮询抢同一沿、弄脏非阻塞路径的 hasNewData。DWT 未启用或
+// 超时/毛刺返回 (0, false)。
 func Measure(timeoutNs int64) (mm int32, ok bool) {
 	if !dwt.IsEnabled() {
 		return 0, false
@@ -133,17 +141,46 @@ func Measure(timeoutNs int64) (mm int32, ok bool) {
 		}
 	}
 
-	// 丢掉可能残留的旧测量，避免立刻“成功”返回上一次结果。
-	_, _ = Take()
-	Trigger()
+	// 摘掉 Echo 中断：同步路径只认轮询结果。
+	if echoIRQ {
+		_ = echo.SetInterrupt(0, nil)
+	}
+	defer func() {
+		hasNewData = 0
+		startCycle = 0
+		if echoIRQ {
+			_ = echo.SetInterrupt(machine.PinToggle, echoISP)
+		}
+	}()
+
+	trigger.Low()
+	dwt.DelayNs(2000)
+	trigger.High()
+	dwt.DelayNs(10000)
+	trigger.Low()
 
 	limit := dwt.NanosToCycles(ns)
-	start := dwt.Get()
-	for dwt.Get()-start < limit {
-		if hasNewData != 0 {
-			return Take()
+	t0 := dwt.Get()
+
+	// 等上升沿（Echo 变高）。
+	for !echo.Get() {
+		if dwt.Get()-t0 >= limit {
+			return 0, false
 		}
 	}
-	// 踩线时刻 ISR 刚置位时再消费一次，避免假超时。
-	return Take()
+	rise := dwt.Get()
+
+	// 等下降沿（Echo 变低）。
+	for echo.Get() {
+		if dwt.Get()-t0 >= limit {
+			return 0, false
+		}
+	}
+	fall := dwt.Get()
+
+	diff := fall - rise
+	if diff <= 500 {
+		return 0, false
+	}
+	return DistanceFromPulseNs(dwt.CyclesToNanos(diff)), true
 }
