@@ -1,5 +1,12 @@
 package dwt
 
+import (
+	"device/arm"
+	"machine"
+	"runtime/volatile"
+	"unsafe"
+)
+
 /*
 STM32（以及大多数 Cortex-M3/M4 芯片）内部有一个调试单元叫做 DWT (Data Watchpoint and Trace)。它有一个寄存器 CYCCNT，每经过一个 CPU 时钟周期就会 +1。
 开销：读取它只需要 1 条汇编指令，耗时 几纳秒。
@@ -7,13 +14,14 @@ STM32（以及大多数 Cortex-M3/M4 芯片）内部有一个调试单元叫做 
 内存：0 内存分配，就是一个单纯的 uint32 寄存器读取。
 */
 
-/*
 // --- Cortex-M DWT 寄存器定义 ---
 const (
-	DEM_CR     = 0xE000EDFC
+	DEM_CR     = 0xE000EDFC // DEMCR
 	DWT_CTRL   = 0xE0001000
 	DWT_CYCCNT = 0xE0001004
-	DWT_LAR    = 0xE000FB00
+	// CoreSight LAR：DWT base 0xE0001000 + 0xFB0。带软件锁的核（部分 M4/M7）
+	// 需写 0xC5ACCE55；Cortex-M3/F103 无此锁，写此处多为 RAZ/WI。
+	DWT_LAR = 0xE0001FB0
 )
 
 const (
@@ -34,45 +42,62 @@ func Enable() bool {
 	if enabled {
 		return true
 	}
-	// 1. 软件解锁
-	lar := (*uint32)(unsafe.Pointer(uintptr(DWT_LAR)))
-	*lar = 0xC5ACCE55
 
-	// 2. 开启调试时钟
-	demcr := (*uint32)(unsafe.Pointer(uintptr(DEM_CR)))
-	*demcr |= 0x0100000
+	// --- 阶段 1: 环境准备 ---
+	// 开启 TRCENA (DEBUG Exception and Monitor Control Register)
+	// 这是访问 DWT 的“总开关”，冷启动时必须手动置位
+	demcr := (*volatile.Register32)(unsafe.Pointer(uintptr(DEM_CR)))
+	demcr.Set(demcr.Get() | (1 << 24))
+	memoryBarrier()
 
+	// 2. 软件解锁 DWT（有 LAR 的核需要；F103 上无害）
+	writeRegister(uintptr(DWT_LAR), 0xC5ACCE55)
+
+	// --- 阶段 2: 强制重置状态机 ---
+	// 先彻底关闭 DWT 计数器，防止冷启动时处于中间态
+	regCtrl.Set(0) // Disable CYCCNT
+	memoryBarrier()
+
+	// 清零计数器
 	regCycCnt.Set(0)
+	memoryBarrier()
 
-	// 3. 开启周期计数
-	//dwtCtrl := (*uint32)(unsafe.Pointer(uintptr(DWT_CTRL)))
-	//*dwtCtrl |= 1
-	currentCtrl := regCtrl.Get()
-	regCtrl.Set(currentCtrl | 1)
+	// 重新开启计数器 (CYCCNTENA)
+	regCtrl.Set(1)
+	memoryBarrier()
 
-	for retry := 0; retry < 5; retry++ {
-		// 4. 自检
-		start := Get()
-		for i := 0; i < 10000; i++ {
+	// --- 阶段 3: 循环自检 ---
+	// 冷启动时，时钟切换（HSI->HSE->PLL）可能正在进行，通过增加重试次数覆盖这段波动期
+	for retry := 0; retry < 10; retry++ {
+		start := regCycCnt.Get()
+		// 稍微拉长一点等待时间，确保时钟慢速时也能检测到变化
+		for i := 0; i < 5000; i++ {
 			arm.Asm("nop")
 		}
-		end := Get()
-		if start != end {
-			enabled = true
-			cpuFreq = machine.CPUFrequency()
+		end := regCycCnt.Get()
 
-			// 缓存微秒系数 (兼容旧代码)
-			cyclesPerMicros = cpuFreq / 1000000
+		// != 而非 >：重试路径不清零时，CYCCNT 回绕仍能判活
+		if end != start {
+			enabled = true
+			// 重新获取频率，防止冷启动时 RCC 还没切到 72MHz 的旧值
+			cpuFreq = machine.CPUFrequency()
+			if cpuFreq == 0 {
+				cpuFreq = 72000000 // 默认保底
+			}
+			cyclesPerMicros = cpuFreq / 1_000_000
 			if cyclesPerMicros == 0 {
 				cyclesPerMicros = 72
 			}
 			return true
 		}
-		// 如果没动，尝试“踢”一下：先关再开
-		regCtrl.Set(currentCtrl &^ 1) // 关
+
+		// 如果失败，尝试抖动（Toggle）控制位
+		regCtrl.Set(0)
 		arm.Asm("nop")
-		regCtrl.Set(currentCtrl | 1) // 开
+		regCtrl.Set(1)
+		memoryBarrier()
 	}
+
 	return false
 }
 
@@ -114,7 +139,11 @@ func DelayNs(ns uint32) {
 }
 
 func MicrosToCycles(us uint32) uint32 {
-	return us * cyclesPerMicros
+	v := uint64(us) * uint64(cyclesPerMicros)
+	if v > 0xffff_ffff {
+		return 0xffff_ffff
+	}
+	return uint32(v)
 }
 
 func CyclesToMicros(cycles uint32) uint32 {
@@ -129,7 +158,7 @@ func DelayUs(us uint32) {
 		return
 	}
 	start := Get()
-	target := us * cyclesPerMicros
+	target := MicrosToCycles(us)
 	for Get()-start < target {
 		arm.Asm("nop")
 	}
@@ -140,32 +169,32 @@ type Ticker struct {
 	period uint32
 }
 
+// NewTicker 创建周期触发器。首次 Tick 在 intervalUs 之后（非立即触发）。
+// 调用前应先 Enable；未使能时 period 可能为 0，Tick 会一直返回 false。
 func NewTicker(intervalUs uint32) *Ticker {
 	now := Get()
 	cycles := MicrosToCycles(intervalUs)
-	return &Ticker{next: now, period: cycles}
+	return &Ticker{next: now + cycles, period: cycles}
 }
 
 func (t *Ticker) Tick() bool {
-	if !enabled {
+	if !enabled || t.period == 0 {
 		return false
 	}
 	now := Get()
 	if int32(now-t.next) >= 0 {
 		t.next += t.period
-		//t.next = now + t.period
 		return true
 	}
 	return false
 }
 
 func (t *Ticker) Tick2(now uint32) bool {
-	if !enabled {
+	if !enabled || t.period == 0 {
 		return false
 	}
 	if int32(now-t.next) >= 0 {
 		t.next += t.period
-		//t.next = now + t.period
 		return true
 	}
 	return false
@@ -199,5 +228,16 @@ func (t *Ticker) RemainingWithCycles(now uint32) uint32 {
 	return diff
 }
 
+// memoryBarrier 内存屏障，确保指令执行顺序
+// 在修改控制寄存器（如 DEMCR, LAR）后必须调用
+func memoryBarrier() {
+	arm.Asm("dsb") // Data Synchronization Barrier: 确保数据写入完成
+	arm.Asm("isb") // Instruction Synchronization Barrier: 清空流水线，确保后续指令读取最新状态
+}
 
-*/
+// writeRegister 封装 volatile 写入，减少代码冗余
+func writeRegister(addr uintptr, value uint32) {
+	reg := (*volatile.Register32)(unsafe.Pointer(addr))
+	reg.Set(value)
+	memoryBarrier()
+}
