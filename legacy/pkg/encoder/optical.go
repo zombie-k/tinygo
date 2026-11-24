@@ -6,7 +6,7 @@ import (
 )
 
 // ==========================================
-// 1. 光电编码器 (Optical OpticalEncoder) - 单通道
+// 1. 光电编码器 (OPTICAL OpticalEncoder) - 单通道
 // ==========================================
 type OpticalEncoder struct {
 	pin   machine.Pin

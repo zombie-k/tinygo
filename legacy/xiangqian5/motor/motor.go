@@ -13,14 +13,14 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-const MotorInterval = 100 * time.Millisecond
-const PS2Interval = 50 * time.Millisecond
+const MOTOR_INTERVAL = 100 * time.Millisecond
+const PS2_INTERVAL = 50 * time.Millisecond
 const (
-	MinPulseNs = 500_000
-	MidPulseNs = 1500_000
-	MaxPulseNs = 2500_000
-	PeriodNs   = 20_000_000
-	PeriodUs   = 20_000
+	MIN_PULSE_NS = 500_000
+	MID_PULSE_NS = 1500_000
+	MAX_PULSE_NS = 2500_000
+	PERIOD_NS    = 20_000_000
+	PERIOD_US    = 20_000
 )
 
 // PCB V2
@@ -157,7 +157,7 @@ func l298n() {
 	uart.Write([]byte("PlayStation2 Initialized: CLK->PA5, SEL->PA4, CMD->PA3, DAT->PA2\r\n"))
 
 	servos = pca9685.New(machine.I2C1, 0x40)
-	err := servos.Configure(pca9685.PWMConfig{Period: PeriodNs})
+	err := servos.Configure(pca9685.PWMConfig{Period: PERIOD_NS})
 	println("pca9685", err)
 
 	oled = display.NewOLED(machine.I2C1, 0x3C)
@@ -167,9 +167,9 @@ func l298n() {
 	driver = motor.NewL298N(machine.TIM4, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
 	driver.Stop()
 
-	ticker := time.NewTicker(MotorInterval)
+	ticker := time.NewTicker(MOTOR_INTERVAL)
 	defer ticker.Stop()
-	ps2Ticker := time.NewTicker(PS2Interval)
+	ps2Ticker := time.NewTicker(PS2_INTERVAL)
 	defer ps2Ticker.Stop()
 	retry := 0
 
@@ -211,28 +211,28 @@ func l298n() {
 				rx := ps2.GetStick(remote.PSS_RX)
 				ry := ps2.GetStick(remote.PSS_RY)
 
-				pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(ps2.Analog(remote.PSS_LX))/255
-				if pulseNs > MaxPulseNs {
-					pulseNs = MaxPulseNs
+				pulseNs := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(ps2.Analog(remote.PSS_LX))/255
+				if pulseNs > MAX_PULSE_NS {
+					pulseNs = MAX_PULSE_NS
 				}
-				if pulseNs < MinPulseNs {
-					pulseNs = MinPulseNs
+				if pulseNs < MIN_PULSE_NS {
+					pulseNs = MIN_PULSE_NS
 				}
 
 				if ps2.Button(remote.PSB_L1) || ps2.Button(remote.PSB_L2) {
-					pulseNs = MidPulseNs
+					pulseNs = MID_PULSE_NS
 				}
 				if ps2.Button(remote.PSB_R1) || ps2.Button(remote.PSB_R2) {
 					ly = 0
 					ry = 0
 				}
 				if ps2.Button(remote.PSB_START) {
-					pulseNs = MidPulseNs
+					pulseNs = MID_PULSE_NS
 					ly = 0
 					ry = 0
 				}
 
-				val := uint32(pulseNs/1000) * 4096 / PeriodUs
+				val := uint32(pulseNs/1000) * 4096 / PERIOD_US
 				if val > 4095 {
 					val = 4095
 				}

@@ -6,9 +6,9 @@ import (
 )
 
 const (
-	StormWindowUs  = 10000
-	StormThreshold = 5
-	CooldownUs     = 100000
+	STORM_WINDOW_US = 10000
+	STORM_THRESHOLD = 5
+	COOLDOWN_US     = 100000
 )
 
 // DigitalSensor 映射配置

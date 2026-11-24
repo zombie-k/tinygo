@@ -11,7 +11,7 @@ func (d *Device) startDMA(flushIdx uint8) bool {
 	d.busy.Set(1)
 	src := &d.frames[flushIdx]
 	src.ctrl = 0x40
-	payload := make([]byte, 1+BufLen)
+	payload := make([]byte, 1+BUF_LEN)
 	payload[0] = 0x40
 	copy(payload[1:], src.pix[:])
 	_ = d.i2c.Tx(d.addr, payload, nil)

@@ -124,7 +124,7 @@ func main() {
 	for {
 		oled.Clear()
 
-		// --- Debug 信息展示区 ---
+		// --- DEBUG 信息展示区 ---
 		// 方便调试：直接指定行号显示不同参数
 		oled.ShowLine(0, "--- SYSTEM DEBUG ---")
 		oled.ShowLine(1, "I2C Init: OK")

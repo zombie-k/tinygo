@@ -20,11 +20,11 @@ import (
 	************************************************
 */
 const (
-	NecHeader = 13500
-	NecRepeat = 11250
-	NecBit1   = 2250
-	NecBit0   = 1120
-	Tolerance = 350 // 稍微放宽容差到 350us
+	NEC_HEADER = 13500
+	NEC_REPEAT = 11250
+	NEC_BIT1   = 2250
+	NEC_BIT0   = 1120
+	TOLERANCE  = 350 // 稍微放宽容差到 350us
 )
 
 var (
@@ -57,9 +57,9 @@ func main() {
 // 辅助函数：判断时间是否在允许误差范围内
 func match(val, target uint32) bool {
 	if val > target {
-		return val-target < Tolerance
+		return val-target < TOLERANCE
 	}
-	return target-val < Tolerance
+	return target-val < TOLERANCE
 }
 
 func handleInterrupt(p machine.Pin) {
@@ -74,25 +74,25 @@ func handleInterrupt(p machine.Pin) {
 	// --- 状态机解析 ---
 
 	// 1. 检查引导码 (Start Bit)
-	if match(us, NecHeader) {
+	if match(us, NEC_HEADER) {
 		buffer = 0
 		bitCount = 0
 		return
 	}
 
 	// 2. 检查重复码 (按住不放)
-	if match(us, NecRepeat) {
+	if match(us, NEC_REPEAT) {
 		return
 	}
 
 	// 3. 解析数据位
 	if bitCount < 32 {
-		if match(us, NecBit1) {
+		if match(us, NEC_BIT1) {
 			// 逻辑 1
 			// 标准 NEC 协议是 LSB First (低位在前)，先收到的是 bit0
 			buffer |= (1 << bitCount)
 			bitCount++
-		} else if match(us, NecBit0) {
+		} else if match(us, NEC_BIT0) {
 			// 逻辑 0
 			// 默认为0，无需操作 (因为 buffer 初始化为 0)
 			bitCount++
@@ -113,7 +113,7 @@ func handleInterrupt(p machine.Pin) {
 
 func printCode(code uint32) {
 	uart.Write([]byte("Code: 0x"))
-	
+
 	digits := "0123456789ABCDEF"
 	for i := 7; i >= 0; i-- {
 		shift := i * 4

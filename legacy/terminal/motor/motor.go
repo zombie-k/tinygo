@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const MotorInterval = 100 * time.Millisecond
+const MOTOR_INTERVAL = 100 * time.Millisecond
 
 var (
 	uart = machine.UART1
@@ -56,7 +56,7 @@ func ctrl() {
 
 	parser := ioctrl.NewParser()
 
-	ticker := time.NewTicker(MotorInterval)
+	ticker := time.NewTicker(MOTOR_INTERVAL)
 	defer ticker.Stop()
 	for {
 		if uart.Buffered() > 0 {
@@ -64,15 +64,15 @@ func ctrl() {
 			ok, pkt := parser.Feed(b)
 			if ok {
 				switch pkt.Type {
-				case ioctrl.DevMotor:
+				case ioctrl.DEV_MOTOR:
 					switch pkt.Cmd {
-					case ioctrl.MotorCmdSetSpeed:
+					case ioctrl.MOTOR_CMD_SET_SPEED:
 						left := binary.BigEndian.Uint16(pkt.Payload[:2])
 						right := binary.BigEndian.Uint16(pkt.Payload[2:4])
 						driver.SetSpeed(int16(left), int16(right))
 						//motorCtrl.SetTarget(int16(left), int16(right))
 						uart.Write([]byte("left:" + strconv.Itoa(int(left)) + ", right:" + strconv.Itoa(int(right)) + "\r\n"))
-					case ioctrl.MotorCmdStop:
+					case ioctrl.MOTOR_CMD_STOP:
 						driver.Stop()
 						//motorCtrl.Reset()
 						uart.Write([]byte("stop\r\n"))
@@ -111,7 +111,7 @@ func l298n() {
 
 	parser := ioctrl.NewParser()
 
-	ticker := time.NewTicker(MotorInterval)
+	ticker := time.NewTicker(MOTOR_INTERVAL)
 	defer ticker.Stop()
 	loopCount := 0
 
@@ -122,10 +122,10 @@ func l298n() {
 			if ok {
 				led.Low() // 亮灯
 				uart.Write([]byte("CMD OK"))
-				if pkt.Type == ioctrl.DevMotor {
+				if pkt.Type == ioctrl.DEV_MOTOR {
 					uart.Write([]byte("motor:" + "\r\n"))
 					switch pkt.Cmd {
-					case ioctrl.MotorCmdSetSpeed:
+					case ioctrl.MOTOR_CMD_SET_SPEED:
 						oled.Clear()
 						left := int16(binary.BigEndian.Uint16(pkt.Payload[:2]))
 						uart.Write([]byte("left:" + strconv.Itoa(int(left)) + "\r\n"))
@@ -135,7 +135,7 @@ func l298n() {
 						driver.SetSpeedRight(int16(right))
 						oled.ShowLine(2, line1)
 						oled.Display()
-					case ioctrl.MotorCmdStop:
+					case ioctrl.MOTOR_CMD_STOP:
 						driver.Stop()
 					}
 				}

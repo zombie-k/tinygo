@@ -7,8 +7,8 @@ import (
 
 const (
 	// 寄存器基址和偏移量
-	RccApb2Enr = 0x40021018 // RCC_APB2ENR 寄存器地址
-	AfioMapr   = 0x40010004 // AFIO_MAPR 寄存器地址
+	RCC_APB2_ENR = 0x40021018 // RCC_APB2ENR 寄存器地址
+	AFIO_MAPR    = 0x40010004 // AFIO_MAPR 寄存器地址
 )
 
 // DisableJTAG 关闭 JTAG 但保留 SWD
@@ -16,11 +16,11 @@ const (
 func DisableJTAG() {
 	// 1. 开启 AFIO (复用功能 IO) 时钟
 	// RCC_APB2ENR 的第 0 位是 AFIOEN
-	rccReg := (*volatile.Register32)(unsafe.Pointer(uintptr(RccApb2Enr)))
+	rccReg := (*volatile.Register32)(unsafe.Pointer(uintptr(RCC_APB2_ENR)))
 	rccReg.Set(rccReg.Get() | (1 << 0))
 
 	// 2. 修改 AFIO_MAPR 寄存器的 SWJ_CFG 位 (第 24, 25, 26 位)
-	afioReg := (*volatile.Register32)(unsafe.Pointer(uintptr(AfioMapr)))
+	afioReg := (*volatile.Register32)(unsafe.Pointer(uintptr(AFIO_MAPR)))
 	current := afioReg.Get()
 
 	// 先清除原有的 SWJ_CFG 配置 (清零 24~26 位)

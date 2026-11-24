@@ -14,25 +14,25 @@ package remote
 */
 
 const (
-	KeyOnOff    = 0xBA45FF00
-	KeyMode     = 0xB946FF00
-	KeyMute     = 0xB847FF00
-	KeyNext     = 0xBB44FF00
-	KeyBackward = 0xBF40FF00
-	KeyForward  = 0xBC43FF00
-	KeyEQ       = 0xF807FF00
-	KeyVolDecr  = 0xEA15FF00
-	KeyVolIncr  = 0xF609FF00
-	Key0        = 0xE619FF00
-	KeyRPT      = 0xE619FF00
-	KeySD       = 0xF20DFF00
-	Key1        = 0xF30CFF00
-	Key2        = 0xE718FF00
-	Key3        = 0xA15EFF00
-	Key4        = 0xF708FF00
-	Key5        = 0xE31CFF00
-	Key6        = 0xA55AFF00
-	Key7        = 0xBD42FF00
-	Key8        = 0xAD52FF00
-	Key9        = 0xB54AFF00
+	KEY_ON_OFF   = 0xBA45FF00
+	KEY_MODE     = 0xB946FF00
+	KEY_MUTE     = 0xB847FF00
+	KEY_NEXT     = 0xBB44FF00
+	KEY_BACKWARD = 0xBF40FF00
+	KEY_FORWARD  = 0xBC43FF00
+	KEY_EQ       = 0xF807FF00
+	KEY_VOL_DECR = 0xEA15FF00
+	KEY_VOL_INCR = 0xF609FF00
+	KEY0         = 0xE619FF00
+	KEY_RPT      = 0xE619FF00
+	KEY_SD       = 0xF20DFF00
+	KEY1         = 0xF30CFF00
+	KEY2         = 0xE718FF00
+	KEY3         = 0xA15EFF00
+	KEY4         = 0xF708FF00
+	KEY5         = 0xE31CFF00
+	KEY6         = 0xA55AFF00
+	KEY7         = 0xBD42FF00
+	KEY8         = 0xAD52FF00
+	KEY9         = 0xB54AFF00
 )

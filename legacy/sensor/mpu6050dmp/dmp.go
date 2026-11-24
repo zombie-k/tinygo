@@ -8,8 +8,8 @@ import (
 	"tinygo.org/x/drivers"
 )
 
-// DefaultI2CAddress 为 MPU6050 的默认 I2C 地址（AD0 接 GND 时）
-const DefaultI2CAddress = 0x68
+// DEFAULT_I2_C_ADDRESS 为 MPU6050 的默认 I2C 地址（AD0 接 GND 时）
+const DEFAULT_I2_C_ADDRESS = 0x68
 
 // Dev 表示一个已连接在 I2C 总线上的 MPU6050 DMP 设备。
 // 使用前需调用 Configure() 完成 DMP 固件加载与使能。
@@ -17,13 +17,13 @@ type Dev struct {
 	bus  drivers.I2C
 	addr uint16
 	// packet 用于缓存最近一次读出的 42 字节 FIFO 包，便于解析四元数/陀螺/加速度
-	packet [dmpPacketSize]byte
+	packet [DMP_PACKET_SIZE]byte
 }
 
-// New 创建设备。bus 为已配置的 I2C（如 machine.I2C1），addr 通常为 DefaultI2CAddress(0x68)。
+// New 创建设备。bus 为已配置的 I2C（如 machine.I2C1），addr 通常为 DEFAULT_I2_C_ADDRESS(0x68)。
 func New(bus drivers.I2C, addr uint16) *Dev {
 	if addr == 0 {
-		addr = DefaultI2CAddress
+		addr = DEFAULT_I2_C_ADDRESS
 	}
 	return &Dev{bus: bus, addr: addr}
 }
@@ -58,19 +58,19 @@ func (d *Dev) setMemoryBank(bank uint8, prefetch, userBank bool) error {
 	if userBank {
 		v |= 1 << 5
 	}
-	return d.writeReg(regBankSel, v)
+	return d.writeReg(REG_BANK_SEL, v)
 }
 
 // setMemoryStartAddress 设置 DMP 存储区内的起始地址（0~255）。
 func (d *Dev) setMemoryStartAddress(addr uint8) error {
-	return d.writeReg(regMemStartAddr, addr)
+	return d.writeReg(REG_MEM_START_ADDR, addr)
 }
 
 // writeMemoryBlock 将 data 写入当前选中的 DMP 存储区，从当前起始地址开始，按 16 字节块写入。
 // 与 jrowberg 的 writeMemoryBlock 行为一致，用于加载 DMP 固件。
 func (d *Dev) writeMemoryBlock(data []byte) error {
-	for i := 0; i < len(data); i += dmpChunkSize {
-		end := i + dmpChunkSize
+	for i := 0; i < len(data); i += DMP_CHUNK_SIZE {
+		end := i + DMP_CHUNK_SIZE
 		if end > len(data) {
 			end = len(data)
 		}
@@ -81,7 +81,7 @@ func (d *Dev) writeMemoryBlock(data []byte) error {
 		}
 		// 再逐个字节写入 MEM_R_W（每次写会 auto-increment）
 		for _, b := range chunk {
-			if err := d.writeReg(regMemRW, b); err != nil {
+			if err := d.writeReg(REG_MEM_RW, b); err != nil {
 				return err
 			}
 		}
@@ -92,34 +92,34 @@ func (d *Dev) writeMemoryBlock(data []byte) error {
 // reset 软件复位 MPU6050，复位后需等待约 30ms 再配置。
 func (d *Dev) reset() error {
 	// PWR_MGMT_1: 置位 DEVICE_RESET
-	return d.writeReg(regPWRMgmt1, 1<<regDeviceResetBit)
+	return d.writeReg(REG_PWR_MGMT1, 1<<REG_DEVICE_RESET_BIT)
 }
 
 // setSleepEnabled 打开/关闭睡眠模式。DMP 使用时应关闭睡眠。
 func (d *Dev) setSleepEnabled(enabled bool) error {
 	v := uint8(0)
 	if enabled {
-		v = 1 << regSleepBit
+		v = 1 << REG_SLEEP_BIT
 	}
 	// 读-改-写，保留其他位（如时钟源）
 	var cur uint8
-	if err := d.readReg(regPWRMgmt1, &cur); err != nil {
+	if err := d.readReg(REG_PWR_MGMT1, &cur); err != nil {
 		return err
 	}
-	cur &^= 1 << regSleepBit
+	cur &^= 1 << REG_SLEEP_BIT
 	cur |= v
-	return d.writeReg(regPWRMgmt1, cur)
+	return d.writeReg(REG_PWR_MGMT1, cur)
 }
 
-// setClockSource 设置时钟源。clk 常用 regClkPLLZGyro(0x03) 即 PLL Z Gyro。
+// setClockSource 设置时钟源。clk 常用 REG_CLK_PLLZ_GYRO(0x03) 即 PLL Z Gyro。
 func (d *Dev) setClockSource(clk uint8) error {
 	var cur uint8
-	if err := d.readReg(regPWRMgmt1, &cur); err != nil {
+	if err := d.readReg(REG_PWR_MGMT1, &cur); err != nil {
 		return err
 	}
-	cur &^= (0x07 << regClkSelBit)
-	cur |= (clk << regClkSelBit)
-	return d.writeReg(regPWRMgmt1, cur)
+	cur &^= (0x07 << REG_CLK_SEL_BIT)
+	cur |= (clk << REG_CLK_SEL_BIT)
+	return d.writeReg(REG_PWR_MGMT1, cur)
 }
 
 // setSlaveAddress 设置 I2C 从机地址（DMP 初始化时从机 0 会先设为 0x7F 再改为 0x68）。
@@ -134,64 +134,64 @@ func (d *Dev) setSlaveAddress(num, addr uint8) error {
 // setI2CMasterModeEnabled 使能/禁用 I2C 主机模式。
 func (d *Dev) setI2CMasterModeEnabled(enabled bool) error {
 	var cur uint8
-	if err := d.readReg(regUserCtrl, &cur); err != nil {
+	if err := d.readReg(REG_USER_CTRL, &cur); err != nil {
 		return err
 	}
 	if enabled {
-		cur |= 1 << i2cMstEnBit
+		cur |= 1 << I2C_MST_EN_BIT
 	} else {
-		cur &^= 1 << i2cMstEnBit
+		cur &^= 1 << I2C_MST_EN_BIT
 	}
-	return d.writeReg(regUserCtrl, cur)
+	return d.writeReg(REG_USER_CTRL, cur)
 }
 
 // resetI2CMaster 复位 I2C 主机状态。
 func (d *Dev) resetI2CMaster() error {
 	var cur uint8
-	if err := d.readReg(regUserCtrl, &cur); err != nil {
+	if err := d.readReg(REG_USER_CTRL, &cur); err != nil {
 		return err
 	}
-	cur |= userCtrlI2CMstRst
-	return d.writeReg(regUserCtrl, cur)
+	cur |= USER_CTRL_I2_C_MST_RST
+	return d.writeReg(REG_USER_CTRL, cur)
 }
 
 // setIntEnabled 设置中断使能位。mask 为 INT_ENABLE 寄存器的位掩码（如 DMP+ FIFO_OFLOW）。
 func (d *Dev) setIntEnabled(mask uint8) error {
-	return d.writeReg(regIntEnable, mask)
+	return d.writeReg(REG_INT_ENABLE, mask)
 }
 
 // resetFIFO 清空 FIFO（写 USER_CTRL 的 FIFO_RESET 位）。
 func (d *Dev) resetFIFO() error {
 	var cur uint8
-	if err := d.readReg(regUserCtrl, &cur); err != nil {
+	if err := d.readReg(REG_USER_CTRL, &cur); err != nil {
 		return err
 	}
-	cur |= userCtrlFIFORst
-	return d.writeReg(regUserCtrl, cur)
+	cur |= USER_CTRL_FIFO_RST
+	return d.writeReg(REG_USER_CTRL, cur)
 }
 
 // setDMPEnabled 使能 DMP；同时可置位 FIFO_EN。
 func (d *Dev) setDMPEnabled(enabled bool) error {
 	var cur uint8
-	if err := d.readReg(regUserCtrl, &cur); err != nil {
+	if err := d.readReg(REG_USER_CTRL, &cur); err != nil {
 		return err
 	}
 	if enabled {
-		cur |= userCtrlDMPEn | userCtrlFIFOEn
+		cur |= USER_CTRL_DMP_EN | USER_CTRL_FIFO_EN
 	} else {
-		cur &^= (userCtrlDMPEn | userCtrlFIFOEn)
+		cur &^= (USER_CTRL_DMP_EN | USER_CTRL_FIFO_EN)
 	}
-	return d.writeReg(regUserCtrl, cur)
+	return d.writeReg(REG_USER_CTRL, cur)
 }
 
 // resetDMP 复位 DMP 内核。
 func (d *Dev) resetDMP() error {
 	var cur uint8
-	if err := d.readReg(regUserCtrl, &cur); err != nil {
+	if err := d.readReg(REG_USER_CTRL, &cur); err != nil {
 		return err
 	}
-	cur |= userCtrlDMPRst
-	return d.writeReg(regUserCtrl, cur)
+	cur |= USER_CTRL_DMP_RST
+	return d.writeReg(REG_USER_CTRL, cur)
 }
 
 // Configure 执行完整的 DMP 初始化流程：复位 → 关睡眠 → 时钟 → 从机配置 → 写入固件 → 使能 DMP 与 FIFO。
@@ -211,7 +211,7 @@ func (d *Dev) Configure() error {
 	// 3. 检查硬件版本（可选，仅读 DMP 存储区 user[16][6]）
 	d.setMemoryBank(0x10, true, true)
 	d.setMemoryStartAddress(0x06)
-	// 可在此 readReg(regMemRW, &rev) 读版本，此处省略
+	// 可在此 readReg(REG_MEM_RW, &rev) 读版本，此处省略
 
 	// 4. 恢复 bank 选择为 0
 	d.setMemoryBank(0, false, false)
@@ -224,26 +224,26 @@ func (d *Dev) Configure() error {
 	time.Sleep(20 * time.Millisecond)
 
 	// 6. 时钟源：PLL Z Gyro
-	if err := d.setClockSource(regClkPLLZGyro); err != nil {
+	if err := d.setClockSource(REG_CLK_PLLZ_GYRO); err != nil {
 		return err
 	}
 
 	// 7. 使能 DMP 与 FIFO 溢出中断
-	if err := d.setIntEnabled(intDMP | intFIFOOvr); err != nil {
+	if err := d.setIntEnabled(INT_DMP | INT_FIFO_OVR); err != nil {
 		return err
 	}
 
 	// 8. 加载 DMP 固件：按 bank 写入 1929 字节
-	if len(dmpFirmware) != dmpCodeSize {
+	if len(dmpFirmware) != DMP_CODE_SIZE {
 		// 固件长度必须一致
-		return nil // 或返回错误，依包内是否导出 dmpCodeSize
+		return nil // 或返回错误，依包内是否导出 DMP_CODE_SIZE
 	}
 	for bank := 0; bank < 8; bank++ {
-		offset := bank * dmpBankSize
+		offset := bank * DMP_BANK_SIZE
 		if offset >= len(dmpFirmware) {
 			break
 		}
-		end := offset + dmpBankSize
+		end := offset + DMP_BANK_SIZE
 		if end > len(dmpFirmware) {
 			end = len(dmpFirmware)
 		}
@@ -281,10 +281,10 @@ func (d *Dev) Configure() error {
 // GetFIFOCount 返回当前 FIFO 中未读字节数（0~1024）。
 func (d *Dev) GetFIFOCount() (uint16, error) {
 	var h, l uint8
-	if err := d.readReg(regFIFOCountH, &h); err != nil {
+	if err := d.readReg(REG_FIFO_COUNT_H, &h); err != nil {
 		return 0, err
 	}
-	if err := d.readReg(regFIFOCountL, &l); err != nil {
+	if err := d.readReg(REG_FIFO_COUNT_L, &l); err != nil {
 		return 0, err
 	}
 	return uint16(h)<<8 | uint16(l), nil
@@ -296,18 +296,18 @@ func (d *Dev) PacketAvailable() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return n >= dmpPacketSize, nil
+	return n >= DMP_PACKET_SIZE, nil
 }
 
 // GetFIFOPacket 从 FIFO 中读出一个 42 字节包到内部缓存，并可通过 Packet() 取得。
 // 若 FIFO 中字节数不足 42，则不读并返回 false。
 func (d *Dev) GetFIFOPacket() (ok bool, err error) {
 	n, err := d.GetFIFOCount()
-	if err != nil || n < dmpPacketSize {
+	if err != nil || n < DMP_PACKET_SIZE {
 		return false, err
 	}
 	// 从 FIFO_R_W(0x74) 连续读 42 字节
-	if err := d.readRegBlock(regFIFORW, d.packet[:]); err != nil {
+	if err := d.readRegBlock(REG_FIFORW, d.packet[:]); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -355,9 +355,9 @@ func YawCentiDegFromQuat(w, x, y, z int16) int32 {
 	qy := int32(y)
 	qz := int32(z)
 	// Q30 下 yaw = atan2(2*(qx*qy - qw*qz), 2*(qw^2+qx^2) - 1)。
-	// 用整数：num = 2*(qx*qy - qw*qz)，den = 2*(qw^2+qx^2) - quatScale^2，比例与浮点一致。
+	// 用整数：num = 2*(qx*qy - qw*qz)，den = 2*(qw^2+qx^2) - QUAT_SCALE^2，比例与浮点一致。
 	num := 2 * (qx*qy - qw*qz)
-	den := 2*(qw*qw+qx*qx) - int32(quatScale)*int32(quatScale)
+	den := 2*(qw*qw+qx*qx) - int32(QUAT_SCALE)*int32(QUAT_SCALE)
 	// 若 den 为 0，按 90° 处理
 	if den == 0 {
 		if num >= 0 {

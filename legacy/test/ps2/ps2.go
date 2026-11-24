@@ -12,9 +12,9 @@ import (
 
 // 定义脉冲范围 (单位: 纳秒)
 const (
-	MinPulseNs = 544 * 1000   // 0.5ms -> 0度
-	MaxPulseNs = 2500 * 1000  // 2.5ms -> 180度
-	PeriodNs   = 20000 * 1000 // 20ms 周期 (50Hz)
+	MIN_PULSE_NS = 544 * 1000   // 0.5ms -> 0度
+	MAX_PULSE_NS = 2500 * 1000  // 2.5ms -> 180度
+	PERIOD_NS    = 20000 * 1000 // 20ms 周期 (50Hz)
 )
 
 var (
@@ -32,7 +32,7 @@ var (
 )
 
 var (
-	//a         = PeriodNs * 2.5 / 180
+	//a         = PERIOD_NS * 2.5 / 180
 	StepPulse = 50000
 )
 
@@ -54,7 +54,7 @@ func main() {
 	ch, _ = pwm.Channel(servo)
 
 	time.Sleep(time.Second * 2)
-	uart.Write([]byte("\r\n=== PS2 Controller Debug Tool ===\r\n"))
+	uart.Write([]byte("\r\n=== PS2 Controller DEBUG Tool ===\r\n"))
 	uart.Write([]byte("Wiring: CLK->PB1, CMD->PB0, SEL->PA7, DAT->PA6\r\n"))
 	dwt.Enable()
 
@@ -111,24 +111,24 @@ func setServoAngle(tick int) {
 		tick = 255
 	}
 	// 线性插值计算目标脉宽
-	target := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(255-tick)/255
+	target := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(255-tick)/255
 
 	setServoPulse(int(target))
 }
 
 func setServoPulse(pulseNs int) {
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
+	if pulseNs > MAX_PULSE_NS {
+		pulseNs = MAX_PULSE_NS
 	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
+	if pulseNs < MIN_PULSE_NS {
+		pulseNs = MIN_PULSE_NS
 	}
 
 	// [核心修复] 使用 Top() 计算正确的寄存器值
 	// 公式：寄存器值 = (目标脉宽 / 总周期) * 计数器最大值
 	// 注意全用 uint64 防止乘法溢出
 	top := uint64(pwm.Top())
-	val := (uint64(pulseNs) * top) / uint64(PeriodNs)
+	val := (uint64(pulseNs) * top) / uint64(PERIOD_NS)
 
 	// 设置占空比
 	pwm.Set(ch, uint32(val))

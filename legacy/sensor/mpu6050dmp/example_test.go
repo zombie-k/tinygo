@@ -10,7 +10,7 @@ import (
 // 包内布局：W [0:2], X [4:6], Y [8:10], Z [12:14]，大端 int16，Q30 定点。
 func ExampleGetQuaternionInt16FromPacket() {
 	// 模拟一帧 DMP 包（仅前 16 字节用于四元数；实际应从 GetFIFOPacket 取得）
-	packet := make([]byte, dmpPacketSize)
+	packet := make([]byte, DMP_PACKET_SIZE)
 	// 示例：W=16384(1.0), X=0, Y=0, Z=0 -> 无旋转
 	packet[0], packet[1] = 0x40, 0x00 // W 大端 0x4000 = 16384
 	packet[4], packet[5] = 0x00, 0x00
@@ -18,7 +18,7 @@ func ExampleGetQuaternionInt16FromPacket() {
 	packet[12], packet[13] = 0x00, 0x00
 
 	w, x, y, z := GetQuaternionInt16FromPacket(packet)
-	fmt.Printf("W=%d X=%d Y=%d Z=%d (Q30, 真实值=val/%d)\n", w, x, y, z, quatScale)
+	fmt.Printf("W=%d X=%d Y=%d Z=%d (Q30, 真实值=val/%d)\n", w, x, y, z, QUAT_SCALE)
 	// output: W=16384 X=0 Y=0 Z=0 (Q30, 真实值=val/16384)
 }
 
@@ -45,7 +45,7 @@ func ExampleYawCentiDegFromQuat() {
 //
 //	func main() {
 //	    machine.I2C1.Configure(machine.I2CConfig{Frequency: 400_000, SDA: machine.PB7, SCL: machine.PB6})
-//	    dmp := mpu6050dmp.New(machine.I2C1, mpu6050dmp.DefaultI2CAddress)
+//	    dmp := mpu6050dmp.New(machine.I2C1, mpu6050dmp.DEFAULT_I2_C_ADDRESS)
 //	    if err := dmp.Configure(); err != nil { ... }  // 加载固件、使能 DMP
 //
 //	    for {

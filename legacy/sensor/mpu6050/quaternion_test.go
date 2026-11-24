@@ -8,8 +8,8 @@ import (
 )
 
 func TestQuatScale(t *testing.T) {
-	if QuatScale != 16384 {
-		t.Fatalf("QuatScale want 16384 got %d", QuatScale)
+	if QUAT_SCALE != 16384 {
+		t.Fatalf("QUAT_SCALE want 16384 got %d", QUAT_SCALE)
 	}
 }
 

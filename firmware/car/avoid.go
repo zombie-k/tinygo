@@ -220,7 +220,7 @@ func avoidSample(in AvoidInput) int32 {
 	return in.DistMM
 }
 
-// avoidChoose 把 IR 结果融合进扫描结果，选出最通畅的方向，并启动转向相位。
+// AVOID_CHOOSE 把 IR 结果融合进扫描结果，选出最通畅的方向，并启动转向相位。
 func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	dists := &st.Dists
 	// IR 触发会否决整侧扇区：声呐锥形波束可能漏掉低矮或细窄障碍，而 IR

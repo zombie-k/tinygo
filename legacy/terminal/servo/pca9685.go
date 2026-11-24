@@ -12,13 +12,13 @@ const (
 	// 0.5ms = (0.5/20)*4096 ≈ 102
 	// 2.5ms = (2.5/20)*4096 ≈ 512
 
-	MinCount = 102 //
-	MaxCount = 512
-	MaxTop   = 4095
+	MIN_COUNT = 102 //
+	MAX_COUNT = 512
+	MAX_TOP   = 4095
 
 	// 脉宽范围 (纳秒)
 
-	MidPulseUs = 1500000
+	MID_PULSE_US = 1500000
 )
 
 var buffer = make([]byte, 64)
@@ -37,7 +37,7 @@ func _pca9685() {
 	}
 
 	dev := pca9685.New(i2c, 0x40)
-	if err := dev.Configure(pca9685.PWMConfig{Period: PeriodNs}); err != nil {
+	if err := dev.Configure(pca9685.PWMConfig{Period: PERIOD_NS}); err != nil {
 		println("i2c configure failed:", err)
 		return
 	}

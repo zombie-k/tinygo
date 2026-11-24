@@ -13,9 +13,9 @@ import (
 
 // 手柄模式
 const (
-	ModeDigital  = 0x41 // 数字模式（绿灯模式） (ID: 0x41, 数据长度 3 字节)
-	ModeAnalog   = 0x73 // 摇杆模式（红灯模式）(ID: 0x73, 数据长度 9 字节)
-	ModePressure = 0x79 // 压力感应模式 (ID: 0x79, 数据长度 21 字节)
+	MODE_DIGITAL  = 0x41 // 数字模式（绿灯模式） (ID: 0x41, 数据长度 3 字节)
+	MODE_ANALOG   = 0x73 // 摇杆模式（红灯模式）(ID: 0x73, 数据长度 9 字节)
+	MODE_PRESSURE = 0x79 // 压力感应模式 (ID: 0x79, 数据长度 21 字节)
 )
 
 // PlayStation Buttons (数字按键)
@@ -67,20 +67,20 @@ const (
 // --- 控制器类型（Arduino readType() 的返回码，不是 type_read 的 raw 字节）---
 // raw：0x03=DS2，0x01=DS/Guitar，0x0C=无线 DS。见 GetControllerType。
 const (
-	DS2_Unknown    = 0x00
-	DS2_DualShock  = 0x01
-	DS2_GuitarHero = 0x02
-	DS2_DualShock2 = 0x03
+	DS2_UNKNOWN     = 0x00
+	DS2_DUAL_SHOCK  = 0x01
+	DS2_GUITAR_HERO = 0x02
+	DS2_DUAL_SHOCK2 = 0x03
 )
 
 // 手柄通讯指令常量
 const (
-	CommandRead         byte = 0x42 // 读取数据 (Data Read)
-	CommandConfig       byte = 0x43 // 配置模式 (Enter/Exit Config Mode)
-	CommandSetMode      byte = 0x44 // 模式切换 (Set Mode: Analog/Digital)
-	CommandQueryType    byte = 0x45 // 查询手柄 ID/类型 (Query Controller Type)
-	CommandSetupRumble  byte = 0x4D // 配置震动电机映射 (Setup Rumble/Motors)
-	CommandSetPressures byte = 0x4F // 开启/配置压力感应 (Set Pressures Configuration)
+	COMMAND_READ          byte = 0x42 // 读取数据 (Data Read)
+	COMMAND_CONFIG        byte = 0x43 // 配置模式 (Enter/Exit Config Mode)
+	COMMAND_SET_MODE      byte = 0x44 // 模式切换 (Set Mode: Analog/Digital)
+	COMMAND_QUERY_TYPE    byte = 0x45 // 查询手柄 ID/类型 (Query Controller Type)
+	COMMAND_SETUP_RUMBLE  byte = 0x4D // 配置震动电机映射 (Setup Rumble/Motors)
+	COMMAND_SET_PRESSURES byte = 0x4F // 开启/配置压力感应 (Set Pressures Configuration)
 )
 
 // 时序常数 (单位: 微秒)
@@ -96,16 +96,16 @@ const (
 
 var (
 	// 配置指令序列
-	enter_config    = []byte{0x01, CommandConfig, 0x00, 0x01, 0x00}
-	set_mode        = []byte{0x01, CommandSetMode, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00}
-	set_bytes_large = []byte{0x01, CommandSetPressures, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00}
-	exit_config     = []byte{0x01, CommandConfig, 0x00, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
+	enter_config    = []byte{0x01, COMMAND_CONFIG, 0x00, 0x01, 0x00}
+	set_mode        = []byte{0x01, COMMAND_SET_MODE, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00}
+	set_bytes_large = []byte{0x01, COMMAND_SET_PRESSURES, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00}
+	exit_config     = []byte{0x01, COMMAND_CONFIG, 0x00, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
 	// Arduino-PS2X: {0x01,0x4D,0x00,0x00,0x01} — 必须 5 字节，多发会干扰配置
-	enable_rumble = []byte{0x01, CommandSetupRumble, 0x00, 0x00, 0x01}
-	type_read     = []byte{0x01, CommandQueryType, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
+	enable_rumble = []byte{0x01, COMMAND_SETUP_RUMBLE, 0x00, 0x00, 0x01}
+	type_read     = []byte{0x01, COMMAND_QUERY_TYPE, 0x00, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A}
 )
 
-const Debug = false
+const DEBUG = false
 
 type PlayStation struct {
 	dat, cmd, att, clk machine.Pin
@@ -221,7 +221,7 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 	}
 
 	// 与 PS2X 一致：读包命令放在栈上，避免包级全局被多实例踩踏
-	dword := [9]byte{0x01, CommandRead, 0, m1, motor2, 0, 0, 0, 0}
+	dword := [9]byte{0x01, COMMAND_READ, 0, m1, motor2, 0, 0, 0, 0}
 	var dword2 [12]byte
 
 	for retryCnt := 0; retryCnt < 5; retryCnt++ {
@@ -235,7 +235,7 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 		}
 
 		// 如果手柄处于压力感应模式 (0x79)，读取剩余 12 字节数据
-		if p.ps2data[1] == ModePressure {
+		if p.ps2data[1] == MODE_PRESSURE {
 			for i := 0; i < 12; i++ {
 				p.ps2data[i+9] = p.gamepad_shiftinout(dword2[i])
 			}
@@ -264,7 +264,7 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 	p.buttons = (uint16(p.ps2data[4]) << 8) | uint16(p.ps2data[3])
 	p.lastReadCycle = dwt.Get()
 
-	if Debug {
+	if DEBUG {
 		print("] Recv: [ ")
 		for i := 0; i < 9; i++ {
 			print(hex(p.ps2data[i]), " ")
@@ -285,7 +285,7 @@ func (p *PlayStation) ConfigGamepad(pressures, rumble bool) int {
 	p.ReadGamepad(false, 0)
 
 	// 如果握手 ID 不对，返回 1 (未发现手柄)
-	if p.ps2data[1] != ModeDigital && p.ps2data[1] != 0x42 && p.ps2data[1] != ModeAnalog && p.ps2data[1] != ModePressure {
+	if p.ps2data[1] != MODE_DIGITAL && p.ps2data[1] != 0x42 && p.ps2data[1] != MODE_ANALOG && p.ps2data[1] != MODE_PRESSURE {
 		return 1
 	}
 
@@ -317,13 +317,13 @@ func (p *PlayStation) ConfigGamepad(pressures, rumble bool) int {
 		p.ReadGamepad(false, 0)
 		// 对齐 PS2X：开 pressures 必须进 0x79；仅模拟则 0x73 即可
 		if pressures {
-			if p.ps2data[1] == ModePressure {
+			if p.ps2data[1] == MODE_PRESSURE {
 				break
 			}
-			if p.ps2data[1] == ModeAnalog {
+			if p.ps2data[1] == MODE_ANALOG {
 				return 3 // 进了模拟但压力模式未开
 			}
-		} else if p.ps2data[1] == ModeAnalog || p.ps2data[1] == ModePressure {
+		} else if p.ps2data[1] == MODE_ANALOG || p.ps2data[1] == MODE_PRESSURE {
 			break
 		}
 		if y == 10 {

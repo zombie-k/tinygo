@@ -11,10 +11,10 @@ import (
 // 详见 PROTOCOL.md「显存怎么排布」。
 // ---------------------------------------------------------------------------
 const (
-	Width  = 128
-	Height = 64
-	Pages  = Height / 8 // 8
-	BufLen = Width * Pages
+	WIDTH   = 128
+	HEIGHT  = 64
+	PAGES   = HEIGHT / 8 // 8
+	BUF_LEN = WIDTH * PAGES
 )
 
 // frame 是「可直接给 DMA 当源」的一整帧。
@@ -26,8 +26,8 @@ const (
 //
 // DMA 从 &ctrl 开始传 1025 字节，OLED 先看到 0x40，再吃满一屏像素。
 type frame struct {
-	ctrl byte         // 必须保持 0x40
-	pix  [BufLen]byte // page*128+x 索引，见 SetPixel
+	ctrl byte          // 必须保持 0x40
+	pix  [BUF_LEN]byte // page*128+x 索引，见 SetPixel
 }
 
 // Device 一台挂在 I2C 上的 SSD1306。
@@ -51,8 +51,8 @@ func New(i2c *machine.I2C, addr uint8) *Device {
 	d := &Device{
 		i2c:    i2c,
 		addr:   uint16(addr),
-		width:  Width,
-		height: Height,
+		width:  WIDTH,
+		height: HEIGHT,
 	}
 	// 两帧头都写上数据控制字节，之后再也别改成 0x00
 	d.frames[0].ctrl = 0x40
@@ -130,7 +130,7 @@ func (d *Device) SetPixel(x, y int16, on bool) {
 	}
 	page := y >> 3
 	bit := uint8(y & 7)
-	i := int(page)*Width + int(x)
+	i := int(page)*WIDTH + int(x)
 	if on {
 		d.frames[d.drawIdx].pix[i] |= 1 << bit
 	} else {
@@ -151,7 +151,7 @@ func (d *Device) drawString(x, y int16, s string) {
 	for i := 0; i < len(s); i++ {
 		d.drawChar(cx, y, s[i])
 		cx += 6 // 5 像素字宽 + 1 列空隙
-		if cx > Width-6 {
+		if cx > WIDTH-6 {
 			break
 		}
 	}

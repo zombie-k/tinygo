@@ -9,7 +9,7 @@ import (
 
 // --- DWT 寄存器定义 ---
 const (
-	DEMCR      = 0xE000EDFC // Debug Exception and Monitor Control Register
+	DEMCR      = 0xE000EDFC // DEBUG Exception and Monitor Control Register
 	DWT_CTRL   = 0xE0001000 // DWT Control Register
 	DWT_CYCCNT = 0xE0001004 // DWT Cycle Count Register
 	DWT_LAR    = 0xE000FB00 // Lock Access Register (部分芯片需要解锁)
@@ -45,7 +45,7 @@ func main() {
 			time.Sleep(500 * time.Millisecond)
 		}
 	} else {
-		uart.Write([]byte("[FAILURE] DWT is Dead (Hardware Missing).\r\n"))
+		uart.Write([]byte("[FAILURE] DWT is Dead (HARDWARE Missing).\r\n"))
 		// 失败：慢闪
 		for {
 			led.Set(!led.Get())

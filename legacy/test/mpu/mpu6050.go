@@ -49,7 +49,7 @@ func main() {
 	time.Sleep(2000 * time.Millisecond)
 	// MPU6050 与 I2C1 同总线 (PB6/PB7)，地址 0x68；水平/垂直安装见 mpu6050 包注释
 	mpu = mpu6050.New(machine.I2C1)
-	mpu.SetYawAxis(mpu6050.YawAxisY, 1)
+	mpu.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
 
 	uart.Write([]byte("[STM32] MPU6050: 2s 后校准陀螺，请保持小车静止...\r\n"))
 	time.Sleep(2 * time.Second)

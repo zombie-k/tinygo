@@ -11,7 +11,7 @@ import (
 type SerialReceiver struct {
 	PortName string
 	BaudRate int
-	outChan  chan [protocol.PayloadSize]byte
+	outChan  chan [protocol.PAYLOAD_SIZE]byte
 	done     chan struct{}
 }
 
@@ -19,12 +19,12 @@ func NewSerialReceiver(portName string, baudRate int) *SerialReceiver {
 	return &SerialReceiver{
 		PortName: portName,
 		BaudRate: baudRate,
-		outChan:  make(chan [protocol.PayloadSize]byte, 100),
+		outChan:  make(chan [protocol.PAYLOAD_SIZE]byte, 100),
 		done:     make(chan struct{}),
 	}
 }
 
-func (r *SerialReceiver) Start() (<-chan [protocol.PayloadSize]byte, error) {
+func (r *SerialReceiver) Start() (<-chan [protocol.PAYLOAD_SIZE]byte, error) {
 	mode := &serial.Mode{BaudRate: r.BaudRate}
 	port, err := serial.Open(r.PortName, mode)
 	if err != nil {
@@ -68,25 +68,25 @@ func (r *SerialReceiver) readLoop(port serial.Port) {
 		buf = append(buf, tmp[:n]...)
 		fmt.Println(string(buf))
 
-		for len(buf) >= protocol.PacketLen {
-			if buf[0] != protocol.Magic0 || (buf[1] != protocol.Magic1 && buf[1] != protocol.Magic1Resp && buf[1] != protocol.Magic1Err) {
+		for len(buf) >= protocol.PACKET_LEN {
+			if buf[0] != protocol.MAGIC0 || (buf[1] != protocol.MAGIC1 && buf[1] != protocol.MAGIC1_RESP && buf[1] != protocol.MAGIC1_ERR) {
 				buf = buf[1:]
 				continue
 			}
-			if buf[protocol.PacketLen-1] != protocol.EOF {
+			if buf[protocol.PACKET_LEN-1] != protocol.EOF {
 				buf = buf[1:]
 				continue
 			}
-			packet := buf[:protocol.PacketLen]
-			var payload [protocol.PayloadSize]byte
-			copy(payload[:], packet[4:4+protocol.PayloadSize])
+			packet := buf[:protocol.PACKET_LEN]
+			var payload [protocol.PAYLOAD_SIZE]byte
+			copy(payload[:], packet[4:4+protocol.PAYLOAD_SIZE])
 			select {
 			case r.outChan <- payload:
 			default:
 				<-r.outChan
 				r.outChan <- payload
 			}
-			buf = buf[protocol.PacketLen:]
+			buf = buf[protocol.PACKET_LEN:]
 		}
 		if len(buf) > 4096 {
 			newBuf := make([]byte, len(buf))

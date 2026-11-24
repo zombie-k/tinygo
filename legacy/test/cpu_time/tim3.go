@@ -9,16 +9,16 @@ import (
 
 // --- STM32F103 Register Definitions ---
 const (
-	RccBase     = 0x40021000
-	RccApb1RstR = RccBase + 0x10 // APB1 外设复位寄存器
-	RccApb1EnR  = RccBase + 0x1C // APB1 外设时钟使能寄存器
+	RCC_BASE       = 0x40021000
+	RCC_APB1_RST_R = RCC_BASE + 0x10 // APB1 外设复位寄存器
+	RCC_APB1_EN_R  = RCC_BASE + 0x1C // APB1 外设时钟使能寄存器
 
-	TIM3Base = 0x40000400
-	TIM3CR1  = TIM3Base + 0x00
-	TIM3EGR  = TIM3Base + 0x14
-	TIM3CNT  = TIM3Base + 0x24
-	TIM3PSC  = TIM3Base + 0x28
-	TIM3ARR  = TIM3Base + 0x2C
+	TIM3_BASE = 0x40000400
+	TIM3CR1   = TIM3_BASE + 0x00
+	TIM3EGR   = TIM3_BASE + 0x14
+	TIM3CNT   = TIM3_BASE + 0x24
+	TIM3PSC   = TIM3_BASE + 0x28
+	TIM3ARR   = TIM3_BASE + 0x2C
 )
 
 var (
@@ -68,8 +68,8 @@ func main() {
 
 func initAndTestTIM3() bool {
 	// 强制使用 uint32 操作 RCC，uint16 操作 TIM (符合手册)
-	rccEnR := (*uint32)(unsafe.Pointer(uintptr(RccApb1EnR)))
-	rccRstR := (*uint32)(unsafe.Pointer(uintptr(RccApb1RstR)))
+	rccEnR := (*uint32)(unsafe.Pointer(uintptr(RCC_APB1_EN_R)))
+	rccRstR := (*uint32)(unsafe.Pointer(uintptr(RCC_APB1_RST_R)))
 
 	timCr1 := (*uint32)(unsafe.Pointer(uintptr(TIM3CR1)))
 	timPsc := (*uint32)(unsafe.Pointer(uintptr(TIM3PSC)))

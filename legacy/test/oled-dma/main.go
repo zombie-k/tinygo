@@ -34,9 +34,9 @@ func main() {
 		start = time.Now()
 		oled.Clear(false)
 		oled.DrawString(0, 0, "Flush: DMA+IRQ")
-		oled.DrawString(0, 10, "tick="+itoa2(uint8(time.Now().Second())))
+		oled.DrawString(0, 10, "tick="+itoa2(uint8(time.Now().SECOND())))
 		oled.FlushDMA()
-		uart.Write([]byte("Hello " + strconv.Itoa(int(time.Since(start).Microseconds())) + "us" + ",tick=" + itoa2(uint8(time.Now().Second())) + "\r\n"))
+		uart.Write([]byte("Hello " + strconv.Itoa(int(time.Since(start).Microseconds())) + "us" + ",tick=" + itoa2(uint8(time.Now().SECOND())) + "\r\n"))
 		time.Sleep(35 * time.Millisecond)
 	}
 }

@@ -6,10 +6,10 @@ import (
 )
 
 const (
-	Nanosecond  = 1
-	Microsecond = 1000 * Nanosecond
-	Millisecond = 1000 * Microsecond
-	Second      = 1000 * Millisecond
+	NANOSECOND  = 1
+	MICROSECOND = 1000 * NANOSECOND
+	MILLISECOND = 1000 * MICROSECOND
+	SECOND      = 1000 * MILLISECOND
 )
 
 // --- TIM4 寄存器 (用于产生 1ms 唤醒中断) ---

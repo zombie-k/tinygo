@@ -45,17 +45,17 @@ GND				物理引脚 6 (GND)				必须共地，否则无法通信
 *********************** */
 
 const (
-	BaudRate          = 115200
-	ReportInterval    = 100 * time.Millisecond
-	MotorInterval     = 20 * time.Millisecond
-	Timeout           = 23324 // max sensing distance (4m)
-	MaxRxBytesPerLoop = 64
+	BAUD_RATE             = 115200
+	REPORT_INTERVAL       = 100 * time.Millisecond
+	MOTOR_INTERVAL        = 20 * time.Millisecond
+	TIMEOUT               = 23324 // max sensing distance (4m)
+	MAX_RX_BYTES_PER_LOOP = 64
 
-	MinPulseNs = 500000
-	MaxPulseNs = 2500000
-	PeriodNs   = 20000000
-	PeriodUs   = 20000
-	MaxTop     = 4095
+	MIN_PULSE_NS = 500000
+	MAX_PULSE_NS = 2500000
+	PERIOD_NS    = 20000000
+	PERIOD_US    = 20000
+	MAX_TOP      = 4095
 )
 
 var (
@@ -94,7 +94,7 @@ var (
 )
 
 func init() {
-	uart.Configure(machine.UARTConfig{BaudRate: BaudRate})
+	uart.Configure(machine.UARTConfig{BaudRate: BAUD_RATE})
 	i2c.Configure(machine.I2CConfig{Frequency: 400 * 1000})
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	trigger.Configure(machine.PinConfig{Mode: machine.PinOutput})
@@ -110,7 +110,7 @@ func main() {
 	}
 
 	dev = pca9685.New(i2c, 0x40)
-	dev.Configure(pca9685.PWMConfig{Period: PeriodNs})
+	dev.Configure(pca9685.PWMConfig{Period: PERIOD_NS})
 	uart.Write([]byte("[STM32] [PCA9685] Register Successful.\r\n"))
 
 	driver = motor.NewL298N(machine.TIM2, motorEnA, motorEnB, motorIn1, motorIn2, motorIn3, motorIn4)
@@ -118,11 +118,11 @@ func main() {
 	enB := encoder.NewOpticalEncoder(EncoderB)
 	motorCtrl = motor.NewMotorController(driver, enA, enB, motor.SpecTTMotor)
 	motorCtrl.SetPIDEnable(false)
-	uart.Write([]byte("[STM32] [Motor](Optical OpticalEncoder) Load Successful.\r\n"))
+	uart.Write([]byte("[STM32] [Motor](OPTICAL OpticalEncoder) Load Successful.\r\n"))
 
 	hub = device.NewSensorHub()
-	hub.RegisterDigital(ir1, ioctrl.BitIrFrontLeft, 1)
-	hub.RegisterDigital(ir2, ioctrl.BitIrFrontRight, 1)
+	hub.RegisterDigital(ir1, ioctrl.BIT_IR_FRONT_LEFT, 1)
+	hub.RegisterDigital(ir2, ioctrl.BIT_IR_FRONT_RIGHT, 1)
 	hub.EnableDigitalInterrupts()
 	uart.Write([]byte("[STM32] [IR] Mode: Interrupt (DWT Debounce).\r\n"))
 
@@ -169,8 +169,8 @@ func main() {
 
 			d1, d2, d3, d4, mask, res := hub.Snapshot()
 			pkt := ioctrl.NewTelemetryPacket(d1, d2, d3, d4, mask, res)
-			maskIR1 := mask & (1 << ioctrl.BitIrFrontLeft)
-			maskIR2 := mask & (1 << ioctrl.BitIrFrontRight)
+			maskIR1 := mask & (1 << ioctrl.BIT_IR_FRONT_LEFT)
+			maskIR2 := mask & (1 << ioctrl.BIT_IR_FRONT_RIGHT)
 			show := "DIST:" + tool.Itoa(int(d1)) + " IR-L:" + tool.Itoa(int(maskIR1)) + "IR-R:" + tool.Itoa(int(maskIR2))
 			_ = show
 			oled.ShowLine(display.Line1, show)
@@ -238,11 +238,11 @@ func uartReceiverTask() {
 func cmdDispatch(pkt *ioctrl.Packet) {
 	oled.PrintLine(display.LineTitle, "Recv uart type:"+tool.Itoa(int(pkt.Type))+"cmd:"+tool.Itoa(int(pkt.Cmd)))
 	switch pkt.Type {
-	case ioctrl.DevServo:
+	case ioctrl.DEV_SERVO:
 		handleServo(pkt.Cmd, pkt.Payload[:])
-	case ioctrl.DevUltrasonic:
+	case ioctrl.DEV_ULTRASONIC:
 		handleUltrasonic(pkt.Cmd, pkt.Payload[:])
-	case ioctrl.DevMotor:
+	case ioctrl.DEV_MOTOR:
 		handleMotor(pkt.Cmd, pkt.Payload[:])
 	}
 }
@@ -252,19 +252,19 @@ func handleServo(cmd uint8, arg []byte) {
 	val := binary.BigEndian.Uint16(arg[4:8])
 	oled.PrintLine(display.Line3, "SER "+tool.Itoa(int(cmd))+" CH:"+tool.Itoa(int(channel))+" V:"+tool.Itoa(int(val)))
 	switch cmd {
-	case ioctrl.ServoCmdSetPulse:
+	case ioctrl.SERVO_CMD_SET_PULSE:
 		setServoPulse(uint8(channel), int(val))
-	case ioctrl.ServoCmdSetAngle:
+	case ioctrl.SERVO_CMD_SET_ANGLE:
 		setServoAngle(uint8(channel), int(val))
 	}
 }
 
 func handleUltrasonic(cmd uint8, arg []byte) {
-	if cmd == ioctrl.SensorUltraCmdRead {
+	if cmd == ioctrl.SENSOR_ULTRA_CMD_READ {
 		nr := binary.BigEndian.Uint32(arg[:4])
-		if nr == ioctrl.ArgSensorDirRead {
+		if nr == ioctrl.ARG_SENSOR_DIR_READ {
 			ultrasonicRead = true
-		} else if nr == ioctrl.ArgSensorDirRst {
+		} else if nr == ioctrl.ARG_SENSOR_DIR_RST {
 			ultrasonicRead = false
 		}
 	}
@@ -272,12 +272,12 @@ func handleUltrasonic(cmd uint8, arg []byte) {
 
 func handleMotor(cmd uint8, arg []byte) {
 	switch cmd {
-	case ioctrl.MotorCmdSetSpeed:
+	case ioctrl.MOTOR_CMD_SET_SPEED:
 		left := binary.BigEndian.Uint16(arg[:2])
 		right := binary.BigEndian.Uint16(arg[2:4])
 		motorCtrl.SetTarget(int16(left), int16(right))
 		oled.PrintLine(display.Line2, "MOT "+tool.Itoa(int(cmd))+" L:"+tool.Itoa(int(left))+" R:"+tool.Itoa(int(right)))
-	case ioctrl.MotorCmdSetPid:
+	case ioctrl.MOTOR_CMD_SET_PID:
 		// 解析 12 字节的 PID 参数
 		// [0-3] Kp, [4-7] Ki, [8-11] Kd
 		kp := int32(binary.BigEndian.Uint32(arg[:4]))
@@ -285,25 +285,25 @@ func handleMotor(cmd uint8, arg []byte) {
 		kd := int32(binary.BigEndian.Uint32(arg[8:12]))
 		motorCtrl.SetPID(kp, ki, kd)
 		oled.PrintLine(display.Line6, "MOT "+tool.Itoa(int(cmd))+" KP:"+tool.Itoa(int(kp))+" KI:"+tool.Itoa(int(ki))+" KD:"+tool.Itoa(int(kd)))
-	case ioctrl.MotorCmdStop:
+	case ioctrl.MOTOR_CMD_STOP:
 		motorCtrl.SetTarget(0, 0)
 		oled.PrintLine(display.Line2, "MOT "+tool.Itoa(int(cmd))+" L:"+tool.Itoa(int(0))+" R:"+tool.Itoa(int(0)))
-	case ioctrl.MotorCmdReset:
+	case ioctrl.MOTOR_CMD_RESET:
 		oled.PrintLine(display.Line2, "MOT "+tool.Itoa(int(cmd))+" L:"+tool.Itoa(int(0))+" R:"+tool.Itoa(int(0)))
 		motorCtrl.Reset()
 	}
 }
 
 func setServoPulse(channel uint8, pulseNs int) {
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
+	if pulseNs > MAX_PULSE_NS {
+		pulseNs = MAX_PULSE_NS
 	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
+	if pulseNs < MIN_PULSE_NS {
+		pulseNs = MIN_PULSE_NS
 	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
-	if val > MaxTop {
-		val = MaxTop
+	val := uint32(pulseNs/1000) * 4096 / PERIOD_US
+	if val > MAX_TOP {
+		val = MAX_TOP
 	}
 	dev.SetPhased(channel, 0, val)
 }
@@ -315,7 +315,7 @@ func setServoAngle(channel uint8, angle int) {
 	if angle > 180 {
 		angle = 180
 	}
-	target := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(angle)/180
+	target := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(angle)/180
 	setServoPulse(channel, int(target))
 }
 
@@ -334,7 +334,7 @@ func ReadPulse() int32 {
 		}
 		i++
 		if i > 10 {
-			if time.Since(t).Microseconds() > Timeout {
+			if time.Since(t).Microseconds() > TIMEOUT {
 				return 0
 			}
 			i = 0
@@ -347,7 +347,7 @@ func ReadPulse() int32 {
 		}
 		i++
 		if i > 10 {
-			if time.Since(t).Microseconds() > Timeout {
+			if time.Since(t).Microseconds() > TIMEOUT {
 				return 0
 			}
 			i = 0

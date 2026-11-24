@@ -28,8 +28,8 @@ const (
 	BTN_SQUARE uint16 = 0x8000
 )
 
-// levelStep 是每次三角/叉键调整的速度档步长。
-const levelStep int16 = 10
+// LEVEL_STEP 是每次三角/叉键调整的速度档步长。
+const LEVEL_STEP int16 = 10
 
 // Update 是纯控制器每个 10ms tick 的唯一入口。nowMs 是权威时间戳
 // （Inputs.NowMs 仅为只携带快照的调用方保留）。
@@ -165,9 +165,9 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 
 	switch {
 	case in.PS2.Pressed&BTN_TRIANGLE != 0:
-		stepLevel(st, cfg, levelStep)
+		stepLevel(st, cfg, LEVEL_STEP)
 	case in.PS2.Pressed&BTN_CROSS != 0:
-		stepLevel(st, cfg, -levelStep)
+		stepLevel(st, cfg, -LEVEL_STEP)
 	case in.PS2.Pressed&(BTN_R1|BTN_R2) != 0:
 		st.Level = 0
 	}

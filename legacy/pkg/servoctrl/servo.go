@@ -4,17 +4,17 @@ package servoctrl
 import "tinygo.org/x/drivers/pca9685"
 
 const (
-	TurnMinPulseNs = 1_166_666 // 1.167ms -> 约60度
-	TurnMaxPulseNs = 1_833_333 // 1.833ms -> 约120度
+	TURN_MIN_PULSE_NS = 1_166_666 // 1.167ms -> 约60度
+	TURN_MAX_PULSE_NS = 1_833_333 // 1.833ms -> 约120度
 
-	MinPulseNs = 500_000
-	MidPulseNs = 1_500_000
-	MaxPulseNs = 2_500_000
-	PeriodNs   = 20_000_000
-	PeriodUs   = 20_000
+	MIN_PULSE_NS = 500_000
+	MID_PULSE_NS = 1_500_000
+	MAX_PULSE_NS = 2_500_000
+	PERIOD_NS    = 20_000_000
+	PERIOD_US    = 20_000
 
-	TurnChannel       = 0
-	UltrasonicChannel = 1
+	TURN_CHANNEL       = 0
+	ULTRASONIC_CHANNEL = 1
 )
 
 // Controller 舵机通道控制。
@@ -28,13 +28,13 @@ func New(dev *pca9685.Dev) *Controller {
 }
 
 func pulseToTick(pulseNs int) uint32 {
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
+	if pulseNs > MAX_PULSE_NS {
+		pulseNs = MAX_PULSE_NS
 	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
+	if pulseNs < MIN_PULSE_NS {
+		pulseNs = MIN_PULSE_NS
 	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
+	val := uint32(pulseNs/1000) * 4096 / PERIOD_US
 	if val > 4095 {
 		val = 4095
 	}
@@ -54,18 +54,18 @@ func (c *Controller) SetAngle(channel uint8, angle int) {
 	if angle > 180 {
 		angle = 180
 	}
-	target := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(angle)/180
+	target := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(angle)/180
 	c.SetPulse(channel, int(target))
 }
 
 // SetFromStick 将摇杆 -100..100 映射到 Min–Max 脉宽并写入通道。
 func (c *Controller) SetFromStick(channel uint8, stick int16) {
-	pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(stick+100)/200
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
+	pulseNs := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(stick+100)/200
+	if pulseNs > MAX_PULSE_NS {
+		pulseNs = MAX_PULSE_NS
 	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
+	if pulseNs < MIN_PULSE_NS {
+		pulseNs = MIN_PULSE_NS
 	}
 	c.SetPulse(channel, int(pulseNs))
 }
@@ -73,20 +73,20 @@ func (c *Controller) SetFromStick(channel uint8, stick int16) {
 // TurnPulseFromStick 转向舵机：摇杆 -100..100 → 限制在 TurnMin/TurnMax 的脉宽。
 // offsetNs 为额外偏置（AkeMan 历史使用 +50_000）。
 func TurnPulseFromStick(stick int16, offsetNs int64) int {
-	pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(stick+100)/200
+	pulseNs := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(stick+100)/200
 	pulseNs += offsetNs
-	if pulseNs > TurnMaxPulseNs {
-		pulseNs = TurnMaxPulseNs
+	if pulseNs > TURN_MAX_PULSE_NS {
+		pulseNs = TURN_MAX_PULSE_NS
 	}
-	if pulseNs < TurnMinPulseNs {
-		pulseNs = TurnMinPulseNs
+	if pulseNs < TURN_MIN_PULSE_NS {
+		pulseNs = TURN_MIN_PULSE_NS
 	}
 	return int(pulseNs)
 }
 
 // MidTick 中位脉宽对应的 PCA9685 tick。
 func MidTick() uint32 {
-	return pulseToTick(MidPulseNs)
+	return pulseToTick(MID_PULSE_NS)
 }
 
 // PulseToTick 导出脉宽换算（Arcade 等自行 SetPhased 时可用）。

@@ -94,10 +94,10 @@ type Device struct {
 	dma       *dmaState
 }
 
-// dmaTimeoutNanos 是一次整帧 DMA 的墙钟上限。1025B@400kHz 约 23ms；
+// DMA_TIMEOUT_NANOS 是一次整帧 DMA 的墙钟上限。1025B@400kHz 约 23ms；
 // 100ms 足够覆盖启动/总线抖动。超过即 abort 并回退阻塞 I2C，避免
 // 依赖 Busy() 被调用的频率（Wait() 紧循环时计数器方案会误杀正常传输）。
-const dmaTimeoutNanos int64 = 100_000_000
+const DMA_TIMEOUT_NANOS int64 = 100_000_000
 
 // New 包装 I²C 总线和 7 位地址（通常 0x3C）。它只建对象并准备控制字节，
 // 不做 I/O；上电初始化要调用 Init。
@@ -155,7 +155,7 @@ func (d *Device) Busy() bool {
 		d.busyStart = 0
 		return false
 	}
-	if d.busyStart != 0 && time.Now().UnixNano()-d.busyStart > dmaTimeoutNanos {
+	if d.busyStart != 0 && time.Now().UnixNano()-d.busyStart > DMA_TIMEOUT_NANOS {
 		d.abortDMA() // 超时：关通道、STOP、回退阻塞
 		return false
 	}

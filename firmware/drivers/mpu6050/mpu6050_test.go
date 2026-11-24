@@ -17,8 +17,8 @@ type fakeI2C struct {
 
 // Tx 区分写配置（无读缓冲）和 14 字节突发读，并校验地址与寄存器。
 func (f *fakeI2C) Tx(addr uint16, w, r []byte) error {
-	if addr != Address {
-		return errors.New("unexpected Address")
+	if addr != ADDRESS {
+		return errors.New("unexpected ADDRESS")
 	}
 	if f.fail {
 		return errors.New("i2c failure")

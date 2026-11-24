@@ -12,23 +12,23 @@ import (
 // DWT 高精度延时实现
 // ==========================================
 const (
-	DemCr     = 0xE000EDFC
-	DwtCtrl   = 0xE0001000
-	DwtCycCnt = 0xE0001004
-	DwtLar    = 0xE000FB00
+	DEM_CR     = 0xE000EDFC
+	DWT_CTRL   = 0xE0001000
+	DWT_CYCCNT = 0xE0001004
+	DWT_LAR    = 0xE000FB00
 )
 
 var (
 	cyclesPerMicros uint32 = 72
-	regCycCnt              = (*volatile.Register32)(unsafe.Pointer(uintptr(DwtCycCnt)))
+	regCycCnt              = (*volatile.Register32)(unsafe.Pointer(uintptr(DWT_CYCCNT)))
 )
 
 func initDWT() {
-	lar := (*uint32)(unsafe.Pointer(uintptr(DwtLar)))
+	lar := (*uint32)(unsafe.Pointer(uintptr(DWT_LAR)))
 	*lar = 0xC5ACCE55
-	demcr := (*uint32)(unsafe.Pointer(uintptr(DemCr)))
+	demcr := (*uint32)(unsafe.Pointer(uintptr(DEM_CR)))
 	*demcr |= 0x0100000
-	dwtCtrl := (*uint32)(unsafe.Pointer(uintptr(DwtCtrl)))
+	dwtCtrl := (*uint32)(unsafe.Pointer(uintptr(DWT_CTRL)))
 	*dwtCtrl |= 1
 }
 

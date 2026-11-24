@@ -28,7 +28,7 @@ func main() {
 	time.Sleep(10 * time.Millisecond)
 
 	// 2. 创建 DMP 设备并初始化（加载固件、使能 FIFO）
-	dev := mpu6050dmp.New(machine.I2C1, mpu6050dmp.DefaultI2CAddress)
+	dev := mpu6050dmp.New(machine.I2C1, mpu6050dmp.DEFAULT_I2_C_ADDRESS)
 	if err := dev.Configure(); err != nil {
 		// 初始化失败时可在此处理（如重试或告警）
 		for {

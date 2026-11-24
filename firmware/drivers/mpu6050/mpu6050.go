@@ -17,7 +17,7 @@ import (
 )
 
 // MPU6050 的 7 位 I²C 地址（与 tinygo.org/x/drivers/mpu6050 一致）。
-const Address uint16 = 0x68
+const ADDRESS uint16 = 0x68
 
 // 寄存器地址风格对齐官方 drivers/mpu6050/registers.go。
 // 本文件只真正读写其中少数几个；其余列出便于对照数据手册。
@@ -40,9 +40,9 @@ const (
 // CALIBRATE_GYRO_SAMPLES 是 Calibrate 用来求陀螺零偏的静止样本数。
 const CALIBRATE_GYRO_SAMPLES = 256
 
-// GyroDeadzoneDefault 是积分时滤除微小角速度的死区，单位 µ°/s：
+// GYRO_DEADZONE_DEFAULT 是积分时滤除微小角速度的死区，单位 µ°/s：
 // 1.5 °/s = 1,500,000。
-const GyroDeadzoneDefault int32 = 1500000
+const GYRO_DEADZONE_DEFAULT int32 = 1500000
 
 // YAW_AXIS_Z、YAW_AXIS_Y 选择 yaw 积分轴：水平放置用 Z，竖直安装的板子用 Y。
 const (
@@ -81,8 +81,8 @@ type Dev struct {
 func New(bus drivers.I2C) (*Dev, error) {
 	d := &Dev{
 		bus:          bus,
-		address:      Address,
-		gyroDeadzone: GyroDeadzoneDefault,
+		address:      ADDRESS,
+		gyroDeadzone: GYRO_DEADZONE_DEFAULT,
 		yawAxis:      YAW_AXIS_Z,
 		yawSign:      1,
 	}

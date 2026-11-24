@@ -11,10 +11,10 @@ import (
 // 如果你的舵机转不到 0度 或 180度，请调整这两个值
 // SG90 通常是 500us ~ 2500us (即 500000ns ~ 2500000ns)
 const (
-	MinPulse = 500 * 1000 // 0.5ms -> 0度
-	MidPulse = 1500 * 1000
-	MaxPulse = 2500 * 1000  // 2.5ms -> 180度
-	Period   = 20000 * 1000 // 20ms 周期
+	MIN_PULSE = 500 * 1000 // 0.5ms -> 0度
+	MID_PULSE = 1500 * 1000
+	MAX_PULSE = 2500 * 1000  // 2.5ms -> 180度
+	PERIOD    = 20000 * 1000 // 20ms 周期
 )
 
 var inputBuffer = make([]byte, 0, 10)
@@ -32,7 +32,7 @@ func serials() {
 
 	pwm := machine.TIM2
 	pin := machine.PA0
-	pwm.Configure(machine.PWMConfig{Period: Period})
+	pwm.Configure(machine.PWMConfig{Period: PERIOD})
 	ch, _ := pwm.Channel(pin)
 	pwmTop := pwm.Top()
 
@@ -69,15 +69,15 @@ func serials() {
 }
 
 func setServoRaw(pwm machine.TIM, ch uint8, top uint32, pulseUs int) {
-	if pulseUs < MinPulse {
-		pulseUs = MinPulse
+	if pulseUs < MIN_PULSE {
+		pulseUs = MIN_PULSE
 	}
-	if pulseUs > MaxPulse {
-		pulseUs = MaxPulse
+	if pulseUs > MAX_PULSE {
+		pulseUs = MAX_PULSE
 	}
 	// 计算寄存器值: (目标微秒 / 周期微秒) * 计数器最大值
-	// 周期 PeriodUs = 20000
-	val := uint32(int64(pulseUs) * int64(top) / int64(Period))
+	// 周期 PERIOD_US = 20000
+	val := uint32(int64(pulseUs) * int64(top) / int64(PERIOD))
 
 	pwm.Set(ch, val)
 	time.Sleep(500 * time.Millisecond)
@@ -85,7 +85,7 @@ func setServoRaw(pwm machine.TIM, ch uint8, top uint32, pulseUs int) {
 }
 
 func setAngle(pwm machine.TIM, ch uint8, top uint32, angle int) {
-	pulseNs := MinPulse + angle*(MaxPulse-MinPulse)/180
+	pulseNs := MIN_PULSE + angle*(MAX_PULSE-MIN_PULSE)/180
 	setServoRaw(pwm, ch, top, pulseNs)
 }
 
@@ -96,7 +96,7 @@ func sg90() {
 	pwm := machine.TIM2
 	pin := machine.A0
 
-	err := pwm.Configure(machine.PWMConfig{Period: Period})
+	err := pwm.Configure(machine.PWMConfig{Period: PERIOD})
 	if err != nil {
 		println("PWM 配置失败:", err.Error())
 		return
@@ -114,19 +114,19 @@ func sg90() {
 	println("pwmTop:", pwmTop)
 
 	for {
-		// 转到 0 度 (MinPulse)
+		// 转到 0 度 (MIN_PULSE)
 		println("Angle: 0")
-		moveAndRelax(pwm, ch, pwmTop, MinPulse)
+		moveAndRelax(pwm, ch, pwmTop, MIN_PULSE)
 		time.Sleep(time.Second)
 
 		// 转到 90 度 (中间值)
 		println("Angle: 90")
-		moveAndRelax(pwm, ch, pwmTop, MidPulse)
+		moveAndRelax(pwm, ch, pwmTop, MID_PULSE)
 		time.Sleep(time.Second)
 
-		// 转到 180 度 (MaxPulse)
+		// 转到 180 度 (MAX_PULSE)
 		println("Angle: 180")
-		moveAndRelax(pwm, ch, pwmTop, MaxPulse)
+		moveAndRelax(pwm, ch, pwmTop, MAX_PULSE)
 		time.Sleep(time.Second)
 
 		break
@@ -138,7 +138,7 @@ func sg90() {
 
 func setServo(pwm machine.TIM, ch uint8, top uint32, pulseNs int) {
 	// 计算公式: (目标脉宽 / 周期总长) * 计数器最大值
-	val := uint32(int64(pulseNs) * int64(top) / int64(Period))
+	val := uint32(int64(pulseNs) * int64(top) / int64(PERIOD))
 	pwm.Set(ch, val)
 }
 
@@ -150,9 +150,8 @@ func t1() {
 
 	// 2.配置 PWM
 	// 50Hz. period = 1s / 50 = 20ms = 20,000,000 ns
-	err := tim.Configure(machine.PWMConfig{
-		Period: 20000000, // 20ms
-	})
+	err := tim.Configure(machine.PWMConfig{Period: 20000000})// 20ms
+
 	if err != nil {
 		println("PWM configure failed:", err.Error())
 		return
@@ -171,9 +170,9 @@ func t1() {
 	// TinyGo 的 PWM 使用 pwm.Top() 来表示周期的最大计数值。
 	// 我们需要计算 1ms 和 2ms 对应 Top() 的多少比例。
 
-	// Period = 20ms
-	// 1ms (0度) = 1/20 * Period
-	// 2ms (180度) = 2/20 * Period
+	// PERIOD = 20ms
+	// 1ms (0度) = 1/20 * PERIOD
+	// 2ms (180度) = 2/20 * PERIOD
 
 	timTop := tim.Top()
 	minVal := timTop / 20

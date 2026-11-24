@@ -5,10 +5,10 @@ import (
 )
 
 const (
-	Period100Hz = 10000000 // 100Hz
-	Period1kHz  = 1000000  // 1000Hz
-	Period10kHz = 100000   // 10kHz
-	Period20kHz = 50000    // 20kHz
+	PERIOD_100HZ = 10000000 // 100Hz
+	PERIOD1K_HZ  = 1000000  // 1000Hz
+	PERIOD10K_HZ = 100000   // 10kHz
+	PERIOD20K_HZ = 50000    // 20kHz
 )
 
 type L298N struct {
@@ -45,7 +45,7 @@ func NewL298N(pwmDevice machine.TIM, enA, enB, in1, in2, in3, in4 machine.Pin) *
 	// 配置定时器
 	// 频率设为 1000Hz (1ms 周期)，对直流电机比较合适
 	// 不同的 TinyGo 版本/板子，Configure 方法可能略有不同，这里使用标准写法
-	pwmDevice.Configure(machine.PWMConfig{Period: Period100Hz})
+	pwmDevice.Configure(machine.PWMConfig{Period: PERIOD_100HZ})
 
 	// 获取通道
 	// 这里假设 enA 对应 Channel 1, enB 对应 Channel 2

@@ -11,43 +11,43 @@ import (
 
 // 手柄通讯指令常量
 const (
-	CommandRead         = 0x42 // 读取数据 (Data Read)
-	CommandConfig       = 0x43 // 配置模式 (Enter/Exit Config Mode)
-	CommandSetMode      = 0x44 // 模式切换 (Set Mode: Analog/Digital)
-	CommandQueryType    = 0x45 // 查询手柄 ID/类型 (Query Controller Type)
-	CommandSetupRumble  = 0x4D // 配置震动电机映射 (Setup Rumble/Motors)
-	CommandSetPressures = 0x4F // 开启/配置压力感应 (Set Pressures Configuration)
+	COMMAND_READ          = 0x42 // 读取数据 (Data Read)
+	COMMAND_CONFIG        = 0x43 // 配置模式 (Enter/Exit Config Mode)
+	COMMAND_SET_MODE      = 0x44 // 模式切换 (Set Mode: Analog/Digital)
+	COMMAND_QUERY_TYPE    = 0x45 // 查询手柄 ID/类型 (Query Controller Type)
+	COMMAND_SETUP_RUMBLE  = 0x4D // 配置震动电机映射 (Setup Rumble/Motors)
+	COMMAND_SET_PRESSURES = 0x4F // 开启/配置压力感应 (Set Pressures Configuration)
 )
 
 // 手柄模式与状态常量
 const (
-	ModeDigital  = 0x41 // 数字模式 (ID: 0x41, 数据长度 3 字节)
-	ModeAnalog   = 0x73 // 类比模式 (ID: 0x73, 数据长度 9 字节)
-	ModePressure = 0x79 // 压力感应模式 (ID: 0x79, 数据长度 21 字节)
-	IDMask       = 0xF0 // 用于提取 ID 高 4 位的掩码
-	IDConfigured = 0x70 // 手柄处于已配置状态时的 ID 前缀
-	HandshakeACK = 0x5A // 成功握手后的响应字节
+	MODE_DIGITAL  = 0x41 // 数字模式 (ID: 0x41, 数据长度 3 字节)
+	MODE_ANALOG   = 0x73 // 类比模式 (ID: 0x73, 数据长度 9 字节)
+	MODE_PRESSURE = 0x79 // 压力感应模式 (ID: 0x79, 数据长度 21 字节)
+	ID_MASK       = 0xF0 // 用于提取 ID 高 4 位的掩码
+	ID_CONFIGURED = 0x70 // 手柄处于已配置状态时的 ID 前缀
+	HANDSHAKE_ACK = 0x5A // 成功握手后的响应字节
 )
 
 // 【PSB 系列】: PlayStation Buttons (数字按键)
 // 只有 0 (按下) 和 1 (松开) 两种状态。
 const (
-	PSBSelect   = 0x0001
-	PSBL3       = 0x0002
-	PSBR3       = 0x0004
-	PSBStart    = 0x0008
-	PSBPadUp    = 0x0010
-	PSBPadRight = 0x0020
-	PSBPadDown  = 0x0040
-	PSBPadLeft  = 0x0080
-	PSBL2       = 0x0100
-	PSBR2       = 0x0200
-	PSBL1       = 0x0400
-	PSBR1       = 0x0800
-	PSBTriangle = 0x1000 // 绿色 三角形
-	PSBCircle   = 0x2000 // 红色 圆形
-	PSBCross    = 0x4000 // 蓝色 叉号 (X)
-	PSBSquare   = 0x8000 // 粉色 正方形
+	PSB_SELECT    = 0x0001
+	PSBL3         = 0x0002
+	PSBR3         = 0x0004
+	PSB_START     = 0x0008
+	PSB_PAD_UP    = 0x0010
+	PSB_PAD_RIGHT = 0x0020
+	PSB_PAD_DOWN  = 0x0040
+	PSB_PAD_LEFT  = 0x0080
+	PSBL2         = 0x0100
+	PSBR2         = 0x0200
+	PSBL1         = 0x0400
+	PSBR1         = 0x0800
+	PSB_TRIANGLE  = 0x1000 // 绿色 三角形
+	PSB_CIRCLE    = 0x2000 // 红色 圆形
+	PSB_CROSS     = 0x4000 // 蓝色 叉号 (X)
+	PSB_SQUARE    = 0x8000 // 粉色 正方形
 )
 
 // 【PSS 系列】: PlayStation Sticks (摇杆通道)
@@ -60,47 +60,47 @@ const (
 )
 
 // 【PS 系列】: PlayStation Pressure (按键压力感应)
-// 仅在 ModePressure 模式下有效，返回按键被按下的力度 (0-255)。
+// 仅在 MODE_PRESSURE 模式下有效，返回按键被按下的力度 (0-255)。
 const (
-	PSPadRight = 9
-	PSPadLeft  = 10
-	PSPadUp    = 11
-	PSPadDown  = 12
-	PSTriangle = 13
-	PSCircle   = 14
-	PSCross    = 15
-	PSSquare   = 16
-	PSL1       = 17
-	PSR1       = 18
-	PSL2       = 19
-	PSR2       = 20
+	PS_PAD_RIGHT = 9
+	PS_PAD_LEFT  = 10
+	PS_PAD_UP    = 11
+	PS_PAD_DOWN  = 12
+	PS_TRIANGLE  = 13
+	PS_CIRCLE    = 14
+	PS_CROSS     = 15
+	PS_SQUARE    = 16
+	PSL1         = 17
+	PSR1         = 18
+	PSL2         = 19
+	PSR2         = 20
 )
 
 // 控制器类型常量
 const (
-	DS2Unknown    = 0x00
-	DS2DualShock  = 0x01
-	DS2GuitarHero = 0x02
-	DS2DualShock2 = 0x03
+	DS2_UNKNOWN     = 0x00
+	DS2_DUAL_SHOCK  = 0x01
+	DS2_GUITAR_HERO = 0x02
+	DS2_DUAL_SHOCK2 = 0x03
 )
 
 // 时序常数 (单位: 微秒)
 const (
-	ctrlClk       = 10
-	ctrlClkHigh   = 10
-	ctrlByteDelay = 16
+	CTRL_CLK        = 10
+	CTRL_CLK_HIGH   = 10
+	CTRL_BYTE_DELAY = 16
 )
 
 var (
 	// 配置指令序列 (包内私有)
-	enterConfig   = []byte{0x01, CommandConfig, 0x00, 0x01, 0x00}
-	setMode       = []byte{0x01, CommandSetMode, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00}
-	setBytesLarge = []byte{0x01, CommandSetPressures, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00}
-	exitConfig    = []byte{0x01, CommandConfig, 0x00, 0x00, HandshakeACK, HandshakeACK, HandshakeACK, HandshakeACK, HandshakeACK}
-	enableRumble  = []byte{0x01, CommandSetupRumble, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF}
-	typeRead      = []byte{0x01, CommandQueryType, 0x00, HandshakeACK, HandshakeACK, HandshakeACK, HandshakeACK, HandshakeACK, HandshakeACK}
+	enterConfig   = []byte{0x01, COMMAND_CONFIG, 0x00, 0x01, 0x00}
+	setMode       = []byte{0x01, COMMAND_SET_MODE, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00}
+	setBytesLarge = []byte{0x01, COMMAND_SET_PRESSURES, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x00, 0x00}
+	exitConfig    = []byte{0x01, COMMAND_CONFIG, 0x00, 0x00, HANDSHAKE_ACK, HANDSHAKE_ACK, HANDSHAKE_ACK, HANDSHAKE_ACK, HANDSHAKE_ACK}
+	enableRumble  = []byte{0x01, COMMAND_SETUP_RUMBLE, 0x00, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF}
+	typeRead      = []byte{0x01, COMMAND_QUERY_TYPE, 0x00, HANDSHAKE_ACK, HANDSHAKE_ACK, HANDSHAKE_ACK, HANDSHAKE_ACK, HANDSHAKE_ACK, HANDSHAKE_ACK}
 
-	dWord  = [9]byte{0x01, CommandRead, 0, 0, 0, 0, 0, 0, 0}
+	dWord  = [9]byte{0x01, COMMAND_READ, 0, 0, 0, 0, 0, 0, 0}
 	dWord2 = [12]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 )
 
@@ -151,23 +151,23 @@ func (p *PlayStation) gamepadShiftInOut(command byte) byte {
 			p.cmdPin.Low()
 		}
 		p.clkPin.Low()
-		dwt.DelayUs(ctrlClk)
+		dwt.DelayUs(CTRL_CLK)
 
 		if p.datPin.Get() {
 			res |= 1 << i
 		}
 		p.clkPin.High()
-		dwt.DelayUs(ctrlClkHigh)
+		dwt.DelayUs(CTRL_CLK_HIGH)
 	}
 	p.cmdPin.High()
-	dwt.DelayUs(ctrlByteDelay)
+	dwt.DelayUs(CTRL_BYTE_DELAY)
 	return res
 }
 
 // sendCommand 发送完整的命令包
 func (p *PlayStation) sendCommand(cmd []byte) {
 	p.attPin.Low()
-	dwt.DelayUs(ctrlByteDelay)
+	dwt.DelayUs(CTRL_BYTE_DELAY)
 
 	for _, b := range cmd {
 		p.gamepadShiftInOut(b)
@@ -219,13 +219,13 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 		p.cmdPin.High()
 		p.clkPin.High()
 		p.attPin.Low()
-		dwt.DelayUs(ctrlByteDelay)
+		dwt.DelayUs(CTRL_BYTE_DELAY)
 
 		for i := 0; i < 9; i++ {
 			p.ps2Data[i] = p.gamepadShiftInOut(dWord[i])
 		}
 
-		if p.ps2Data[1] == ModePressure {
+		if p.ps2Data[1] == MODE_PRESSURE {
 			for i := 0; i < 12; i++ {
 				p.ps2Data[i+9] = p.gamepadShiftInOut(dWord2[i])
 			}
@@ -233,7 +233,7 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 
 		p.attPin.High()
 
-		if (p.ps2Data[1] & IDMask) == IDConfigured {
+		if (p.ps2Data[1] & ID_MASK) == ID_CONFIGURED {
 			break
 		}
 
@@ -241,7 +241,7 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 		dwt.DelayUs(p.readDelayMS * 1000)
 	}
 
-	if (p.ps2Data[1] & IDMask) != IDConfigured {
+	if (p.ps2Data[1] & ID_MASK) != ID_CONFIGURED {
 		if p.readDelayMS < 10 {
 			p.readDelayMS++
 		}
@@ -251,7 +251,7 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 	p.buttons = (uint16(p.ps2Data[4]) << 8) | uint16(p.ps2Data[3])
 	p.lastReadCycle = dwt.Get()
 
-	return (p.ps2Data[1] & IDMask) == IDConfigured
+	return (p.ps2Data[1] & ID_MASK) == ID_CONFIGURED
 }
 
 // ConfigGamepad 完成握手并切换到红灯模式
@@ -265,18 +265,18 @@ func (p *PlayStation) ConfigGamepad(pressures, rumble bool) int {
 
 	// 校验初始 ID
 	id := p.ps2Data[1]
-	if id != ModeDigital && id != 0x42 && id != ModeAnalog && id != ModePressure {
+	if id != MODE_DIGITAL && id != 0x42 && id != MODE_ANALOG && id != MODE_PRESSURE {
 		return 1
 	}
 
 	p.readDelayMS = 1
 	for y := 0; y <= 10; y++ {
 		p.sendCommand(enterConfig)
-		dwt.DelayUs(ctrlByteDelay)
+		dwt.DelayUs(CTRL_BYTE_DELAY)
 		p.cmdPin.High()
 		p.clkPin.High()
 		p.attPin.Low()
-		dwt.DelayUs(ctrlByteDelay)
+		dwt.DelayUs(CTRL_BYTE_DELAY)
 		for i := 0; i < 9; i++ {
 			temp[i] = p.gamepadShiftInOut(typeRead[i])
 		}
@@ -295,7 +295,7 @@ func (p *PlayStation) ConfigGamepad(pressures, rumble bool) int {
 		p.sendCommand(exitConfig)
 
 		p.ReadGamepad(false, 0)
-		if (p.ps2Data[1] & IDMask) == IDConfigured {
+		if (p.ps2Data[1] & ID_MASK) == ID_CONFIGURED {
 			break
 		}
 		if y == 10 {
@@ -329,9 +329,9 @@ func (p *PlayStation) Analog(button byte) byte {
 // GetControllerType 获取控制器类型名称
 func (p *PlayStation) GetControllerType() string {
 	switch p.controllerType {
-	case DS2DualShock2:
+	case DS2_DUAL_SHOCK2:
 		return "DualShock2"
-	case DS2GuitarHero:
+	case DS2_GUITAR_HERO:
 		return "GuitarHero"
 	case 0x0C: // 某些 DualShock1 的 ID
 		return "DualShock"
@@ -342,7 +342,7 @@ func (p *PlayStation) GetControllerType() string {
 
 // GetStick 归一化摇杆数值 (-100 ~ +100)
 func (p *PlayStation) GetStick(button byte) int16 {
-	if (p.ps2Data[1] & IDMask) != IDConfigured {
+	if (p.ps2Data[1] & ID_MASK) != ID_CONFIGURED {
 		return 0
 	}
 

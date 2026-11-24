@@ -7,11 +7,11 @@ import (
 
 // NEC 协议参数 (微秒)
 const (
-	NecHeader = 13500
-	NecRepeat = 11250
-	NecBit1   = 2250
-	NecBit0   = 1120
-	Tolerance = 350 // 稍微放宽容差到 350us
+	NEC_HEADER = 13500
+	NEC_REPEAT = 11250
+	NEC_BIT1   = 2250
+	NEC_BIT0   = 1120
+	TOLERANCE  = 350 // 稍微放宽容差到 350us
 )
 
 type FuncHandler func(code uint32)
@@ -48,24 +48,24 @@ func (r *Receiver) handleInterrupt(pin machine.Pin) {
 	// --- 状态机解析 ---
 
 	// 1. 引导码 (Start Bit)
-	if r.match(diffUs, NecHeader) {
+	if r.match(diffUs, NEC_HEADER) {
 		r.buffer = 0
 		r.bitCount = 0
 		return
 	}
 
 	// 2. 重复码 (Repeat) - 按住不放时发送
-	if r.match(diffUs, NecRepeat) {
+	if r.match(diffUs, NEC_REPEAT) {
 		return
 	}
 
 	// 3. 数据位解析
 	if r.bitCount < 32 {
-		if r.match(diffUs, NecBit1) {
+		if r.match(diffUs, NEC_BIT1) {
 			// 逻辑 1 (LSB First: 低位在前)
 			r.buffer |= 1 << r.bitCount
 			r.bitCount++
-		} else if r.match(diffUs, NecBit0) {
+		} else if r.match(diffUs, NEC_BIT0) {
 			r.bitCount++
 		} else {
 			// 噪声或错误时序，重置状态机
@@ -85,7 +85,7 @@ func (r *Receiver) handleInterrupt(pin machine.Pin) {
 
 func (r *Receiver) match(val, target uint32) bool {
 	if val > target {
-		return val-target < Tolerance
+		return val-target < TOLERANCE
 	}
-	return target-val < Tolerance
+	return target-val < TOLERANCE
 }

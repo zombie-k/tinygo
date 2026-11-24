@@ -12,18 +12,18 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-const MotorInterval = 100 * time.Millisecond
-const PS2Interval = 50 * time.Millisecond
+const MOTOR_INTERVAL = 100 * time.Millisecond
+const PS2_INTERVAL = 50 * time.Millisecond
 const (
 	// 针对机械限位调整后的脉冲范围 (60度 ~ 120度)
-	TurnMinPulseNs = 1_166_666 // 1.167ms -> 约60度
-	TurnMaxPulseNs = 1_833_333 // 1.833ms -> 约120度
+	TURN_MIN_PULSE_NS = 1_166_666 // 1.167ms -> 约60度
+	TURN_MAX_PULSE_NS = 1_833_333 // 1.833ms -> 约120度
 
-	MinPulseNs = 500_000
-	MidPulseNs = 1_500_000
-	MaxPulseNs = 2_500_000
-	PeriodNs   = 20_000_000
-	PeriodUs   = 20_000
+	MIN_PULSE_NS = 500_000
+	MID_PULSE_NS = 1_500_000
+	MAX_PULSE_NS = 2_500_000
+	PERIOD_NS    = 20_000_000
+	PERIOD_US    = 20_000
 )
 
 // PCB V2
@@ -98,7 +98,7 @@ func main() {
 	uart.Write([]byte("[Init] Bus State: SCL=" + sclState + ", SDA=" + sdaState + "\r\n"))
 
 	if !scl.Get() {
-		uart.Write([]byte("[CRITICAL] SCL is stuck LOW! Hardware check required: Check Pull-up resistors or Short circuit.\r\n"))
+		uart.Write([]byte("[CRITICAL] SCL is stuck LOW! HARDWARE check required: Check Pull-up resistors or Short circuit.\r\n"))
 		// 如果 SCL 真的短路了，后面的模拟也是白搭，但我们还是尝试一下
 	}
 
@@ -170,12 +170,12 @@ func main() {
 	// PCA9685 初始化 (仅当检测到硬件时尝试)
 	if pcaFound {
 		servos = pca9685.New(machine.I2C1, 0x40)
-		err := servos.Configure(pca9685.PWMConfig{Period: PeriodNs})
+		err := servos.Configure(pca9685.PWMConfig{Period: PERIOD_NS})
 		if err != nil {
 			uart.Write([]byte("[Error] PCA9685 Config Failed: " + err.Error() + "\r\n"))
 		} else {
 			uart.Write([]byte("[Success] PCA9685 Configured\r\n"))
-			centerVal := uint32(MidPulseNs/1000) * 4096 / PeriodUs
+			centerVal := uint32(MID_PULSE_NS/1000) * 4096 / PERIOD_US
 			servos.SetPhased(0, 0, centerVal)
 		}
 	} else {
@@ -196,9 +196,9 @@ func main() {
 	driver.Stop()
 
 	// 6. 手柄连接循环
-	ticker := time.NewTicker(MotorInterval)
+	ticker := time.NewTicker(MOTOR_INTERVAL)
 	defer ticker.Stop()
-	ps2Ticker := time.NewTicker(PS2Interval)
+	ps2Ticker := time.NewTicker(PS2_INTERVAL)
 	defer ps2Ticker.Stop()
 	retry := 0
 
@@ -297,14 +297,14 @@ func checkI2C(addr uint8, name string) bool {
 
 func UpdateCarState(throttle, turn int16) {
 	// 1. 舵机控制
-	pulseNs := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(turn+100)/200
-	if pulseNs > TurnMaxPulseNs {
-		pulseNs = TurnMaxPulseNs
+	pulseNs := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(turn+100)/200
+	if pulseNs > TURN_MAX_PULSE_NS {
+		pulseNs = TURN_MAX_PULSE_NS
 	}
-	if pulseNs < TurnMinPulseNs {
-		pulseNs = TurnMinPulseNs
+	if pulseNs < TURN_MIN_PULSE_NS {
+		pulseNs = TURN_MIN_PULSE_NS
 	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
+	val := uint32(pulseNs/1000) * 4096 / PERIOD_US
 	if val > 4095 {
 		val = 4095
 	}

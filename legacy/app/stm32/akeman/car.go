@@ -22,21 +22,21 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-const TelemetryInterval = 100 * time.Millisecond
-const PS2Interval = 50 * time.Millisecond
+const TELEMETRY_INTERVAL = 100 * time.Millisecond
+const PS2_INTERVAL = 50 * time.Millisecond
 
 // 舵机/通道常量来自 pkg/servoctrl（与 Arcade 共用）
 const (
-	TurnMinPulseNs    = servoctrl.TurnMinPulseNs
-	TurnMaxPulseNs    = servoctrl.TurnMaxPulseNs
-	TurnMidTick       = 0
-	MinPulseNs        = servoctrl.MinPulseNs
-	MidPulseNs        = servoctrl.MidPulseNs
-	MaxPulseNs        = servoctrl.MaxPulseNs
-	PeriodNs          = servoctrl.PeriodNs
-	PeriodUs          = servoctrl.PeriodUs
-	TurnChannel       = servoctrl.TurnChannel
-	UltrasonicChannel = servoctrl.UltrasonicChannel
+	TURN_MIN_PULSE_NS  = servoctrl.TURN_MIN_PULSE_NS
+	TURN_MAX_PULSE_NS  = servoctrl.TURN_MAX_PULSE_NS
+	TURN_MID_TICK      = 0
+	MIN_PULSE_NS       = servoctrl.MinPulseNs
+	MID_PULSE_NS       = servoctrl.MidPulseNs
+	MAX_PULSE_NS       = servoctrl.MaxPulseNs
+	PERIOD_NS          = servoctrl.PeriodNs
+	PERIOD_US          = servoctrl.PERIOD_US
+	TURN_CHANNEL       = servoctrl.TURN_CHANNEL
+	ULTRASONIC_CHANNEL = servoctrl.ULTRASONIC_CHANNEL
 )
 
 // PCB V2 — 引脚表见 pkg/board.Akeman
@@ -94,13 +94,13 @@ var (
 )
 
 const (
-	ModeManual  = 0
-	ModeTracker = 1
-	ModeAuto    = 2
-	ModeConfig  = 3
+	MODE_MANUAL  = 0
+	MODE_TRACKER = 1
+	MODE_AUTO    = 2
+	MODE_CONFIG  = 3
 )
 
-var operateMode = ModeManual
+var operateMode = MODE_MANUAL
 
 func init() {
 	tool.DisableJTAG()
@@ -137,8 +137,8 @@ func main() {
 	time.Sleep(200 * time.Millisecond)
 	// MPU6050 与 I2C1 同总线 (PB6/PB7)，地址 0x68
 	mpu = mpu6050.New(machine.I2C1)
-	// 垂直安装时用 Y 轴积分偏航，方向反了则改为 -1：mpu.SetYawAxis(mpu6050.YawAxisY, -1)
-	mpu.SetYawAxis(mpu6050.YawAxisY, 1)
+	// 垂直安装时用 Y 轴积分偏航，方向反了则改为 -1：mpu.SetYawAxis(mpu6050.YAW_AXIS_Y, -1)
+	mpu.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
 	uart.Write([]byte("[STM32] MPU6050: 2s 后校准陀螺，请保持小车静止...\r\n"))
 	time.Sleep(2 * time.Second)
 	mpu.Calibrate()
@@ -152,7 +152,7 @@ func main() {
 	uart.Write([]byte("[STM32] [Module] L298N motor driver Loaded.\r\n"))
 
 	servos = pca9685.New(machine.I2C1, 0x40)
-	servos.Configure(pca9685.PWMConfig{Period: PeriodNs})
+	servos.Configure(pca9685.PWMConfig{Period: PERIOD_NS})
 	servoCtl = servoctrl.New(&servos)
 	uart.Write([]byte("[STM32] [Module] PCA9685 Loaded.\r\n"))
 
@@ -165,8 +165,8 @@ func main() {
 	uart.Write([]byte("[STM32] [Module] Ultrasonic Loaded.\r\n"))
 
 	hub = device.NewSensorHub()
-	hub.RegisterDigital(irLeft, ioctrl.BitIrFrontLeft, 1)
-	hub.RegisterDigital(irRight, ioctrl.BitIrFrontRight, 1)
+	hub.RegisterDigital(irLeft, ioctrl.BIT_IR_FRONT_LEFT, 1)
+	hub.RegisterDigital(irRight, ioctrl.BIT_IR_FRONT_RIGHT, 1)
 	hub.EnableDigitalInterrupts()
 	uart.Write([]byte("[STM32] [Module] IR Loaded.\r\n"))
 
@@ -178,14 +178,14 @@ func main() {
 	uart.Write([]byte("PlayStation2 Initialized: CLK->PA5, SEL->PA4, CMD->PA3, DAT->PA2\r\n"))
 	InitJoyStack(ps2)
 
-	UpdateCarState(0, TurnMidTick)
+	UpdateCarState(0, TURN_MID_TICK)
 	setUltrasonicServoPulse(0)
 
-	ticker := time.NewTicker(TelemetryInterval)
+	ticker := time.NewTicker(TELEMETRY_INTERVAL)
 	defer ticker.Stop()
-	avoidTicker := time.NewTicker(AvoidLoopInterval)
+	avoidTicker := time.NewTicker(AVOID_LOOP_INTERVAL)
 	defer avoidTicker.Stop()
-	ps2Ticker := time.NewTicker(PS2Interval)
+	ps2Ticker := time.NewTicker(PS2_INTERVAL)
 	defer ps2Ticker.Stop()
 	trackerTicker := time.NewTicker(10 * time.Millisecond)
 	defer trackerTicker.Stop()
@@ -209,7 +209,7 @@ func main() {
 	)
 
 	for {
-		nextTriggerTime := lastTriggerTime.Add(AvoidLoopInterval)
+		nextTriggerTime := lastTriggerTime.Add(AVOID_LOOP_INTERVAL)
 		remainingTime := time.Until(nextTriggerTime)
 		if !isTriggered && remainingTime <= preTrig {
 			// 65ms + 12ms -> 77ms
@@ -223,8 +223,8 @@ func main() {
 			if dist != -1 {
 				hub.UpdateMeasures(dist, -1, -1, -1)
 			}
-			obs1 := mask & (1 << ioctrl.BitIrFrontLeft)
-			obs2 := mask & (1 << ioctrl.BitIrFrontRight)
+			obs1 := mask & (1 << ioctrl.BIT_IR_FRONT_LEFT)
+			obs2 := mask & (1 << ioctrl.BIT_IR_FRONT_RIGHT)
 			// 遥测：构造包但不写出 UART（刻意关闭；需要上位机时再取消下一行注释）
 			pkt := ioctrl.NewTelemetryPacket(hub.Snapshot())
 			_ = pkt
@@ -234,10 +234,10 @@ func main() {
 			rightRawSpeed := encRight.Get()
 
 			modeStr := "M:" + tool.Itoa(operateMode)
-			if operateMode == ModeAuto && avoidState != avoidNone {
+			if operateMode == MODE_AUTO && avoidState != AVOID_NONE {
 				modeStr += " Avoid"
 			}
-			if operateMode == ModeManual {
+			if operateMode == MODE_MANUAL {
 				modeStr += " Manual"
 			}
 			oled.ShowLine(0, "AkeMan "+modeStr)
@@ -281,13 +281,13 @@ func handlePS2(ps2 *remote.PlayStation, conn *int) {
 		*conn = 1
 		led.Low()
 		if ps2.Button(remote.PSB_L1) {
-			operateMode = ModeManual
+			operateMode = MODE_MANUAL
 		}
 		if ps2.Button(remote.PSB_L2) {
-			operateMode = ModeTracker
+			operateMode = MODE_TRACKER
 		}
 		if ps2.Button(remote.PSB_SQUARE) {
-			operateMode = ModeAuto
+			operateMode = MODE_AUTO
 		}
 		if ps2.ButtonPressed(remote.PSB_START) {
 			ready = !ready
@@ -312,12 +312,12 @@ func handlePS2(ps2 *remote.PlayStation, conn *int) {
 		}
 	} else {
 		*conn = 0
-		UpdateCarState(0, TurnMidTick)
+		UpdateCarState(0, TURN_MID_TICK)
 	}
 }
 
 func handModeManual(conn int, ps2 *remote.PlayStation, throttle *int16, turn *int16, mask uint32) {
-	if operateMode != ModeManual {
+	if operateMode != MODE_MANUAL {
 		return
 	}
 	if conn != 1 {
@@ -331,8 +331,8 @@ func handModeManual(conn int, ps2 *remote.PlayStation, throttle *int16, turn *in
 	*throttle = int16(int32(rawThrottle) * int32(level) / 100)
 	*turn = int16(int32(rawTurn) * int32(level) / 100)
 
-	obs1 := mask & (1 << ioctrl.BitIrFrontLeft)
-	obs2 := mask & (1 << ioctrl.BitIrFrontRight)
+	obs1 := mask & (1 << ioctrl.BIT_IR_FRONT_LEFT)
+	obs2 := mask & (1 << ioctrl.BIT_IR_FRONT_RIGHT)
 	if obs1 != 0 || obs2 != 0 {
 		if *throttle > 30 {
 			*throttle = 30
@@ -345,7 +345,7 @@ func handModeManual(conn int, ps2 *remote.PlayStation, throttle *int16, turn *in
 }
 
 func handleModeTracker(tracker *tracking.Tracker, trkErr *int32, trackerPID *pid.Controller, raw *int32, throttle *int16, turn *int16) {
-	if operateMode == ModeTracker {
+	if operateMode == MODE_TRACKER {
 		*trkErr = tracker.GetErrors()
 		*raw = trackerPID.Compute(0, *trkErr)
 		*turn = int16(*raw / 1000)
@@ -375,10 +375,10 @@ func handleModeTracker(tracker *tracking.Tracker, trkErr *int32, trackerPID *pid
 // 此处不再二次乘 level，避免 Manual 双重衰减。
 func UpdateCarState(throttle, turn int16) {
 	if !ready {
-		driver.SetArcadeDrive(0, TurnMidTick)
+		driver.SetArcadeDrive(0, TURN_MID_TICK)
 		return
 	}
-	servoCtl.SetPulse(TurnChannel, servoctrl.TurnPulseFromStick(turn, 50_000))
+	servoCtl.SetPulse(TURN_CHANNEL, servoctrl.TurnPulseFromStick(turn, 50_000))
 
 	baseSpeed := int32(throttle)
 	var leftSpeed, rightSpeed int32
@@ -393,7 +393,7 @@ func UpdateCarState(throttle, turn int16) {
 }
 
 func setUltrasonicServoPulse(stick int16) {
-	servoCtl.SetFromStick(UltrasonicChannel, stick)
+	servoCtl.SetFromStick(ULTRASONIC_CHANNEL, stick)
 }
 
 func uartReceiverTask() {
@@ -409,11 +409,11 @@ func uartReceiverTask() {
 			if ok {
 				led.Low()
 				switch pkt.Type {
-				case ioctrl.DevServo:
+				case ioctrl.DEV_SERVO:
 					channel := binary.BigEndian.Uint32(pkt.Payload[0:4])
 					val := binary.BigEndian.Uint32(pkt.Payload[4:8])
 					switch pkt.Cmd {
-					case ioctrl.ServoCmdSetAngle:
+					case ioctrl.SERVO_CMD_SET_ANGLE:
 						servoCtl.SetAngle(uint8(channel), int(val))
 					}
 				}

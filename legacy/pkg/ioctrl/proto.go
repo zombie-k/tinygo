@@ -13,8 +13,8 @@ type Packet struct {
 
 var (
 	telemetryPacket = Packet{
-		Type:    DevSensorTelemetry,
-		Cmd:     CmdReadStatus,
+		Type:    DEV_SENSOR_TELEMETRY,
+		Cmd:     CMD_READ_STATUS,
 		Payload: [16]byte{},
 	}
 )
@@ -34,15 +34,15 @@ func NewTelemetryPacket(val1, val2, val3, val4 uint16, sensors uint32, reserved 
 }
 
 func (p *Packet) Serialize() []byte {
-	buf := make([]byte, PacketLen)
-	buf[0] = Magic0
-	buf[1] = Magic1Resp
+	buf := make([]byte, PACKET_LEN)
+	buf[0] = MAGIC0
+	buf[1] = MAGIC1_RESP
 	buf[2] = p.Type
 	buf[3] = p.Cmd
 	copy(buf[4:20], p.Payload[:])
 
-	buf[PacketLen-2] = checksum(buf[:])
-	buf[PacketLen-1] = EOF
+	buf[PACKET_LEN-2] = checksum(buf[:])
+	buf[PACKET_LEN-1] = EOF
 	return buf
 }
 

@@ -10,8 +10,8 @@ package car
 // 正值表示线在右侧。Tracking1 在最右时由 LineError 整体取反。
 var lineWeights = [5]int32{-200, -100, 0, 100, 200}
 
-// lostLineError 是丢线后继续搜索时的误差幅值，方向沿用上次有效误差的符号。
-const lostLineError int32 = 300
+// LOST_LINE_ERROR 是丢线后继续搜索时的误差幅值，方向沿用上次有效误差的符号。
+const LOST_LINE_ERROR int32 = 300
 
 // lineSensorActive 报告五路采样中是否有任一路看到线。用于与模式无关地
 // 刷新 LineState.Active（状态/遥测的在线位）。
@@ -50,7 +50,7 @@ func LineError(pins [5]bool, order LineOrder) (err int32, active int) {
 }
 
 // UpdateLine 用一帧采样更新循迹器记忆。看到线时返回实测误差并清除丢线
-// 状态；丢线后保持上次误差的符号，向外扩大为 ±lostLineError 继续搜索，
+// 状态；丢线后保持上次误差的符号，向外扩大为 ±LOST_LINE_ERROR 继续搜索，
 // 同时返回已丢线时长（ms），供调用方应用 LostLinePolicy。
 // 上次误差恰为 0 时没有方向信息，丢线误差保持 0。
 func UpdateLine(st *LineState, pins [5]bool, order LineOrder, nowMs int64) (err int32, active bool, lostMs int64) {
@@ -72,9 +72,9 @@ func UpdateLine(st *LineState, pins [5]bool, order LineOrder, nowMs int64) (err 
 
 	switch {
 	case st.LastError > 0:
-		e = lostLineError
+		e = LOST_LINE_ERROR
 	case st.LastError < 0:
-		e = -lostLineError
+		e = -LOST_LINE_ERROR
 	default:
 		e = 0
 	}

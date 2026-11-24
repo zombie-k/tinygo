@@ -69,14 +69,14 @@ var (
 )
 
 const (
-	BaudRate = 115200
+	BAUD_RATE = 115200
 
-	MinPulseNs = 500_000
-	MaxPulseNs = 2_500_000
-	PeriodNs   = 20_000_000
-	PeriodUs   = 20_000
+	MIN_PULSE_NS = 500_000
+	MAX_PULSE_NS = 2_500_000
+	PERIOD_NS    = 20_000_000
+	PERIOD_US    = 20_000
 
-	TelemetryInterval = 100 * time.Millisecond
+	TELEMETRY_INTERVAL = 100 * time.Millisecond
 )
 
 var (
@@ -92,14 +92,14 @@ var (
 )
 
 func init() {
-	uart.Configure(machine.UARTConfig{BaudRate: BaudRate})
+	uart.Configure(machine.UARTConfig{BaudRate: BAUD_RATE})
 	i2c.Configure(machine.I2CConfig{Frequency: 400_000})
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	trig.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	echo.Configure(machine.PinConfig{Mode: machine.PinInputPulldown})
 	//display.RecoverI2C(machine.PB6, machine.PB7)
 	servoUltra.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	servoPWM.Configure(machine.PWMConfig{Period: PeriodNs})
+	servoPWM.Configure(machine.PWMConfig{Period: PERIOD_NS})
 	servoCh, _ = servoPWM.Channel(servoUltra)
 }
 
@@ -127,7 +127,7 @@ func main() {
 	uart.Write([]byte("[STM32] [Module] PS2 Loaded.\r\n"))
 
 	dev = pca9685.New(i2c, 0x40)
-	dev.Configure(pca9685.PWMConfig{Period: PeriodNs})
+	dev.Configure(pca9685.PWMConfig{Period: PERIOD_NS})
 	uart.Write([]byte("[STM32] [Module] PCA9685 Loaded.\r\n"))
 
 	motorDriver = motor.NewL298N(machine.TIM4, PWMA, PWMB, AIN1, AIN2, BIN1, BIN2)
@@ -138,12 +138,12 @@ func main() {
 	uart.Write([]byte("[STM32] [Module] TB6612FNG Loaded.\r\n"))
 
 	hub = device.NewSensorHub()
-	hub.RegisterDigital(irLeft, ioctrl.BitIrFrontLeft, 1)
-	hub.RegisterDigital(irRight, ioctrl.BitIrFrontRight, 1)
+	hub.RegisterDigital(irLeft, ioctrl.BIT_IR_FRONT_LEFT, 1)
+	hub.RegisterDigital(irRight, ioctrl.BIT_IR_FRONT_RIGHT, 1)
 	hub.EnableDigitalInterrupts()
 	uart.Write([]byte("[STM32] [Module] IR Loaded.\r\n"))
 
-	tickTelemetry := time.NewTicker(TelemetryInterval)
+	tickTelemetry := time.NewTicker(TELEMETRY_INTERVAL)
 	tickMotor := time.NewTicker(50 * time.Millisecond)
 
 	// 预触发控制Trigger
@@ -153,7 +153,7 @@ func main() {
 	isTriggered := false
 
 	for {
-		nextTelemetry := lastTelemetry.Add(TelemetryInterval)
+		nextTelemetry := lastTelemetry.Add(TELEMETRY_INTERVAL)
 		remaining := time.Until(nextTelemetry)
 		if !isTriggered && remaining <= preTrig {
 			// 65ms + 12ms -> 77ms
@@ -218,7 +218,7 @@ func UARTReceiverTask() {
 
 				turn := ps2.GetStick(ps2.LX)
 				throttle := ps2.GetStick(ps2.LY)
-				target := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(255-ps2.RX)/255
+				target := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(255-ps2.RX)/255
 
 				if ps2.IsPressed(remote.Group2, remote.BtnL1) {
 					throttle = 0
@@ -245,21 +245,21 @@ func UARTReceiverTask() {
 
 func dispatch(pkt *ioctrl.Packet) {
 	switch pkt.Type {
-	case ioctrl.DevServo:
+	case ioctrl.DEV_SERVO:
 		handleServo(pkt.Cmd, pkt.Payload[:])
-	case ioctrl.DevUltrasonic:
+	case ioctrl.DEV_ULTRASONIC:
 		handleUltrasonic(pkt.Cmd, pkt.Payload[:])
-	case ioctrl.DevMotor:
+	case ioctrl.DEV_MOTOR:
 		handleMotor(pkt.Cmd, pkt.Payload[:])
 	}
 }
 
 func handleUltrasonic(cmd uint8, arg []byte) {
-	if cmd == ioctrl.SensorUltraCmdRead {
+	if cmd == ioctrl.SENSOR_ULTRA_CMD_READ {
 		nr := binary.BigEndian.Uint32(arg[:4])
-		if nr == ioctrl.ArgSensorDirRead {
+		if nr == ioctrl.ARG_SENSOR_DIR_READ {
 			//ultrasonicRead = true
-		} else if nr == ioctrl.ArgSensorDirRst {
+		} else if nr == ioctrl.ARG_SENSOR_DIR_RST {
 			//ultrasonicRead = false
 		}
 	}
@@ -270,30 +270,30 @@ func handleServo(cmd uint8, arg []byte) {
 	val := binary.BigEndian.Uint16(arg[4:8])
 	oled.ShowLine(5, "SER "+tool.Itoa(int(cmd))+" CH:"+tool.Itoa(int(channel))+" V:"+tool.Itoa(int(val)))
 	switch cmd {
-	case ioctrl.ServoCmdSetPulse:
+	case ioctrl.SERVO_CMD_SET_PULSE:
 		setServoPulse(uint8(channel), int(val))
-	case ioctrl.ServoCmdSetAngle:
+	case ioctrl.SERVO_CMD_SET_ANGLE:
 		setServoAngle(uint8(channel), int(val))
 	}
 }
 
 func handleMotor(cmd uint8, arg []byte) {
 	switch cmd {
-	case ioctrl.MotorCmdSetSpeed:
+	case ioctrl.MOTOR_CMD_SET_SPEED:
 		left := binary.BigEndian.Uint16(arg[:2])
 		right := binary.BigEndian.Uint16(arg[2:4])
 		motorCtrl.SetTarget(int16(left), int16(right))
 		oled.ShowLine(3, "MOT "+tool.Itoa(int(cmd))+" L:"+tool.Itoa(int(left))+" R:"+tool.Itoa(int(right)))
-	case ioctrl.MotorCmdSetArcadeDrive:
+	case ioctrl.MOTOR_CMD_SET_ARCADE_DRIVE:
 		throttle := int16(binary.BigEndian.Uint16(arg[:2]))
 		turn := int16(binary.BigEndian.Uint16(arg[2:4]))
 		motorCtrl.SetArcadeDrive(throttle, turn)
 		oled.ShowLine(3, "MOT"+tool.Itoa(int(cmd))+" T:"+tool.Itoa(int(throttle))+"Turn:"+tool.Itoa(int(turn)))
 		oled.ShowLine(2, "throttle: "+strconv.Itoa(int(throttle))+", turn: "+strconv.Itoa(int(turn)))
-	case ioctrl.MotorCmdStop:
+	case ioctrl.MOTOR_CMD_STOP:
 		motorCtrl.SetTarget(0, 0)
 		oled.ShowLine(3, "MOT "+tool.Itoa(int(cmd))+" L:"+tool.Itoa(int(0))+" R:"+tool.Itoa(int(0)))
-	case ioctrl.MotorCmdSetPid:
+	case ioctrl.MOTOR_CMD_SET_PID:
 		// 解析 12 字节的 PID 参数
 		// [0-3] Kp, [4-7] Ki, [8-11] Kd
 		kp := int32(binary.BigEndian.Uint32(arg[:4]))
@@ -301,20 +301,20 @@ func handleMotor(cmd uint8, arg []byte) {
 		kd := int32(binary.BigEndian.Uint32(arg[8:12]))
 		oled.ShowLine(7, "MOT "+tool.Itoa(int(cmd))+" KP:"+tool.Itoa(int(kp))+" KI:"+tool.Itoa(int(ki))+" KD:"+tool.Itoa(int(kd)))
 		motorCtrl.SetPID(kp, ki, kd)
-	case ioctrl.MotorCmdReset:
+	case ioctrl.MOTOR_CMD_RESET:
 		oled.ShowLine(3, "MOT "+tool.Itoa(int(cmd))+" L:"+tool.Itoa(int(0))+" R:"+tool.Itoa(int(0)))
 		motorDriver.Stop()
 	}
 }
 
 func setServoPulse(channel uint8, pulseNs int) {
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
+	if pulseNs > MAX_PULSE_NS {
+		pulseNs = MAX_PULSE_NS
 	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
+	if pulseNs < MIN_PULSE_NS {
+		pulseNs = MIN_PULSE_NS
 	}
-	val := uint32(pulseNs/1000) * 4096 / PeriodUs
+	val := uint32(pulseNs/1000) * 4096 / PERIOD_US
 	if val > 4095 {
 		val = 4095
 	}
@@ -322,19 +322,19 @@ func setServoPulse(channel uint8, pulseNs int) {
 }
 
 func setServoAngle(channel uint8, angle int) {
-	target := int64(MinPulseNs) + int64(MaxPulseNs-MinPulseNs)*int64(angle)/180
+	target := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(angle)/180
 	setServoPulse(channel, int(target))
 }
 
 func setSingleServo(pulseNs int) {
-	if pulseNs > MaxPulseNs {
-		pulseNs = MaxPulseNs
+	if pulseNs > MAX_PULSE_NS {
+		pulseNs = MAX_PULSE_NS
 	}
-	if pulseNs < MinPulseNs {
-		pulseNs = MinPulseNs
+	if pulseNs < MIN_PULSE_NS {
+		pulseNs = MIN_PULSE_NS
 	}
 	top := servoPWM.Top()
-	val := uint32(pulseNs/1000) * top / PeriodUs
+	val := uint32(pulseNs/1000) * top / PERIOD_US
 	if val > top {
 		val = top
 	}

@@ -18,42 +18,42 @@ import (
 // P6 -> D6 (数据线 bit 6)
 // P7 -> D7 (数据线 bit 7)
 const (
-	LCDRs        = 0x01
-	LCDRw        = 0x02
-	LCDEn        = 0x04
-	LCDBacklight = 0x08
+	LCD_RS        = 0x01
+	LCD_RW        = 0x02
+	LCD_EN        = 0x04
+	LCD_BACKLIGHT = 0x08
 )
 
 // --- HD44780 LCD 控制器指令集 ---
 const (
-	LCDClearDisplay   = 0x01 // 清屏指令
-	LCDReturnHome     = 0x02 // 光标归位指令
-	LCDEntryModeSet   = 0x04 // 输入模式设置 (光标怎么移动)
-	LCDDisplayControl = 0x08 // 显示开关控制 (屏幕/光标/闪烁)
-	LCDFunctionSet    = 0x20 // 功能设置 (数据位宽/行数/字体)
-	LCDSetDDRamAddr   = 0x80 // 设置光标位置 (DDRAM 地址)
+	LCD_CLEAR_DISPLAY   = 0x01 // 清屏指令
+	LCD_RETURN_HOME     = 0x02 // 光标归位指令
+	LCD_ENTRY_MODE_SET  = 0x04 // 输入模式设置 (光标怎么移动)
+	LCD_DISPLAY_CONTROL = 0x08 // 显示开关控制 (屏幕/光标/闪烁)
+	LCD_FUNCTION_SET    = 0x20 // 功能设置 (数据位宽/行数/字体)
+	LCD_SET_DD_RAM_ADDR = 0x80 // 设置光标位置 (DDRAM 地址)
 )
 
 // --- 显示控制标志位 ---
-// 用于组合 LCDDisplayControl 指令
+// 用于组合 LCD_DISPLAY_CONTROL 指令
 const (
-	LCDDisplayOn = 0x04 // 开显示
-	LCDCursorOff = 0x00 // 关光标
-	LCDBlinkOff  = 0x00 // 关光标闪烁
+	LCD_DISPLAY_ON = 0x04 // 开显示
+	LCD_CURSOR_OFF = 0x00 // 关光标
+	LCD_BLINK_OFF  = 0x00 // 关光标闪烁
 )
 
 // --- 输入模式标志位 ---
-// 用于组合 LCDEntryModeSet 指令
+// 用于组合 LCD_ENTRY_MODE_SET 指令
 const (
-	LCDEntryLeft = 0x02 // 文字从左向右写
+	LCD_ENTRY_LEFT = 0x02 // 文字从左向右写
 )
 
 // --- 功能设置标志位 ---
-// 用于组合 LCDFunctionSet 指令
+// 用于组合 LCD_FUNCTION_SET 指令
 const (
-	LCD4BitMode = 0x00 // 4位数据模式 (因为 I2C转接板只有4根数据线 D4-D7)
-	LCD2Line    = 0x08 // 双行显示
-	LCD5x8Dots  = 0x00 // 5x8点阵字体
+	LCD4_BIT_MODE = 0x00 // 4位数据模式 (因为 I2C转接板只有4根数据线 D4-D7)
+	LCD2_LINE     = 0x08 // 双行显示
+	LCD5X8_DOTS   = 0x00 // 5x8点阵字体
 )
 
 // LcdDisplay 结构体，保存屏幕的连接信息和状态
@@ -67,7 +67,7 @@ func NewLCD(i2c *machine.I2C, address uint8) (*Lcd, error) {
 	lcd := &Lcd{
 		i2c:       i2c,
 		address:   uint16(address),
-		backlight: LCDBacklight,
+		backlight: LCD_BACKLIGHT,
 	}
 
 	time.Sleep(time.Millisecond * 50)
@@ -89,14 +89,14 @@ func NewLCD(i2c *machine.I2C, address uint8) (*Lcd, error) {
 
 	// 4. 发送具体的配置指令
 	// 设置功能: 4位模式, 2行显示, 5x8字体
-	lcd.command(LCDFunctionSet | LCD4BitMode | LCD2Line | LCD5x8Dots)
+	lcd.command(LCD_FUNCTION_SET | LCD4_BIT_MODE | LCD2_LINE | LCD5X8_DOTS)
 	// 设置显示: 开屏幕, 关光标, 关闪烁
-	lcd.command(LCDDisplayControl | LCDDisplayOn | LCDCursorOff | LCDBlinkOff)
+	lcd.command(LCD_DISPLAY_CONTROL | LCD_DISPLAY_ON | LCD_CURSOR_OFF | LCD_BLINK_OFF)
 	// 清屏
-	lcd.command(LCDClearDisplay)
+	lcd.command(LCD_CLEAR_DISPLAY)
 	dwt.DelayUs(2000)
 	// 设置输入模式: 文字左对齐
-	lcd.command(LCDEntryModeSet | LCDEntryLeft)
+	lcd.command(LCD_ENTRY_MODE_SET | LCD_ENTRY_LEFT)
 
 	return lcd, nil
 }
@@ -133,9 +133,9 @@ func (l *Lcd) expanderWrite(data uint8) {
 // pulseEnable 产生 EN 引脚的脉冲信号
 // LCD 的时序要求：数据准备好 -> EN拉高 -> 稍等 -> EN拉低 (在下降沿读取数据)
 func (l *Lcd) pulseEnable(data uint8) {
-	l.expanderWrite(data | LCDEn) // EN High
+	l.expanderWrite(data | LCD_EN) // EN High
 	dwt.DelayNs(500)
-	l.expanderWrite(data & ^uint8(LCDEn)) // EN Low
+	l.expanderWrite(data & ^uint8(LCD_EN)) // EN Low
 	dwt.DelayUs(40)
 }
 
@@ -150,19 +150,19 @@ func (l *Lcd) command(value uint8) {
 // write 发送字符数据 (如 'A', 'B')
 // RS = 1
 func (l *Lcd) write(value uint8) {
-	l.send(value, LCDRs)
+	l.send(value, LCD_RS)
 }
 
 // Print 简单的两行文字显示封装
 func (l *Lcd) Print(line1, line2 string) {
-	l.command(LCDClearDisplay)
+	l.command(LCD_CLEAR_DISPLAY)
 	dwt.DelayUs(2000)
 
-	l.command(LCDSetDDRamAddr | 0x00) // 光标移到第一行开头
+	l.command(LCD_SET_DD_RAM_ADDR | 0x00) // 光标移到第一行开头
 	for i := 0; i < len(line1); i++ {
 		l.write(line1[i])
 	}
-	l.command(LCDSetDDRamAddr | 0x40)
+	l.command(LCD_SET_DD_RAM_ADDR | 0x40)
 	for i := 0; i < len(line2); i++ {
 		l.write(line2[i])
 	}
@@ -170,7 +170,7 @@ func (l *Lcd) Print(line1, line2 string) {
 
 // ShowStatus 专用于小车的状态显示 (不频繁清屏，防止闪烁)
 func (l *Lcd) ShowStatus(mode string, dist int32) {
-	l.command(LCDSetDDRamAddr | 0x40)
+	l.command(LCD_SET_DD_RAM_ADDR | 0x40)
 
 	distStr := "Dist: ----    "
 	if dist > 0 {
