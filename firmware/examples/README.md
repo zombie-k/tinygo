@@ -15,6 +15,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 |------|------|-----------|------|
 | `oled` | SSD1306 回归 | I2C1 PB6/PB7，0x3C，400kHz | Flush/Async/像素/Busy/抢占等分阶段断言 |
 | `oled_demo` | SSD1306 轻量冒烟 | 同上 | 主仓三阶段：count → live → preempt |
+| `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612FNG | PB8/PB9 20kHz，方向 PB15..PB12，STBY 默认上拉 | 正转/滑行/反转/刹车循环 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |

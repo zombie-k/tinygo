@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 examples=(
   oled
   oled_demo
+  bluetooth
   ps2
   motor
   sonar
