@@ -1,6 +1,9 @@
 # examples/ps2 — PS2 手柄 + DMA OLED 调试
 
-驱动：`pkg/remote`（PS2X 移植）+ `firmware/drivers/oled`。
+驱动：`firmware/drivers/ps2`（PS2X 移植）+ `firmware/drivers/oled`。
+
+内容对齐主仓已板测的 `examples/ps2`：握手 / 轮询 / 按键摘要（含 L3!/R3! 边沿）/
+摇杆 / READ FAIL→RECONFIG / FlushAsync + 偶发 `i2cbus.RunControl`。
 
 ## 接线
 
@@ -14,11 +17,9 @@
 ## 烧录
 
 ```bash
-cd /home/kekys/github/tinygo
-./examples/ps2/flash.sh
+./firmware/examples/ps2/flash.sh
 # 或
-env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH \
-  tinygo flash -target=bluepill ./examples/ps2
+./scripts/flash.sh ./firmware/examples/ps2
 ```
 
 ## 预期

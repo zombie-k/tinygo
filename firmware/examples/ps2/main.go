@@ -1,19 +1,17 @@
-// Command ps2 是 PS2 手柄（接收器四线串行）+ OLED 状态显示的实机示例。
+// PS2 手柄板级测试：连接 / 读包 / 按键 / 摇杆；调试信息走 OLED。
 //
-// 接线（PCB V2）：
+// 接线（与 AkeMan 一致）：
 //
-//	PS2 CLK/ATT/CMD/DAT = PA5/PA4/PA3/PA2（DAT 上拉）
-//	OLED SSD1306        = I2C1 PB6/PB7，0x3C
-//	UART1 115200、LED=PC13
+//	PS2: CLK=PA5 ATT/SEL=PA4 CMD=PA3 DAT=PA2（DAT 上拉）
+//	OLED SSD1306: I2C1 PB6/PB7 @ 0x3C
+//	UART1 115200，LED=PC13
 //
-// 流程参考实机验证过的 PS2X：先做最多 10 次 ConfigGamepad（开震动映射），
-// 轮询使用带重试/重配的 ReadGamepad；坏包不会伪造按键。显示只用于调试，
-// 低优先级；UART 同时打印最近状态。
+// 流程对齐已板测示例：最多 10 次 ConfigGamepad（开震动映射）；
+// 轮询 ReadGamepad，连续失败会 RECONFIG；显示低优先（FlushAsync），
+// 偶发 RunControl 演示控制可抢占显示。
 //
-// 构建/烧录：
-//
+//	./firmware/examples/ps2/flash.sh
 //	tinygo build -target=bluepill -size short -o /tmp/ps2_example.elf ./firmware/examples/ps2
-//	tinygo flash -target=bluepill ./firmware/examples/ps2
 package main
 
 import (
@@ -22,169 +20,189 @@ import (
 
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
+	"github.com/zombie-k/tinygo/firmware/drivers/i2cbus"
 	"github.com/zombie-k/tinygo/firmware/drivers/oled"
 	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
-
-var disp *oled.Device
 
 func main() {
 	pins := board.Akeman
 	board.DisableJTAG()
-	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	pins.LED.High()
-	demo.InitUART()
-	demo.WriteLine("[ps2] boot")
 	time.Sleep(200 * time.Millisecond)
 
-	if dwt.Enable() {
-		demo.WriteLine("[ps2] DWT enabled")
-	} else {
-		demo.WriteLine("[ps2] DWT failed; PS2 timing unreliable")
+	uart := machine.UART1
+	uart.Configure(machine.UARTConfig{BaudRate: 115200})
+	led := pins.LED
+	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
+
+	if !dwt.Enable() {
+		uart.Write([]byte("ps2: DWT failed; timing unreliable\r\n"))
 	}
 
-	// OLED 只是调试显示：初始化失败不阻断 PS2 测试，UART/LED 仍可观察。
 	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	machine.I2C1.Configure(machine.I2CConfig{
+	i2c := machine.I2C1
+	i2c.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,
 		SDA:       pins.I2CSDA,
 	})
-	disp = oled.New(machine.I2C1, 0x3C)
+	disp := oled.New(i2c, 0x3C)
 	disp.Init()
+	show(disp, "PS2 test", "init OLED OK", "scan pad...", "")
+	disp.Flush()
+	uart.Write([]byte("ps2: OLED OK; CLK=PA5 ATT=PA4 CMD=PA3 DAT=PA2\r\n"))
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
+
+	// ---- 握手：最多约 10 次 ConfigGamepad ----
 	connected := false
-	cfgErr := -1
+	var cfgErr int
 	for try := 0; try < 10; try++ {
-		show("PS2 scan", "try="+itoa(try), "ConfigGamepad", "")
-		// 与实机验证过的 PS2X 一致：开震动映射（0x4D 包固定 5 字节）。
-		cfgErr = pad.ConfigGamepad(false, true)
-		demo.WriteKV("[ps2] config err", cfgErr)
+		show(disp, "PS2 scan", "try="+itoa(try), "ConfigGamepad", "")
+		disp.Flush()
+		cfgErr = pad.ConfigGamepad(false, true) // 与车上一致：无压力，开震动映射
 		if cfgErr == 0 {
 			connected = true
 			break
 		}
-		demo.SleepMS(400)
+		uart.Write([]byte("ps2: config err=" + itoa(cfgErr) + " try=" + itoa(try) + "\r\n"))
+		time.Sleep(400 * time.Millisecond)
 	}
+
 	if !connected {
-		show("NO PAD", "cfg="+itoa(cfgErr), "check wiring", "ATT CMD DAT")
-		demo.WriteLine("[ps2] no controller; check 3.3V/PA5..PA2/DAT pull-up")
+		show(disp, "NO PAD", "cfg="+itoa(cfgErr), "check wiring", "ATT CMD DAT")
+		disp.Flush()
+		uart.Write([]byte("ps2: no controller (cfg=" + itoa(cfgErr) + ")\r\n"))
 		for {
-			pins.LED.Set(!pins.LED.Get())
-			demo.SleepMS(200)
+			led.Set(!led.Get())
+			time.Sleep(200 * time.Millisecond)
 		}
 	}
 
 	typ := pad.GetControllerType()
-	show("PAD OK", typ, "polling...", "")
-	demo.WriteLine("[ps2] connected type=" + typ)
+	show(disp, "PAD OK", typ, "polling...", "")
+	disp.Flush()
+	uart.Write([]byte("ps2: connected type=" + typ + "\r\n"))
 
 	failStreak := 0
 	n := 0
 	for {
-		// ReadGamepad 会重试并重配；比控制热路径用的 ReadGamepadFast 慢，
-		// 但更适合启动自检/示例。坏包保留上一按键状态。
-		if !pad.ReadGamepad(false, 0) {
+		ok := pad.ReadGamepad(false, 0)
+		n++
+
+		if !ok {
 			failStreak++
-			show("READ FAIL", "fail="+itoa(failStreak), "reconfig?", "n="+itoa(n))
-			demo.WriteLine("[ps2] read fail streak=" + itoa(failStreak))
-			pins.LED.Low()
+			show(disp, "READ FAIL", "fail="+itoa(failStreak), "reconfig?", "n="+itoa(n))
+			_ = disp.FlushAsync()
+			disp.WaitIdle()
+			uart.Write([]byte("ps2: read fail streak=" + itoa(failStreak) + "\r\n"))
+			led.Low()
 			if failStreak >= 8 {
-				show("RECONFIG", "ConfigGamepad", "", "")
+				show(disp, "RECONFIG", "ConfigGamepad", "", "")
+				disp.Flush()
 				if pad.ConfigGamepad(false, true) == 0 {
 					failStreak = 0
-					demo.WriteLine("[ps2] reconfig OK")
+					uart.Write([]byte("ps2: reconfig OK\r\n"))
 				}
 			}
-			n++
-			demo.SleepMS(50)
+			time.Sleep(50 * time.Millisecond)
 			continue
 		}
 		failStreak = 0
-		n++
-		pins.LED.Set(!pins.LED.Get())
+		led.Set(!led.Get())
 
 		lx := pad.GetStick(ps2.PSS_LX)
 		ly := pad.GetStick(ps2.PSS_LY)
 		rx := pad.GetStick(ps2.PSS_RX)
 		ry := pad.GetStick(ps2.PSS_RY)
 		btns := buttonSummary(pad)
-		if btns == "" {
-			btns = "(no key)"
+
+		l0 := "OK " + typ
+		if len(l0) > 21 {
+			l0 = l0[:21]
 		}
-		show("OK "+typ, btns,
-			"L "+itoa(int(lx))+" "+itoa(int(ly)),
-			"R "+itoa(int(rx))+" "+itoa(int(ry)))
+		l1 := btns
+		if l1 == "" {
+			l1 = "(no key)"
+		}
+		l2 := "L " + i16toa(lx) + " " + i16toa(ly)
+		l3 := "R " + i16toa(rx) + " " + i16toa(ry)
+
+		show(disp, l0, l1, l2, l3)
+		// 显示低优先：可被控制路径抢占
+		if !disp.FlushAsync() {
+			disp.WaitIdle()
+			_ = disp.FlushAsync()
+		}
+		disp.WaitIdle()
+
+		// 偶发演示：控制优先不会长期堵死显示
+		if n%32 == 0 {
+			i2cbus.RunControl(func() {
+				time.Sleep(50 * time.Microsecond)
+			})
+		}
 
 		if n%10 == 0 {
-			demo.WriteKV("[ps2] n", n)
-			bits := buttonBits(pad)
-			demo.WriteBits("[ps2] btn", bits[:])
-			demo.WriteKV("[ps2] LX", int(lx))
-			demo.WriteKV("[ps2] LY", int(ly))
-			demo.WriteKV("[ps2] RX", int(rx))
-			demo.WriteKV("[ps2] RY", int(ry))
+			uart.Write([]byte(
+				"ps2 ok n=" + itoa(n) +
+					" btn=" + btns +
+					" L=" + i16toa(lx) + "," + i16toa(ly) +
+					" R=" + i16toa(rx) + "," + i16toa(ry) +
+					"\r\n",
+			))
 		}
-		demo.SleepMS(40)
+		time.Sleep(40 * time.Millisecond)
 	}
 }
 
-// show 更新 OLED 前四行；未初始化 OLED 时只保留 UART 输出。
-func show(a, b, c, d string) {
-	if disp == nil {
-		return
-	}
+func show(disp *oled.Device, a, b, c, d string) {
 	disp.Clear()
 	disp.ShowLine(0, a)
 	disp.ShowLine(1, b)
 	disp.ShowLine(2, c)
 	disp.ShowLine(3, d)
-	_ = disp.FlushAsync()
 }
 
-const BUTTON_COUNT = 14
-
-var buttonMasks = [...]uint16{
-	ps2.PSB_SELECT, ps2.PSB_START,
-	ps2.PSB_PAD_UP, ps2.PSB_PAD_DOWN, ps2.PSB_PAD_LEFT, ps2.PSB_PAD_RIGHT,
-	ps2.PSB_L1, ps2.PSB_L2, ps2.PSB_R1, ps2.PSB_R2,
-	ps2.PSB_TRIANGLE, ps2.PSB_CIRCLE, ps2.PSB_CROSS, ps2.PSB_SQUARE,
-}
-
-func buttonBits(pad *ps2.PlayStation) [BUTTON_COUNT]bool {
-	var bits [BUTTON_COUNT]bool
-	for i, mask := range buttonMasks {
-		bits[i] = pad.Down(mask)
-	}
-	return bits
-}
-
-// buttonSummary 生成短标签，适配 OLED 一行约 21 个字符。
 func buttonSummary(pad *ps2.PlayStation) string {
-	names := [...]string{
-		"SE", "ST", "U", "D", "L", "R", "L1", "L2", "R1", "R2",
-		"^", "O", "X", "[]",
-	}
+	// 短标签，适配 128px / 6px 字宽约 21 字符
 	var s string
-	for i, mask := range buttonMasks {
-		if !pad.Down(mask) {
-			continue
+	add := func(on bool, name string) {
+		if !on {
+			return
 		}
 		if s != "" {
 			s += " "
 		}
-		s += names[i]
+		s += name
 		if len(s) > 20 {
-			return s[:20]
+			s = s[:20]
 		}
 	}
+	add(pad.Down(ps2.PSB_SELECT), "SE")
+	add(pad.Down(ps2.PSB_START), "ST")
+	add(pad.Down(ps2.PSB_PAD_UP), "U")
+	add(pad.Down(ps2.PSB_PAD_DOWN), "D")
+	add(pad.Down(ps2.PSB_PAD_LEFT), "L")
+	add(pad.Down(ps2.PSB_PAD_RIGHT), "R")
+	add(pad.Down(ps2.PSB_TRIANGLE), "^")
+	add(pad.Down(ps2.PSB_CROSS), "X")
+	add(pad.Down(ps2.PSB_SQUARE), "[]")
+	add(pad.Down(ps2.PSB_CIRCLE), "O")
+	add(pad.Down(ps2.PSB_L1), "L1")
+	add(pad.Down(ps2.PSB_L2), "L2")
+	add(pad.Down(ps2.PSB_R1), "R1")
+	add(pad.Down(ps2.PSB_R2), "R2")
+	add(pad.Pressed(ps2.PSB_L3), "L3!")
+	add(pad.Pressed(ps2.PSB_R3), "R3!")
 	return s
 }
 
-// itoa 仅为示例显示使用；生产控制路径仍用 textfmt.AppendItoa。
 func itoa(v int) string {
 	return textfmt.Itoa(v)
+}
+
+func i16toa(v int16) string {
+	return itoa(int(v))
 }
