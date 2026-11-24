@@ -1,9 +1,8 @@
 // Command sonar 是 HC-SR04 超声测距的实机示例。
 //
 // 接线（PCB V2）：Trig=PB10（输出）、Echo=PB11（下拉输入，双沿中断）。
-// 时序：Trigger 发 2µs 低 + 10µs 高；Echo 高电平宽度由 DWT 周期计数器测量；
-// 每 60ms 触发一次，下一次读取上一次结果（exactly-once）。无效回波打印
-// "no echo"，不把 0mm 当成有效距离。
+// 时序：本例用 Measure 同步阻塞测距（Trigger + 等回波，默认 30ms 超时）；
+// 车上主循环仍用非阻塞 Trigger/Take。无效回波打印 "no echo"。
 //
 // 构建/烧录：
 //
@@ -38,13 +37,13 @@ func main() {
 	}
 
 	for {
-		ultrasonic.Trigger()
-		time.Sleep(60 * time.Millisecond)
-		if mm, ok := ultrasonic.Take(); ok {
+		if mm, ok := ultrasonic.Measure(0); ok { // 0 → DEFAULT_MEASURE_TIMEOUT_NS
 			demo.WriteKV("[sonar] mm", int(mm))
 			pins.LED.Set(!pins.LED.Get())
 		} else {
 			demo.WriteLine("[sonar] no echo")
 		}
+		// 模块建议触发间隔 ≥60ms，阻塞测距结束后再歇一会儿。
+		time.Sleep(60 * time.Millisecond)
 	}
 }

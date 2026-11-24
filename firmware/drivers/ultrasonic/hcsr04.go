@@ -10,6 +10,10 @@
 // 临界区内完成“检查标志 → 读脉宽 → 清标志”，Echo ISR 无法插入，因此每次
 // 测量恰好被消费一次，不会重复也不会被覆盖；DWT 未启用时不安装 Echo 中断，
 // Trigger 空转。
+//
+// 两种用法：
+//   - 非阻塞：Trigger → 稍后 Take（车上 50ms 节拍用这个）
+//   - 同步阻塞：Measure 内部 Trigger 并自旋等到回波或超时（示例/调试用）
 package ultrasonic
 
 import (
@@ -104,4 +108,42 @@ func Take() (mm int32, ok bool) {
 	}
 
 	return DistanceFromPulseNs(dwt.CyclesToNanos(pulseCycles)), true
+}
+
+// DEFAULT_MEASURE_TIMEOUT_NS 是 Measure 的默认等待上限（30 ms）。
+// HC-SR04 手册常见最大 Echo 约 38 ms；30 ms 约覆盖 5 m 往返，超时即视为无回波。
+const DEFAULT_MEASURE_TIMEOUT_NS uint32 = 30_000_000
+
+// Measure 同步阻塞测距：先丢弃未消费结果，再 Trigger，然后自旋等待 Echo
+// 下降沿发布数据并 Take。timeoutNs≤0 时用 DEFAULT_MEASURE_TIMEOUT_NS。
+//
+// 等待期间保持开中断，Echo ISR 才能写 lastPulse/hasNewData；这里只做忙等，
+// 不调用 Delay/Sleep。DWT 未启用或超时返回 (0, false)。
+func Measure(timeoutNs int64) (mm int32, ok bool) {
+	if !dwt.IsEnabled() {
+		return 0, false
+	}
+
+	ns := DEFAULT_MEASURE_TIMEOUT_NS
+	if timeoutNs > 0 {
+		if timeoutNs > int64(^uint32(0)) {
+			ns = ^uint32(0)
+		} else {
+			ns = uint32(timeoutNs)
+		}
+	}
+
+	// 丢掉可能残留的旧测量，避免立刻“成功”返回上一次结果。
+	_, _ = Take()
+	Trigger()
+
+	limit := dwt.NanosToCycles(ns)
+	start := dwt.Get()
+	for dwt.Get()-start < limit {
+		if hasNewData != 0 {
+			return Take()
+		}
+	}
+	// 踩线时刻 ISR 刚置位时再消费一次，避免假超时。
+	return Take()
 }
