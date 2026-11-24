@@ -195,7 +195,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 
 	// 先取走上一次回波，再触发下一次；两次触发间隔 50ms。
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm, ok := ultrasonic.Take(); ok {
+		if mm := ultrasonic.Take(); mm >= 0 {
 			sonarMM = mm
 			sonarMs = nowMs
 		}

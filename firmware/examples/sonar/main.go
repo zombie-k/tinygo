@@ -37,7 +37,7 @@ func main() {
 	}
 
 	for {
-		if mm, ok := ultrasonic.Measure(); ok {
+		if mm := ultrasonic.Measure(); mm >= 0 {
 			demo.WriteKV("[sonar] mm", int(mm))
 			pins.LED.Set(!pins.LED.Get())
 		} else {

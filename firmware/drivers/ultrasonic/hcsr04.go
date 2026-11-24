@@ -91,12 +91,12 @@ func Trigger() {
 	trigger.Low()
 }
 
-// Take 返回最新距离（mm）以及是否有新测量。
+// Take 返回最新距离（mm）；无新测量返回 -1。
 // 消费是恰好一次语义：关中断后完成“检查 hasNewData → 复制 lastPulse →
 // 清 hasNewData”，Echo ISR 不能在这三步之间插入，因此不会把同一次测量返回
 // 两遍，也不会丢掉已发布的数据；随后按本次副本换算距离。关中断时间只有几条
 // 指令，不会影响 Echo 双沿捕获。
-func Take() (mm int32, ok bool) {
+func Take() int32 {
 	state := interrupt.Disable()
 	pulseCycles := lastPulse
 	have := hasNewData != 0
@@ -104,10 +104,9 @@ func Take() (mm int32, ok bool) {
 	interrupt.Restore(state)
 
 	if !have {
-		return 0, false
+		return -1
 	}
-
-	return DistanceFromPulseNs(dwt.CyclesToNanos(pulseCycles)), true
+	return DistanceFromPulseNs(dwt.CyclesToNanos(pulseCycles))
 }
 
 // DEFAULT_MEASURE_TIMEOUT_NS 是 Measure 的默认等待上限（30 ms）。
@@ -116,14 +115,14 @@ const DEFAULT_MEASURE_TIMEOUT_NS uint32 = 30_000_000
 
 // Measure 同步阻塞测距：发 Trig 后轮询 Echo 高低电平，用 DWT 量脉宽。
 // 只用 GPIO 电平，不开关中断、不走 Take；等待上限固定为
-// DEFAULT_MEASURE_TIMEOUT_NS。DWT 未启用或超时/毛刺返回 (0, false)。
+// DEFAULT_MEASURE_TIMEOUT_NS。成功返回距离（mm），DWT 未启用/超时/毛刺返回 -1。
 //
 // 与非阻塞 Trigger/Take 不要交错调用：若 Register 已挂 Echo ISR，同一次
 // 回波可能也被 ISR 记入 hasNewData；测完会清掉该共享状态，避免随后 Take
 // 把同一次脉冲再读一遍。
-func Measure() (mm int32, ok bool) {
+func Measure() int32 {
 	if !dwt.IsEnabled() {
-		return 0, false
+		return -1
 	}
 
 	trigger.Low()
@@ -138,7 +137,7 @@ func Measure() (mm int32, ok bool) {
 	// 等上升沿（Echo 变高）。
 	for !echo.Get() {
 		if dwt.Get()-t0 >= limit {
-			return 0, false
+			return -1
 		}
 	}
 	rise := dwt.Get()
@@ -146,7 +145,7 @@ func Measure() (mm int32, ok bool) {
 	// 等下降沿（Echo 变低）。
 	for echo.Get() {
 		if dwt.Get()-t0 >= limit {
-			return 0, false
+			return -1
 		}
 	}
 	fall := dwt.Get()
@@ -157,7 +156,7 @@ func Measure() (mm int32, ok bool) {
 
 	diff := fall - rise
 	if diff <= 500 {
-		return 0, false
+		return -1
 	}
-	return DistanceFromPulseNs(dwt.CyclesToNanos(diff)), true
+	return DistanceFromPulseNs(dwt.CyclesToNanos(diff))
 }
