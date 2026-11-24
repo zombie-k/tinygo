@@ -1,4 +1,4 @@
-package oleddma
+package oled
 
 // font5x7 是一个 5x7 的小型 ASCII 字体，对应字符范围 32..126。
 // 每个字形占用 5 个字节，最低位（LSB）表示最上方一行像素。

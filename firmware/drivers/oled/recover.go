@@ -1,6 +1,6 @@
 //go:build tinygo
 
-package oleddma
+package oled
 
 import (
 	"machine"

@@ -1,6 +1,6 @@
 //go:build !stm32 || !stm32f103
 
-package oleddma
+package oled
 
 import "github.com/zombie-k/tinygo/firmware/drivers/i2cbus"
 

@@ -1,6 +1,6 @@
 # examples/ps2 — PS2 手柄 + DMA OLED 调试
 
-驱动：`pkg/remote`（PS2X 移植）+ `pkg/oleddma`。
+驱动：`pkg/remote`（PS2X 移植）+ `firmware/drivers/oled`。
 
 ## 接线
 

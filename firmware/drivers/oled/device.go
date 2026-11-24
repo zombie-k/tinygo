@@ -1,4 +1,4 @@
-package oleddma
+package oled
 
 import (
 	"github.com/zombie-k/tinygo/firmware/drivers/i2cbus"

@@ -21,7 +21,7 @@ import "sync/atomic"
 // locked：0=空闲，1=有人占用（OLED DMA 或某次 RunControl）。
 var locked uint32
 
-// displayPreempt：oleddma.New 时注册为 AbortDMA。
+// displayPreempt：oled.New 时注册为 AbortDMA。
 // RunControl 先调它，把未完成的刷屏掐掉并 Unlock。
 var displayPreempt func()
 

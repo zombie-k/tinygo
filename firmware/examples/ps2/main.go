@@ -22,13 +22,13 @@ import (
 
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
-	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
+	"github.com/zombie-k/tinygo/firmware/drivers/oled"
 	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-var disp *oleddma.Device
+var disp *oled.Device
 
 func main() {
 	pins := board.Akeman
@@ -46,13 +46,13 @@ func main() {
 	}
 
 	// OLED 只是调试显示：初始化失败不阻断 PS2 测试，UART/LED 仍可观察。
-	oleddma.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
+	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,
 		SDA:       pins.I2CSDA,
 	})
-	disp = oleddma.New(machine.I2C1, 0x3C)
+	disp = oled.New(machine.I2C1, 0x3C)
 	disp.Init()
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)

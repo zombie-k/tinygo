@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 examples=(
   oled
-  oleddma
+  oled
   ps2
   motor
   sonar

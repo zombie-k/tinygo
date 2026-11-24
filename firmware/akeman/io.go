@@ -14,7 +14,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/drivers/line"
 	"github.com/zombie-k/tinygo/firmware/drivers/motor"
 	"github.com/zombie-k/tinygo/firmware/drivers/mpu6050"
-	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
+	"github.com/zombie-k/tinygo/firmware/drivers/oled"
 	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
 	"github.com/zombie-k/tinygo/firmware/drivers/servo"
 	"github.com/zombie-k/tinygo/firmware/drivers/sonar"
@@ -72,7 +72,7 @@ var (
 	lastFailsafe bool
 	lastReason   car.FailsafeReason
 
-	display      *oleddma.Device
+	display      *oled.Device
 	displayOK    bool
 	displayFails uint8 // 连续整帧发送失败次数；成功一帧即清零
 	displayDirty bool  // 自上次成功 Flush 后有新绘制
@@ -136,7 +136,7 @@ func setup() {
 
 	// 共享 I2C1：400kHz 是 OLED/PCA9685/MPU6050 的公共上限。
 	// 先做 9 时钟总线恢复：上次 OLED 传输中途复位时从机可能仍拉住 SDA。
-	oleddma.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
+	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,
@@ -161,8 +161,8 @@ func setup() {
 		mpu.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
 	}
 
-	// OLED 在 0x3C；oleddma 双缓冲 + DMA。Init 阻塞刷一帧黑屏确认链路。
-	display = oleddma.New(machine.I2C1, 0x3C)
+	// OLED 在 0x3C；oled 双缓冲 + DMA。Init 阻塞刷一帧黑屏确认链路。
+	display = oled.New(machine.I2C1, 0x3C)
 	display.Init()
 	displayOK = true
 }

@@ -1,4 +1,4 @@
-# pkg/oleddma
+# firmware/drivers/oled
 
 **先读字节与时序原理：** [`PROTOCOL.md`](./PROTOCOL.md)
 
@@ -17,7 +17,7 @@
 ## 最小用法
 
 ```go
-oled := oleddma.New(machine.I2C1, 0x3C)
+oled := oled.New(machine.I2C1, 0x3C)
 oled.Init()
 i2cbus.RunControl(func() { /* 舵机/MPU */ })
 oled.Clear()

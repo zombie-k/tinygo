@@ -2,16 +2,16 @@
 // 整帧 DMA 刷新由 ServiceDisplay 调度。
 // 行号 0..7 与 SSD1306 的 8 个 page 一一对应，每行最多 21 个 5x7 字符。
 // 零分配：所有行复用同一个 [64]byte 栈缓冲，用 append 和 textfmt.AppendItoa
-// 拼装，再交给 oleddma.ShowLineBytes；不使用 fmt/strconv/字符串拼接。
+// 拼装，再交给 oled.ShowLineBytes；不使用 fmt/strconv/字符串拼接。
 package main
 
 import (
 	"github.com/zombie-k/tinygo/firmware/car"
-	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
+	"github.com/zombie-k/tinygo/firmware/drivers/oled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// Draw 把 8 行调试界面画进 oleddma 绘制缓冲。它不访问 I2C：ServiceDisplay
+// Draw 把 8 行调试界面画进 oled 绘制缓冲。它不访问 I2C：ServiceDisplay
 // 负责 FlushAsync。实时数据全部来自主循环维护的包级快照。
 //
 // 行布局（0 起）：
@@ -24,7 +24,7 @@ import (
 //	5 左右编码器 counts/s
 //	6 避障相位 PS2 IMU Link
 //	7 固件版本 安全原因
-func Draw(d *oleddma.Device, st *car.State) {
+func Draw(d *oled.Device, st *car.State) {
 	d.Clear()
 
 	// 使用包级快照字段。

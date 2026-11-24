@@ -1,6 +1,6 @@
-# examples/oleddma — DMA OLED 板级调用测试
+# examples/oled — DMA OLED 板级调用测试
 
-驱动真相来源：`pkg/oleddma` + `pkg/i2cbus`（**不在** `tinygo-car`）。
+驱动真相来源：`firmware/drivers/oled` + `pkg/i2cbus`（**不在** `tinygo-car`）。
 
 ## 接线
 
@@ -13,7 +13,7 @@
 
 ## 这不是 CGO 依赖（为何 0.39 好、0.44 挂）
 
-固件 / `pkg/oleddma` **不用 CGO**。TinyGo 会用自带 clang + picolibc 编译几份 runtime 小 C（如 `device/arm/interrupts.c`）。
+固件 / `firmware/drivers/oled` **不用 CGO**。TinyGo 会用自带 clang + picolibc 编译几份 runtime 小 C（如 `device/arm/interrupts.c`）。
 
 你 shell 里长期有 OpenCV 用的：
 
@@ -41,15 +41,15 @@ echo "$CGO_CPPFLAGS"
 cd /home/kekys/github/tinygo
 
 # 推荐：包装脚本（自动 unset 污染变量）
-./examples/oleddma/flash.sh
+./examples/oled/flash.sh
 
 # 或手动：
 env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u CGO_CXXFLAGS -u PKG_CONFIG_PATH \
   -u CPATH -u C_INCLUDE_PATH \
-  tinygo build -target=bluepill -o /tmp/oleddma.elf ./examples/oleddma
+  tinygo build -target=bluepill -o /tmp/oled.elf ./examples/oled
 
 env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH \
-  tinygo flash -target=bluepill ./examples/oleddma
+  tinygo flash -target=bluepill ./examples/oled
 ```
 
 串口监视：
@@ -63,7 +63,7 @@ screen /dev/ttyUSB0 115200
 
 ## 预期现象
 
-1. **上电**：OLED 黑一下，UART：`oleddma: I2C1+DMA+dblbuf; control>display`
+1. **上电**：OLED 黑一下，UART：`oled: I2C1+DMA+dblbuf; control>display`
 2. **阶段 1**：`phase1 count` / `n=0..19` 跳动（约 1.6s）
 3. **阶段 2**：应变成 `phase2 live` / `n=…`（若一直停在 `phase1 n=39` 是旧例程 bug：每帧立刻 Abort）
 4. **阶段 3**：`phase3 preempt`，多数帧完整刷新；每 8 帧 `RunControl` 抢一次，随后 `Flush` 恢复；`preempts` 缓增
