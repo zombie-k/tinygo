@@ -27,6 +27,10 @@ var (
 
 	echoIRQ bool // EnableIRQ 成功后为 true
 
+	// readTimeoutCycles 是 DEFAULT_READ_TIMEOUT_NS 按当前主频换算的周期数，
+	// 在 Register 里算一次，避免每次 Read 都做 NanosToCycles。
+	readTimeoutCycles uint32
+
 	// startCycle 是 Echo 上升沿的周期数。主循环 Trigger 会清零它，ISR 会
 	// 写它；竞态最多丢掉一次半程测量，不会产出错误距离。
 	startCycle uint32 // Echo 上升沿的 cycle 计数
@@ -43,11 +47,14 @@ func Register(_trigger, _echo machine.Pin) {
 	trigger = _trigger
 	echo = _echo
 	echoIRQ = false
+	readTimeoutCycles = 0
 
 	echo.Configure(machine.PinConfig{Mode: machine.PinInputPulldown})
 	trigger.Configure(machine.PinConfig{Mode: machine.PinOutput})
 
-	_ = dwt.Enable()
+	if dwt.Enable() {
+		readTimeoutCycles = dwt.NanosToCycles(DEFAULT_READ_TIMEOUT_NS)
+	}
 }
 
 // EnableIRQ 为非阻塞路径挂上 Echo 双沿中断。须先 Register 且 DWT 可用；
@@ -122,24 +129,23 @@ func TryRead() int32 {
 const DEFAULT_READ_TIMEOUT_NS uint32 = 30_000_000
 
 // Read 阻塞测距：发 Trig 后轮询 Echo 高低电平，用 DWT 量脉宽。
-// 只用 GPIO 电平，不依赖 Echo 中断；等待上限固定为 DEFAULT_READ_TIMEOUT_NS。
-// 成功返回距离（mm），DWT 未启用/超时/毛刺返回 -1。
+// 只用 GPIO 电平，不依赖 Echo 中断；等待上限用 Register 缓存的
+// readTimeoutCycles。成功返回距离（mm），DWT 未启用/超时/毛刺返回 -1。
 //
 // 与非阻塞 Trigger/TryRead 不要交错调用：若已 EnableIRQ，同一次回波可能也
 // 被 ISR 记入 hasNewData；读完会清掉该共享状态，避免随后 TryRead 再读一遍。
 func Read() int32 {
-	if !dwt.IsEnabled() {
+	if !dwt.IsEnabled() || readTimeoutCycles == 0 {
 		return -1
 	}
 
 	Trigger()
 
-	limit := dwt.NanosToCycles(DEFAULT_READ_TIMEOUT_NS)
 	t0 := dwt.Get()
 
 	// 等上升沿（Echo 变高）。
 	for !echo.Get() {
-		if dwt.Get()-t0 >= limit {
+		if dwt.Get()-t0 >= readTimeoutCycles {
 			return -1
 		}
 	}
@@ -147,7 +153,7 @@ func Read() int32 {
 
 	// 等下降沿（Echo 变低）。
 	for echo.Get() {
-		if dwt.Get()-t0 >= limit {
+		if dwt.Get()-t0 >= readTimeoutCycles {
 			return -1
 		}
 	}
