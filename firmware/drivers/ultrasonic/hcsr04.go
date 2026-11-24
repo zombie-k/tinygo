@@ -13,7 +13,7 @@
 //
 // 两种用法：
 //   - 非阻塞：Trigger → 稍后 Take（车上 50ms 节拍；依赖 Echo 双沿中断）
-//   - 同步阻塞：Measure 轮询 Echo 电平计时，不走中断路径（示例/调试用）
+//   - 同步阻塞：Measure 只轮询 Echo 电平 + DWT，不开关中断（示例/调试用）
 package ultrasonic
 
 import (
@@ -27,9 +27,6 @@ var (
 	trigger = machine.PB12
 	echo    = machine.PB13
 
-	// echoIRQ 表示 Register 已为 Echo 挂上双沿中断（非阻塞路径）。
-	echoIRQ bool
-
 	// startCycle 是 Echo 上升沿的周期数。主循环 Trigger 会清零它，ISR 会
 	// 写它；竞态最多丢掉一次半程测量，不会产出错误距离。
 	startCycle uint32 // Echo 上升沿的 cycle 计数
@@ -39,21 +36,18 @@ var (
 	// 两边不会真正并发，所以用普通变量即可，无需 atomic。
 )
 
-// Register 配置 Trig/Echo 引脚并使能 Echo 中断。
-// Echo 用下拉输入，避免模块未接时引脚悬空误触发。DWT 是计时基准，所以在这里
-// 一并启用；DWT 启用失败则不挂中断，后续 Trigger/Take 都不会产生数据。
-// Measure 同步路径不依赖这里挂的中断，但同样需要 DWT。
+// Register 配置 Trig/Echo 引脚；DWT 可用时为非阻塞路径挂 Echo 双沿中断。
+// Echo 用下拉输入，避免模块未接时引脚悬空误触发。DWT 启用失败则不挂中断，
+// Trigger/Take 无数据；Measure 同步路径不依赖中断，但仍需要 DWT。
 func Register(_trigger, _echo machine.Pin) {
 	trigger = _trigger
 	echo = _echo
-	echoIRQ = false
 
 	echo.Configure(machine.PinConfig{Mode: machine.PinInputPulldown})
 	trigger.Configure(machine.PinConfig{Mode: machine.PinOutput})
 
 	if dwt.Enable() {
 		echo.SetInterrupt(machine.PinToggle, echoISP) // 上升、下降沿都进中断
-		echoIRQ = true
 	}
 }
 
@@ -121,12 +115,12 @@ func Take() (mm int32, ok bool) {
 const DEFAULT_MEASURE_TIMEOUT_NS uint32 = 30_000_000
 
 // Measure 同步阻塞测距：发 Trig 后轮询 Echo 高低电平，用 DWT 量脉宽。
-// 不经过 Echo ISR，也不调用 Take/interrupt.Disable。timeoutNs≤0 时用
-// DEFAULT_MEASURE_TIMEOUT_NS。
+// 只用 GPIO 电平，不开关中断、不走 Take。timeoutNs≤0 时用
+// DEFAULT_MEASURE_TIMEOUT_NS。DWT 未启用或超时/毛刺返回 (0, false)。
 //
-// 若 Register 已挂 Echo 中断，测量期间会暂时摘掉该脚回调，测完再挂回，
-// 避免 ISR 与轮询抢同一沿、弄脏非阻塞路径的 hasNewData。DWT 未启用或
-// 超时/毛刺返回 (0, false)。
+// 与非阻塞 Trigger/Take 不要交错调用：若 Register 已挂 Echo ISR，同一次
+// 回波可能也被 ISR 记入 hasNewData；测完会清掉该共享状态，避免随后 Take
+// 把同一次脉冲再读一遍。
 func Measure(timeoutNs int64) (mm int32, ok bool) {
 	if !dwt.IsEnabled() {
 		return 0, false
@@ -140,18 +134,6 @@ func Measure(timeoutNs int64) (mm int32, ok bool) {
 			ns = uint32(timeoutNs)
 		}
 	}
-
-	// 摘掉 Echo 中断：同步路径只认轮询结果。
-	if echoIRQ {
-		_ = echo.SetInterrupt(0, nil)
-	}
-	defer func() {
-		hasNewData = 0
-		startCycle = 0
-		if echoIRQ {
-			_ = echo.SetInterrupt(machine.PinToggle, echoISP)
-		}
-	}()
 
 	trigger.Low()
 	dwt.DelayNs(2000)
@@ -177,6 +159,10 @@ func Measure(timeoutNs int64) (mm int32, ok bool) {
 		}
 	}
 	fall := dwt.Get()
+
+	// 清掉 ISR 可能刚写入的同一次脉冲，避免随后 Take 重复消费。
+	hasNewData = 0
+	startCycle = 0
 
 	diff := fall - rise
 	if diff <= 500 {
