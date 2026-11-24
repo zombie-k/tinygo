@@ -21,13 +21,18 @@ var motorCalib = motor.Calib{
 
 ## 实车步骤（必须架起车轮）
 
-1. TB6612 烧录 `firmware/examples/motor`；L298N 烧录 `firmware/examples/motor_l298n`（按实际改 ENA/ENB/INx）。TB6612 确认 STBY：PCB V2 默认硬件上拉，`HasSTBY=false`。
-2. 示例会正转 → 滑行 → 反转 → 刹车。面对车头：
+1. **推荐标定例程**：烧录 `firmware/examples/motor_calib`（OLED+UART 分阶段提示）。
+   冒烟可用 `firmware/examples/motor`；L298N 用 `firmware/examples/motor_l298n`
+   （按实际改 ENA/ENB/INx）。TB6612 确认 STBY：PCB V2 默认硬件上拉，`HasSTBY=false`。
+2. `motor_calib` 会依次：仅左 / 仅右正转 → 双轮正反转 → 左右指令隔离 → 低速爬行。
+   面对车头按提示改本例顶部 `calib`（或整车 `motorCalib`）：
    - 左轮转错方向 → `InvertLeft=true`
    - 右轮转错方向 → `InvertRight=true`
    - 命令左边却动右边 → `SwapLR=true`（对调后再看是否还要 Invert）
-3. 小油门仍慢慢转：把 `Deadzone` 调到刚好停转的最小值。
-4. 再烧整车固件。闭环速度环的 `EncoderSignL/R`、`MaxPulsesL/R` 是另一套标定（手推前进看计数符号；开环满速读 50ms 脉冲），见 `docs/known-limitations.md`。
+3. 小油门仍慢慢转：把 `Deadzone` 调到刚好停转的最小值（例程阶段 5 会扫 1…8）。
+4. 改完 `calib` 再烧 `motor_calib` 确认，然后复制到两车 `config.go` 并烧整车固件。
+   闭环速度环的 `EncoderSignL/R`、`MaxPulsesL/R` 是另一套标定（手推前进看计数符号；
+   开环满速读 50ms 脉冲），见 `examples/encoder` 与 `docs/known-limitations.md`。
 
 ## 烧录注意
 
@@ -35,5 +40,6 @@ var motorCalib = motor.Calib{
 
 ```bash
 ./scripts/flash.sh ./firmware/akeman
+./scripts/flash.sh ./firmware/examples/motor_calib
 ./scripts/flash.sh ./firmware/examples/motor
 ```

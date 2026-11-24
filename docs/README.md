@@ -20,7 +20,8 @@
 | [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/DMA 互斥、TB6612/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
 | [`verification.md`](verification.md) | ✅ 当前（未实车验证） | 编译/测试命令、资源表（含堆估算）、单元测试摘要、实车清单 + TB6612/速度环/DMA 检查（待填）、回归模板 |
 | [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环风险与关闭条件 |
-| [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | OLED/oled_demo/PS2/蓝牙/TB6612/超声/循迹/MPU/舵机/servo_ps2/编码器实机示例 |
+| [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | OLED/oled_demo/PS2/蓝牙/TB6612/`motor_calib`/超声/循迹/MPU/舵机/servo_ps2/编码器实机示例 |
+| [`motor-calibration.md`](motor-calibration.md) | ✅ 当前 | TB6612/L298N 极性与死区标定；推荐 `examples/motor_calib` |
 | [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
 | [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |
 

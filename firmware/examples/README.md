@@ -6,8 +6,8 @@
 AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 `board.Arcade`（仅 Tracking5 不同）。
 
-> **安全**：`motor`、`servo`、`servo_ps2` 会真实驱动执行器。首次运行必须
-> 架起车轮、确认连杆/机械端点；`motor` 不要在有人的桌面上直接运行。
+> **安全**：`motor`、`motor_calib`、`servo`、`servo_ps2` 会真实驱动执行器。
+> 首次运行必须架起车轮、确认连杆/机械端点；电机例程不要在有人的桌面上跑。
 
 ## 示例一览
 
@@ -18,6 +18,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612FNG | PB8/PB9 20kHz，方向 PB15..PB12，STBY 默认上拉 | 正转/滑行/反转/刹车循环 |
+| `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
 | `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
 | `mpu6050` | MPU6050 | I2C1 PB6/PB7，0x68；启动静止 2s 校准 | yaw 0.01° + healthy |
@@ -68,11 +69,13 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 - 读失败会打印 `read failed` 并保留上一状态；反复失败查 3.3V/接线/接收器
   模式。
 
-### motor
+### motor / motor_calib
 
-- **架起车轮**；串口打印 `forward 20/40/60`、`coast/stop`、`reverse -40`、
-  `brake 1s`。
-- 正转/反转方向由电机线/方向脚决定；一侧反向时交换该电机两根线。
+- **架起车轮**。`motor` 冒烟：串口打印 `forward` / `coast` / `reverse` / `brake`。
+- **标定用 `motor_calib`**（见 `docs/motor-calibration.md`）：仅左/仅右、
+  双轮正反、Swap 隔离、死区爬行；改例程顶部 `calib` 后重烧，再写入两车
+  `motorCalib`。
+- 正转/反转方向由电机线/方向脚决定；优先改 `Calib`，不要改混控符号。
 - 若电机不转：先查 TB6612 STBY 是否高、电池、PB8/PB9 是否 TIM4 通道；
   旧 L298N 的 `-1` 哨兵逻辑不适用于本驱动。
 

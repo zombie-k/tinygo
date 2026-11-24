@@ -11,6 +11,7 @@ examples=(
   bluetooth
   ps2
   motor
+  motor_calib
   sonar
   line
   mpu6050
