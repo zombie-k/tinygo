@@ -1,5 +1,5 @@
 // ui.go 把主循环快照绘制成 OLED 的 8 行调试界面。Draw 只写显存，不碰 I2C；
-// 整帧 DMA 刷新由 hardware.ServiceDisplay 调度。
+// 整帧 DMA 刷新由 ServiceDisplay 调度。
 // 行号 0..7 与 SSD1306 的 8 个 page 一一对应，每行最多 21 个 5x7 字符。
 // 零分配：所有行复用同一个 [64]byte 栈缓冲，用 append 和 textfmt.AppendItoa
 // 拼装，再交给 fb.ShowLineBytes；不使用 fmt/strconv/字符串拼接。
@@ -12,7 +12,7 @@ import (
 )
 
 // Draw 把 8 行调试界面画进 framebuffer。它不访问 I2C：ServiceDisplay 负责页
-// 刷新。实时数据全部来自主循环维护的 hw 快照，因此可在同一循环内安全读取。
+// 刷新。实时数据全部来自主循环维护的包级快照，因此可在同一循环内安全读取。
 //
 // 行布局（0 起）：
 //
@@ -27,17 +27,11 @@ import (
 func Draw(b *fb.Buffer, st *car.State) {
 	b.Clear()
 
-	// 复制快照；hw 为 nil 时（理论上仅测试）显示零值。
-	var in car.Inputs
-	var frame car.DriveFrame
-	ps2Present := false
-	var encL, encR int16
-	if hw != nil {
-		in = hw.lastInputs
-		frame = hw.lastFrame
-		ps2Present = hw.ps2Present
-		encL, encR = hw.encL, hw.encR
-	}
+	// 使用包级快照字段。
+	in := lastInputs
+	frame := lastFrame
+	ps2PresentFlag := ps2Present
+	eL, eR := encL, encR
 
 	// 唯一的行缓冲，反复以 buf[:0] 复用；容量足够 21 字符加余量。
 	var buf [64]byte
@@ -84,15 +78,15 @@ func Draw(b *fb.Buffer, st *car.State) {
 
 	line = buf[:0]
 	line = append(line, "Enc L:"...)
-	line = textfmt.AppendItoa(line, int(encL))
+	line = textfmt.AppendItoa(line, int(eL))
 	line = append(line, " R:"...)
-	line = textfmt.AppendItoa(line, int(encR))
+	line = textfmt.AppendItoa(line, int(eR))
 	b.ShowLineBytes(5, line)
 
 	// PS2 位显示接收机“已握手”（连续 3 个坏包才清除），FS 位是 failsafe 锁存。
 	line = buf[:0]
 	line = append(line, "PS2:"...)
-	line = appendBit(line, ps2Present)
+	line = appendBit(line, ps2PresentFlag)
 	line = append(line, " Link:"...)
 	line = appendBit(line, st.Mode == car.ModeLink)
 	line = append(line, " FS:"...)

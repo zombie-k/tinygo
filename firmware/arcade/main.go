@@ -19,9 +19,7 @@ import (
 )
 
 var (
-	// hw 同时被 ui.Draw 读取；Draw 只读快照，绝不直接访问 I2C。
-	hw *hardware
-
+	// ui.Draw 只读包级快照，不直接访问 I2C。
 	uart = pins.UART
 	led  = pins.LED
 )
@@ -56,9 +54,9 @@ func main() {
 		uart.Write([]byte("[STM32] DWT enabled\r\n"))
 	}
 
-	hw = newHardware()
+	setup()
 	// 手柄缺失不致命：车辆保持未武装，慢路径会每秒重试握手。
-	hw.configurePS2()
+	configurePS2()
 
 	// 纯控制状态：未武装、速度档 0、遥测默认开启。
 	st := car.NewState(cfg)
@@ -94,7 +92,7 @@ func main() {
 		// 1) 采样：按 tick 分频读取 PS2/声呐/编码器，并取本次快照。
 		//    周期：PS2/超声/编码器 50ms，循迹每拍（10ms）；编码器增量供
 		//    50ms 速度环。分频常量见 config.go。
-		in := hw.ReadInputs(tick, nowMs)
+		in := ReadInputs(tick, nowMs)
 
 		// 2) 命令：固定 4 槽数组避免分配，多余帧留在邮箱下一拍处理。
 		//    HandleBatch 只通过 control API 修改 st，并给出本拍 Host 快照，
@@ -137,38 +135,38 @@ func main() {
 		//    状态迁移）同样丢弃本批动作：停车意图优先于同拍接受的调参动作。
 		stopped := batch.Stop || frame.Flags&car.FlagStopped != 0
 		if stopped {
-			hw.clearHostOverrides()
+			clearHostOverrides()
 		}
-		hw.ApplyDrive(&st, frame)
+		ApplyDrive(&st, frame)
 		if !stopped && st.Armed == prevArmed && st.Mode == prevMode {
 			for i := 0; i < batch.ActionN; i++ {
-				hw.ApplyAction(batch.Actions[i])
+				ApplyAction(batch.Actions[i])
 			}
 		}
 
 		// 5) 回复：主循环是唯一 UART 写者，接收 goroutine 只读。
 		for i := 0; i < batch.ReplyN; i++ {
 			if batch.Replies[i].Valid {
-				hw.writeFrame(batch.Replies[i].Frame)
+				writeFrame(batch.Replies[i].Frame)
 			}
 		}
 
 		// 6) PS2 慢恢复：仅在未武装时、最多每秒一次重跑握手，不打断
 		//    50ms 快读路径。
-		hw.servicePS2Recovery(nowMs, st.Armed)
+		servicePS2Recovery(nowMs, st.Armed)
 
 		// 7) 遥测：每 100ms 一帧；seq 是 uint8，自然回绕。
 		if nowMs-lastTelemetryMs >= telemetryIntervalMs {
 			lastTelemetryMs = nowMs
 			if st.TelemetryEnabled {
-				hw.SendTelemetry(&st, hw.telemetrySeq)
-				hw.telemetrySeq++
+				SendTelemetry(&st, telemetrySeq)
+				telemetrySeq++
 			}
 		}
 
 		// 8) 显示：放在控制与通信之后，避免慢 I2C 拖延本拍输入/执行器。
 		//    每 250ms 重绘整屏，每 20ms 最多刷新一个脏页。
-		hw.ServiceDisplay(nowMs, &st)
+		ServiceDisplay(nowMs, &st)
 
 		// tick 自增放在最后；uint32 回绕只会让分频相位错开一拍。
 		tick++

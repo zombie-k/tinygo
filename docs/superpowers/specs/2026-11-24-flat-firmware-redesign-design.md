@@ -120,3 +120,8 @@ hw.Telemetry / hw.OLED
 - `go test ./firmware/car ./firmware/drivers/... ./pkg/protocol` 通过。
 - `tinygo build` akeman/arcade + 关键 examples 通过。
 - 新人打开 `akeman/main.go` 能在一屏内看懂控制节拍。
+
+## 后续调整（2026-11-24）
+
+- 取消 `hw.go`/`hardware` 类型：改为包级变量 + `io.go` 的 setup/read/apply。
+- 闲置根目录与未引用驱动移入 `legacy/`。

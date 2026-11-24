@@ -9,7 +9,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/oled"
 	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
-	"github.com/zombie-k/tinygo/firmware/drivers/tool"
+	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
 func main() {
@@ -23,7 +23,7 @@ func main() {
 	for {
 		disp.Clear()
 		disp.ShowLine(0, "oleddma OK")
-		disp.ShowLine(1, "n="+tool.Itoa(n))
+		disp.ShowLine(1, "n="+textfmt.Itoa(n))
 		_ = disp.FlushAsync()
 		disp.WaitIdle()
 		n++
