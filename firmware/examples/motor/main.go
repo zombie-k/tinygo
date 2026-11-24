@@ -1,15 +1,13 @@
-// Command motor 是 TB6612FNG 双电机驱动的实机示例。
+// Command motor：最简 TB6612 实机测试（不经过 firmware/driver/motor）。
 //
-// 接线（PCB V2）：PWMA/PWMB=PB8/PB9（TIM4，20kHz），AIN1/AIN2=PB15/PB14，
-// BIN1/BIN2=PB13/PB12；STBY 默认硬件上拉（HasSTBY=false）。
+// 直接操作：
+//   - 方向脚 GPIO：AIN1/AIN2=PB15/PB14，BIN1/BIN2=PB13/PB12
+//   - PWM：TIM4 → PB8/PB9，周期 50µs（约 20kHz）
+//   - STBY：PCB V2 硬件上拉，本例不碰 PB0
 //
-// 安全：本示例会直接驱动电机！首次运行必须把车轮架离地面，并确认
-// 电池/驱动板接线；不要在有人的桌面上直接跑。示例按“正转→滑行→反转→
-// 短路刹车”循环，用于确认方向、PWM 频率与 Stop/Brake 语义。
+// 无 OLED、无 motor 包。LED 心跳 + UART 阶段日志，方便判断复位/卡死。
+// 必须架起车轮。
 //
-// 构建/烧录：
-//
-//	tinygo build -target=bluepill -size short -o /tmp/motor_example.elf ./firmware/examples/motor
 //	tinygo flash -target=bluepill ./firmware/examples/motor
 package main
 
@@ -18,57 +16,127 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/driver/motor"
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
+)
+
+// 引脚与 board.Akeman 电机脚一致，写死便于对照原理图。
+var (
+	ain1 = machine.PB15
+	ain2 = machine.PB14
+	bin1 = machine.PB13
+	bin2 = machine.PB12
+	pwma = machine.PB8
+	pwmb = machine.PB9
+	led  = machine.LED
+	uart = machine.UART1
 )
 
 func main() {
-	pins := board.Akeman
 	board.DisableJTAG()
-	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	pins.LED.High()
-	demo.InitUART()
-	demo.WriteLine("[motor] boot; LIFT WHEELS BEFORE TEST")
-	demo.WriteLine("[motor] TB6612 20kHz, Stop=coast, Brake=short")
 
-	m := motor.NewTB6612(motor.Config{
-		PWM:      board.MotorPWMTimer,
-		PWMA:     pins.PWMA,
-		PWMB:     pins.PWMB,
-		AIN1:     pins.AIN1,
-		AIN2:     pins.AIN2,
-		BIN1:     pins.BIN1,
-		BIN2:     pins.BIN2,
-		STBY:     pins.STBY,
-		HasSTBY:  false, // PCB V2 默认把 STBY 硬件上拉到 3.3V
-		PeriodNs: motor.PERIOD_20KHZ,
-		// 先用全 false 看方向；标定步骤见 docs/motor-calibration.md。
-		Calib: motor.Calib{},
-	})
-	m.Stop()
-	time.Sleep(time.Second)
+	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
+	led.High()
+	uart.Configure(machine.UARTConfig{BaudRate: 115200})
+	puts("[motor-raw] boot; LIFT WHEELS; no motor pkg")
 
-	for {
-		for _, speed := range []int16{20, 40, 60} {
-			demo.WriteKV("[motor] forward", int(speed))
-			m.SetSpeed(speed, speed)
-			pins.LED.High()
-			time.Sleep(800 * time.Millisecond)
-		}
-
-		demo.WriteLine("[motor] coast/stop")
-		m.Stop()
-		pins.LED.Low()
-		time.Sleep(600 * time.Millisecond)
-
-		demo.WriteLine("[motor] reverse -40")
-		m.SetSpeed(-40, -40)
-		pins.LED.High()
-		time.Sleep(time.Second)
-
-		demo.WriteLine("[motor] brake 1s")
-		m.Brake()
-		pins.LED.Low()
-		time.Sleep(time.Second)
+	// 方向脚默认滑行（全低）。
+	for _, p := range [...]machine.Pin{ain1, ain2, bin1, bin2} {
+		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
+		p.Low()
 	}
+
+	pwm := machine.TIM4
+	if err := pwm.Configure(machine.PWMConfig{Period: 50_000}); err != nil { // 20kHz
+		puts("[motor-raw] PWM configure FAIL")
+		panicBlink()
+	}
+	chA, err := pwm.Channel(pwma)
+	if err != nil {
+		puts("[motor-raw] PWMA channel FAIL")
+		panicBlink()
+	}
+	chB, err := pwm.Channel(pwmb)
+	if err != nil {
+		puts("[motor-raw] PWMB channel FAIL")
+		panicBlink()
+	}
+	top := pwm.Top()
+	puts("[motor-raw] TIM4 OK")
+
+	coast(pwm, chA, chB)
+	sleepBlink(1000)
+
+	for n := 1; ; n++ {
+		puts("[motor-raw] cycle")
+		_ = n
+
+		// 双轮正转：IN1=1 IN2=0，占空比约 20%
+		puts("[motor-raw] FWD 20%")
+		setDir(true, false, true, false)
+		pwm.Set(chA, top/5)
+		pwm.Set(chB, top/5)
+		sleepBlink(800)
+
+		puts("[motor-raw] coast")
+		coast(pwm, chA, chB)
+		sleepBlink(500)
+
+		// 双轮反转：IN1=0 IN2=1，占空比约 20%
+		puts("[motor-raw] REV 20%")
+		setDir(false, true, false, true)
+		pwm.Set(chA, top/5)
+		pwm.Set(chB, top/5)
+		sleepBlink(800)
+
+		puts("[motor-raw] brake")
+		// 短路刹车：IN1=IN2=1，PWM=0
+		setDir(true, true, true, true)
+		pwm.Set(chA, 0)
+		pwm.Set(chB, 0)
+		sleepBlink(500)
+
+		coast(pwm, chA, chB)
+		sleepBlink(500)
+	}
+}
+
+func setDir(a1, a2, b1, b2 bool) {
+	writePin(ain1, a1)
+	writePin(ain2, a2)
+	writePin(bin1, b1)
+	writePin(bin2, b2)
+}
+
+func writePin(p machine.Pin, high bool) {
+	if high {
+		p.High()
+	} else {
+		p.Low()
+	}
+}
+
+func coast(pwm machine.TIM, chA, chB uint8) {
+	setDir(false, false, false, false)
+	pwm.Set(chA, 0)
+	pwm.Set(chB, 0)
+}
+
+func sleepBlink(ms int) {
+	deadline := time.Now().Add(time.Duration(ms) * time.Millisecond)
+	for time.Now().Before(deadline) {
+		led.Set(!led.Get())
+		time.Sleep(100 * time.Millisecond)
+	}
+	led.Low()
+}
+
+func panicBlink() {
+	for {
+		led.Set(!led.Get())
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func puts(s string) {
+	uart.Write([]byte(s))
+	uart.Write([]byte("\r\n"))
 }
