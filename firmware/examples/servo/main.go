@@ -23,7 +23,7 @@ import (
 
 const (
 	STEERING_CHANNEL uint8 = 0 // AkeMan ch0
-	SONAR_CHANNEL    uint8 = 1 // 两车 ch1
+	SONAR_CHANNEL    uint8 = 1 // 两车云台 ch1
 )
 
 func main() {

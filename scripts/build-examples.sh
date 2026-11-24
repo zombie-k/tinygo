@@ -15,6 +15,7 @@ examples=(
   line
   mpu6050
   servo
+  servo_ps2
   encoder
 )
 

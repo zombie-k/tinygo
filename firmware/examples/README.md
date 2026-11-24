@@ -6,8 +6,8 @@
 AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 `board.Arcade`（仅 Tracking5 不同）。
 
-> **安全**：`motor` 和 `servo` 会真实驱动执行器。首次运行必须架起车轮、
-> 确认连杆/机械端点；`motor` 不要在有人的桌面上直接运行。
+> **安全**：`motor`、`servo`、`servo_ps2` 会真实驱动执行器。首次运行必须
+> 架起车轮、确认连杆/机械端点；`motor` 不要在有人的桌面上直接运行。
 
 ## 示例一览
 
@@ -22,6 +22,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
 | `mpu6050` | MPU6050 | I2C1 PB6/PB7，0x68；启动静止 2s 校准 | yaw 0.01° + healthy |
 | `servo` | PCA9685 舵机 | I2C1 PB6/PB7，0x40；ch0 转向/ch1 云台 | 角度循环 |
+| `servo_ps2` | PS2 + PCA9685 | 同上 + PS2 PA5/PA4/PA3/PA2；OLED 可选 | LX 转向 / LY 云台 |
 | `encoder` | TIM2/TIM3 编码器 | PA6/PA7、PA1/PA0，4 倍频 | 50ms 增量 + counts/s |
 
 `internal/demo` 只是共用 UART 输出，不是示例入口，不要直接烧录。
@@ -97,6 +98,14 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 - ch1 云台在 45°/90°/135° 间摆动；ch0 仅 AkeMan，60°/90°/120°。
 - 舵机嗡嗡响/电流大：立即断电，检查机械端点/连杆；不要靠改
   `Min/MaxPulseNs` 硬顶。舵机用 5V 独立供电并共地。
+
+### servo_ps2
+
+- 手柄握手成功后：左摇杆 X 控转向（安全脉宽约 1.17–1.83 ms），左摇杆 Y
+  控声呐云台 0..180°；○ / START 回中。
+- OLED 显示 `LX/us` 与 `LY/ang`；串口每约 0.4s 打一行。
+- 不驱动电机。Arcade 无 ch0 转向舵机时只观察 ch1，或把 `pins` 改成
+  `board.Arcade` 并忽略转向通道。
 
 ### encoder
 
