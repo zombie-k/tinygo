@@ -335,10 +335,10 @@ func readPS2() {
 	ps2Buttons = 0
 	ps2Pressed = 0
 	for _, mask := range ps2ButtonMasks {
-		if pad.Button(mask) {
+		if pad.Down(mask) {
 			ps2Buttons |= mask
 		}
-		if pad.ButtonPressed(mask) {
+		if pad.Pressed(mask) {
 			ps2Pressed |= mask
 		}
 	}

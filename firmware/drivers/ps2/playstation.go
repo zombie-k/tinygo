@@ -1,8 +1,11 @@
+//go:build tinygo
+
 package ps2
 
 import (
-	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
 	"machine"
+
+	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
 )
 
 // https://github.com/madsci1016/Arduino-PS2X
@@ -111,8 +114,7 @@ type PlayStation struct {
 	dat, cmd, att, clk machine.Pin
 
 	ps2data        [21]byte
-	buttons        uint16
-	lastButtons    uint16
+	ButtonState    // 内嵌：Down/Pressed/Released；ReadGamepad 里 Apply 原始按键字
 	readDelayMs    uint32
 	controllerType byte
 	lastReadCycle  uint32
@@ -259,9 +261,8 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 		}
 	}
 
-	p.lastButtons = p.buttons
-	// 合并按键数据字节
-	p.buttons = (uint16(p.ps2data[4]) << 8) | uint16(p.ps2data[3])
+	// 合并按键数据字节（低有效）；首包只建基线，不产生边沿
+	p.Apply((uint16(p.ps2data[4]) << 8) | uint16(p.ps2data[3]))
 	p.lastReadCycle = dwt.Get()
 
 	if DEBUG {
@@ -332,21 +333,6 @@ func (p *PlayStation) ConfigGamepad(pressures, rumble bool) int {
 		p.readDelayMs++
 	}
 	return 0
-}
-
-// Button 返回按键是否正被按下
-func (p *PlayStation) Button(button uint16) bool {
-	return (^p.buttons & button) != 0
-}
-
-// ButtonPressed 返回按键是否在那一瞬间被“刚按下”
-func (p *PlayStation) ButtonPressed(button uint16) bool {
-	return ((p.lastButtons^p.buttons)&button) != 0 && p.Button(button)
-}
-
-// ButtonReleased 返回按键是否在那一瞬间被“刚松开”
-func (p *PlayStation) ButtonReleased(button uint16) bool {
-	return ((p.lastButtons^p.buttons)&button) != 0 && !p.Button(button)
 }
 
 // Analog 返回指定轴的模拟值 (0-255)

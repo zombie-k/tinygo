@@ -157,7 +157,7 @@ var buttonMasks = [...]uint16{
 func buttonBits(pad *ps2.PlayStation) [BUTTON_COUNT]bool {
 	var bits [BUTTON_COUNT]bool
 	for i, mask := range buttonMasks {
-		bits[i] = pad.Button(mask)
+		bits[i] = pad.Down(mask)
 	}
 	return bits
 }
@@ -170,7 +170,7 @@ func buttonSummary(pad *ps2.PlayStation) string {
 	}
 	var s string
 	for i, mask := range buttonMasks {
-		if !pad.Button(mask) {
+		if !pad.Down(mask) {
 			continue
 		}
 		if s != "" {

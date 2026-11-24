@@ -6,7 +6,7 @@ package car
 // UpdateSafety → 按键/模式/level → 模式输出 → ApplySafety。
 
 // PS2 按键掩码。Buttons/Pressed 使用接收机原始 16 位映射，置位表示按下
-// （驱动层的 Button/ButtonPressed 已完成低有效线序取反）。
+// （驱动层的 Down/Pressed 已完成低有效线序取反）。
 const (
 	// BTN_SELECT SELECT：急停/停车，电平触发。
 	BTN_SELECT uint16 = 0x0001
