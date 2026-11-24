@@ -2,30 +2,30 @@
 
 // Package ultrasonic 驱动 HC-SR04 类超声波测距模块，用 DWT 周期计数器计时。
 //
-// 硬件接口：Trig 为输出，Echo 为下拉输入并挂双沿中断。
+// 硬件接口：Trig 为输出，Echo 为下拉输入。
 // 时序：Trigger 先发 2 µs 低电平，再发 10 µs 高电平；模块随后把 Echo 拉高，
-// 高电平宽度就是声波往返时间。上升沿记录起始周期，下降沿用周期差得到脉宽。
+// 高电平宽度就是声波往返时间。
 // 单位：内部用 CPU cycles 和 ns，对外的距离单位是 mm。
-// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃；Take 在关中断
-// 临界区内完成“检查标志 → 读脉宽 → 清标志”，Echo ISR 无法插入，因此每次
-// 测量恰好被消费一次，不会重复也不会被覆盖；DWT 未启用时不安装 Echo 中断，
-// Trigger 空转。
+// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃。
 //
-// 两种用法：
-//   - 非阻塞：Trigger → 稍后 Take（车上 50ms 节拍；依赖 Echo 双沿中断）
-//   - 同步阻塞：Measure 只轮询 Echo 电平 + DWT，不开关中断（示例/调试用）
+// 两种用法（Register 只配引脚+DWT，默认不挂中断）：
+//   - 同步阻塞：Register → Measure（轮询 Echo，无需中断）
+//   - 非阻塞：Register → EnableIRQ → Trigger → 稍后 Take（车上 50ms 节拍）
 package ultrasonic
 
 import (
 	"runtime/interrupt"
 
-	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
 	"machine"
+
+	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
 )
 
 var (
 	trigger = machine.PB12
 	echo    = machine.PB13
+
+	echoIRQ bool // EnableIRQ 成功后为 true
 
 	// startCycle 是 Echo 上升沿的周期数。主循环 Trigger 会清零它，ISR 会
 	// 写它；竞态最多丢掉一次半程测量，不会产出错误距离。
@@ -36,19 +36,28 @@ var (
 	// 两边不会真正并发，所以用普通变量即可，无需 atomic。
 )
 
-// Register 配置 Trig/Echo 引脚；DWT 可用时为非阻塞路径挂 Echo 双沿中断。
-// Echo 用下拉输入，避免模块未接时引脚悬空误触发。DWT 启用失败则不挂中断，
-// Trigger/Take 无数据；Measure 同步路径不依赖中断，但仍需要 DWT。
+// Register 配置 Trig/Echo 引脚并启用 DWT，不挂 Echo 中断。
+// Echo 用下拉输入，避免模块未接时引脚悬空误触发。仅 Measure 时到此即可；
+// 非阻塞 Trigger/Take 还需再调 EnableIRQ。
 func Register(_trigger, _echo machine.Pin) {
 	trigger = _trigger
 	echo = _echo
+	echoIRQ = false
 
 	echo.Configure(machine.PinConfig{Mode: machine.PinInputPulldown})
 	trigger.Configure(machine.PinConfig{Mode: machine.PinOutput})
 
-	if dwt.Enable() {
-		echo.SetInterrupt(machine.PinToggle, echoISP) // 上升、下降沿都进中断
+	_ = dwt.Enable()
+}
+
+// EnableIRQ 为非阻塞路径挂上 Echo 双沿中断。须先 Register 且 DWT 可用；
+// 只跑 Measure 时不要调用。重复调用是空操作。
+func EnableIRQ() {
+	if echoIRQ || !dwt.IsEnabled() {
+		return
 	}
+	echo.SetInterrupt(machine.PinToggle, echoISP)
+	echoIRQ = true
 }
 
 // echoISP 测量 Echo 脉宽：上升沿保存起始周期，下降沿发布宽度。
@@ -75,8 +84,8 @@ func echoISP(pin machine.Pin) {
 }
 
 // Trigger 发出 HC-SR04 触发脉冲：低 2 µs、高 10 µs、再拉低。
-// 同时清零 startCycle，丢弃可能残留的半程测量。DWT 未启用时直接返回，因为
-// 没有时基就无法生成精确脉冲，也没有安装 Echo 中断。
+// 同时清零 startCycle，丢弃可能残留的半程测量。DWT 未启用时直接返回。
+// 非阻塞测距还需先 EnableIRQ，否则 Take 永远得不到回波。
 func Trigger() {
 	if !dwt.IsEnabled() {
 		return

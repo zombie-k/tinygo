@@ -124,6 +124,7 @@ func setup() {
 
 	// 注册回波中断并触发第一次测距；DWT 未启用时 Trigger 为空操作。
 	ultrasonic.Register(pins.Trig, pins.Echo)
+	ultrasonic.EnableIRQ() // 非阻塞 Trigger/Take
 	ultrasonic.Trigger()
 
 	// 前向 IR 低有效，配置上拉输入；读取时再取反为逻辑值。

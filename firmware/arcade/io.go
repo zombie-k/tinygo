@@ -113,6 +113,7 @@ func setup() {
 
 	// 注册回波中断并触发第一次测距；DWT 未启用时 Trigger 为空操作。
 	ultrasonic.Register(pins.Trig, pins.Echo)
+	ultrasonic.EnableIRQ() // 非阻塞 Trigger/Take
 	ultrasonic.Trigger()
 
 	// PS2 四线串行接口；此时只建对象，握手在 configurePS2。

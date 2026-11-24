@@ -28,7 +28,7 @@ func main() {
 	demo.InitUART()
 	demo.WriteLine("[sonar] boot")
 
-	// Register 内部会启用 DWT 并挂 Echo 双沿中断；DWT 失败时 Trigger 空转。
+	// Register 只配引脚+DWT；本例用 Measure 轮询，不挂 Echo 中断。
 	ultrasonic.Register(pins.Trig, pins.Echo)
 	if dwt.IsEnabled() {
 		demo.WriteLine("[sonar] DWT enabled")
