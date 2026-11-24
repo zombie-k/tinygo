@@ -108,13 +108,8 @@ func (d *Device) Busy() bool {
 }
 
 // WaitIdle 忙等 busy 清零（带上限，防止 Abort 异常时死循环）。
-// 超时仍 busy 时 AbortDMA：电机噪声/掉电常会让 I2C DMA 卡死，若不掐断，
-// 后续每次 Flush 都会空转到上限，表现为“跑一两秒就挂住”。
 func (d *Device) WaitIdle() {
 	for i := 0; i < 2_000_000 && d.Busy(); i++ {
-	}
-	if d.Busy() {
-		AbortDMA()
 	}
 }
 

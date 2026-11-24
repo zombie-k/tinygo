@@ -71,9 +71,7 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 ### motor / motor_calib
 
-- **架起车轮**。`motor` 冒烟：软启动短脉冲 + LED 心跳；串口每阶段有 begin/end。
-- **“约 2s 挂住”排查**：LED/串口从 `boot` 反复重来 → 电机启动把 3.3V 拉垮复位
-  （电池/共地/不要只靠 USB 给逻辑）；灯停在某态且串口停行 → 查 I2C/OLED。
+- **架起车轮**。`motor` 冒烟：串口打印 `forward` / `coast` / `reverse` / `brake`。
 - **标定用 `motor_calib`**（见 `docs/motor-calibration.md`）：仅左/仅右、
   双轮正反、Swap 隔离、死区爬行；改例程顶部 `calib` 后重烧，再写入两车
   `motorCalib`。
