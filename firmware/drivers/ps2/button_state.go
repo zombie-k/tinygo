@@ -9,15 +9,15 @@ package ps2
 // 去抖与采样周期由调用方决定，本类型不做滤波。
 //
 // PlayStation 内嵌本类型，因而对外直接暴露 Down / Pressed / Released；
-// Apply 由 ReadGamepad 在收到按键字节后调用。
+// apply 由 ReadGamepad 在收到按键字节后调用。
 type ButtonState struct {
 	current uint16
 	last    uint16
 	valid   bool
 }
 
-// Apply 记录一个包中的原始低有效按键字。
-func (s *ButtonState) Apply(raw uint16) {
+// apply 记录一个包中的原始低有效按键字。
+func (s *ButtonState) apply(raw uint16) {
 	if !s.valid {
 		// 首个有效包：同时写入 current 和 last，使其成为基线且不产生边沿。
 		s.current = raw

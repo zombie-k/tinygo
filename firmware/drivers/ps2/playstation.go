@@ -114,7 +114,7 @@ type PlayStation struct {
 	dat, cmd, att, clk machine.Pin
 
 	ps2data        [21]byte
-	ButtonState    // 内嵌：Down/Pressed/Released；ReadGamepad 里 Apply 原始按键字
+	ButtonState    // 内嵌：Down/Pressed/Released；ReadGamepad 里 apply 原始按键字
 	readDelayMs    uint32
 	controllerType byte
 	lastReadCycle  uint32
@@ -262,7 +262,7 @@ func (p *PlayStation) ReadGamepad(motor1 bool, motor2 byte) bool {
 	}
 
 	// 合并按键数据字节（低有效）；首包只建基线，不产生边沿
-	p.Apply((uint16(p.ps2data[4]) << 8) | uint16(p.ps2data[3]))
+	p.apply((uint16(p.ps2data[4]) << 8) | uint16(p.ps2data[3]))
 	p.lastReadCycle = dwt.Get()
 
 	if DEBUG {

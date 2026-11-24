@@ -31,12 +31,12 @@ func TestNoPhantomButtonsBeforeFirstPacket(t *testing.T) {
 // TestDownActiveLow 验证低有效解码：0xFFFF 全 idle；某位清零只影响对应按键。
 func TestDownActiveLow(t *testing.T) {
 	var s ButtonState
-	s.Apply(0xFFFF) // 全 1 是低有效的空闲字
+	s.apply(0xFFFF) // 全 1 是低有效的空闲字
 	if s.Down(selectMask) {
 		t.Fatal("0xFFFF is the active-low idle word; no button should be down")
 	}
 
-	s.Apply(^uint16(crossMask))
+	s.apply(^uint16(crossMask))
 	if !s.Down(crossMask) {
 		t.Fatal("cleared CROSS bit should read as held")
 	}
@@ -49,9 +49,9 @@ func TestDownActiveLow(t *testing.T) {
 // 按住一个键时新按另一个键只报新键。
 func TestPressedEdges(t *testing.T) {
 	var s ButtonState
-	s.Apply(0xFFFF) // 基线
+	s.apply(0xFFFF) // 基线
 
-	s.Apply(^uint16(crossMask))
+	s.apply(^uint16(crossMask))
 	if !s.Pressed(crossMask) {
 		t.Fatal("press after baseline should report an edge")
 	}
@@ -59,12 +59,12 @@ func TestPressedEdges(t *testing.T) {
 		t.Fatal("CROSS press must not report a SQUARE edge")
 	}
 
-	s.Apply(^uint16(crossMask)) // 仍按住，无变化
+	s.apply(^uint16(crossMask)) // 仍按住，无变化
 	if s.Pressed(crossMask) {
 		t.Fatal("a held button must not repeat a press edge")
 	}
 
-	s.Apply(0xFFFF) // 释放
+	s.apply(0xFFFF) // 释放
 	if s.Pressed(crossMask) {
 		t.Fatal("release must not report a press edge")
 	}
@@ -72,8 +72,8 @@ func TestPressedEdges(t *testing.T) {
 		t.Fatal("release after held should report a release edge")
 	}
 
-	s.Apply(^uint16(crossMask))
-	s.Apply(^uint16(crossMask) &^ uint16(squareMask))
+	s.apply(^uint16(crossMask))
+	s.apply(^uint16(crossMask) &^ uint16(squareMask))
 	if !s.Pressed(squareMask) {
 		t.Fatal("new button press while another is held should report an edge")
 	}
@@ -85,17 +85,17 @@ func TestPressedEdges(t *testing.T) {
 // TestReleasedEdges 验证释放边沿：释放报一次、持续松开不重复、按下不报。
 func TestReleasedEdges(t *testing.T) {
 	var s ButtonState
-	s.Apply(0xFFFF)
-	s.Apply(^uint16(crossMask))
+	s.apply(0xFFFF)
+	s.apply(^uint16(crossMask))
 	if s.Released(crossMask) {
 		t.Fatal("press must not report a release edge")
 	}
 
-	s.Apply(0xFFFF)
+	s.apply(0xFFFF)
 	if !s.Released(crossMask) {
 		t.Fatal("release should report an edge")
 	}
-	s.Apply(0xFFFF)
+	s.apply(0xFFFF)
 	if s.Released(crossMask) {
 		t.Fatal("held-up must not repeat a release edge")
 	}
@@ -105,7 +105,7 @@ func TestReleasedEdges(t *testing.T) {
 // 只建立基线，不产生按下/释放边沿；释放后再按才会报边沿。
 func TestFirstPacketIsBaseline(t *testing.T) {
 	var s ButtonState
-	s.Apply(^uint16(selectMask))
+	s.apply(^uint16(selectMask))
 	if !s.Down(selectMask) {
 		t.Fatal("held SELECT should read as down after the first packet")
 	}
@@ -116,7 +116,7 @@ func TestFirstPacketIsBaseline(t *testing.T) {
 		t.Fatal("first packet must not report a release edge")
 	}
 
-	s.Apply(0xFFFF) // 释放
+	s.apply(0xFFFF) // 释放
 	if s.Down(selectMask) {
 		t.Fatal("SELECT should be up after release")
 	}
@@ -127,7 +127,7 @@ func TestFirstPacketIsBaseline(t *testing.T) {
 		t.Fatal("release after baseline-held should report a release edge")
 	}
 
-	s.Apply(^uint16(selectMask)) // 再次按下
+	s.apply(^uint16(selectMask)) // 再次按下
 	if !s.Pressed(selectMask) {
 		t.Fatal("SELECT press after release should report an edge")
 	}
