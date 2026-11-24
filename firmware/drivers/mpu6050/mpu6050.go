@@ -16,14 +16,25 @@ import (
 	"tinygo.org/x/drivers"
 )
 
-// MPU6050 的 7 位 I²C 地址。
-const address uint16 = 0x68
+// MPU6050 的 7 位 I²C 地址（与 tinygo.org/x/drivers/mpu6050 一致）。
+const Address uint16 = 0x68
 
-// 本驱动用到的 MPU6050 寄存器。
+// 寄存器地址风格对齐官方 drivers/mpu6050/registers.go。
+// 本文件只真正读写其中少数几个；其余列出便于对照数据手册。
 const (
-	regPWRMgmt1   = 0x6B // 电源管理 1：bit6 睡眠，时钟源在低 3 位
-	regAccelXout  = 0x3B // 加速度 X 高字节，连续 14 字节到陀螺 Z 低字节
-	clockInternal = 0x00 // 时钟源=内部 8 MHz RC；同时清 SLEEP 位
+	ACCEL_XOUT_H    = 0x3B // Accel X out (high); burst 14B through gyro Z
+	ACCEL_XOUT_L    = 0x3C
+	GYRO_XOUT_H     = 0x43 // Gyro X out (high)
+	SIGNAL_PATH_RES = 0x68 // Signal path reset
+	USER_CTRL       = 0x6A // User control
+	PWR_MGMT_1      = 0x6B // Power Management 1
+	PWR_MGMT_2      = 0x6C // Power Management 2
+	FIFO_COUNTH     = 0x72 // FIFO count registers (high bits)
+	FIFO_COUNTL     = 0x73 // FIFO count registers (low bits)
+	FIFO_R_W        = 0x74 // FIFO read/write
+	WHO_AM_I        = 0x75 // Who am I
+
+	CLOCK_INTERNAL = 0x00 // PWR_MGMT_1 clock = internal 8 MHz; clears SLEEP
 )
 
 // CalibrateGyroSamples 是 Calibrate 用来求陀螺零偏的静止样本数。
@@ -70,7 +81,7 @@ type Dev struct {
 func New(bus drivers.I2C) (*Dev, error) {
 	d := &Dev{
 		bus:          bus,
-		address:      address,
+		address:      Address,
 		gyroDeadzone: GyroDeadzoneDefault,
 		yawAxis:      YawAxisZ,
 		yawSign:      1,
@@ -81,11 +92,11 @@ func New(bus drivers.I2C) (*Dev, error) {
 	return d, nil
 }
 
-// configure 选择内部 8 MHz 振荡器并唤醒设备（PWR_MGMT_1=0x00）。
+// configure 选择内部 8 MHz 振荡器并唤醒设备（PWR_MGMT_1 = CLOCK_INTERNAL）。
 // 没有写量程寄存器，所以换算常数对应默认的 ±2 g 与 ±250 °/s；若要改量程，
 // 必须同步修改 readSample 里的换算。
 func (d *Dev) configure() error {
-	return d.bus.Tx(d.address, []byte{regPWRMgmt1, clockInternal}, nil)
+	return d.bus.Tx(d.address, []byte{PWR_MGMT_1, CLOCK_INTERNAL}, nil)
 }
 
 // sample 是一次突发读得到的加速度与角速度。
@@ -102,7 +113,7 @@ func (d *Dev) readSample() (sample, error) {
 	var s sample
 	var buf [14]byte // accel X/Y/Z、温度、gyro X/Y/Z
 	// 复用 Dev 里的 1 字节缓冲，避免每个采样点都分配一个 []byte{...}。
-	d.reg[0] = regAccelXout
+	d.reg[0] = ACCEL_XOUT_H
 	if err := d.bus.Tx(d.address, d.reg[:], buf[:]); err != nil {
 		d.healthy = false
 		return s, err
