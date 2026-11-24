@@ -1,10 +1,17 @@
-// Command motor：用 driver/motor（TB6612）做冒烟，时序对齐已板测通过的直驱例程。
+// Command motor 是 TB6612FNG 双电机驱动的实机示例。
 //
-// 已验证直驱：1kHz、约 50% 占空比、纯 time.Sleep + LED 心跳、无 OLED。
-// 本例只把「写方向脚 + TIM4」换成 motor.NewTB6612 / SetSpeed，其它不变。
+// 接线（PCB V2）：PWMA/PWMB=PB8/PB9（TIM4，1kHz），AIN1/AIN2=PB15/PB14，
+// BIN1/BIN2=PB13/PB12；STBY 默认硬件上拉（HasSTBY=false）。
 //
-// 安全：架起车轮。STBY 为 PCB V2 硬件上拉（HasSTBY=false）。
+// 安全：本示例会直接驱动电机！首次运行必须把车轮架离地面，并确认
+// 电池/驱动板接线；不要在有人的桌面上直接跑。示例按“正转→滑行→反转→
+// 短路刹车”循环，用于确认方向、PWM 频率与 Stop/Brake 语义。
 //
+// 注：PWM 用 PERIOD_1KHZ（板测 motor_bisect：20kHz 会挂）。
+//
+// 构建/烧录：
+//
+//	tinygo build -target=bluepill -size short -o /tmp/motor_example.elf ./firmware/examples/motor
 //	tinygo flash -target=bluepill ./firmware/examples/motor
 package main
 
@@ -14,25 +21,17 @@ import (
 
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 
 func main() {
 	pins := board.Akeman
 	board.DisableJTAG()
-
-	led := pins.LED
-	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	led.High()
-
-	machine.UART1.Configure(machine.UARTConfig{BaudRate: 115200})
-	put("motor-lib boot")
-
-	// 阶段 0：不开电机，只闪灯。若这里就挂，与 motor 库无关。
-	put("phase0 led-only 2s")
-	for i := 0; i < 20; i++ {
-		led.Set(!led.Get())
-		time.Sleep(100 * time.Millisecond)
-	}
+	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
+	pins.LED.High()
+	demo.InitUART()
+	demo.WriteLine("[motor] boot; LIFT WHEELS BEFORE TEST")
+	demo.WriteLine("[motor] TB6612 1kHz, Stop=coast, Brake=short")
 
 	m := motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
@@ -43,40 +42,35 @@ func main() {
 		BIN1:     pins.BIN1,
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
-		HasSTBY:  false,
-		PeriodNs: motor.PERIOD_1KHZ, // 板测默认；20kHz 经 bisect mode1 失败
-		Calib:    motor.Calib{},
+		HasSTBY:  false, // PCB V2 默认把 STBY 硬件上拉到 3.3V
+		PeriodNs: motor.PERIOD_1KHZ,
+		// 先用全 false 看方向；标定步骤见 docs/motor-calibration.md。
+		Calib: motor.Calib{},
 	})
 	m.Stop()
-	put("tb6612 ok 1kHz")
+	time.Sleep(time.Second)
 
 	for {
-		put("fwd 50")
-		m.SetSpeed(50, 50)
-		heartbeat(led, 10)
+		for _, speed := range []int16{20, 40, 60} {
+			demo.WriteKV("[motor] forward", int(speed))
+			m.SetSpeed(speed, speed)
+			pins.LED.High()
+			time.Sleep(800 * time.Millisecond)
+		}
 
-		put("coast")
+		demo.WriteLine("[motor] coast/stop")
 		m.Stop()
-		heartbeat(led, 5)
+		pins.LED.Low()
+		time.Sleep(600 * time.Millisecond)
 
-		put("rev -50")
-		m.SetSpeed(-50, -50)
-		heartbeat(led, 10)
+		demo.WriteLine("[motor] reverse -40")
+		m.SetSpeed(-40, -40)
+		pins.LED.High()
+		time.Sleep(time.Second)
 
-		put("coast")
-		m.Stop()
-		heartbeat(led, 5)
+		demo.WriteLine("[motor] brake 1s")
+		m.Brake()
+		pins.LED.Low()
+		time.Sleep(time.Second)
 	}
-}
-
-func heartbeat(led machine.Pin, tenths int) {
-	for i := 0; i < tenths; i++ {
-		led.Set(!led.Get())
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-func put(s string) {
-	machine.UART1.Write([]byte(s))
-	machine.UART1.Write([]byte("\r\n"))
 }

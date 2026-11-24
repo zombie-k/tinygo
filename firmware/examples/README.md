@@ -17,7 +17,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `oled_demo` | SSD1306 轻量冒烟 | 同上 | 主仓三阶段：count → live → preempt |
 | `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
-| `motor` | TB6612 经 `driver/motor` | 对齐已测直驱：1kHz、±50%、Sleep+LED，无 OLED | FWD/coast/REV 循环 |
+| `motor` | TB6612FNG | I2C 无关；TIM4 1kHz，方向 PB15..PB12；STBY 硬件上拉 | 正转/滑行/反转/刹车循环 |
 | `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
@@ -72,10 +72,10 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 ### motor / motor_calib
 
-- **架起车轮**。`motor` 用 `driver/motor`，时序对齐已板测直驱（1kHz、±50%、
-  phase0 只闪灯、无 OLED）。串口 `motor-lib` / `fwd 50` / `rev -50`；LED 心跳。
-- **标定用 `motor_calib`**（见 `docs/motor-calibration.md`）。
-- 库冒烟挂而直驱曾 OK：对比本例 PeriodNs/占空比，并查 STBY、电池、共地。
+- **架起车轮**。`motor` 冒烟：串口打印 `forward 20/40/60`、`coast/stop`、
+  `reverse -40`、`brake 1s`（PWM **1kHz**，勿改回 20kHz）。
+- **标定用 `motor_calib`**；卡死因子对照见 `motor_bisect`。
+- 若电机不转：查 TB6612 STBY、电池、PB8/PB9；极性用 `Calib`，勿改混控符号。
 
 ### sonar
 
