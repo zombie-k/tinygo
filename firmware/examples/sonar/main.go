@@ -16,7 +16,7 @@ import (
 
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
-	"github.com/zombie-k/tinygo/firmware/drivers/ultrasonic"
+	"github.com/zombie-k/tinygo/firmware/drivers/sonar"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 
@@ -29,7 +29,7 @@ func main() {
 	demo.WriteLine("[sonar] boot")
 
 	// Register 只配引脚+DWT；本例用 Read 轮询，不挂 Echo 中断。
-	ultrasonic.Register(pins.Trig, pins.Echo)
+	sonar.Register(pins.Trig, pins.Echo)
 	if dwt.IsEnabled() {
 		demo.WriteLine("[sonar] DWT enabled")
 	} else {
@@ -37,7 +37,7 @@ func main() {
 	}
 
 	for {
-		if mm := ultrasonic.Read(); mm >= 0 {
+		if mm := sonar.Read(); mm >= 0 {
 			demo.WriteKV("[sonar] mm", int(mm))
 			pins.LED.Set(!pins.LED.Get())
 		} else {

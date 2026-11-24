@@ -16,8 +16,8 @@ import (
 	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
 	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
 	"github.com/zombie-k/tinygo/firmware/drivers/servo"
+	"github.com/zombie-k/tinygo/firmware/drivers/sonar"
 	"github.com/zombie-k/tinygo/firmware/drivers/tracking"
-	"github.com/zombie-k/tinygo/firmware/drivers/ultrasonic"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 	"tinygo.org/x/drivers/pca9685"
 )
@@ -123,9 +123,9 @@ func setup() {
 	encRight = encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
 
 	// 注册回波中断并触发第一次测距；DWT 未启用时 Trigger 为空操作。
-	ultrasonic.Register(pins.Trig, pins.Echo)
-	ultrasonic.EnableIRQ() // 非阻塞 Trigger/TryRead
-	ultrasonic.Trigger()
+	sonar.Register(pins.Trig, pins.Echo)
+	sonar.EnableIRQ() // 非阻塞 Trigger/TryRead
+	sonar.Trigger()
 
 	// 前向 IR 低有效，配置上拉输入；读取时再取反为逻辑值。
 	pins.IRLeft.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
@@ -255,11 +255,11 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 
 	// 先取走上一次回波，再触发下一次；两次触发间隔 50ms。
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := ultrasonic.TryRead(); mm >= 0 {
+		if mm := sonar.TryRead(); mm >= 0 {
 			sonarMM = mm
 			sonarMs = nowMs
 		}
-		ultrasonic.Trigger()
+		sonar.Trigger()
 	}
 	// 回波在 150ms 有效窗内才上报；无效读数用 -1 表示。
 	if sonarMs > 0 && nowMs-sonarMs <= cfg.SonarValidWindowMs {

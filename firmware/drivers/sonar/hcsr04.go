@@ -1,6 +1,6 @@
 //go:build tinygo
 
-// Package ultrasonic 驱动 HC-SR04 类超声波测距模块，用 DWT 周期计数器计时。
+// Package sonar 驱动 HC-SR04 类超声波测距模块，用 DWT 周期计数器计时。
 //
 // 硬件接口：Trig 为输出，Echo 为下拉输入。
 // 时序：Trigger 先发 2 µs 低电平，再发 10 µs 高电平；模块随后把 Echo 拉高，
@@ -11,7 +11,7 @@
 // 两种用法（Register 只配引脚+DWT，默认不挂中断）：
 //   - 阻塞：Register → Read（轮询 Echo，无需中断）
 //   - 非阻塞：Register → EnableIRQ → Trigger → 稍后 TryRead（车上 50ms 节拍）
-package ultrasonic
+package sonar
 
 import (
 	"runtime/interrupt"
