@@ -35,8 +35,9 @@ var motorCalib = motor.Calib{
 ## 实车步骤（必须架起车轮）
 
 1. **推荐标定例程**：烧录 `firmware/examples/motor_calib`（OLED+UART 分阶段提示）。
-   冒烟可用 `firmware/examples/motor`；L298N 用 `firmware/examples/motor_l298n`
-   （按实际改 ENA/ENB/INx）。TB6612 确认 STBY：PCB V2 默认硬件上拉，`HasSTBY=false`。
+   手柄开环冒烟用 `firmware/examples/motor`（PS2+OLED，START 解锁）；L298N 用
+   `firmware/examples/motor_l298n`（按实际改 ENA/ENB/INx）。TB6612 确认 STBY：
+   PCB V2 默认硬件上拉，`HasSTBY=false`。
 2. `motor_calib` 会依次：仅左 / 仅右正转 → 双轮正反转 → 左右指令隔离 → 低速爬行。
    面对车头按提示改本例顶部 `calib`（或整车 `motorCalib`）：
    - 左轮转错方向 → `InvertLeft=true`

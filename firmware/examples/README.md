@@ -7,7 +7,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 `board.Arcade`（仅 Tracking5 不同）。
 
 > **安全**：`motor`、`motor_calib`、`servo`、`servo_ps2` 会真实驱动执行器。
-> 首次运行必须架起车轮、确认连杆/机械端点；电机例程不要在有人的桌面上跑。
+> 首次运行必须架起车轮、确认连杆/机械端点；`motor` 须先按 START 解锁，失联会 Stop。
 
 ## 示例一览
 
@@ -17,7 +17,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `oled_demo` | SSD1306 轻量冒烟 | 同上 | 主仓三阶段：count → live → preempt |
 | `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
-| `motor` | TB6612FNG | I2C 无关；TIM4 1kHz，方向 PB15..PB12；STBY 硬件上拉 | 正转/滑行/反转/刹车循环 |
+| `motor` | TB6612 + PS2 + OLED | TIM4 20kHz PWM；PS2 PA5..PA2；OLED 0x3C；须 TIM1 节拍补丁 | START 解锁；RY 油门 / LX 差速；○ 上锁；× 刹车 |
 | `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
