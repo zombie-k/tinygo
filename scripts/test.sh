@@ -26,8 +26,6 @@ go test -count=1 \
 echo "== go test: host-testable drivers =="
 go test -count=1 \
   ./firmware/drivers/motor \
-  ./firmware/drivers/oled \
-  ./firmware/drivers/oled/fb \
   ./firmware/drivers/servo \
   ./firmware/drivers/mpu6050 \
   ./firmware/drivers/ps2/buttons

@@ -13,7 +13,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/drivers/encoder"
 	"github.com/zombie-k/tinygo/firmware/drivers/motor"
 	"github.com/zombie-k/tinygo/firmware/drivers/mpu6050"
-	"github.com/zombie-k/tinygo/firmware/drivers/oled"
+	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
 	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
 	"github.com/zombie-k/tinygo/firmware/drivers/servo"
 	"github.com/zombie-k/tinygo/firmware/drivers/tracking"
@@ -72,7 +72,7 @@ var (
 	lastFailsafe bool
 	lastReason   car.FailsafeReason
 
-	display      *oled.Device
+	display      *oleddma.Device
 	displayOK    bool
 	displayFails uint8 // 连续整帧发送失败次数；成功一帧即清零
 	displayDirty bool  // 自上次成功 Flush 后有新绘制
@@ -136,7 +136,7 @@ func setup() {
 
 	// 共享 I2C1：400kHz 是 OLED/PCA9685/MPU6050 的公共上限。
 	// 先做 9 时钟总线恢复：上次 OLED 传输中途复位时从机可能仍拉住 SDA。
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
+	oleddma.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,
@@ -161,12 +161,10 @@ func setup() {
 		mpu.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
 	}
 
-	// OLED 在 0x3C；Init 失败只关闭显示，控制循环继续运行。
-	display = oled.New(machine.I2C1, 0x3C)
-	if err := display.Init(); err == nil {
-		displayOK = true
-	}
-
+	// OLED 在 0x3C；oleddma 双缓冲 + DMA。Init 阻塞刷一帧黑屏确认链路。
+	display = oleddma.New(machine.I2C1, 0x3C)
+	display.Init()
+	displayOK = true
 }
 
 // configurePS2 执行开机握手：返回 0 表示接收机就绪。失败只说明手柄缺席，
@@ -651,26 +649,19 @@ func writeFrame(f protocol.Frame) {
 	}
 }
 
-// ServiceDisplay 每 250ms 重绘整屏，然后最多每 50ms 尝试整帧刷新一次。
+// ServiceDisplay 每 250ms 重绘整屏，然后最多每 50ms 尝试 FlushAsync。
 //
-// 整帧 DMA 约 23ms @400kHz，因此刷新间隔取 50ms：既给 DMA 留出完成时间，
-// 又不会每 20ms 都因 Busy 丢帧。Flush 非阻塞；DMA 在途时再次调用会返回
-// false，本帧保持 dirty，下个 50ms 重试。连续 5 次发送失败（DMA 启动失败
-// 后阻塞回退也失败）即永久关闭显示，避免缺失面板持续占用 I2C。
-//
-// 每次进入本函数先调用 Busy()，即使本拍不刷新：它会在 DMA 完成后发 STOP，
-// 让共享总线尽快回到空闲。
+// 整帧 DMA 约 23ms @400kHz，刷新间隔取 50ms。FlushAsync 非阻塞：DMA 在途
+// 或总线被舵机/MPU 占用时返回 false，本帧保持 dirty，下个 50ms 重试。
+// 连续 5 次启动失败即永久关闭显示。
 func ServiceDisplay(nowMs int64, st *car.State) {
-	// 面板缺失/已判死：显示路径完全退出。
-	if !displayOK {
+	if !displayOK || display == nil {
 		return
 	}
-	_ = display.Busy() // 轮询 DMA 完成并收尾
 
 	if nowMs-lastDrawMs >= DRAW_INTERVAL_MS {
-		// 绘图只改显存，不碰总线；整帧刷新会覆盖全屏，不需要逐页 dirty。
 		lastDrawMs = nowMs
-		Draw(display.Buffer(), st)
+		Draw(display, st)
 		displayDirty = true
 	}
 
@@ -678,19 +669,18 @@ func ServiceDisplay(nowMs int64, st *car.State) {
 		return
 	}
 	lastFlushMs = nowMs
-	if display.Flush() {
+	if display.FlushAsync() {
 		displayDirty = false
-		displayFails = 0 // 成功一帧即认为总线恢复
+		displayFails = 0
 		return
 	}
-	// Flush 返回 false 可能是 DMA 仍在途（不是故障），此时不计失败。
 	if display.Busy() {
 		return
 	}
 	if displayFails < 255 {
 		displayFails++
 		if displayFails >= 5 {
-			displayOK = false // 连续失败：放弃显示，不再尝试 I2C
+			displayOK = false
 		}
 	}
 }

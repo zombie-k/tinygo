@@ -140,13 +140,18 @@ func (d *Device) SetPixel(x, y int16, on bool) {
 
 // ShowLine 把一行调试字画进缓冲。row=0..7 对应 8 个 Page 的顶边。
 func (d *Device) ShowLine(row int, text string) {
+	d.ShowLineBytes(row, []byte(text))
+}
+
+// ShowLineBytes 与 ShowLine 相同，但接受 []byte，便于主循环零分配拼行。
+func (d *Device) ShowLineBytes(row int, text []byte) {
 	if row < 0 || row > 7 {
 		return
 	}
-	d.drawString(0, int16(row*8), text)
+	d.drawBytes(0, int16(row*8), text)
 }
 
-func (d *Device) drawString(x, y int16, s string) {
+func (d *Device) drawBytes(x, y int16, s []byte) {
 	cx := x
 	for i := 0; i < len(s); i++ {
 		d.drawChar(cx, y, s[i])

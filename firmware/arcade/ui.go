@@ -2,17 +2,17 @@
 // 整帧 DMA 刷新由 ServiceDisplay 调度。
 // 行号 0..7 与 SSD1306 的 8 个 page 一一对应，每行最多 21 个 5x7 字符。
 // 零分配：所有行复用同一个 [64]byte 栈缓冲，用 append 和 textfmt.AppendItoa
-// 拼装，再交给 fb.ShowLineBytes；不使用 fmt/strconv/字符串拼接。
+// 拼装，再交给 oleddma.ShowLineBytes；不使用 fmt/strconv/字符串拼接。
 package main
 
 import (
 	"github.com/zombie-k/tinygo/firmware/car"
-	"github.com/zombie-k/tinygo/firmware/drivers/oled/fb"
+	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// Draw 把 8 行调试界面画进 framebuffer。它不访问 I2C：ServiceDisplay 负责页
-// 刷新。实时数据全部来自主循环维护的包级快照，因此可在同一循环内安全读取。
+// Draw 把 8 行调试界面画进 oleddma 绘制缓冲。它不访问 I2C：ServiceDisplay
+// 负责 FlushAsync。实时数据全部来自主循环维护的包级快照。
 //
 // 行布局（0 起）：
 //
@@ -24,8 +24,8 @@ import (
 //	5 左右编码器 counts/s
 //	6 PS2 已配置 Link 故障锁存
 //	7 固件版本 安全原因
-func Draw(b *fb.Buffer, st *car.State) {
-	b.Clear()
+func Draw(d *oleddma.Device, st *car.State) {
+	d.Clear()
 
 	// 使用包级快照字段。
 	in := lastInputs
@@ -41,7 +41,7 @@ func Draw(b *fb.Buffer, st *car.State) {
 	line = append(line, modeName(st.Mode)...)
 	line = append(line, ' ')
 	line = append(line, armedName(st.Armed)...)
-	b.ShowLineBytes(0, line)
+	d.ShowLineBytes(0, line)
 
 	// Arcade 没有 IR 探头，IR 两位恒为 0；保留布局便于与 AkeMan 对照。
 	line = buf[:0]
@@ -51,21 +51,21 @@ func Draw(b *fb.Buffer, st *car.State) {
 	line = appendBit(line, in.IRLeft)
 	line = append(line, '/')
 	line = appendBit(line, in.IRRight)
-	b.ShowLineBytes(1, line)
+	d.ShowLineBytes(1, line)
 
 	line = buf[:0]
 	line = append(line, "Thr:"...)
 	line = textfmt.AppendItoa(line, int(frame.Throttle))
 	line = append(line, " Trn:"...)
 	line = textfmt.AppendItoa(line, int(frame.Turn))
-	b.ShowLineBytes(2, line)
+	d.ShowLineBytes(2, line)
 
 	line = buf[:0]
 	line = append(line, "Lv:"...)
 	line = textfmt.AppendItoa(line, int(st.Level))
 	line = append(line, " T:"...)
 	line = appendLine(line, in.Line)
-	b.ShowLineBytes(3, line)
+	d.ShowLineBytes(3, line)
 
 	// Trk 显示循迹器最近一次线误差 LastError（不是 PID 内部误差）；
 	// A 表示本拍是否看到线。
@@ -74,14 +74,14 @@ func Draw(b *fb.Buffer, st *car.State) {
 	line = textfmt.AppendItoa(line, int(st.Line.LastError))
 	line = append(line, " A:"...)
 	line = appendBit(line, st.Line.Active)
-	b.ShowLineBytes(4, line)
+	d.ShowLineBytes(4, line)
 
 	line = buf[:0]
 	line = append(line, "Enc L:"...)
 	line = textfmt.AppendItoa(line, int(eL))
 	line = append(line, " R:"...)
 	line = textfmt.AppendItoa(line, int(eR))
-	b.ShowLineBytes(5, line)
+	d.ShowLineBytes(5, line)
 
 	// PS2 位显示接收机“已握手”（连续 3 个坏包才清除），FS 位是 failsafe 锁存。
 	line = buf[:0]
@@ -91,7 +91,7 @@ func Draw(b *fb.Buffer, st *car.State) {
 	line = appendBit(line, st.Mode == car.MODE_LINK)
 	line = append(line, " FS:"...)
 	line = appendBit(line, st.Failsafe)
-	b.ShowLineBytes(6, line)
+	d.ShowLineBytes(6, line)
 
 	line = buf[:0]
 	line = append(line, FIRMWARE_VERSION...)
@@ -99,7 +99,7 @@ func Draw(b *fb.Buffer, st *car.State) {
 	line = append(line, reasonName(st.Reason)...)
 	line = append(line, " CL:"...)
 	line = appendBit(line, st.Speed.Enabled())
-	b.ShowLineBytes(7, line)
+	d.ShowLineBytes(7, line)
 }
 
 // appendBit 追加 "1"/"0"，不分配内存。

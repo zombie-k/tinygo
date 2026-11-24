@@ -1,4 +1,4 @@
-// OLED DMA 冒烟：保留 bak 已测 oleddma 路径。
+// OLED DMA 冒烟：oleddma 双缓冲 + DMA1_Channel6。
 // ./scripts/flash.sh ./firmware/examples/oleddma
 package main
 
@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/drivers/oled"
 	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
@@ -15,7 +14,7 @@ import (
 func main() {
 	board.DisableJTAG()
 	pins := board.Akeman
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
+	oleddma.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{Frequency: 400_000, SCL: pins.I2CSCL, SDA: pins.I2CSDA})
 	disp := oleddma.New(machine.I2C1, 0x3C)
 	disp.Init()
