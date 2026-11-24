@@ -21,7 +21,7 @@ import (
 	"go.bug.st/serial"
 )
 
-// 线上模式字节，镜像 firmware/internal/control.Mode。host 无法 import 固件
+// 线上模式字节，镜像 firmware/internal/car.Mode。host 无法 import 固件
 // 内部包，因此数值在此重复声明，改动时必须与固件保持同步。
 const (
 	// ModeManual 是手动模式（PS2/手柄直接驱动）。

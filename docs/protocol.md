@@ -451,9 +451,9 @@ SetClosedLoop/SetMaxPulses`、`System.Stop`、`Steering.SetAngle`、
 ## 11. 相关文件
 
 - Go 实现：`pkg/protocol/frame.go`、`commands.go`、`telemetry.go`、`mailbox.go`
-- 命令处理：`firmware/internal/comm/commander.go`
-- 权限/状态：`firmware/internal/control/safety.go`
+- 命令处理：`firmware/comm/commander.go`
+- 权限/状态：`firmware/car/safety.go`
 - host 传输层：`host/internal/link/link.go`
 - Python 镜像：`host/gui/protocol.py`
 - Golden/单元测试：`pkg/protocol/frame_test.go`、`pkg/protocol/mailbox_test.go`、
-  `firmware/internal/comm/commander_test.go`、`host/gui/test_protocol.py`
+  `firmware/comm/commander_test.go`、`host/gui/test_protocol.py`

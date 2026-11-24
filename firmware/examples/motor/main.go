@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
-	"github.com/zombie-k/tinygo/firmware/internal/board"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/motor"
+	"github.com/zombie-k/tinygo/firmware/board"
+	"github.com/zombie-k/tinygo/firmware/drivers/motor"
 )
 
 func main() {

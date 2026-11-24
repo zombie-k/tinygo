@@ -2,11 +2,11 @@
 
 - 日期：2026-11-23（审计修复后同步）
 - MCU：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
-- 引脚真相：`firmware/internal/board/board.go`（`Akeman` / `Arcade`）
+- 引脚真相：`firmware/board/board.go`（`Akeman` / `Arcade`）
 - 本文状态：与当前代码核对；**实车接线/电气未逐项验证**
 
 > 旧副本 `legacy/pkg/board/pcbv2.go` 只是历史归档，**不是**生产路径；
-> 修改引脚/接线时只改 `firmware/internal/board`，并同步本文。
+> 修改引脚/接线时只改 `firmware/board`，并同步本文。
 
 ---
 
@@ -377,10 +377,10 @@ goroutine 只解析字节并入 mailbox。
 
 ## 16. 相关文件
 
-- 引脚：`firmware/internal/board/board.go`
-- 板级初始化：`firmware/internal/board/jtag.go`
+- 引脚：`firmware/board/board.go`
+- 板级初始化：`firmware/board/jtag.go`
 - 外设构造/采样/执行器：`firmware/akeman/hardware.go`、`firmware/arcade/hardware.go`
-- 驱动：`firmware/internal/drivers/*`
+- 驱动：`firmware/drivers/*`
 - 协议：[`protocol.md`](protocol.md)
 - 外设示例：[`../firmware/examples/README.md`](../firmware/examples/README.md)
 - 蓝牙工具：[`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md)

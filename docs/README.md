@@ -48,8 +48,8 @@
 ## 阅读顺序
 
 1. 新读者：`analysis.md`（现状）→ `requirements.md`（需求与验收）→ `implementation.md`（怎么实现/调参）。
-2. 改协议：`protocol.md` + `pkg/protocol` + `firmware/internal/comm`。
-3. 接线/烧录：`hardware.md` + `firmware/internal/board`。
+2. 改协议：`protocol.md` + `pkg/protocol` + `firmware/comm`。
+3. 接线/烧录：`hardware.md` + `firmware/board`。
 4. 验证/回归：`verification.md` + `requirements.md` 的验收标准与追溯矩阵。
 5. 未标定/风险：`known-limitations.md`。
 6. 追溯设计动机：`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`。

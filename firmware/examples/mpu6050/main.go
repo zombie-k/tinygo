@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
-	"github.com/zombie-k/tinygo/firmware/internal/board"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/mpu6050"
+	"github.com/zombie-k/tinygo/firmware/board"
+	"github.com/zombie-k/tinygo/firmware/drivers/mpu6050"
 )
 
 func main() {

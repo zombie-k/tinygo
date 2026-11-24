@@ -6,9 +6,9 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/firmware/internal/board"
-	"github.com/zombie-k/tinygo/firmware/internal/control"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/motor"
+	"github.com/zombie-k/tinygo/firmware/board"
+	"github.com/zombie-k/tinygo/firmware/car"
+	"github.com/zombie-k/tinygo/firmware/drivers/motor"
 )
 
 // cfg 是 AkeMan 的整车标定。它是一个纯值：control 包不猜默认值，下列字段
@@ -18,10 +18,10 @@ import (
 // 声呐，因此开放 Manual、Tracker、Auto 避障与上位机 Link 四种模式。
 // 单位：速度/转向为百分比（[0,100] 或 [-100,100]），舵机脉宽 ns，距离 mm，
 // 角度 0.01°，时间 ms；PID 增益 ×1000。
-var cfg = control.Config{
-	DefaultMode:      control.ModeManual,       // 上电手动，操作员显式武装
-	Chassis:          control.ChassisAckermann, // 阿克曼：内轮按转向比例减速
-	AllowAuto:        true,                     // 有 IR/IMU，支持自动避障
+var cfg = car.Config{
+	DefaultMode:      car.ModeManual,       // 上电手动，操作员显式武装
+	Chassis:          car.ChassisAckermann, // 阿克曼：内轮按转向比例减速
+	AllowAuto:        true,                 // 有 IR/IMU，支持自动避障
 	AllowLink:        true,
 	HasSteeringServo: true,
 	HasIMU:           true,
@@ -30,7 +30,7 @@ var cfg = control.Config{
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益 100%
 	// 转向舵机机械行程标定：中位 1.5ms，两侧约 ±0.333ms；Trim +50µs 把
 	// 中位移到 1.55ms，不改变两端点。
-	Servo: control.ServoConfig{
+	Servo: car.ServoConfig{
 		MinPulseNs: 1_166_666,
 		MidPulseNs: 1_500_000,
 		MaxPulseNs: 1_833_333,
@@ -38,33 +38,33 @@ var cfg = control.Config{
 	},
 	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
-	ObstacleDistThresholdMM:   350,                   // 声呐 <350mm 视为障碍；等于阈值仍可通行
-	SonarValidWindowMs:        150,                   // 回波超过 150ms 未更新即无效
-	ScanSettleMs:              250,                   // 扫描舵机到位后等待 250ms 再采样
-	AvoidCooldownMs:           300,                   // 转向结束后的冷却时间
-	AvoidPrefer45HysteresisMM: 100,                   // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
-	AvoidTurnMode:             control.AvoidTurnTank, // 坦克转向，不依赖转向舵机
-	TankTurnSpeedPct:          50,                    // 坦克转向轮速 ±50%
-	ArcTurnThrottlePct:        60,                    // 仅 Arc 转向模式使用；Tank 下不生效
-	Turn45TimeoutMs:           2500,                  // 无 yaw 判据时的 45° 转向时间兜底
-	Turn90TimeoutMs:           3000,                  // 90° 转向时间兜底
-	Turn180TimeoutMs:          4000,                  // 180° 转向时间兜底
-	TurnToleranceCentiDeg:     500,                   // 到达容差 5°，滤除 yaw 噪声
-	YawSign:                   1,                     // yaw 与转向方向对齐；0 会关闭 yaw 判据
+	ObstacleDistThresholdMM:   350,               // 声呐 <350mm 视为障碍；等于阈值仍可通行
+	SonarValidWindowMs:        150,               // 回波超过 150ms 未更新即无效
+	ScanSettleMs:              250,               // 扫描舵机到位后等待 250ms 再采样
+	AvoidCooldownMs:           300,               // 转向结束后的冷却时间
+	AvoidPrefer45HysteresisMM: 100,               // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
+	AvoidTurnMode:             car.AvoidTurnTank, // 坦克转向，不依赖转向舵机
+	TankTurnSpeedPct:          50,                // 坦克转向轮速 ±50%
+	ArcTurnThrottlePct:        60,                // 仅 Arc 转向模式使用；Tank 下不生效
+	Turn45TimeoutMs:           2500,              // 无 yaw 判据时的 45° 转向时间兜底
+	Turn90TimeoutMs:           3000,              // 90° 转向时间兜底
+	Turn180TimeoutMs:          4000,              // 180° 转向时间兜底
+	TurnToleranceCentiDeg:     500,               // 到达容差 5°，滤除 yaw 噪声
+	YawSign:                   1,                 // yaw 与转向方向对齐；0 会关闭 yaw 判据
 
-	TrackerKp:          300,                            // ×1000 = 0.3
-	TrackerKi:          0,                              // 循迹不使用积分
-	TrackerKd:          800,                            // ×1000 = 0.8
-	TrackerMaxIntegral: 100000,                         // 积分项限幅；Ki=0 时实际不生效
-	TrackerLostLineMs:  200,                            // 丢线搜索 200ms 后按策略停车
-	LostLinePolicy:     control.LostLineSearchThenStop, // 先沿最后方向搜索，超时停车
-	LineOrder:          control.LineTracking1Leftmost,  // Tracking1 在最左
+	TrackerKp:          300,                        // ×1000 = 0.3
+	TrackerKi:          0,                          // 循迹不使用积分
+	TrackerKd:          800,                        // ×1000 = 0.8
+	TrackerMaxIntegral: 100000,                     // 积分项限幅；Ki=0 时实际不生效
+	TrackerLostLineMs:  200,                        // 丢线搜索 200ms 后按策略停车
+	LostLinePolicy:     car.LostLineSearchThenStop, // 先沿最后方向搜索，超时停车
+	LineOrder:          car.LineTracking1Leftmost,  // Tracking1 在最左
 
 	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲
 	// 增量。增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后
 	// 写 TB6612。MaxPulses 默认为 JBG520 估算值，必须实车标定后才能声称
 	// 速度稳定；首次烧录应架起车轮或先 closedloop 0。
-	Speed: control.SpeedConfig{
+	Speed: car.SpeedConfig{
 		Enabled:         true,
 		MaxPulsesL:      370, // 必须实测：满速直行 50ms 的左轮脉冲数
 		MaxPulsesR:      370, // 必须实测：满速直行 50ms 的右轮脉冲数

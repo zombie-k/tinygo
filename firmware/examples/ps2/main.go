@@ -21,10 +21,10 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
-	"github.com/zombie-k/tinygo/firmware/internal/board"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/dwt"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/ps2"
+	"github.com/zombie-k/tinygo/firmware/board"
+	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
+	"github.com/zombie-k/tinygo/firmware/drivers/oled"
+	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 

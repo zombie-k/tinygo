@@ -50,7 +50,7 @@
 | `counts/s` | 编码器每 **50ms** 增量换算后的每秒计数（×20），饱和到 int16 |
 | SPSC | 单生产者单消费者；UART RX 只 `Push`，主环只 `Pop` |
 | 整帧 DMA 显示 | 生产 OLED 用水平寻址 `0x40+1024B`，DMA1_Channel6/I2C1_TX；忙时丢帧、失败/超时回退阻塞 |
-| PCB V2 | 当前两车硬件板；引脚以 `firmware/internal/board` 为准 |
+| PCB V2 | 当前两车硬件板；引脚以 `firmware/board` 为准 |
 
 ### 1.3 参考
 
@@ -59,7 +59,7 @@
 - 现状分析：[`analysis.md`](analysis.md)
 - 文档索引：[`README.md`](README.md)
 - 历史需求（已归档）：[`archive/stm32-project/06-requirements-from-code.md`](archive/stm32-project/06-requirements-from-code.md)
-- 引脚真相：`firmware/internal/board/board.go`
+- 引脚真相：`firmware/board/board.go`
 - 配置真相：`firmware/akeman/config.go`、`firmware/arcade/config.go`
 - 协议真相：`pkg/protocol/frame.go`、`commands.go`、`telemetry.go`、`mailbox.go`
 
@@ -137,7 +137,7 @@
 |----|------|------|
 | HR-MCU-01 | MCU 必须为 STM32F103C8T6（Cortex-M3，72MHz 典型），Flash 64KB、RAM 20KB | `tinygo build -target=bluepill` 成功；`-size short` 不超预算 |
 | HR-MCU-02 | 必须保留 SWD（PA13/PA14）；固件启动关闭 JTAG 以释放 PA15/PB3/PB4 | 板级初始化调用 `board.DisableJTAG()`；SWD 可连接 |
-| HR-MCU-03 | 两车必须共用同一 MCU/板级引脚模型，仅 Tracking5 不同 | `firmware/internal/board.Akeman`/`Arcade` 差异仅 Tracking5 |
+| HR-MCU-03 | 两车必须共用同一 MCU/板级引脚模型，仅 Tracking5 不同 | `firmware/board.Akeman`/`Arcade` 差异仅 Tracking5 |
 
 ### 4.2 引脚
 
@@ -468,7 +468,7 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| NFR-TEST-01 | 纯包测试命令通过：`go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt` | 2026-11-23 通过 |
+| NFR-TEST-01 | 纯包测试命令通过：`go test ./firmware/car ./firmware/comm ./pkg/protocol ./pkg/textfmt` | 2026-11-23 通过 |
 | NFR-TEST-02 | 驱动/传输测试通过：`motor`（方向/Duty）、`oled`（整帧/回退/预算）、`oled/fb`、`servo`、`mpu6050`、`ps2/buttons`、`host/internal/link`（帧队列/速度环 CLI） | 2026-11-23 通过 |
 | NFR-TEST-03 | 两车 TinyGo 构建通过；host `go build ./host/ioctl ./host/pi4b ./host/gamepad` 通过；Go 测试 207 项、Python 33 项（desktop/bluetooth/gui）通过；8 个外设示例构建通过 | 2026-11-23 通过 |
 | NFR-TEST-04 | 协议 golden、CRC、遥测布局、坏帧重同步、mailbox 并发必须有测试 | `pkg/protocol/*_test.go` |
@@ -677,7 +677,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | ID | 验收标准 | 状态 |
 |----|----------|------|
 | AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23：37,940/4,312、34,420/4,312（另 OLED 堆约 2.1KB） |
-| AC-02 | `go test ./firmware/internal/control ./firmware/internal/comm ./pkg/protocol ./pkg/textfmt ./firmware/internal/drivers/motor ...` 全通过；驱动/传输测试（含 `motor`、`oled`、`host/internal/link`）通过 | ✅ 2026-11-23（207 项 Go 测试） |
+| AC-02 | `go test ./firmware/car ./firmware/comm ./pkg/protocol ./pkg/textfmt ./firmware/drivers/motor ...` 全通过；驱动/传输测试（含 `motor`、`oled`、`host/internal/link`）通过 | ✅ 2026-11-23（207 项 Go 测试） |
 | AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；`host/desktop`/`btctl` 自检通过；Python 33 项测试通过 | ✅ 2026-11-23（33 tests） |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
 | AC-05 | 所有**电机**写入经 `hw.ApplyDrive` 门（舵机定位另经 `ApplyAction`，不产生运动）；PS2 失联、Tracker、Auto、坦克转向、SELECT 场景均停车 | ✅ host 测试；实车待验证 |
@@ -702,8 +702,8 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | 需求 | 代码路径 | 测试/证据 |
 |------|----------|-----------|
-| HR-MCU-01..03 | `firmware/internal/board`、`firmware/*/config.go` | `tinygo build`；`board.go` |
-| HR-PIN-01..09、IF-PIN-01..12 | `firmware/internal/board/board.go:38-111` | 代码审查；实车接线 |
+| HR-MCU-01..03 | `firmware/board`、`firmware/*/config.go` | `tinygo build`；`board.go` |
+| HR-PIN-01..09、IF-PIN-01..12 | `firmware/board/board.go:38-111` | 代码审查；实车接线 |
 | HR-PWR-01..04 | 硬件接线；`hardware.md`（待 Task 19） | 实车；OI-08 |
 | HR-SEN-01..06 | `drivers/tracking`、`ultrasonic`、`mpu6050`、`encoder`；`akeman/hardware.go:220-266` | 驱动测试；实车 |
 | HR-ACT-01..05、IF-I2C-02..03、IF-PIN-01..02 | `drivers/motor`、`servo`；`akeman/hardware.go:106-143,385-423` | 代码审查；实车 |

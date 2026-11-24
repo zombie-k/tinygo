@@ -42,16 +42,16 @@ tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
 
 ```bash
 go test -count=1 \
-  ./firmware/internal/control \
-  ./firmware/internal/comm \
+  ./firmware/car \
+  ./firmware/comm \
   ./pkg/protocol \
   ./pkg/textfmt \
-  ./firmware/internal/drivers/motor \
-  ./firmware/internal/drivers/oled \
-  ./firmware/internal/drivers/oled/fb \
-  ./firmware/internal/drivers/servo \
-  ./firmware/internal/drivers/mpu6050 \
-  ./firmware/internal/drivers/ps2/buttons \
+  ./firmware/drivers/motor \
+  ./firmware/drivers/oled \
+  ./firmware/drivers/oled/fb \
+  ./firmware/drivers/servo \
+  ./firmware/drivers/mpu6050 \
+  ./firmware/drivers/ps2/buttons \
   ./host/internal/link
 ```
 
@@ -84,7 +84,7 @@ Task 21 + 审计修复最终结果（2026-11-23）：
 
 - `gofmt -l firmware pkg host` **无输出**（`pkg/oleddma` 旧包已归档，例外消除）。
 - 两条 `grep` 均无输出：生产代码不导入旧 `pkg/`、`sensor/`、`legacy/`。
-  `firmware/internal/drivers/oled/fb/font.go` 只有一句“字模来自旧包”的
+  `firmware/drivers/oled/fb/font.go` 只有一句“字模来自旧包”的
   注释，不是 import。
 
 ### 2.5 一键脚本与目录验收
@@ -162,16 +162,16 @@ tinygo flash -target=bluepill ./firmware/arcade
 
 | 包 | `Test*` 函数数 | 结果 | 主要覆盖 |
 |----|---------------:|------|----------|
-| `firmware/internal/control` | 90 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Link；安全门/PS2 失联/Stop/SetMode；速度环开环/PID/斜率/死区/换向/堵转锁存/溢出；`FailsafeStall` |
-| `firmware/internal/comm` | 47 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、速度环三条命令、增益/量程边界、舵机动作、坏长度/未知命令、同批清除、Link 驱动锁存、Status bit4、无分配 |
+| `firmware/car` | 90 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Link；安全门/PS2 失联/Stop/SetMode；速度环开环/PID/斜率/死区/换向/堵转锁存/溢出；`FailsafeStall` |
+| `firmware/comm` | 47 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、速度环三条命令、增益/量程边界、舵机动作、坏长度/未知命令、同批清除、Link 驱动锁存、Status bit4、无分配 |
 | `pkg/protocol` | 24 | ok | golden 帧、CRC8、编解码往返、坏 CRC/Tail/VER/LEN 重同步、噪声/截断、遥测布局、mailbox FIFO/溢出/并发 |
 | `pkg/textfmt` | 5 | ok | Itoa/AppendItoa 正/负/0/最小 int、无分配；HexString；Clamp16 |
-| `firmware/internal/drivers/motor` | 3 | ok | 限幅、TB6612 方向真值表、Duty 公式 |
-| `firmware/internal/drivers/oled` | 9 | ok | 整帧线上格式、水平寻址初始化、阻塞失败重试、页回退、Device 内存预算 |
-| `firmware/internal/drivers/oled/fb` | 12 | ok | 页布局、像素裁剪、ShowLine/ShowLineBytes 字模/边界、dirty、Page/Bytes 切片、无分配 |
-| `firmware/internal/drivers/servo` | 1 | ok | 脉宽→tick 钳位 |
-| `firmware/internal/drivers/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw 重置时间基线 |
-| `firmware/internal/drivers/ps2/buttons` | 4 | ok | 按键边沿、首次包基线、无幻影按键、低有效 |
+| `firmware/drivers/motor` | 3 | ok | 限幅、TB6612 方向真值表、Duty 公式 |
+| `firmware/drivers/oled` | 9 | ok | 整帧线上格式、水平寻址初始化、阻塞失败重试、页回退、Device 内存预算 |
+| `firmware/drivers/oled/fb` | 12 | ok | 页布局、像素裁剪、ShowLine/ShowLineBytes 字模/边界、dirty、Page/Bytes 切片、无分配 |
+| `firmware/drivers/servo` | 1 | ok | 脉宽→tick 钳位 |
+| `firmware/drivers/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw 重置时间基线 |
+| `firmware/drivers/ps2/buttons` | 4 | ok | 按键边沿、首次包基线、无幻影按键、低有效 |
 | `host/internal/link` | 8 | ok | 多帧入队、Request 跳过非匹配、pending 优先、队列上限、超时；速度环 CLI 载荷/边界；Status bit4 |
 | `host/desktop/test_protocol.py` | 6（Python） | ok | SetReady/SetTelemetry 编号、Steering 单字节载荷、遥测/flags、重同步 |
 | `host/bluetooth/test_btctl.py` | 4（Python） | ok | MAC 校验、rfcomm 计划、desktop 协议路径 |

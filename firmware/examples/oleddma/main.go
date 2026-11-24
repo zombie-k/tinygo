@@ -6,10 +6,10 @@ import (
 	"machine"
 	"time"
 
-	"github.com/zombie-k/tinygo/firmware/internal/board"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/oleddma"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/tool"
+	"github.com/zombie-k/tinygo/firmware/board"
+	"github.com/zombie-k/tinygo/firmware/drivers/oled"
+	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
+	"github.com/zombie-k/tinygo/firmware/drivers/tool"
 )
 
 func main() {

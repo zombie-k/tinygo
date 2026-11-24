@@ -6,8 +6,8 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/firmware/internal/control"
-	"github.com/zombie-k/tinygo/firmware/internal/drivers/oled/fb"
+	"github.com/zombie-k/tinygo/firmware/car"
+	"github.com/zombie-k/tinygo/firmware/drivers/oled/fb"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -24,12 +24,12 @@ import (
 //	5 左右编码器 counts/s
 //	6 避障相位 PS2 IMU Link
 //	7 固件版本 安全原因
-func Draw(b *fb.Buffer, st *control.State) {
+func Draw(b *fb.Buffer, st *car.State) {
 	b.Clear()
 
 	// 复制快照；hw 为 nil 时（理论上仅测试）显示零值。
-	var in control.Inputs
-	var frame control.DriveFrame
+	var in car.Inputs
+	var frame car.DriveFrame
 	ps2OK := false
 	var encL, encR int16
 	if hw != nil {
@@ -98,7 +98,7 @@ func Draw(b *fb.Buffer, st *control.State) {
 	line = append(line, " I:"...)
 	line = appendBit(line, in.IMUOK)
 	line = append(line, " Lk:"...)
-	line = appendBit(line, st.Mode == control.ModeLink)
+	line = appendBit(line, st.Mode == car.ModeLink)
 	b.ShowLineBytes(6, line)
 
 	line = buf[:0]
@@ -119,7 +119,7 @@ func appendBit(dst []byte, v bool) []byte {
 }
 
 // appendDistance 追加声呐距离（mm）；回波超出有效窗时显示 "--"。
-func appendDistance(dst []byte, in control.Inputs) []byte {
+func appendDistance(dst []byte, in car.Inputs) []byte {
 	if !in.SonarValid || in.SonarMM < 0 {
 		return append(dst, '-', '-')
 	}
@@ -135,15 +135,15 @@ func appendLine(dst []byte, pins [5]bool) []byte {
 }
 
 // modeName 返回模式的三/四字母缩写，未知模式显示 "?"。
-func modeName(m control.Mode) string {
+func modeName(m car.Mode) string {
 	switch m {
-	case control.ModeManual:
+	case car.ModeManual:
 		return "MAN"
-	case control.ModeTracker:
+	case car.ModeTracker:
 		return "TRK"
-	case control.ModeAuto:
+	case car.ModeAuto:
 		return "AUTO"
-	case control.ModeLink:
+	case car.ModeLink:
 		return "LINK"
 	default:
 		return "?"
@@ -159,23 +159,23 @@ func armedName(armed bool) string {
 }
 
 // avoidName 把避障 FSM 相位缩成 4 字符内，便于和第 6 行的其他标志并排。
-func avoidName(p control.AvoidPhase) string {
+func avoidName(p car.AvoidPhase) string {
 	switch p {
-	case control.AvoidIdle:
+	case car.AvoidIdle:
 		return "Idle"
-	case control.AvoidStopping:
+	case car.AvoidStopping:
 		return "Stop"
-	case control.AvoidScanSet:
+	case car.AvoidScanSet:
 		return "Set"
-	case control.AvoidScanSettle:
+	case car.AvoidScanSettle:
 		return "Stl"
-	case control.AvoidScanSample:
+	case car.AvoidScanSample:
 		return "Smp"
-	case control.AvoidChoose:
+	case car.AvoidChoose:
 		return "Cho"
-	case control.AvoidTurn:
+	case car.AvoidTurn:
 		return "Turn"
-	case control.AvoidCooldown:
+	case car.AvoidCooldown:
 		return "Cool"
 	default:
 		return "?"
@@ -183,21 +183,21 @@ func avoidName(p control.AvoidPhase) string {
 }
 
 // reasonName 把锁存的停车原因缩成 OLED 可显示的短名。
-func reasonName(r control.FailsafeReason) string {
+func reasonName(r car.FailsafeReason) string {
 	switch r {
-	case control.FailsafeNone:
+	case car.FailsafeNone:
 		return "None"
-	case control.FailsafeDisarmed:
+	case car.FailsafeDisarmed:
 		return "Disarm"
-	case control.FailsafePS2Lost:
+	case car.FailsafePS2Lost:
 		return "PS2Lost"
-	case control.FailsafeLinkLost:
+	case car.FailsafeLinkLost:
 		return "LinkLost"
-	case control.FailsafeModeChange:
+	case car.FailsafeModeChange:
 		return "ModeChg"
-	case control.FailsafeProtocol:
+	case car.FailsafeProtocol:
 		return "Proto"
-	case control.FailsafeStall:
+	case car.FailsafeStall:
 		return "Stall"
 	default:
 		return "?"

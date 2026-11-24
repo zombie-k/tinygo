@@ -17,20 +17,20 @@ fi
 # 2) 纯逻辑包：不依赖 machine/外设，可在主机直接跑单测。
 echo "== go test: pure packages =="
 go test -count=1 \
-  ./firmware/internal/control \
-  ./firmware/internal/comm \
+  ./firmware/car \
+  ./firmware/comm \
   ./pkg/protocol \
   ./pkg/textfmt
 
 # 3) 驱动中可主机测试的部分（纯算法/编解码，不碰硬件寄存器）。
 echo "== go test: host-testable drivers =="
 go test -count=1 \
-  ./firmware/internal/drivers/motor \
-  ./firmware/internal/drivers/oled \
-  ./firmware/internal/drivers/oled/fb \
-  ./firmware/internal/drivers/servo \
-  ./firmware/internal/drivers/mpu6050 \
-  ./firmware/internal/drivers/ps2/buttons
+  ./firmware/drivers/motor \
+  ./firmware/drivers/oled \
+  ./firmware/drivers/oled/fb \
+  ./firmware/drivers/servo \
+  ./firmware/drivers/mpu6050 \
+  ./firmware/drivers/ps2/buttons
 
 # 3b) 上位机共享串口/帧队列的单元测试（fake serial port）。
 echo "== go test: host link =="
