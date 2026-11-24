@@ -2,14 +2,19 @@
 // 数据流：firmware/akeman 与 firmware/arcade 启动时选取 Akeman / Arcade，
 // 把 Pins 交给硬件驱动；驱动层不硬编码引脚号。两车唯一差异是 Tracking5
 // （AkeMan=PC1，Arcade=PC14）。
-// 单位/配置：本包只描述引脚与定时器归属；TB6612 电机 PWM 由 TIM4 产生
-//（默认 20kHz）；I2C1 为 400kHz，均由驱动层设置；Pins 初始化后只读，引脚复用
-// 只在初始化阶段完成。
-// TinyGo 默认也用 TIM4 做 time.Sleep 节拍——本板必须先执行
-// scripts/patch-tinygo-f103-tick.sh（节拍改到 TIM1），否则电机 Configure
-// 会覆盖节拍导致 Sleep 偏短。
-// 安全边界：PA15/PB3/PB4 用作 Tracking1..3 前必须先调用 DisableJTAG；I2C1
-// 是 OLED/PCA9685/MPU6050 的共享总线。
+//
+// 定时器所有权（F103C8 仅 TIM1–TIM4，各只能有一个主人）：
+//
+//	TIM1  TinyGo 系统节拍（time.Sleep/Now）——须 scripts/patch-tinygo-f103-tick.sh
+//	TIM2  右编码器（PA0/PA1）
+//	TIM3  左编码器（PA6/PA7）
+//	TIM4  电机 PWM（PB8/PB9，默认 20kHz）
+//
+// 官方 TinyGo 默认节拍在 TIM4，会与电机冲突；补丁后节拍在 TIM1。
+// 工程内禁止再 NewHardwareEncoder(1,…) 或 machine.TIM1.Configure（会毁掉 Sleep）。
+// 舵机走 PCA9685（I2C），超声/PS2 走 DWT，都不占 TIM。
+// I2C1=400kHz；Pins 初始化后只读。安全边界：PA15/PB3/PB4 作 Tracking1..3
+// 前必须 DisableJTAG；I2C1 是 OLED/PCA9685/MPU6050 共享总线。
 package board
 
 import "machine"
