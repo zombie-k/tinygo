@@ -151,6 +151,9 @@ func printCalib() {
 }
 
 func banner(disp *oled.Device, a, b, c, d string) {
+	if disp.Busy() {
+		oled.AbortDMA()
+	}
 	disp.Clear()
 	disp.ShowLine(0, a)
 	disp.ShowLine(1, b)
