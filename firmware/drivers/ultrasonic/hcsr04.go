@@ -115,24 +115,15 @@ func Take() (mm int32, ok bool) {
 const DEFAULT_MEASURE_TIMEOUT_NS uint32 = 30_000_000
 
 // Measure 同步阻塞测距：发 Trig 后轮询 Echo 高低电平，用 DWT 量脉宽。
-// 只用 GPIO 电平，不开关中断、不走 Take。timeoutNs≤0 时用
+// 只用 GPIO 电平，不开关中断、不走 Take；等待上限固定为
 // DEFAULT_MEASURE_TIMEOUT_NS。DWT 未启用或超时/毛刺返回 (0, false)。
 //
 // 与非阻塞 Trigger/Take 不要交错调用：若 Register 已挂 Echo ISR，同一次
 // 回波可能也被 ISR 记入 hasNewData；测完会清掉该共享状态，避免随后 Take
 // 把同一次脉冲再读一遍。
-func Measure(timeoutNs int64) (mm int32, ok bool) {
+func Measure() (mm int32, ok bool) {
 	if !dwt.IsEnabled() {
 		return 0, false
-	}
-
-	ns := DEFAULT_MEASURE_TIMEOUT_NS
-	if timeoutNs > 0 {
-		if timeoutNs > int64(^uint32(0)) {
-			ns = ^uint32(0)
-		} else {
-			ns = uint32(timeoutNs)
-		}
 	}
 
 	trigger.Low()
@@ -141,7 +132,7 @@ func Measure(timeoutNs int64) (mm int32, ok bool) {
 	dwt.DelayNs(10000)
 	trigger.Low()
 
-	limit := dwt.NanosToCycles(ns)
+	limit := dwt.NanosToCycles(DEFAULT_MEASURE_TIMEOUT_NS)
 	t0 := dwt.Get()
 
 	// 等上升沿（Echo 变高）。
