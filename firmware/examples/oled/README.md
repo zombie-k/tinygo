@@ -1,79 +1,37 @@
-# examples/oled — DMA OLED 板级调用测试
+# examples/oled — DMA OLED 板级回归
 
-驱动真相来源：`firmware/drivers/oled` + `pkg/i2cbus`（**不在** `tinygo-car`）。
+驱动：`firmware/drivers/oled` + `firmware/drivers/i2cbus`。
+
+在主仓 `examples/oled` 三阶段（纯刷 / 持续刷 / RunControl 抢占）基础上，补了文字行、像素、Busy 丢帧、占锁失败等断言，用来抓回归。
 
 ## 接线
 
-| 信号 | 引脚 |
+| 功能 | 引脚 |
 |------|------|
-| I2C1 SCL / SDA | PB6 / PB7 |
-| SSD1306 地址 | 0x3C |
-| UART1 | PA9/PA10 @ 115200 |
-| LED | PC13（BluePill） |
+| OLED I2C1 SCL/SDA | PB6 / PB7，地址 0x3C |
+| UART1 | 115200 |
+| LED | PC13 |
 
-## 这不是 CGO 依赖（为何 0.39 好、0.44 挂）
-
-固件 / `firmware/drivers/oled` **不用 CGO**。TinyGo 会用自带 clang + picolibc 编译几份 runtime 小 C（如 `device/arm/interrupts.c`）。
-
-你 shell 里长期有 OpenCV 用的：
+## 烧录
 
 ```bash
-echo "$CGO_CPPFLAGS"
-# -I/usr/include -I/usr/local/include -I/usr/local/include/opencv4
-```
-
-| 版本 | 行为 |
-|------|------|
-| **0.39** | 基本不把 `CGO_CPPFLAGS` 灌进目标板 runtime 的 C 编译 → 无感 |
-| **0.44** | 为对齐 `go` 命令，开始读取并传递 `CGO_CPPFLAGS` / `CGO_CFLAGS`（changelog #5976/#6022）→ **连 stdlib 的 C 也被加上 `-I/usr/include`** → 误用宿主头文件 → `gnu/stubs.h` 找不到 |
-
-上游也确认这是回归/设计漏洞：[tinygo#6316](https://github.com/tinygo-org/tinygo/issues/6316)（`CGO_CPPFLAGS=-I/usr/include` 能弄挂 `blinky1`）。
-
-**解法（任选）：**
-
-1. 烧录前清变量（或用本目录 `./flash.sh`）  
-2. 从 `~/.zshrc` 里去掉全局 `export CGO_CPPFLAGS=...opencv`，只在做 OpenCV 的终端里临时 export  
-3. 等 TinyGo 修 #6316（stdlib 不再吃用户 CGO_*）
-
-## 构建 / 烧录
-
-```bash
-cd /home/kekys/github/tinygo
-
-# 推荐：包装脚本（自动 unset 污染变量）
-./examples/oled/flash.sh
-
-# 或手动：
-env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u CGO_CXXFLAGS -u PKG_CONFIG_PATH \
-  -u CPATH -u C_INCLUDE_PATH \
-  tinygo build -target=bluepill -o /tmp/oled.elf ./examples/oled
-
-env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH \
-  tinygo flash -target=bluepill ./examples/oled
-```
-
-串口监视：
-
-```bash
-# 任选其一
-picocom -b 115200 /dev/ttyUSB0
+./firmware/examples/oled/flash.sh
 # 或
-screen /dev/ttyUSB0 115200
+./scripts/flash.sh ./firmware/examples/oled
 ```
 
-## 预期现象
+## 阶段与预期
 
-1. **上电**：OLED 黑一下，UART：`oled: I2C1+DMA+dblbuf; control>display`
-2. **阶段 1**：`phase1 count` / `n=0..19` 跳动（约 1.6s）
-3. **阶段 2**：应变成 `phase2 live` / `n=…`（若一直停在 `phase1 n=39` 是旧例程 bug：每帧立刻 Abort）
-4. **阶段 3**：`phase3 preempt`，多数帧完整刷新；每 8 帧 `RunControl` 抢一次，随后 `Flush` 恢复；`preempts` 缓增
+| 阶段 | 测什么 | 预期 |
+|------|--------|------|
+| 0 Init | RecoverI2C + Init | 黑屏闪一下；UART `init OK` |
+| 1 Flush | 同步 `Flush` | 屏上 `n=` 跳动；结束后不 Busy |
+| 2 AsyncIdle | `FlushAsync`+`WaitIdle` | 每次 flush=1；结束后不 Busy |
+| 3 RowsBytes | 8 行 + `ShowLineBytes` + 超长截断 | 满屏 8 行；非法 row 不崩 |
+| 4 Pixels | 边框 / 对角 / 棋盘 / 越界裁剪 | 几何可见；不硬 fault |
+| 5 BusyDrop | Busy 时二次 `FlushAsync` | 必须返回 false |
+| 6 LockFail | `RunControl` 持锁时刷屏 | `FlushAsync` false；释放后 `Flush` OK |
+| 7 Preempt | 每 8 帧 Abort + 恢复 `Flush` | 数字继续涨，不卡在旧帧（旧 bug） |
+| 8 Live | 挂机循环 | UART 周期性 `p8 n=…` |
 
-LED 全程闪烁；UART 对应 `p1` / `p2` / `p3`。
-
-## 测什么
-
-- I2C1 400kHz + SSD1306 Init/刷屏  
-- 双缓冲：`FlushAsync` 后可继续画下一帧  
-- `FlushAsync` 非阻塞 + `Busy`  
-- LED / UART 心跳  
-- `i2cbus.RunControl` 抢占显示（`SetDisplayPreempt(AbortDMA)`）
+任一步断言失败：UART 打 `FAIL: …`，OLED 显示 FAIL，LED 快闪。
