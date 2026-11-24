@@ -132,11 +132,7 @@ func Read() int32 {
 		return -1
 	}
 
-	trigger.Low()
-	dwt.DelayNs(2000)
-	trigger.High()
-	dwt.DelayNs(10000)
-	trigger.Low()
+	Trigger()
 
 	limit := dwt.NanosToCycles(DEFAULT_READ_TIMEOUT_NS)
 	t0 := dwt.Get()
