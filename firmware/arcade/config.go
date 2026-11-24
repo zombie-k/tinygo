@@ -93,7 +93,7 @@ var motorCalib = motor.Calib{
 const (
 	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
 	PS2_READ_TICKS      uint32 = 5 // 50ms：PS2 快读
-	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：Take 上次回波，Trigger 下次
+	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：TryRead 上次回波，Trigger 下次
 	ENCODER_READ_TICKS  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
 
 	PS2_RECONFIG_INTERVAL_MS int64 = 1000 // 缺失接收机最多每秒重握手一次

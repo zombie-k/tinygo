@@ -33,7 +33,7 @@ var (
 	lastPS2Config int64 // 上次慢恢复握手的时间，用于 1s 限流
 
 	sonarMM int32 // 最近一次成功回波距离（mm）
-	sonarMs int64 // 该回波被 Take 的时间；用于 150ms 有效窗
+	sonarMs int64 // 该回波被 TryRead 的时间；用于 150ms 有效窗
 
 	line [5]bool // 逻辑值：true=压线（已从低有效原始电平取反）
 

@@ -122,7 +122,7 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		if elapsed < cfg.ScanSettleMs {
 			break
 		}
-		// 舵机到位后还要等至少一帧超声；否则 Take 的可能是上一角度的回波。
+		// 舵机到位后还要等至少一帧超声；否则 TryRead 的可能是上一角度的回波。
 		if !in.DistValid && elapsed < cfg.ScanSettleMs+avoidEchoGrace(cfg) {
 			break
 		}
