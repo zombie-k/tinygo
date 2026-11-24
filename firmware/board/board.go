@@ -3,7 +3,7 @@
 // 把 Pins 交给硬件驱动；驱动层不硬编码引脚号。两车唯一差异是 Tracking5
 // （AkeMan=PC1，Arcade=PC14）。
 // 单位/配置：本包只描述引脚与定时器归属；TB6612 电机 PWM 由 TIM4 产生，
-// 默认 20kHz；I2C1 为 400kHz，均由驱动层设置；Pins 初始化后只读，引脚复用
+// 电机 PWM 默认 1kHz（板测 20kHz 失败）；I2C1 为 400kHz，均由驱动层设置；Pins 初始化后只读，引脚复用
 // 只在初始化阶段完成。
 // 安全边界：PA15/PB3/PB4 用作 Tracking1..3 前必须先调用 DisableJTAG；I2C1
 // 是 OLED/PCA9685/MPU6050 的共享总线。
@@ -19,7 +19,7 @@ type Pins struct {
 	// 板载 LED，PC13，低电平点亮（Blue Pill）
 	LED machine.Pin
 
-	// TB6612FNG 双路电机：PWM 由 TIM4 产生（PB8/PB9，默认 20kHz），
+	// TB6612FNG 双路电机：PWM 由 TIM4 产生（PB8/PB9，默认 1kHz），
 	// AIN1/AIN2 控制左轮方向，BIN1/BIN2 控制右轮方向。
 	PWMA, PWMB machine.Pin
 	AIN1, AIN2 machine.Pin
@@ -130,5 +130,5 @@ var Arcade = Pins{
 }
 
 // MotorPWMTimer 是双车电机 PWM 定时器：TIM4，通道映射到 PB8/PB9
-// （PWMA/PWMB）；PWM 周期由 TB6612 驱动配置，默认 20kHz。两车一致。
+// （PWMA/PWMB）；PWM 周期由 TB6612 驱动配置，默认 1kHz。两车一致。
 var MotorPWMTimer = machine.TIM4

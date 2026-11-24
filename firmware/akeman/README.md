@@ -90,7 +90,7 @@ IMU 是否可信由**锁存的校准标志**决定：只有成功 `Calibrate()` 
 
 - 引脚以 `firmware/board.Akeman` 为准，**Tracking5 = PC1**。
 - 驱动在 `firmware/driver/*`（`sonar`/`line`/`oled`/`ps2`…）；按键 API 为 `Down`/`Pressed`/`Released`。
-- 电机：TB6612FNG，TIM4（PB8/PB9）默认 20kHz；方向脚 PB15/PB14/PB13/PB12；
+- 电机：TB6612FNG，TIM4（PB8/PB9）默认 1kHz；方向脚 PB15/PB14/PB13/PB12；
   STBY 默认硬件上拉（可选 PB0）。
 - 编码器：左 TIM3（PA6/PA7），右 TIM2（PA1/PA0）；首个 50ms 增量丢弃；
   50ms 样本供闭环与遥测。

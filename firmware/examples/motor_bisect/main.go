@@ -2,16 +2,17 @@
 //
 // 用法：只改下面的 mode，重新 flash，观察「能否持续正反转 + LED 是否一直闪」。
 // 判定：OK = 至少跑完 3 个完整 FWD/coast/REV 循环且 LED 持续心跳；
-//       FAIL = 启动后挂死 / LED 停 / 串口停在某一行 / 只抖不转。
 //
-//	mode 0  基线（已板测 OK）：1kHz、±50%、Sleep 心跳、无 OLED
-//	mode 1  仅改频率 → 20kHz、仍 ±50%、Sleep、无 OLED
-//	mode 2  仅改占空比 → 1kHz、±15%、Sleep、无 OLED
-//	mode 3  仅改等待 → 1kHz、±50%、用 time.Now 忙等、无 OLED
-//	mode 4  仅加 OLED → 1kHz、±50%、Sleep、每阶段 Flush
-//	mode 5  组合（旧失败像）→ 20kHz、±15%、time.Now、OLED（对照）
+//	      FAIL = 启动后挂死 / LED 停 / 串口停在某一行 / 只抖不转。
 //
-//	tinygo flash -target=bluepill ./firmware/examples/motor_bisect
+//		mode 0  基线（已板测 OK）：1kHz、±50%、Sleep 心跳、无 OLED
+//		mode 1  仅改频率 → 20kHz、仍 ±50%、Sleep、无 OLED
+//		mode 2  仅改占空比 → 1kHz、±15%、Sleep、无 OLED
+//		mode 3  仅改等待 → 1kHz、±50%、用 time.Now 忙等、无 OLED
+//		mode 4  仅加 OLED → 1kHz、±50%、Sleep、每阶段 Flush
+//		mode 5  组合（旧失败像）→ 20kHz、±15%、time.Now、OLED（对照）
+//
+//		tinygo flash -target=bluepill ./firmware/examples/motor_bisect
 package main
 
 import (
@@ -24,7 +25,7 @@ import (
 )
 
 // ★ 每次只改这一行，然后重新烧录。
-const mode = 0
+const mode = 5
 
 func main() {
 	pins := board.Akeman

@@ -63,7 +63,7 @@ disarm 时最多每秒重试一次 `ps2.Reconfigure()`。
 
 - 引脚以 `firmware/board.Arcade` 为准，**Tracking5 = PC14**。
 - 驱动在 `firmware/driver/*`（`sonar`/`line`/`oled`/`ps2`…）；按键 API 为 `Down`/`Pressed`/`Released`。
-- 电机：TB6612FNG，TIM4（PB8/PB9）默认 20kHz；方向脚 PB15/PB14/PB13/PB12；
+- 电机：TB6612FNG，TIM4（PB8/PB9）默认 1kHz；方向脚 PB15/PB14/PB13/PB12；
   STBY 默认硬件上拉（可选 PB0）。
 - 编码器：左 TIM3（PA6/PA7），右 TIM2（PA1/PA0）；首个 50ms 增量丢弃。
 - 超声：Trig PB10 / Echo PB11；声呐舵机 PCA9685 ch1。

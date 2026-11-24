@@ -84,8 +84,9 @@ func setup() {
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
 
-	// 电机 PWM 走 TIM4（默认 20kHz），上电先滑行停车。PCB V2 把 STBY 硬件
-	// 上拉到 3.3V，故 HasSTBY=false；若模块把 STBY 接到 PB0，改为 true。
+	// 电机 PWM 走 TIM4（默认 1kHz；板测 20kHz 会挂），上电先滑行停车。
+	// PCB V2 把 STBY 硬件上拉到 3.3V，故 HasSTBY=false；若模块把 STBY 接到
+	// PB0，改为 true。
 	drive = motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
 		PWMA:     pins.PWMA,
@@ -96,7 +97,7 @@ func setup() {
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
 		HasSTBY:  MOTOR_HAS_STBY,
-		PeriodNs: motor.PERIOD_20KHZ,
+		PeriodNs: motor.PERIOD_1KHZ,
 		Calib:    motorCalib,
 	})
 	drive.Stop()

@@ -252,7 +252,7 @@ A1–A5 为审计修复引入的判据，A6–A10 为 TB6612/编码器闭环/OLE
 | A3 | 编码器引脚校验 | 按 TIM3=PA6/PA7、TIM2=PA0/PA1 接线；交换 A/B 只改计数方向；接错应在构造期 panic 而不是恒 0 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A4 | PS2 控制器类型 | 0x45 查询类型字节按 `DS2_*` 显示；模拟/数字模式与按键一致；Arcade 连续 3 次坏包才拆本地 presence | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A5 | 超声 exactly-once | 每 50ms 先 `TryRead()` 再 `Trigger()`；无重复消费/丢事件；无效回波不覆盖最近有效值 | ☐ 通过 ☐ 失败 ☐ 未执行 |
-| A6 | TB6612 20kHz/STBY | 示波器测 PB8/PB9 20kHz；STBY 高；IN1/IN2 真值表；Stop=滑行、Brake=短路 | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A6 | TB6612 1kHz/STBY | 示波器测 PB8/PB9 **1kHz**（勿用 20kHz）；STBY 高；IN1/IN2 真值表；Stop=滑行、Brake=短路；`motor_bisect` mode1 本板 FAIL | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A7 | 编码器方向/量程 | 手动前进时两轮 `encL/encR` 同号；开环满速实测 50ms 脉冲数，填入 `MaxPulses` | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A8 | 闭环首次运行 | 架起车轮，`closedloop 0` 验证方向；`closedloop 1` 后小目标起步；急停/断编码器应锁存 `Stall` | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A9 | 闭环速度阶跃 | 25%→50%→0 阶跃，记录超调/稳态误差/恢复时间；`SlewLimit`/PID 不振荡 | ☐ 通过 ☐ 失败 ☐ 未执行 |

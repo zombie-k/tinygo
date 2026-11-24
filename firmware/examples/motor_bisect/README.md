@@ -21,3 +21,13 @@ tinygo flash -target=bluepill ./firmware/examples/motor_bisect
 ```
 
 把每个 mode 的 OK/FAIL（以及 FAIL 时串口最后一行）记下来即可定位。
+
+## 板测结果（2026-11-24）
+
+| mode | 结果 | 结论 |
+|------|------|------|
+| 0 | OK（基线） | 1kHz / ±50% / Sleep / 无 OLED 稳定 |
+| 1 | **FAIL** | **仅 20kHz 即失败** → 根因是 PWM 频率 |
+| 5 | **FAIL** | 含 20kHz 的旧组合，与 mode1 一致 |
+
+整车与 `NewTB6612` 默认已改为 `PERIOD_1KHZ`。mode 2/3/4 未再测；既已钉死频率，可选项。

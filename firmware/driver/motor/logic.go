@@ -17,15 +17,15 @@
 //	        └─ Duty：duty = |speed| × top / 100，top 是当前 PWM 周期计数上限
 //
 // 刹车不是 SetSpeed(0) 的语义：由各驱动的 Brake 显式执行；SetSpeed(0) 一律滑行。
-// TB6612 默认 PWM 20 kHz；L298N 默认 1 kHz（更钝的模块可用 PERIOD_100HZ）。
+// TB6612 默认 PWM 1 kHz（板测 20kHz 会挂）；L298N 亦默认 1 kHz（更钝可用 PERIOD_100HZ）。
 package motor
 
 // PWM 周期常量，单位纳秒，供 machine.PWMConfig 使用。
 const (
 	PERIOD_100HZ = 10_000_000 // 10 ms（L298N 兼容）
-	PERIOD_1KHZ  = 1_000_000  // 1 ms（L298N 默认）
+	PERIOD_1KHZ  = 1_000_000  // 1 ms（TB6612/L298N 默认）
 	PERIOD_10KHZ = 100_000    // 100 µs
-	PERIOD_20KHZ = 50_000     // 50 µs（TB6612 默认）
+	PERIOD_20KHZ = 50_000     // 50 µs（保留；本板 bisect mode1 失败，勿默认）
 )
 
 // Normalize 把任意 int16 速度夹到 [-100,100]。

@@ -55,7 +55,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | UART1 TX | PA9 | 复用 AF | 115200 8N1，TTL |
 | UART1 RX | PA10 | 复用 AF | 同上 |
 | LED | PC13 | 输出 | `machine.LED` |
-| 电机 PWM A（左） | PB8 | TIM4_CH3 | `MotorPWMTimer = TIM4`；TB6612 默认 20kHz（Period=50µs） |
+| 电机 PWM A（左） | PB8 | TIM4_CH3 | `MotorPWMTimer = TIM4`；TB6612 默认 1kHz（板测 20kHz 失败） |
 | 电机 PWM B（右） | PB9 | TIM4_CH4 | 同上 |
 | 左电机方向 AIN1 | PB15 | 输出 | `motor.NewTB6612(motor.Config{...})` |
 | 左电机方向 AIN2 | PB14 | 输出 | IN1=1/IN2=0 正转，0/1 反转，0/0 滑行，1/1 刹车 |
@@ -160,7 +160,7 @@ goroutine 只解析字节并入 mailbox。
 | 项目 | 说明 |
 |------|------|
 | 驱动模型 | **TB6612FNG**：PWM + 双 IN 方向 + STBY 使能 |
-| PWM | TIM4，默认 `Period20kHz = 50µs` → **20kHz**（超出人耳范围、纹波小） |
+| PWM | TIM4，默认 `PERIOD_1KHZ` → **1kHz**（`motor_bisect` mode1 证明 20kHz 本板会挂） |
 | 方向 | 左：AIN1/AIN2=PB15/PB14；右：BIN1/BIN2=PB13/PB12 |
 | 真值表 | IN1=1/IN2=0 正转；0/1 反转；0/0 滑行；1/1 短路刹车 |
 | STBY | 高有效；PCB 默认硬件上拉到 3.3V，`HasSTBY=false`；接 GPIO 时用 PB0 并置 true |

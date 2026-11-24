@@ -44,7 +44,7 @@ func main() {
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
 		HasSTBY:  false,
-		PeriodNs: motor.PERIOD_1KHZ, // 与已通过直驱一致（非默认 20kHz）
+		PeriodNs: motor.PERIOD_1KHZ, // 板测默认；20kHz 经 bisect mode1 失败
 		Calib:    motor.Calib{},
 	})
 	m.Stop()

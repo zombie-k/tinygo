@@ -5,8 +5,12 @@
 `firmware/arcade/config.go` 的 `motorCalib`；示例在 `NewTB6612`/`NewL298N` 参数里），
 不要改混控符号。
 
-驱动选择：PCB V2 默认 TB6612（`NewTB6612`，PWM 20 kHz）；L298N 用 `NewL298N`
-（PWM 默认 1 kHz，过钝可改 `PERIOD_100HZ`）。二者共用 `Direction`/`Duty`/`Calib`。
+驱动选择：PCB V2 默认 TB6612（`NewTB6612`，PWM **1 kHz**）；L298N 用 `NewL298N`
+（同为 1 kHz，过钝可改 `PERIOD_100HZ`）。二者共用 `Direction`/`Duty`/`Calib`。
+
+> 板测 `examples/motor_bisect`：mode1（仅改 **20kHz**）失败，mode5（含 20kHz
+> 的组合）失败；1kHz 基线稳定。因此本板勿再默认 20kHz（常量 `PERIOD_20KHZ`
+> 仅保留试验）。
 
 ```go
 var motorCalib = motor.Calib{

@@ -56,5 +56,5 @@ go run ./host/ioctl -port /dev/ttyUSB0 -ping -listen 3s
 | `driver/dwt` + `driver/sonar` DWT 测距 | — |
 | AkeMan 避障状态机思路 | **未**照搬旧 `firmware/examples/*` 为生产入口 |
 
-电机统一 **TB6612FNG**（20kHz，STBY 硬件上拉）。
+电机统一 **TB6612FNG**（默认 **1kHz** PWM，STBY 硬件上拉；板测 20kHz 会挂）。
 OLED 仅 DMA 路径（`driver/oled`）；已删除会卡死的阻塞轮询实现。
