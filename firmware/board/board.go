@@ -50,7 +50,7 @@ type Pins struct {
 	I2CSCL, I2CSDA machine.Pin
 }
 
-// Akeman 是 AkeMan 车引脚（功能完整：MPU6050 + 转向舵机），tracking5=PC1。
+// Akeman 是 AkeMan 车引脚（功能完整：MPU6050 + 转向舵机），line5=PC1。
 // 注意 Tracking1..3 使用 JTAG 引脚，启动时必须先 DisableJTAG。
 var Akeman = Pins{
 	UART: machine.UART1,
@@ -90,7 +90,7 @@ var Akeman = Pins{
 	I2CSDA: machine.PB7,
 }
 
-// Arcade 是 Arcade 车引脚，tracking5=PC14；其余引脚与 Akeman 相同。
+// Arcade 是 Arcade 车引脚，line5=PC14；其余引脚与 Akeman 相同。
 var Arcade = Pins{
 	UART: machine.UART1,
 	LED:  machine.LED,

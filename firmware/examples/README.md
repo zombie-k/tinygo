@@ -17,7 +17,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612FNG | PB8/PB9 20kHz，方向 PB15..PB12，STBY 默认上拉 | 正转/滑行/反转/刹车循环 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
-| `tracking` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
+| `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
 | `mpu6050` | MPU6050 | I2C1 PB6/PB7，0x68；启动静止 2s 校准 | yaw 0.01° + healthy |
 | `servo` | PCA9685 舵机 | I2C1 PB6/PB7，0x40；ch0 转向/ch1 云台 | 角度循环 |
 | `encoder` | TIM2/TIM3 编码器 | PA6/PA7、PA1/PA0，4 倍频 | 50ms 增量 + counts/s |
@@ -81,7 +81,7 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 - 卷尺对比 0.2/0.5/1/2m；有效时打印 `mm=...`，无回波打印 `no echo`。
 - 4m 外无回波正常；持续 `no echo` 查 DWT、5V、Trig/Echo 交叉。
 
-### tracking
+### line
 
 - 白底时 `raw=11111`、`line=00000`；压黑线对应位 `raw=0`、`line=1`。
 - T1..T3 恒 0：忘了 `board.DisableJTAG()` 或 JTAG 未释放。

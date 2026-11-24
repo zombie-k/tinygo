@@ -1,12 +1,12 @@
 //go:build tinygo
 
-// Package tracking 读取五路反射式循迹传感器。
+// Package line 读取五路反射式循迹传感器。
 //
 // 硬件接口：五个 GPIO 配置为上拉输入；传感器板通常开漏输出，压到黑线时
 // 把引脚拉低。单位/语义：Read 返回的是引脚原始电平，true 表示高电平，不做
 // 任何误差或权重计算——低有效取反由应用层完成。边界：最多接纳五个引脚，
 // 多余的参数被忽略；未传入的槽位保持零值 Pin。
-package tracking
+package line
 
 import (
 	"machine"

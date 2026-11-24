@@ -11,12 +11,12 @@ import (
 	"github.com/zombie-k/tinygo/firmware/car"
 	"github.com/zombie-k/tinygo/firmware/comm"
 	"github.com/zombie-k/tinygo/firmware/drivers/encoder"
+	"github.com/zombie-k/tinygo/firmware/drivers/line"
 	"github.com/zombie-k/tinygo/firmware/drivers/motor"
 	"github.com/zombie-k/tinygo/firmware/drivers/oleddma"
 	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
 	"github.com/zombie-k/tinygo/firmware/drivers/servo"
 	"github.com/zombie-k/tinygo/firmware/drivers/sonar"
-	"github.com/zombie-k/tinygo/firmware/drivers/tracking"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 	"tinygo.org/x/drivers/pca9685"
 )
@@ -35,7 +35,7 @@ var (
 	sonarMM int32 // 最近一次成功回波距离（mm）
 	sonarMs int64 // 该回波被 TryRead 的时间；用于 150ms 有效窗
 
-	line [5]bool // 逻辑值：true=压线（已从低有效原始电平取反）
+	lineBits [5]bool // 逻辑值：true=压线（已从低有效原始电平取反）
 
 	encLeft, encRight    *encoder.HardwareEncoder
 	encDeltaL, encDeltaR int32 // 最近一个 50ms 速度环周期的原始增量
@@ -45,7 +45,7 @@ var (
 	drive   *motor.TB6612
 	pca     pca9685.Dev
 	servos  *servo.Controller
-	tracker *tracking.Tracker
+	tracker *line.Tracker
 
 	// 声呐舵机写缓存：值未变化时跳过共享 I2C 上的重复事务。
 	lastSonarAngle int16
@@ -102,7 +102,7 @@ func setup() {
 	drive.Stop()
 
 	// 五路循迹引脚全部配置为上拉输入。
-	tracker = tracking.NewTracker(
+	tracker = line.NewTracker(
 		pins.Tracking1, pins.Tracking2, pins.Tracking3,
 		pins.Tracking4, pins.Tracking5)
 
@@ -188,9 +188,9 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 	// 循迹每拍采样；传感器低有效，取反后 true=压线。
 	raw := tracker.Read()
 	for i := range raw {
-		line[i] = !raw[i]
+		lineBits[i] = !raw[i]
 	}
-	in.Line = line
+	in.Line = lineBits
 
 	// 先取走上一次回波，再触发下一次；两次触发间隔 50ms。
 	if tick%SONAR_TRIGGER_TICKS == 0 {
