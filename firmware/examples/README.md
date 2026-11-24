@@ -13,7 +13,8 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 
 | 目录 | 外设 | 接线/要点 | 输出 |
 |------|------|-----------|------|
-| `oled` | SSD1306 128×64 | I2C1 PB6/PB7，0x3C，400kHz | 8 行文本 + 帧计数，DMA 刷屏 |
+| `oled` | SSD1306 回归 | I2C1 PB6/PB7，0x3C，400kHz | Flush/Async/像素/Busy/抢占等分阶段断言 |
+| `oled_demo` | SSD1306 轻量冒烟 | 同上 | 主仓三阶段：count → live → preempt |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612FNG | PB8/PB9 20kHz，方向 PB15..PB12，STBY 默认上拉 | 正转/滑行/反转/刹车循环 |
 | `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
@@ -51,14 +52,11 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 ## 各示例的实车判据
 
-### oled
+### oled / oled_demo
 
-- 屏幕亮起并显示 `OLED demo`/`frame counter`；计数每 250ms 增加。
-- 若全黑：查 0x3C、PB6/PB7 上拉、共地、3.3V；串口会打印
-  `Init failed`。重新烧录后 Init 失败通常是上一帧中途复位导致 OLED 拉住
-  SDA；示例会先执行 9 时钟 `oled.RecoverI2C` 并重试一次。
-- 若刷新明显变慢：DMA 初始化失败会回退阻塞（约 23ms/帧），查
-  I2C1/DMA1_Channel6；正常路径不应阻塞。
+- `oled`：多阶段回归；任一步失败 UART/`FAIL` + LED 快闪。详见该目录 README。
+- `oled_demo`：对齐主仓三阶段冒烟；phase3 数字应持续增加，不卡在旧帧。
+- 若全黑：查 0x3C、PB6/PB7 上拉、共地、3.3V；示例会先 `RecoverI2C`。
 
 ### ps2
 

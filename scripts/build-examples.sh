@@ -7,11 +7,11 @@ cd "$(dirname "$0")/.."
 
 examples=(
   oled
-  oled
+  oled_demo
   ps2
   motor
   sonar
-  tracking
+  line
   mpu6050
   servo
   encoder
