@@ -6,8 +6,8 @@ import "testing"
 // 其余控制参数取能产生确定输出的最小值。
 func speedLinkConfig() Config {
 	return Config{
-		DefaultMode:   ModeLink,
-		Chassis:       ChassisArcade,
+		DefaultMode:   MODE_LINK,
+		Chassis:       CHASSIS_ARCADE,
 		AllowLink:     true,
 		MaxLevel:      100,
 		Speed:         speedTestConfig(),
@@ -81,7 +81,7 @@ func TestUpdateSafetyZeroesPWM(t *testing.T) {
 }
 
 // TestUpdateStallLatchesFailsafe 验证堵转锁存后控制层撤销武装、置
-// FailsafeStall，并清零 PWM/轮速。StallCycles=1 时第二次无脉冲样本触发。
+// FAILSAFE_STALL，并清零 PWM/轮速。StallCycles=1 时第二次无脉冲样本触发。
 func TestUpdateStallLatchesFailsafe(t *testing.T) {
 	c := speedLinkConfig()
 	// 关闭 PID 修正，让输出等于前馈目标 50，便于精确断言首拍 PWM。
@@ -103,7 +103,7 @@ func TestUpdateStallLatchesFailsafe(t *testing.T) {
 	}
 	// 第二拍：计数 2 > 1，锁存并撤销武装。
 	f = Update(&st, in, c, 10)
-	if !st.Failsafe || st.Armed || st.Reason != FailsafeStall {
+	if !st.Failsafe || st.Armed || st.Reason != FAILSAFE_STALL {
 		t.Fatalf("stall not latched: armed=%v failsafe=%v reason=%v", st.Armed, st.Failsafe, st.Reason)
 	}
 	if f.PWML != 0 || f.PWMR != 0 || f.Left != 0 || f.Right != 0 {

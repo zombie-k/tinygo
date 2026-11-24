@@ -92,11 +92,11 @@ func Draw(b *fb.Buffer, st *car.State) {
 	line = append(line, " I:"...)
 	line = appendBit(line, in.IMUOK)
 	line = append(line, " Lk:"...)
-	line = appendBit(line, st.Mode == car.ModeLink)
+	line = appendBit(line, st.Mode == car.MODE_LINK)
 	b.ShowLineBytes(6, line)
 
 	line = buf[:0]
-	line = append(line, firmwareVersion...)
+	line = append(line, FIRMWARE_VERSION...)
 	line = append(line, ' ')
 	line = append(line, reasonName(st.Reason)...)
 	line = append(line, " CL:"...)
@@ -131,13 +131,13 @@ func appendLine(dst []byte, pins [5]bool) []byte {
 // modeName 返回模式的三/四字母缩写，未知模式显示 "?"。
 func modeName(m car.Mode) string {
 	switch m {
-	case car.ModeManual:
+	case car.MODE_MANUAL:
 		return "MAN"
-	case car.ModeTracker:
+	case car.MODE_TRACKER:
 		return "TRK"
-	case car.ModeAuto:
+	case car.MODE_AUTO:
 		return "AUTO"
-	case car.ModeLink:
+	case car.MODE_LINK:
 		return "LINK"
 	default:
 		return "?"
@@ -155,21 +155,21 @@ func armedName(armed bool) string {
 // avoidName 把避障 FSM 相位缩成 4 字符内，便于和第 6 行的其他标志并排。
 func avoidName(p car.AvoidPhase) string {
 	switch p {
-	case car.AvoidIdle:
+	case car.AVOID_IDLE:
 		return "Idle"
-	case car.AvoidStopping:
+	case car.AVOID_STOPPING:
 		return "Stop"
-	case car.AvoidScanSet:
+	case car.AVOID_SCAN_SET:
 		return "Set"
-	case car.AvoidScanSettle:
+	case car.AVOID_SCAN_SETTLE:
 		return "Stl"
-	case car.AvoidScanSample:
+	case car.AVOID_SCAN_SAMPLE:
 		return "Smp"
-	case car.AvoidChoose:
+	case car.AVOID_CHOOSE:
 		return "Cho"
-	case car.AvoidTurn:
+	case car.AVOID_TURN:
 		return "Turn"
-	case car.AvoidCooldown:
+	case car.AVOID_COOLDOWN:
 		return "Cool"
 	default:
 		return "?"
@@ -179,19 +179,19 @@ func avoidName(p car.AvoidPhase) string {
 // reasonName 把锁存的停车原因缩成 OLED 可显示的短名。
 func reasonName(r car.FailsafeReason) string {
 	switch r {
-	case car.FailsafeNone:
+	case car.FAILSAFE_NONE:
 		return "None"
-	case car.FailsafeDisarmed:
+	case car.FAILSAFE_DISARMED:
 		return "Disarm"
-	case car.FailsafePS2Lost:
+	case car.FAILSAFE_PS2_LOST:
 		return "PS2Lost"
-	case car.FailsafeLinkLost:
+	case car.FAILSAFE_LINK_LOST:
 		return "LinkLost"
-	case car.FailsafeModeChange:
+	case car.FAILSAFE_MODE_CHANGE:
 		return "ModeChg"
-	case car.FailsafeProtocol:
+	case car.FAILSAFE_PROTOCOL:
 		return "Proto"
-	case car.FailsafeStall:
+	case car.FAILSAFE_STALL:
 		return "Stall"
 	default:
 		return "?"

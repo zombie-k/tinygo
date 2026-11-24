@@ -14,9 +14,9 @@ import (
 
 const (
 	// RCC_APB2ENR：APB2 外设时钟使能，bit0 = AFIOEN
-	rccApb2Enr = 0x40021018 // RCC_APB2ENR 寄存器地址
+	RCC_APB2ENR = 0x40021018 // RCC_APB2ENR 寄存器地址
 	// AFIO_MAPR：复用功能重映射，bit26:24 = SWJ_CFG
-	afioMapr = 0x40010004 // AFIO_MAPR 寄存器地址
+	AFIO_MAPR = 0x40010004 // AFIO_MAPR 寄存器地址
 )
 
 // DisableJTAG 关闭 JTAG-DP 但保留 SW-DP，从而释放 PA15(JTDI)、PB3(JTDO)、
@@ -29,11 +29,11 @@ const (
 func DisableJTAG() {
 	// 1. 开启 AFIO（复用功能 IO）时钟：RCC_APB2ENR 的 bit0 是 AFIOEN。
 	//    volatile 写确保该副作用不会被编译器省略。
-	rccReg := (*volatile.Register32)(unsafe.Pointer(uintptr(rccApb2Enr)))
+	rccReg := (*volatile.Register32)(unsafe.Pointer(uintptr(RCC_APB2ENR)))
 	rccReg.Set(rccReg.Get() | (1 << 0))
 
 	// 2. 修改 AFIO_MAPR 的 SWJ_CFG 位（bit26:24），采用读-改-写。
-	afioReg := (*volatile.Register32)(unsafe.Pointer(uintptr(afioMapr)))
+	afioReg := (*volatile.Register32)(unsafe.Pointer(uintptr(AFIO_MAPR)))
 	current := afioReg.Get()
 
 	// 先清除原有 SWJ_CFG 配置（清零 bit24~26）：

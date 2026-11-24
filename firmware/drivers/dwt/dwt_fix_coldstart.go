@@ -16,10 +16,10 @@ STM32（以及大多数 Cortex-M3/M4 芯片）内部有一个调试单元叫做 
 
 // --- Cortex-M DWT 寄存器定义 ---
 const (
-	DemCr     = 0xE000EDFC
-	DwtCtrl   = 0xE0001000
-	DwtCycCnt = 0xE0001004
-	DwtLar    = 0xE000FB00
+	DEM_CR     = 0xE000EDFC
+	DWT_CTRL   = 0xE0001000
+	DWT_CYCCNT = 0xE0001004
+	DWT_LAR    = 0xE000FB00
 )
 
 const (
@@ -32,8 +32,8 @@ var (
 	cpuFreq         uint32 // CPU 主频 (Hz)
 	cyclesPerMicros uint32 // 每微秒周期数 (缓存用于快速计算) // 72MHz 下，1us = 72 cycles
 
-	regCycCnt = (*volatile.Register32)(unsafe.Pointer(uintptr(DwtCycCnt)))
-	regCtrl   = (*volatile.Register32)(unsafe.Pointer(uintptr(DwtCtrl)))
+	regCycCnt = (*volatile.Register32)(unsafe.Pointer(uintptr(DWT_CYCCNT)))
+	regCtrl   = (*volatile.Register32)(unsafe.Pointer(uintptr(DWT_CTRL)))
 )
 
 func Enable() bool {
@@ -42,14 +42,14 @@ func Enable() bool {
 	}
 
 	// --- 阶段 1: 环境准备 ---
-	// 开启 TRCENA (Debug Exception and Monitor Control Register)
+	// 开启 TRCENA (DEBUG Exception and Monitor Control Register)
 	// 这是访问 DWT 的“总开关”，冷启动时必须手动置位
-	demcr := (*volatile.Register32)(unsafe.Pointer(uintptr(DemCr)))
+	demcr := (*volatile.Register32)(unsafe.Pointer(uintptr(DEM_CR)))
 	demcr.Set(demcr.Get() | (1 << 24))
 	memoryBarrier()
 
 	// 2. 软件解锁 DWT (Cortex-M3 强制要求)
-	writeRegister(uintptr(DwtLar), 0xC5ACCE55)
+	writeRegister(uintptr(DWT_LAR), 0xC5ACCE55)
 
 	// --- 阶段 2: 强制重置状态机 ---
 	// 先彻底关闭 DWT 计数器，防止冷启动时处于中间态

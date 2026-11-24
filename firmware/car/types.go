@@ -5,79 +5,79 @@ package car
 type Mode uint8
 
 const (
-	// ModeManual 手动：PS2 直接驾驶，前向 IR 只限制前进速度。
-	ModeManual Mode = iota
-	// ModeTracker 循迹：五路传感器误差 + PID 转向。
-	ModeTracker
-	// ModeAuto 自动避障：定速巡航 + 非阻塞扫描避障 FSM（需 AllowAuto）。
-	ModeAuto
-	// ModeLink 上位机接管：只接受 Host 的 DriveSet/WheelSet（需 AllowLink）。
-	ModeLink
+	// MODE_MANUAL 手动：PS2 直接驾驶，前向 IR 只限制前进速度。
+	MODE_MANUAL Mode = iota
+	// MODE_TRACKER 循迹：五路传感器误差 + PID 转向。
+	MODE_TRACKER
+	// MODE_AUTO 自动避障：定速巡航 + 非阻塞扫描避障 FSM（需 AllowAuto）。
+	MODE_AUTO
+	// MODE_LINK 上位机接管：只接受 Host 的 DriveSet/WheelSet（需 AllowLink）。
+	MODE_LINK
 )
 
 // ChassisKind 选择该车的驱动混控方式。
 type ChassisKind uint8
 
 const (
-	// ChassisAckermann 阿克曼式：外侧轮保持油门，内侧轮按转向比例减速。
-	ChassisAckermann ChassisKind = iota
-	// ChassisArcade 差速式：left=throttle+turn，right=throttle-turn。
-	ChassisArcade
+	// CHASSIS_ACKERMANN 阿克曼式：外侧轮保持油门，内侧轮按转向比例减速。
+	CHASSIS_ACKERMANN ChassisKind = iota
+	// CHASSIS_ARCADE 差速式：left=throttle+turn，right=throttle-turn。
+	CHASSIS_ARCADE
 )
 
 // LineOrder 描述 Tracking1 在五路阵列中的物理位置。
 type LineOrder uint8
 
 const (
-	// LineTracking1Leftmost Tracking1 在最左，权重从左到右为正方向。
-	LineTracking1Leftmost LineOrder = iota
-	// LineTracking1Rightmost Tracking1 在最右，权重整体取反以保持“正=线在右”。
-	LineTracking1Rightmost
+	// LINE_TRACKING1_LEFTMOST Tracking1 在最左，权重从左到右为正方向。
+	LINE_TRACKING1_LEFTMOST LineOrder = iota
+	// LINE_TRACKING1_RIGHTMOST Tracking1 在最右，权重整体取反以保持“正=线在右”。
+	LINE_TRACKING1_RIGHTMOST
 )
 
 // LostLinePolicy 决定丢线后的行为。
 type LostLinePolicy uint8
 
 const (
-	// LostLineSearchThenStop 沿最后方向搜索，超过 TrackerLostLineMs 后停车。
-	LostLineSearchThenStop LostLinePolicy = iota
-	// LostLineContinue 一直沿最后方向搜索，不停车。
-	LostLineContinue
-	// LostLineStop 一丢线就停车。
-	LostLineStop
+	// LOST_LINE_SEARCH_THEN_STOP 沿最后方向搜索，超过 TrackerLostLineMs 后停车。
+	LOST_LINE_SEARCH_THEN_STOP LostLinePolicy = iota
+	// LOST_LINE_CONTINUE 一直沿最后方向搜索，不停车。
+	LOST_LINE_CONTINUE
+	// LOST_LINE_STOP 一丢线就停车。
+	LOST_LINE_STOP
 )
 
 // AvoidTurnMode 选择自动避障转向的执行方式。
 type AvoidTurnMode uint8
 
 const (
-	// AvoidTurnTank 坦克转向：左右轮反向等速，舵机保持中位。
-	AvoidTurnTank AvoidTurnMode = iota
-	// AvoidTurnArc 弧线转向：前轮打角 + 阿克曼混控前进。
-	AvoidTurnArc
+	// AVOID_TURN_TANK 坦克转向：左右轮反向等速，舵机保持中位。
+	AVOID_TURN_TANK AvoidTurnMode = iota
+	// AVOID_TURN_ARC 弧线转向：前轮打角 + 阿克曼混控前进。
+	AVOID_TURN_ARC
 )
 
 // FailsafeReason 记录停车/失联的原因，供显示与上位机诊断。
 type FailsafeReason uint8
 
 const (
-	// FailsafeNone 无故障。
-	FailsafeNone FailsafeReason = iota
-	// FailsafeDisarmed 操作员经 Stop 原语锁存（PS2 SELECT 或上位机 Stop）；
+	// FAILSAFE_NONE 无故障。
+	FAILSAFE_NONE FailsafeReason = iota
+	// FAILSAFE_DISARMED 操作员经 Stop 原语锁存（PS2 SELECT 或上位机 Stop）；
 	// 上电未武装是 Failsafe=false/Reason=None，不在本状态。
-	FailsafeDisarmed
-	// FailsafePS2Lost PS2 连续读取失败（曾成功连接过才锁存）。
-	FailsafePS2Lost
-	// FailsafeLinkLost Link 模式下上位机超时。
-	FailsafeLinkLost
-	// FailsafeModeChange SetMode 收到越界模式号（>ModeLink）并回退 Manual 时锁存。
-	FailsafeModeChange
-	// FailsafeProtocol 上位机协议错误（预留给 comm 层；control 当前不设置）。
-	FailsafeProtocol
-	// FailsafeStall 编码器闭环检测到堵转：PWM 持续偏高但轮子没有脉冲。
+	FAILSAFE_DISARMED
+	// FAILSAFE_PS2_LOST PS2 连续读取失败（曾成功连接过才锁存）。
+	FAILSAFE_PS2_LOST
+	// FAILSAFE_LINK_LOST Link 模式下上位机超时。
+	FAILSAFE_LINK_LOST
+	// FAILSAFE_MODE_CHANGE SetMode 收到越界模式号（>MODE_LINK）并回退 Manual 时锁存。
+	FAILSAFE_MODE_CHANGE
+	// FAILSAFE_PROTOCOL 上位机协议错误（预留给 comm 层；control 当前不设置）。
+	FAILSAFE_PROTOCOL
+	// FAILSAFE_STALL 编码器闭环检测到堵转：PWM 持续偏高但轮子没有脉冲。
 	// 由 control.Update 在 SpeedState 锁存后设置，并立即撤销武装；只有
 	// START/SetReady(true) 能清除。
-	FailsafeStall
+	FAILSAFE_STALL
 )
 
 // ServoConfig 保存转向舵机的脉宽标定，单位全部为 ns。
@@ -204,17 +204,17 @@ type Inputs struct {
 type FrameFlags uint8
 
 const (
-	// FlagAvoiding 避障 FSM 处于非 Idle 相位（本 tick 由 FSM 接管）。
-	FlagAvoiding FrameFlags = 1 << iota
-	// FlagLineActive 循迹传感器当前看到线。
-	FlagLineActive
-	// FlagObstacle IR 或声呐报告障碍。
-	FlagObstacle
-	// FlagModeChanged 本 tick 发生了模式切换。
-	FlagModeChanged
-	// FlagStopped 本 tick 的 SELECT 触发了 Stop；重复 SELECT（已 disarm）仍置位，
+	// FLAG_AVOIDING 避障 FSM 处于非 Idle 相位（本 tick 由 FSM 接管）。
+	FLAG_AVOIDING FrameFlags = 1 << iota
+	// FLAG_LINE_ACTIVE 循迹传感器当前看到线。
+	FLAG_LINE_ACTIVE
+	// FLAG_OBSTACLE IR 或声呐报告障碍。
+	FLAG_OBSTACLE
+	// FLAG_MODE_CHANGED 本 tick 发生了模式切换。
+	FLAG_MODE_CHANGED
+	// FLAG_STOPPED 本 tick 的 SELECT 触发了 Stop；重复 SELECT（已 disarm）仍置位，
 	// 应用层据此在每个 SELECT tick 清除主机舵机覆盖。
-	FlagStopped
+	FLAG_STOPPED
 )
 
 // DriveFrame 是一个控制 tick 的硬件无关输出。
@@ -245,22 +245,22 @@ type LineState struct {
 type AvoidPhase uint8
 
 const (
-	// AvoidIdle 空闲：按 CruiseThrottle 巡航，等待触发。
-	AvoidIdle AvoidPhase = iota
-	// AvoidStopping 刹车 100ms，等车身停稳再扫描。
-	AvoidStopping
-	// AvoidScanSet 设置扫描角并进入稳定计时。
-	AvoidScanSet
-	// AvoidScanSettle 等待舵机到位 ScanSettleMs。
-	AvoidScanSettle
-	// AvoidScanSample 记录当前扇区距离并推进索引。
-	AvoidScanSample
-	// AvoidChoose 融合 IR、选择方向并设定转向目标。
-	AvoidChoose
-	// AvoidTurn 执行转向，直到 yaw 到达或超时。
-	AvoidTurn
-	// AvoidCooldown 转向后冷却，避免立即再次触发。
-	AvoidCooldown
+	// AVOID_IDLE 空闲：按 CruiseThrottle 巡航，等待触发。
+	AVOID_IDLE AvoidPhase = iota
+	// AVOID_STOPPING 刹车 100ms，等车身停稳再扫描。
+	AVOID_STOPPING
+	// AVOID_SCAN_SET 设置扫描角并进入稳定计时。
+	AVOID_SCAN_SET
+	// AVOID_SCAN_SETTLE 等待舵机到位 ScanSettleMs。
+	AVOID_SCAN_SETTLE
+	// AVOID_SCAN_SAMPLE 记录当前扇区距离并推进索引。
+	AVOID_SCAN_SAMPLE
+	// AVOID_CHOOSE 融合 IR、选择方向并设定转向目标。
+	AVOID_CHOOSE
+	// AVOID_TURN 执行转向，直到 yaw 到达或超时。
+	AVOID_TURN
+	// AVOID_COOLDOWN 转向后冷却，避免立即再次触发。
+	AVOID_COOLDOWN
 )
 
 // AvoidState 是避障 FSM 跨 tick 的记忆。
@@ -307,12 +307,12 @@ func NewState(cfg Config) State {
 type HostPermission uint8
 
 const (
-	// PermRead 读取状态/遥测，总是允许。
-	PermRead HostPermission = iota
-	// PermStop 停车/急停，总是允许。
-	PermStop
-	// PermTune 调参与执行器测试，仅未武装或 Link 模式允许。
-	PermTune
-	// PermDrive 驾驶命令，仅 Link 模式允许（且还需已武装）。
-	PermDrive
+	// PERM_READ 读取状态/遥测，总是允许。
+	PERM_READ HostPermission = iota
+	// PERM_STOP 停车/急停，总是允许。
+	PERM_STOP
+	// PERM_TUNE 调参与执行器测试，仅未武装或 Link 模式允许。
+	PERM_TUNE
+	// PERM_DRIVE 驾驶命令，仅 Link 模式允许（且还需已武装）。
+	PERM_DRIVE
 )

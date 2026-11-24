@@ -33,16 +33,16 @@ import (
 )
 
 const (
-	controlCommand = 0x00 // Co=0, D/C#=0：后续字节全部是命令
-	controlData    = 0x40 // Co=0, D/C#=1：后续字节全部是 GDDRAM 数据
+	CONTROL_COMMAND = 0x00 // Co=0, D/C#=0：后续字节全部是命令
+	CONTROL_DATA    = 0x40 // Co=0, D/C#=1：后续字节全部是 GDDRAM 数据
 
-	// pageCommandLen 是一页刷新的命令窗口：0x00（命令）、0x21（列范围）、
+	// PAGE_COMMAND_LEN 是一页刷新的命令窗口：0x00（命令）、0x21（列范围）、
 	// 0x00/0x7F（列 0..127）、0x22（页范围）、page/page（只刷本页）。
-	pageCommandLen = 7
-	// pageDataLen 是数据窗口：0x40（数据控制字节）加一整页 128 字节。
-	pageDataLen = 1 + fb.Width
-	// frameLen 是整帧 DMA/阻塞缓冲：1 个控制字节 + 1024 字节显存。
-	frameLen = 1 + fb.BufLen
+	PAGE_COMMAND_LEN = 7
+	// PAGE_DATA_LEN 是数据窗口：0x40（数据控制字节）加一整页 128 字节。
+	PAGE_DATA_LEN = 1 + fb.WIDTH
+	// FRAME_LEN 是整帧 DMA/阻塞缓冲：1 个控制字节 + 1024 字节显存。
+	FRAME_LEN = 1 + fb.BUF_LEN
 )
 
 // I2C 是面板所需的最小 I²C 接口。把接口收窄成 Tx 后，驱动可以在主机上用
@@ -85,7 +85,7 @@ type Device struct {
 	buf  fb.Buffer
 
 	// stage 是 DMA/阻塞发送缓冲。DMA 未完成时 Flush 丢帧，因此单缓冲安全。
-	stage [frameLen]byte
+	stage [FRAME_LEN]byte
 
 	useDMA    bool  // 调用方是否允许 DMA（SetDMA）
 	dmaOK     bool  // 硬件 DMA 是否初始化成功
@@ -103,7 +103,7 @@ const dmaTimeoutNanos int64 = 100_000_000
 // 不做 I/O；上电初始化要调用 Init。
 func New(i2c I2C, addr uint8) *Device {
 	d := &Device{i2c: i2c, addr: addr, useDMA: true}
-	d.stage[0] = controlData
+	d.stage[0] = CONTROL_DATA
 	return d
 }
 
@@ -119,22 +119,22 @@ func (d *Device) Buffer() *fb.Buffer {
 func (d *Device) Init() error {
 	// 初始化序列与 0x00 控制字节一起放进栈数组，一笔事务发完。
 	var tx [1 + len(initCommands)]byte
-	tx[0] = controlCommand
+	tx[0] = CONTROL_COMMAND
 	copy(tx[1:], initCommands[:])
 	if err := d.i2c.Tx(uint16(d.addr), tx[:], nil); err != nil {
 		return err
 	}
 
 	// 整帧清屏：0x40 + 1024 字节零。初始化阶段阻塞发送可以接受。
-	d.stage[0] = controlData
-	for i := 1; i < frameLen; i++ {
+	d.stage[0] = CONTROL_DATA
+	for i := 1; i < FRAME_LEN; i++ {
 		d.stage[i] = 0
 	}
 	if err := d.i2c.Tx(uint16(d.addr), d.stage[:], nil); err != nil {
 		return err
 	}
 	d.buf.Clear()
-	for page := 0; page < fb.Pages; page++ {
+	for page := 0; page < fb.PAGES; page++ {
 		d.buf.ClearDirty(page)
 	}
 
@@ -180,14 +180,14 @@ func (d *Device) Flush() bool {
 		return false // 上一帧还在路上，丢帧避免覆盖正在发送的 stage
 	}
 
-	d.stage[0] = controlData
+	d.stage[0] = CONTROL_DATA
 	copy(d.stage[1:], d.buf.Bytes())
 
 	// 每帧先用 0x00 控制字节重设列/页窗口，再发 0x40+1024B 数据。
 	// 只依赖 Init 一次设置窗口不够稳：STOP 后 SSD1306 的地址指针状态
 	// 取决于上一帧是否完整，重新设窗口可保证下一帧从 (0,0) 开始。
 	var window = [7]byte{
-		controlCommand,
+		CONTROL_COMMAND,
 		0x21, 0x00, 0x7F, // 列 0..127
 		0x22, 0x00, 0x07, // 页 0..7
 	}
@@ -220,7 +220,7 @@ func (d *Device) Flush() bool {
 //
 // 整帧 Flush 是主路径；本方法保留给调试/回退和主机测试。
 func (d *Device) FlushPage(page int) bool {
-	if page < 0 || page >= fb.Pages {
+	if page < 0 || page >= fb.PAGES {
 		return false
 	}
 	if d.Busy() {
@@ -237,8 +237,8 @@ func (d *Device) FlushPage(page int) bool {
 func (d *Device) flushPage(page int) error {
 	// 命令窗口：用列/页范围命令精确选中一页的 128 字节；水平寻址模式下
 	// 写满一页后列自动回 0，但我们只发 128 字节，不会溢出到下一页。
-	cmd := [pageCommandLen]byte{
-		controlCommand,
+	cmd := [PAGE_COMMAND_LEN]byte{
+		CONTROL_COMMAND,
 		0x21, 0x00, 0x7F, // 列 0..127
 		0x22, byte(page), byte(page), // 页 page..page
 	}
@@ -247,8 +247,8 @@ func (d *Device) flushPage(page int) error {
 	}
 
 	// 数据窗口：0x40 控制字节 + 本页 128 字节显存视图。
-	var data [pageDataLen]byte
-	data[0] = controlData
+	var data [PAGE_DATA_LEN]byte
+	data[0] = CONTROL_DATA
 	copy(data[1:], d.buf.Page(page))
 	return d.i2c.Tx(uint16(d.addr), data[:], nil)
 }
@@ -270,7 +270,7 @@ func (d *Device) SetDMA(enabled bool) {
 
 // clearDirty 在整帧发送成功后清空所有页的 dirty 标志。
 func (d *Device) clearDirty() {
-	for page := 0; page < fb.Pages; page++ {
+	for page := 0; page < fb.PAGES; page++ {
 		d.buf.ClearDirty(page)
 	}
 }

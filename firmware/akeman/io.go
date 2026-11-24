@@ -88,8 +88,8 @@ var (
 // PS2 握手留给 configurePS2，因为缺手柄不致命；MPU 校准另起一步，因为它会
 // 阻塞两秒。
 func setup() {
-	lastDrawMs = -drawIntervalMs
-	lastFlushMs = -flushIntervalMs
+	lastDrawMs = -DRAW_INTERVAL_MS
+	lastFlushMs = -FLUSH_INTERVAL_MS
 
 	// init 已配置过 LED，这里重复配置以保持构造函数自包含。
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
@@ -106,8 +106,8 @@ func setup() {
 		BIN1:     pins.BIN1,
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
-		HasSTBY:  motorHasSTBY,
-		PeriodNs: motor.Period20kHz,
+		HasSTBY:  MOTOR_HAS_STBY,
+		PeriodNs: motor.PERIOD_20KHZ,
 		Calib:    motorCalib, // 接线极性，见 docs/motor-calibration.md
 	})
 	drive.Stop()
@@ -145,7 +145,7 @@ func setup() {
 	time.Sleep(50 * time.Millisecond)
 
 	pca = pca9685.New(machine.I2C1, 0x40)
-	pca.Configure(pca9685.PWMConfig{Period: servo.PeriodNs})
+	pca.Configure(pca9685.PWMConfig{Period: servo.PERIOD_NS})
 	servos = servo.New(&pca)
 	// 循环开始前把两个舵机停到安全位置：转向 turn=0（中位+trim），声呐 90°
 	// （正前方）。写缓存同时被预热，首拍不会重复写相同值。
@@ -157,7 +157,7 @@ func setup() {
 	// 转向判定里只应用一次，两处相乘会互相抵消。
 	if dev, err := mpu6050.New(machine.I2C1); err == nil {
 		mpu = dev
-		mpu.SetYawAxis(mpu6050.YawAxisY, 1)
+		mpu.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
 	}
 
 	// OLED 在 0x3C；Init 失败只关闭显示，控制循环继续运行。
@@ -194,7 +194,7 @@ func calibrateMPU() {
 		return
 	}
 	uart.Write([]byte("[STM32] MPU6050 calibrating in 2s; keep still\r\n"))
-	time.Sleep(time.Duration(mpuCalibrateDelayMs) * time.Millisecond)
+	time.Sleep(time.Duration(MPU_CALIBRATE_DELAY_MS) * time.Millisecond)
 	// Calibrate 取静止样本均值作为零偏，并清零 yaw 累加器。
 	mpu.Calibrate()
 	if !mpu.Healthy() {
@@ -212,8 +212,8 @@ func servicePS2Recovery(nowMs int64, armed bool) {
 	if armed || ps2Present {
 		return
 	}
-	// 限流：两次握手至少间隔 ps2ReconfigIntervalMs。
-	if nowMs-lastPS2Config < ps2ReconfigIntervalMs {
+	// 限流：两次握手至少间隔 PS2_RECONFIG_INTERVAL_MS。
+	if nowMs-lastPS2Config < PS2_RECONFIG_INTERVAL_MS {
 		return
 	}
 	lastPS2Config = nowMs
@@ -235,7 +235,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 
 	// 每拍先清边沿掩码；只有 readPS2 的拍会重新填充，保证单拍脉冲。
 	ps2Pressed = 0
-	if tick%ps2ReadTicks == 0 {
+	if tick%PS2_READ_TICKS == 0 {
 		readPS2()
 	}
 
@@ -247,7 +247,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 	in.Line = line
 
 	// 前向 IR 每 50ms 采样一次，低有效取反。
-	if tick%irReadTicks == 0 {
+	if tick%IR_READ_TICKS == 0 {
 		irLeft = !pins.IRLeft.Get()
 		irRight = !pins.IRRight.Get()
 	}
@@ -255,7 +255,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 	in.IRRight = irRight
 
 	// 先取走上一次回波，再触发下一次；两次触发间隔 50ms。
-	if tick%sonarTriggerTicks == 0 {
+	if tick%SONAR_TRIGGER_TICKS == 0 {
 		if mm, ok := ultrasonic.Take(); ok {
 			sonarMM = mm
 			sonarMs = nowMs
@@ -272,7 +272,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 
 	// 每 20ms 积分一次 yaw；非更新拍沿用缓存值。OLED DMA 占用 I2C1 时跳过
 	// 本次采样，避免和 DMA 传输争总线（最多丢 1~2 个 20ms 样本）。
-	if mpu != nil && tick%mpuUpdateTicks == 0 && !i2cBusy() {
+	if mpu != nil && tick%MPU_UPDATE_TICKS == 0 && !i2cBusy() {
 		mpu.Update()
 		yawCentiDeg = mpu.GetYawCentiDeg()
 	}
@@ -285,7 +285,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 	// 和 counts/s 遥测/UI 使用，避免重复调用 Get 吞掉脉冲。EncValid 只在
 	// 真正得到完整 50ms 窗口的 tick 为 true（首个窗口用于对齐计数器，返回
 	// false），速度环据此保持其它 tick 的 PWM 不变。
-	if tick%encoderReadTicks == 0 {
+	if tick%ENCODER_READ_TICKS == 0 {
 		in.EncValid = readEncoders()
 	}
 	in.EncDeltaL, in.EncDeltaR = encDeltaL, encDeltaR
@@ -295,7 +295,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 	// Present 用最近一次快读结果（而非“已握手”），让安全层把坏包当作掉线；
 	// Attempted 只在真正尝试读取的拍为真，避免非采样拍推进失败计数。
 	in.PS2 = car.PS2Input{
-		Attempted: tick%ps2ReadTicks == 0,
+		Attempted: tick%PS2_READ_TICKS == 0,
 		Present:   ps2OK,
 		LX:        ps2LX,
 		LY:        ps2LY,
@@ -318,11 +318,11 @@ func readPS2() {
 		// 坏包不更新按键，避免噪声包凭空制造按键。
 		ps2OK = false
 		// 计数封顶，避免长期掉线后 uint8 回绕。
-		if ps2FailCount < ps2FailLimit {
+		if ps2FailCount < PS2_FAIL_LIMIT {
 			ps2FailCount++
 		}
 		// 连续 3 个坏包（≈150ms）才允许慢路径重新握手。
-		if ps2FailCount >= ps2FailLimit {
+		if ps2FailCount >= PS2_FAIL_LIMIT {
 			ps2Present = false
 		}
 		return
@@ -356,15 +356,15 @@ func readPS2() {
 // L1/L2/Square 切模式、Triangle/Cross 调速度档、R1/R2 档位清零；详见
 // car.Btn* 常量。手柄的 D-pad、L3/R3 等其余位不参与车辆控制，故不采集。
 var ps2ButtonMasks = [...]uint16{
-	car.BtnSelect,
-	car.BtnStart,
-	car.BtnL1,
-	car.BtnL2,
-	car.BtnR1,
-	car.BtnR2,
-	car.BtnTriangle,
-	car.BtnCross,
-	car.BtnSquare,
+	car.BTN_SELECT,
+	car.BTN_START,
+	car.BTN_L1,
+	car.BTN_L2,
+	car.BTN_R1,
+	car.BTN_R2,
+	car.BTN_TRIANGLE,
+	car.BTN_CROSS,
+	car.BTN_SQUARE,
 }
 
 // readEncoders 取一次 50ms 正交增量，同时缓存原始值与 counts/s。首个 delta
@@ -402,7 +402,7 @@ func readEncoders() bool {
 // countsPerSec 把每 50ms 的计数差换算成 counts/s（×20），并饱和到 int16，
 // 以匹配遥测的 16 位字段。公式：counts/s = delta × 1000 / 周期ms。
 func countsPerSec(delta int32) int16 {
-	v := delta * (1000 / int32(encoderReadTicks*10))
+	v := delta * (1000 / int32(ENCODER_READ_TICKS*10))
 	if v > 32767 {
 		return 32767
 	}
@@ -431,12 +431,12 @@ func ApplyDrive(st *car.State, f car.DriveFrame) {
 	}
 
 	// 覆盖失效的三个时机：模式切换、Link 之外重新武装、进入急停
-	// （FailsafeDisarmed）。只在迁移瞬间清除；之后未武装/Link 中写入的主机
+	// （FAILSAFE_DISARMED）。只在迁移瞬间清除；之后未武装/Link 中写入的主机
 	// 位置可以继续保持。
 	if st.Mode != lastMode ||
-		(st.Armed && !lastArmed && st.Mode != car.ModeLink) ||
-		(st.Failsafe && (!lastFailsafe || lastReason != car.FailsafeDisarmed) &&
-			st.Reason == car.FailsafeDisarmed) {
+		(st.Armed && !lastArmed && st.Mode != car.MODE_LINK) ||
+		(st.Failsafe && (!lastFailsafe || lastReason != car.FAILSAFE_DISARMED) &&
+			st.Reason == car.FAILSAFE_DISARMED) {
 		clearHostOverrides()
 	}
 	lastMode = st.Mode
@@ -444,8 +444,8 @@ func ApplyDrive(st *car.State, f car.DriveFrame) {
 	lastFailsafe = st.Failsafe
 	lastReason = st.Reason
 
-	// 未武装或 Link 模式允许上位机调舵机（car.PermTune）。
-	hostTune := car.HostAllows(st, car.PermTune)
+	// 未武装或 Link 模式允许上位机调舵机（car.PERM_TUNE）。
+	hostTune := car.HostAllows(st, car.PERM_TUNE)
 
 	// 默认跟控制帧；允许调参且有持久覆盖时用主机脉宽。
 	steer := car.TurnPulseNs(f.Steering, cfg.Servo)
@@ -487,7 +487,7 @@ func setSteering(pulseNs int32) {
 	if steerPulseSet && pulseNs == lastSteerPulse {
 		return
 	}
-	servos.SetPulse(steeringServoChannel, pulseNs)
+	servos.SetPulse(STEERING_SERVO_CHANNEL, pulseNs)
 	lastSteerPulse = pulseNs
 	steerPulseSet = true
 }
@@ -500,7 +500,7 @@ func setSonarAngle(angle int16) {
 	if sonarAngleSet && angle == lastSonarAngle {
 		return
 	}
-	servos.SetAngle(sonarServoChannel, int(angle))
+	servos.SetAngle(SONAR_SERVO_CHANNEL, int(angle))
 	lastSonarAngle = angle
 	sonarAngleSet = true
 }
@@ -508,11 +508,11 @@ func setSonarAngle(angle int16) {
 // ApplyAction 执行一条延迟通信动作。动作在本拍 ApplyDrive 之后按批内顺序
 // 执行，因此同一批里后面的舵机命令覆盖前面的，且能压过本拍的安全回中。
 //
-// AkeMan 支持的舵机/IMU 动作会写硬件；ActionSetLevel/ActionSetPID 已由 comm
-// 直接改 State，ActionNone 或未知枚举在这里是 no-op。
+// AkeMan 支持的舵机/IMU 动作会写硬件；ACTION_SET_LEVEL/ACTION_SET_PID 已由 comm
+// 直接改 State，ACTION_NONE 或未知枚举在这里是 no-op。
 func ApplyAction(a comm.Action) {
 	switch a.Kind {
-	case comm.ActionSteeringAngle:
+	case comm.ACTION_STEERING_ANGLE:
 		// 把通用的 0..180° 映射到本车标定的转向行程，防止上位机把舵机
 		// 驱到机械端点之外。90° 是正前方；脉宽计算包含配置的 trim。
 		turn := car.Clamp100((a.A - 90) * 100 / 90)
@@ -520,7 +520,7 @@ func ApplyAction(a comm.Action) {
 		hostSteerPulseNs = pulse
 		hostSteerActive = true
 		setSteering(pulse)
-	case comm.ActionSteeringPulse:
+	case comm.ACTION_STEERING_PULSE:
 		// Action 内脉宽已是 ns（线上 µs 由 comm 层 ×1000），但仍要夹到本车
 		// 标定的转向行程，而不是通用 0.5–2.5ms。
 		pulse := a.A
@@ -532,16 +532,16 @@ func ApplyAction(a comm.Action) {
 		hostSteerPulseNs = pulse
 		hostSteerActive = true
 		setSteering(pulse)
-	case comm.ActionSteeringCenter:
+	case comm.ACTION_STEERING_CENTER:
 		// 清除覆盖并回到 turn=0（中位+trim）。
 		hostSteerActive = false
 		setSteering(car.TurnPulseNs(0, cfg.Servo))
-	case comm.ActionSonarAngle:
+	case comm.ACTION_SONAR_ANGLE:
 		// 记录持久覆盖，后续拍 ApplyDrive 会继续使用该角度。
 		hostSonarAngle = int16(a.A)
 		hostSonarActive = true
 		setSonarAngle(hostSonarAngle)
-	case comm.ActionResetYaw:
+	case comm.ACTION_RESET_YAW:
 		// 只有已校准且当前健康的传感器才值得复位；控制层本来也不使用
 		// 不可信传感器的 yaw。
 		if mpu != nil && mpuCalibrated && mpu.Healthy() {
@@ -570,7 +570,7 @@ func SendTelemetry(st *car.State, seq uint8) {
 	if st.PS2OK {
 		flags |= 1 << 1 // bit1: PS2 最近一次读取正常
 	}
-	if st.Avoid.Phase != car.AvoidIdle {
+	if st.Avoid.Phase != car.AVOID_IDLE {
 		flags |= 1 << 2 // bit2: 避障 FSM 非 Idle
 	}
 	if obstacle() {
@@ -582,7 +582,7 @@ func SendTelemetry(st *car.State, seq uint8) {
 	if st.Line.Active {
 		flags |= 1 << 5 // bit5: 循迹看到线
 	}
-	if st.Mode == car.ModeLink {
+	if st.Mode == car.MODE_LINK {
 		flags |= 1 << 6 // bit6: Link 模式
 	}
 	if st.Failsafe {
@@ -620,7 +620,7 @@ func SendTelemetry(st *car.State, seq uint8) {
 // obstacle 计算遥测的实时障碍位：本拍驾驶帧已标记、任一路 IR 见障碍，或
 // 声呐有效读数严格小于阈值（等于阈值仍可通行）。
 func obstacle() bool {
-	if lastFrame.Flags&car.FlagObstacle != 0 {
+	if lastFrame.Flags&car.FLAG_OBSTACLE != 0 {
 		return true
 	}
 	if lastInputs.IRLeft || lastInputs.IRRight {
@@ -641,10 +641,10 @@ func clampInt16(v int32) int16 {
 	return int16(v)
 }
 
-// writeFrame 把一帧编码进固定 [protocol.MaxFrame]byte 栈缓冲后写出，全程不
+// writeFrame 把一帧编码进固定 [protocol.MAX_FRAME]byte 栈缓冲后写出，全程不
 // 分配内存；主循环是唯一调用者。
 func writeFrame(f protocol.Frame) {
-	var buf [protocol.MaxFrame]byte
+	var buf [protocol.MAX_FRAME]byte
 	if n := protocol.Encode(f, buf[:]); n > 0 {
 		uart.Write(buf[:n])
 	}
@@ -666,14 +666,14 @@ func ServiceDisplay(nowMs int64, st *car.State) {
 	}
 	_ = display.Busy() // 轮询 DMA 完成并收尾
 
-	if nowMs-lastDrawMs >= drawIntervalMs {
+	if nowMs-lastDrawMs >= DRAW_INTERVAL_MS {
 		// 绘图只改显存，不碰总线；整帧刷新会覆盖全屏，不需要逐页 dirty。
 		lastDrawMs = nowMs
 		Draw(display.Buffer(), st)
 		displayDirty = true
 	}
 
-	if !displayDirty || nowMs-lastFlushMs < flushIntervalMs {
+	if !displayDirty || nowMs-lastFlushMs < FLUSH_INTERVAL_MS {
 		return
 	}
 	lastFlushMs = nowMs

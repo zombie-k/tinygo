@@ -30,9 +30,9 @@ func bareCfg() car.Config {
 	return c
 }
 
-// req 构造一个带可选载荷的请求帧（TypeReq）。
+// req 构造一个带可选载荷的请求帧（TYPE_REQ）。
 func req(dev, cmd, seq uint8, payload ...byte) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, dev, cmd, seq, payload)
+	return protocol.NewFrame(protocol.TYPE_REQ, dev, cmd, seq, payload)
 }
 
 // wantResult 断言第 i 个响应存在、已标记 Valid 且 PAYLOAD[0] 等于期望结果码，
@@ -57,8 +57,8 @@ func TestStopAlwaysAccepted(t *testing.T) {
 	st := car.NewState(cfg())
 	st.Armed = true
 	h := NewHandler()
-	b := h.HandleBatch([]protocol.Frame{protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemStop, 1, nil)}, &st, cfg(), 0)
-	if b.ReplyN != 1 || b.Replies[0].Frame.Payload[0] != protocol.ResultOK {
+	b := h.HandleBatch([]protocol.Frame{protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 1, nil)}, &st, cfg(), 0)
+	if b.ReplyN != 1 || b.Replies[0].Frame.Payload[0] != protocol.RESULT_OK {
 		t.Fatalf("%+v", b)
 	}
 	if st.Armed {
@@ -70,10 +70,10 @@ func TestStopAlwaysAccepted(t *testing.T) {
 func TestDriveOnlyInLink(t *testing.T) {
 	st := car.NewState(cfg())
 	st.Armed = true
-	st.Mode = car.ModeManual
+	st.Mode = car.MODE_MANUAL
 	h := NewHandler()
-	b := h.HandleBatch([]protocol.Frame{protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisDrive, 2, []byte{50, 10})}, &st, cfg(), 0)
-	if b.ReplyN != 1 || b.Replies[0].Frame.Payload[0] == protocol.ResultOK {
+	b := h.HandleBatch([]protocol.Frame{protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 2, []byte{50, 10})}, &st, cfg(), 0)
+	if b.ReplyN != 1 || b.Replies[0].Frame.Payload[0] == protocol.RESULT_OK {
 		t.Fatal("drive should be rejected outside Link")
 	}
 }
@@ -83,28 +83,28 @@ func TestLinkArmAndDrive(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	frames := []protocol.Frame{
-		protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemSetMode, 1, []byte{byte(car.ModeLink)}),
-		protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemSetReady, 2, []byte{1}),
-		protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisDrive, 3, []byte{50, 10}),
+		protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, []byte{byte(car.MODE_LINK)}),
+		protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, []byte{1}),
+		protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, []byte{50, 10}),
 	}
 	b := h.HandleBatch(frames, &st, cfg(), 100)
-	if st.Mode != car.ModeLink || !st.Armed || !b.Host.DriveSet || b.Host.Throttle != 50 || b.Host.Turn != 10 {
+	if st.Mode != car.MODE_LINK || !st.Armed || !b.Host.DriveSet || b.Host.Throttle != 50 || b.Host.Turn != 10 {
 		t.Fatalf("st=%+v batch=%+v", st, b)
 	}
 }
 
 // TestDriveInLinkRequiresArmed 覆盖驾驶权限的 Link 条件：仅进入 Link 仍保持
-// 未武装，Drive 必须被拒绝（ResultNotArmed），且不得设置 Host.DriveSet。
+// 未武装，Drive 必须被拒绝（RESULT_NOT_ARMED），且不得设置 Host.DriveSet。
 func TestDriveInLinkRequiresArmed(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevChassis, protocol.CmdChassisDrive, 2, 50, 10),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 2, 50, 10),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
-	wantResult(t, b, 1, protocol.ResultNotArmed)
-	if st.Mode != car.ModeLink || st.Armed {
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_NOT_ARMED)
+	if st.Mode != car.MODE_LINK || st.Armed {
 		t.Fatalf("mode=%v armed=%v", st.Mode, st.Armed)
 	}
 	if b.Host.DriveSet {
@@ -118,8 +118,8 @@ func TestWheelPermissionsAndValues(t *testing.T) {
 	// Link 之外驾驶不受支持，即使已武装。
 	st := car.NewState(cfg())
 	st.Armed = true
-	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DevChassis, protocol.CmdChassisWheel, 1, 30, 40)}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultUnsupported)
+	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, 1, 30, 40)}, &st, cfg(), 0)
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
 	if b.Host.WheelSet {
 		t.Fatal("rejected wheel must not set Host.WheelSet")
 	}
@@ -128,21 +128,21 @@ func TestWheelPermissionsAndValues(t *testing.T) {
 	st = car.NewState(cfg())
 	h := NewHandler()
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevChassis, protocol.CmdChassisWheel, 2, 30, 40),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, 2, 30, 40),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 1, protocol.ResultNotArmed)
+	wantResult(t, b, 1, protocol.RESULT_NOT_ARMED)
 	if b.Host.WheelSet {
 		t.Fatal("disarmed wheel must not set Host.WheelSet")
 	}
 
 	// Link + 已武装：接受；0xE2 作为 int8 是 -30。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 3, 1),
-		req(protocol.DevChassis, protocol.CmdChassisWheel, 4, 30, 0xE2),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 3, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, 4, 30, 0xE2),
 	}, &st, cfg(), 10)
-	wantResult(t, b, 0, protocol.ResultOK)
-	wantResult(t, b, 1, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
 	if !b.Host.WheelSet || b.Host.Left != 30 || b.Host.Right != -30 {
 		t.Fatalf("wheel host = %+v", b.Host)
 	}
@@ -156,8 +156,8 @@ func TestWheelPermissionsAndValues(t *testing.T) {
 func TestChassisStopAlwaysAcceptedAndDisarms(t *testing.T) {
 	st := car.NewState(cfg())
 	st.Armed = true
-	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DevChassis, protocol.CmdChassisStop, 1)}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_STOP, 1)}, &st, cfg(), 0)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if st.Armed {
 		t.Fatal("chassis stop should disarm")
 	}
@@ -166,8 +166,8 @@ func TestChassisStopAlwaysAcceptedAndDisarms(t *testing.T) {
 // 验证 Link 之外 SetReady(true) 被拒绝（NotArmed）且不会武装车辆。
 func TestSetReadyOutsideLinkRejected(t *testing.T) {
 	st := car.NewState(cfg())
-	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DevSystem, protocol.CmdSystemSetReady, 1, 1)}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultNotArmed)
+	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 1, 1)}, &st, cfg(), 0)
+	wantResult(t, b, 0, protocol.RESULT_NOT_ARMED)
 	if st.Armed {
 		t.Fatal("SetReady outside Link must not arm")
 	}
@@ -178,16 +178,16 @@ func TestSetReadyOutsideLinkRejected(t *testing.T) {
 func TestSetReadyClearsLinkLost(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
-	h.HandleBatch([]protocol.Frame{req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink))}, &st, cfg(), 0)
+	h.HandleBatch([]protocol.Frame{req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK))}, &st, cfg(), 0)
 
 	// 模拟锁存的链路超时：car.UpdateSafety 超时后留下这种状态。
 	st.Armed = false
 	st.Failsafe = true
-	st.Reason = car.FailsafeLinkLost
+	st.Reason = car.FAILSAFE_LINK_LOST
 
-	b := h.HandleBatch([]protocol.Frame{req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1)}, &st, cfg(), 500)
-	wantResult(t, b, 0, protocol.ResultOK)
-	if !st.Armed || st.Failsafe || st.Reason != car.FailsafeNone {
+	b := h.HandleBatch([]protocol.Frame{req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1)}, &st, cfg(), 500)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	if !st.Armed || st.Failsafe || st.Reason != car.FAILSAFE_NONE {
 		t.Fatalf("armed=%v failsafe=%v reason=%v", st.Armed, st.Failsafe, st.Reason)
 	}
 	if b.Host.LastDriveMs != 500 {
@@ -199,8 +199,8 @@ func TestSetReadyClearsLinkLost(t *testing.T) {
 func TestSetReadyFalseDisarms(t *testing.T) {
 	st := car.NewState(cfg())
 	st.Armed = true
-	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DevSystem, protocol.CmdSystemSetReady, 1, 0)}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	b := NewHandler().HandleBatch([]protocol.Frame{req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 1, 0)}, &st, cfg(), 0)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if st.Armed {
 		t.Fatal("SetReady(false) should disarm")
 	}
@@ -212,9 +212,9 @@ func TestPIDTuningWhileArmedRejected(t *testing.T) {
 	st.Armed = true
 	st.PID = car.NewPID(1, 2, 3, 100)
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetPID, 1, 0x03, 0xE8, 0, 2, 0, 3),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 1, 0x03, 0xE8, 0, 2, 0, 3),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultBusy)
+	wantResult(t, b, 0, protocol.RESULT_BUSY)
 	if st.PID.Kp != 1 || st.PID.Ki != 2 || st.PID.Kd != 3 {
 		t.Fatalf("PID changed while armed: %+v", st.PID)
 	}
@@ -224,50 +224,50 @@ func TestPIDTuningWhileArmedRejected(t *testing.T) {
 }
 
 // 验证未武装时 SetPID 生效：0x03E8 按大端解析为 1000（×1000 增益约定），
-// 并下发对应的 ActionSetPID 动作。
+// 并下发对应的 ACTION_SET_PID 动作。
 func TestPIDTuningWhileDisarmed(t *testing.T) {
 	st := car.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetPID, 1, 0x03, 0xE8, 0, 2, 0, 3),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 1, 0x03, 0xE8, 0, 2, 0, 3),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if st.PID.Kp != 1000 || st.PID.Ki != 2 || st.PID.Kd != 3 {
 		t.Fatalf("PID = %+v", st.PID)
 	}
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionSetPID, A: 1000, B: 2, C: 3}) {
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_SET_PID, A: 1000, B: 2, C: 3}) {
 		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
 	}
 }
 
-// 验证速度档 200 被夹到 cfg.MaxLevel=90，并产生夹紧后的 ActionSetLevel。
+// 验证速度档 200 被夹到 cfg.MaxLevel=90，并产生夹紧后的 ACTION_SET_LEVEL。
 func TestLevelClampAndAction(t *testing.T) {
 	st := car.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetLevel, 1, 200),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 1, 200),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if st.Level != cfg().MaxLevel {
 		t.Fatalf("level = %d, want %d", st.Level, cfg().MaxLevel)
 	}
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionSetLevel, A: int32(cfg().MaxLevel)}) {
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_SET_LEVEL, A: int32(cfg().MaxLevel)}) {
 		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
 	}
 }
 
-// TestActuatorTuningWhileArmedRejected 覆盖前面未涉及的 PermTune 命令：
+// TestActuatorTuningWhileArmedRejected 覆盖前面未涉及的 PERM_TUNE 命令：
 // 转向、声呐舵机、IMU yaw 复位；武装中一律 Busy 且零动作。
 func TestActuatorTuningWhileArmedRejected(t *testing.T) {
 	st := car.NewState(cfg())
 	st.Armed = true
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 1, 90),
-		req(protocol.DevSteering, protocol.CmdSteeringPulse, 2, 0x05, 0xDC),
-		req(protocol.DevSteering, protocol.CmdSteeringCenter, 3),
-		req(protocol.DevSonar, protocol.CmdSonarSetServo, 4, 45),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 1, 90),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 2, 0x05, 0xDC),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_CENTER, 3),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 4, 45),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultBusy)
+		wantResult(t, b, i, protocol.RESULT_BUSY)
 	}
 	if b.ActionN != 0 {
 		t.Fatalf("rejected tuning emitted %d actions", b.ActionN)
@@ -275,9 +275,9 @@ func TestActuatorTuningWhileArmedRejected(t *testing.T) {
 
 	// 第二个更短的批次单独覆盖 IMU.ResetYaw。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevIMU, protocol.CmdIMUResetYaw, 5),
+		req(protocol.DEV_IMU, protocol.CMD_IMU_RESET_YAW, 5),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultBusy)
+	wantResult(t, b, 0, protocol.RESULT_BUSY)
 	if b.ActionN != 0 {
 		t.Fatalf("rejected yaw reset emitted %d actions", b.ActionN)
 	}
@@ -288,19 +288,19 @@ func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 1, 45),
-		req(protocol.DevSteering, protocol.CmdSteeringPulse, 2, 0x05, 0xDC),
-		req(protocol.DevSteering, protocol.CmdSteeringCenter, 3),
-		req(protocol.DevSonar, protocol.CmdSonarSetServo, 4, 60),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 1, 45),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 2, 0x05, 0xDC),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_CENTER, 3),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 4, 60),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultOK)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
 	want := []Action{
-		{Kind: ActionSteeringAngle, A: 45},
-		{Kind: ActionSteeringPulse, A: 1_500_000}, // 线上 1500 µs，动作内为 ns
-		{Kind: ActionSteeringCenter},
-		{Kind: ActionSonarAngle, A: 60},
+		{Kind: ACTION_STEERING_ANGLE, A: 45},
+		{Kind: ACTION_STEERING_PULSE, A: 1_500_000}, // 线上 1500 µs，动作内为 ns
+		{Kind: ACTION_STEERING_CENTER},
+		{Kind: ACTION_SONAR_ANGLE, A: 60},
 	}
 	if b.ActionN != len(want) {
 		t.Fatalf("ActionN = %d, want %d", b.ActionN, len(want))
@@ -312,10 +312,10 @@ func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevIMU, protocol.CmdIMUResetYaw, 5),
+		req(protocol.DEV_IMU, protocol.CMD_IMU_RESET_YAW, 5),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionResetYaw}) {
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_RESET_YAW}) {
 		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
 	}
 }
@@ -326,13 +326,13 @@ func TestReadCommandsAlwaysAccepted(t *testing.T) {
 	st := car.NewState(cfg())
 	st.Armed = true
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSonar, protocol.CmdSonarRead, 1),
-		req(protocol.DevTracker, protocol.CmdTrackerRead, 2),
-		req(protocol.DevIMU, protocol.CmdIMUReadYaw, 3),
-		req(protocol.DevSystem, protocol.CmdSystemPing, 4),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_READ, 1),
+		req(protocol.DEV_TRACKER, protocol.CMD_TRACKER_READ, 2),
+		req(protocol.DEV_IMU, protocol.CMD_IMU_READ_YAW, 3),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 4),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultOK)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
 	if b.ActionN != 0 {
 		t.Fatalf("reads emitted %d actions", b.ActionN)
@@ -345,15 +345,15 @@ func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
-		req(protocol.DevChassis, protocol.CmdChassisSetPID, 3, 0, 1, 0, 2, 0, 3),
-		req(protocol.DevChassis, protocol.CmdChassisSetLevel, 4, 50),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 3, 0, 1, 0, 2, 0, 3),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 4, 50),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultOK)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
-	if !st.Armed || st.Mode != car.ModeLink {
+	if !st.Armed || st.Mode != car.MODE_LINK {
 		t.Fatalf("mode=%v armed=%v", st.Mode, st.Armed)
 	}
 	if st.PID.Kp != 1 || st.PID.Ki != 2 || st.PID.Kd != 3 || st.Level != 50 {
@@ -361,17 +361,17 @@ func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 5, 45),
-		req(protocol.DevSonar, protocol.CmdSonarSetServo, 6, 80),
-		req(protocol.DevIMU, protocol.CmdIMUResetYaw, 7),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 5, 45),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 6, 80),
+		req(protocol.DEV_IMU, protocol.CMD_IMU_RESET_YAW, 7),
 	}, &st, cfg(), 0)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultOK)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
 	if b.ActionN != 3 ||
-		b.Actions[0].Kind != ActionSteeringAngle ||
-		b.Actions[1].Kind != ActionSonarAngle ||
-		b.Actions[2].Kind != ActionResetYaw {
+		b.Actions[0].Kind != ACTION_STEERING_ANGLE ||
+		b.Actions[1].Kind != ACTION_SONAR_ANGLE ||
+		b.Actions[2].Kind != ACTION_RESET_YAW {
 		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
 	}
 }
@@ -379,22 +379,22 @@ func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 // TestSetModeExitsLinkAndDisarms：在 Link 中模式切换即使已武装也接受，
 // 且切换后一律处于未武装状态。
 func TestSetModeExitsLinkAndDisarms(t *testing.T) {
-	for _, mode := range []car.Mode{car.ModeManual, car.ModeTracker, car.ModeAuto} {
+	for _, mode := range []car.Mode{car.MODE_MANUAL, car.MODE_TRACKER, car.MODE_AUTO} {
 		c := cfg()
 		c.AllowAuto = true
 		st := car.NewState(c)
 		h := NewHandler()
 		h.HandleBatch([]protocol.Frame{
-			req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-			req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 		}, &st, c, 0)
-		if st.Mode != car.ModeLink || !st.Armed {
+		if st.Mode != car.MODE_LINK || !st.Armed {
 			t.Fatalf("setup failed: mode=%v armed=%v", st.Mode, st.Armed)
 		}
 		b := h.HandleBatch([]protocol.Frame{
-			req(protocol.DevSystem, protocol.CmdSystemSetMode, 3, byte(mode)),
+			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 3, byte(mode)),
 		}, &st, c, 0)
-		wantResult(t, b, 0, protocol.ResultOK)
+		wantResult(t, b, 0, protocol.RESULT_OK)
 		if st.Mode != mode || st.Armed {
 			t.Fatalf("mode %v: got mode=%v armed=%v", mode, st.Mode, st.Armed)
 		}
@@ -407,10 +407,10 @@ func TestSetModeRequiresDisarmOutsideLink(t *testing.T) {
 	st := car.NewState(cfg())
 	st.Armed = true
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeTracker)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_TRACKER)),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultBusy)
-	if st.Mode != car.ModeManual {
+	wantResult(t, b, 0, protocol.RESULT_BUSY)
+	if st.Mode != car.MODE_MANUAL {
 		t.Fatalf("mode changed while armed: %v", st.Mode)
 	}
 }
@@ -421,10 +421,10 @@ func TestSetModeUnsupportedByConfig(t *testing.T) {
 	c.AllowLink = false
 	st := car.NewState(c)
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultUnsupported)
-	if st.Mode != car.ModeManual {
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
+	if st.Mode != car.MODE_MANUAL {
 		t.Fatalf("mode = %v, want Manual", st.Mode)
 	}
 }
@@ -433,10 +433,10 @@ func TestSetModeUnsupportedByConfig(t *testing.T) {
 func TestSetModeAutoUnsupported(t *testing.T) {
 	st := car.NewState(cfg()) // AllowAuto is false
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeAuto)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_AUTO)),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultUnsupported)
-	if st.Mode != car.ModeManual {
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
+	if st.Mode != car.MODE_MANUAL {
 		t.Fatalf("mode = %v, want Manual", st.Mode)
 	}
 }
@@ -448,24 +448,24 @@ func TestUnknownCommands(t *testing.T) {
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
 		req(0x7E, 0x01, 1),
-		req(protocol.DevSystem, 0x77, 2),
-		req(protocol.DevChassis, 0x77, 3),
-		req(protocol.DevSteering, 0x77, 4),
+		req(protocol.DEV_SYSTEM, 0x77, 2),
+		req(protocol.DEV_CHASSIS, 0x77, 3),
+		req(protocol.DEV_STEERING, 0x77, 4),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultUnknownCmd)
+		wantResult(t, b, i, protocol.RESULT_UNKNOWN_CMD)
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSonar, 0x77, 5),
-		req(protocol.DevTracker, 0x02, 6),
-		req(protocol.DevIMU, 0x77, 7),
-		req(protocol.DevSystem, protocol.CmdSystemReset, 8),
+		req(protocol.DEV_SONAR, 0x77, 5),
+		req(protocol.DEV_TRACKER, 0x02, 6),
+		req(protocol.DEV_IMU, 0x77, 7),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_RESET, 8),
 	}, &st, cfg(), 0)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultUnknownCmd)
+		wantResult(t, b, i, protocol.RESULT_UNKNOWN_CMD)
 	}
-	wantResult(t, b, 3, protocol.ResultUnsupported)
+	wantResult(t, b, 3, protocol.RESULT_UNSUPPORTED)
 	if b.ActionN != 0 {
 		t.Fatalf("unknown commands emitted %d actions", b.ActionN)
 	}
@@ -479,40 +479,40 @@ func TestBadPayloadLengthsAndValues(t *testing.T) {
 
 	// 载荷长度不足。
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisDrive, 1, 1),
-		req(protocol.DevChassis, protocol.CmdChassisWheel, 2),
-		req(protocol.DevChassis, protocol.CmdChassisSetPID, 3, 0, 1, 0, 2, 0),
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 4),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 1, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, 2),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 3, 0, 1, 0, 2, 0),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultBadParam)
+		wantResult(t, b, i, protocol.RESULT_BAD_PARAM)
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 5),
-		req(protocol.DevSystem, protocol.CmdSystemSetTelemetry, 6),
-		req(protocol.DevChassis, protocol.CmdChassisSetLevel, 7),
-		req(protocol.DevSteering, protocol.CmdSteeringPulse, 8, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 5),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_TELEMETRY, 6),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 7),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 8, 1),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultBadParam)
+		wantResult(t, b, i, protocol.RESULT_BAD_PARAM)
 	}
 
 	// 参数取值越界。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 9, 4),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 10, 2),
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 11, 181),
-		req(protocol.DevSonar, protocol.CmdSonarSetServo, 12, 181),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 9, 4),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 10, 2),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 11, 181),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 12, 181),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.ResultBadParam)
+		wantResult(t, b, i, protocol.RESULT_BAD_PARAM)
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetTelemetry, 13, 2),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_TELEMETRY, 13, 2),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultBadParam)
+	wantResult(t, b, 0, protocol.RESULT_BAD_PARAM)
 }
 
 // 验证 Status 响应 5 字节布局：[OK, mode, armed, level, flags]；
@@ -521,22 +521,22 @@ func TestStatusReply(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
-		req(protocol.DevChassis, protocol.CmdChassisSetLevel, 3, 30),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 3, 30),
 	}, &st, cfg(), 0)
 
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemStatus, 9),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 9),
 	}, &st, cfg(), 10)
-	f := wantResult(t, b, 0, protocol.ResultOK)
-	if f.Type != protocol.TypeRsp || f.Dev != protocol.DevSystem || f.Cmd != protocol.CmdSystemStatus || f.Seq != 9 {
+	f := wantResult(t, b, 0, protocol.RESULT_OK)
+	if f.Type != protocol.TYPE_RSP || f.Dev != protocol.DEV_SYSTEM || f.Cmd != protocol.CMD_SYSTEM_STATUS || f.Seq != 9 {
 		t.Fatalf("reply header = %+v", f)
 	}
 	if f.Len != 5 {
 		t.Fatalf("status Len = %d, want 5", f.Len)
 	}
-	want := [4]byte{byte(car.ModeLink), 1, 30, 1<<0 | 1<<4 | 1<<6}
+	want := [4]byte{byte(car.MODE_LINK), 1, 30, 1<<0 | 1<<4 | 1<<6}
 	for i := range want {
 		if f.Payload[1+i] != want[i] {
 			t.Fatalf("status byte %d = 0x%02X, want 0x%02X", i+1, f.Payload[1+i], want[i])
@@ -548,10 +548,10 @@ func TestStatusReply(t *testing.T) {
 func TestReplyEchoesRequest(t *testing.T) {
 	st := car.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemPing, 0x5A),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 0x5A),
 	}, &st, cfg(), 0)
-	f := wantResult(t, b, 0, protocol.ResultOK)
-	if f.Type != protocol.TypeRsp || f.Dev != protocol.DevSystem || f.Cmd != protocol.CmdSystemPing || f.Seq != 0x5A {
+	f := wantResult(t, b, 0, protocol.RESULT_OK)
+	if f.Type != protocol.TYPE_RSP || f.Dev != protocol.DEV_SYSTEM || f.Cmd != protocol.CMD_SYSTEM_PING || f.Seq != 0x5A {
 		t.Fatalf("reply = %+v", f)
 	}
 	if f.Len != 1 {
@@ -564,16 +564,16 @@ func TestSetTelemetry(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetTelemetry, 1, 0),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_TELEMETRY, 1, 0),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if st.TelemetryEnabled {
 		t.Fatal("telemetry not disabled")
 	}
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetTelemetry, 2, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_TELEMETRY, 2, 1),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if !st.TelemetryEnabled {
 		t.Fatal("telemetry not enabled")
 	}
@@ -587,8 +587,8 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 100)
 	if b.Host.LastDriveMs != 100 {
 		t.Fatalf("after SetReady LastDriveMs = %d, want 100", b.Host.LastDriveMs)
@@ -599,7 +599,7 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 
 	// 0xEC 作为 int8 是 -20。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 40, 0xEC),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 40, 0xEC),
 	}, &st, cfg(), 300)
 	if !b.Host.DriveSet || b.Host.Throttle != 40 || b.Host.Turn != -20 || b.Host.LastDriveMs != 300 {
 		t.Fatalf("drive batch host = %+v", b.Host)
@@ -616,13 +616,13 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 
 	// 0xE2 作为 int8 是 -30。Wheel 命令替换锁存的 Drive。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisWheel, 4, 30, 0xE2),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, 4, 30, 0xE2),
 	}, &st, cfg(), 900)
 	if !b.Host.WheelSet || b.Host.DriveSet || b.Host.Left != 30 || b.Host.Right != -30 {
 		t.Fatalf("wheel batch host = %+v", b.Host)
 	}
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemPing, 5),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 5),
 	}, &st, cfg(), 1000)
 	if !b.Host.WheelSet || b.Host.DriveSet || b.Host.Left != 30 || b.Host.Right != -30 {
 		t.Fatalf("empty batch did not replay wheel: %+v", b.Host)
@@ -639,23 +639,23 @@ func TestStopClearsLatchedDrive(t *testing.T) {
 		name string
 		stop protocol.Frame
 	}{
-		{"SystemStop", req(protocol.DevSystem, protocol.CmdSystemStop, 3)},
-		{"ChassisStop", req(protocol.DevChassis, protocol.CmdChassisStop, 3)},
+		{"SystemStop", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 3)},
+		{"ChassisStop", req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_STOP, 3)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := car.NewState(cfg())
 			h := NewHandler()
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DevChassis, protocol.CmdChassisDrive, 1, 50, 10),
+				req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 1, 50, 10),
 			}, &st, cfg(), 100)
 
 			b := h.HandleBatch([]protocol.Frame{tc.stop}, &st, cfg(), 200)
-			wantResult(t, b, 0, protocol.ResultOK)
+			wantResult(t, b, 0, protocol.RESULT_OK)
 			if b.Host.DriveSet || b.Host.WheelSet {
 				t.Fatalf("stop leaked a drive: %+v", b.Host)
 			}
@@ -682,24 +682,24 @@ func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 		name   string
 		change protocol.Frame
 	}{
-		{"SetReadyFalse", req(protocol.DevSystem, protocol.CmdSystemSetReady, 4, 0)},
-		{"SetModeManual", req(protocol.DevSystem, protocol.CmdSystemSetMode, 5, byte(car.ModeManual))},
-		{"SetModeLink", req(protocol.DevSystem, protocol.CmdSystemSetMode, 6, byte(car.ModeLink))},
+		{"SetReadyFalse", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 4, 0)},
+		{"SetModeManual", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 5, byte(car.MODE_MANUAL))},
+		{"SetModeLink", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 6, byte(car.MODE_LINK))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := car.NewState(cfg())
 			h := NewHandler()
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 60, 20),
+				req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 60, 20),
 			}, &st, cfg(), 100)
 
 			b := h.HandleBatch([]protocol.Frame{tc.change}, &st, cfg(), 200)
-			wantResult(t, b, 0, protocol.ResultOK)
+			wantResult(t, b, 0, protocol.RESULT_OK)
 			if b.Host.DriveSet || b.Host.WheelSet {
 				t.Fatalf("transition leaked a drive: %+v", b.Host)
 			}
@@ -716,14 +716,14 @@ func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 0)
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 60, 20),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 60, 20),
 	}, &st, cfg(), 100)
 	st.Armed = false
-	st.Mode = car.ModeManual
+	st.Mode = car.MODE_MANUAL
 	b := h.HandleBatch(nil, &st, cfg(), 700)
 	if b.Host.DriveSet || b.Host.WheelSet {
 		t.Fatalf("latched drive survived Link timeout: %+v", b.Host)
@@ -737,11 +737,11 @@ func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 func TestStopClearsEarlierActions(t *testing.T) {
 	st := car.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 1, 45),
-		req(protocol.DevSystem, protocol.CmdSystemStop, 2),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 1, 45),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 2),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
-	wantResult(t, b, 1, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
 	if b.ActionN != 0 {
 		t.Fatalf("action survived stop in the same batch: %+v", b.Actions[:b.ActionN])
 	}
@@ -752,21 +752,21 @@ func TestStopClearsEarlierActions(t *testing.T) {
 func TestActionAfterStopDiscarded(t *testing.T) {
 	st := car.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemStop, 1),
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 2, 45),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 1),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 2, 45),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.ResultOK)
-	wantResult(t, b, 1, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
 	if b.ActionN != 0 {
 		t.Fatalf("post-stop action survived: %+v", b.Actions[:b.ActionN])
 	}
 
 	// 对照：不含 Stop 的批次仍正常产生动作。
 	b = NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 3, 45),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 3, 45),
 	}, &st, cfg(), 10)
-	wantResult(t, b, 0, protocol.ResultOK)
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionSteeringAngle, A: 45}) {
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_STEERING_ANGLE, A: 45}) {
 		t.Fatalf("non-stop batch action missing: %+v", b.Actions[:b.ActionN])
 	}
 }
@@ -782,15 +782,15 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 		{
 			"SetReadyFalse",
 			[]protocol.Frame{
-				req(protocol.DevSteering, protocol.CmdSteeringAngle, 3, 45),
-				req(protocol.DevSystem, protocol.CmdSystemSetReady, 4, 0),
+				req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 3, 45),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 4, 0),
 			},
 		},
 		{
 			"SetModeManual",
 			[]protocol.Frame{
-				req(protocol.DevSteering, protocol.CmdSteeringAngle, 3, 45),
-				req(protocol.DevSystem, protocol.CmdSystemSetMode, 4, byte(car.ModeManual)),
+				req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 3, 45),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(car.MODE_MANUAL)),
 			},
 		},
 	}
@@ -799,15 +799,15 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 			st := car.NewState(cfg())
 			h := NewHandler()
 			b := h.HandleBatch([]protocol.Frame{
-				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 			for i := 0; i < b.ReplyN; i++ {
-				wantResult(t, b, i, protocol.ResultOK)
+				wantResult(t, b, i, protocol.RESULT_OK)
 			}
 			b = h.HandleBatch(tc.frames, &st, cfg(), 100)
-			wantResult(t, b, 0, protocol.ResultOK)
-			wantResult(t, b, 1, protocol.ResultOK)
+			wantResult(t, b, 0, protocol.RESULT_OK)
+			wantResult(t, b, 1, protocol.RESULT_OK)
 			if b.ActionN != 0 {
 				t.Fatalf("action survived transition: %+v", b.Actions[:b.ActionN])
 			}
@@ -819,14 +819,14 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
 	}, &st, cfg(), 0)
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 2, 45),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 3, 1),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 2, 45),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 3, 1),
 	}, &st, cfg(), 100)
-	wantResult(t, b, 0, protocol.ResultOK)
-	wantResult(t, b, 1, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
 	if b.ActionN != 0 {
 		t.Fatalf("action survived arm: %+v", b.Actions[:b.ActionN])
 	}
@@ -838,19 +838,19 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 0)
 
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 60, 20),
-		req(protocol.DevSystem, protocol.CmdSystemStop, 4),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 5, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 60, 20),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 4),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 5, 1),
 	}, &st, cfg(), 100)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultOK)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
-	if !st.Armed || st.Mode != car.ModeLink {
+	if !st.Armed || st.Mode != car.MODE_LINK {
 		t.Fatalf("re-arm failed: mode=%v armed=%v", st.Mode, st.Armed)
 	}
 	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 || b.Host.Left != 0 || b.Host.Right != 0 {
@@ -859,7 +859,7 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 
 	// 后续批次不含驾驶命令：不得产生驾驶，但持久化的链路时间戳仍保持连接。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemPing, 6),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 6),
 	}, &st, cfg(), 200)
 	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 {
 		t.Fatalf("idle batch yielded drive: %+v", b.Host)
@@ -875,17 +875,17 @@ func TestChassisStopClearsEarlierWheelInSameBatch(t *testing.T) {
 	st := car.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 0)
 
 	// 0xD8 作为 int8 是 -40。
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisWheel, 3, 40, 0xD8),
-		req(protocol.DevChassis, protocol.CmdChassisStop, 4),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, 3, 40, 0xD8),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_STOP, 4),
 	}, &st, cfg(), 100)
-	wantResult(t, b, 0, protocol.ResultOK)
-	wantResult(t, b, 1, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
 	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 || b.Host.Left != 0 || b.Host.Right != 0 {
 		t.Fatalf("stale wheel survived stop: %+v", b.Host)
 	}
@@ -902,26 +902,26 @@ func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
 		name   string
 		change protocol.Frame
 	}{
-		{"SetModeManual", req(protocol.DevSystem, protocol.CmdSystemSetMode, 4, byte(car.ModeManual))},
-		{"SetModeLink", req(protocol.DevSystem, protocol.CmdSystemSetMode, 4, byte(car.ModeLink))},
-		{"SetReadyFalse", req(protocol.DevSystem, protocol.CmdSystemSetReady, 4, 0)},
+		{"SetModeManual", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(car.MODE_MANUAL))},
+		{"SetModeLink", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(car.MODE_LINK))},
+		{"SetReadyFalse", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 4, 0)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := car.NewState(cfg())
 			h := NewHandler()
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-				req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 
 			// 0xF1 作为 int8 是 -15。
 			b := h.HandleBatch([]protocol.Frame{
-				req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 70, 0xF1),
+				req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 70, 0xF1),
 				tc.change,
 			}, &st, cfg(), 100)
-			wantResult(t, b, 0, protocol.ResultOK)
-			wantResult(t, b, 1, protocol.ResultOK)
+			wantResult(t, b, 0, protocol.RESULT_OK)
+			wantResult(t, b, 1, protocol.RESULT_OK)
 			if st.Armed {
 				t.Fatal("transition should disarm")
 			}
@@ -936,11 +936,11 @@ func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
 func TestBatchCapsAtFourFrames(t *testing.T) {
 	st := car.NewState(cfg())
 	frames := []protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemPing, 1),
-		req(protocol.DevSystem, protocol.CmdSystemPing, 2),
-		req(protocol.DevSystem, protocol.CmdSystemPing, 3),
-		req(protocol.DevSystem, protocol.CmdSystemPing, 4),
-		req(protocol.DevSystem, protocol.CmdSystemPing, 5),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 2),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 3),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 4),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 5),
 	}
 	b := NewHandler().HandleBatch(frames, &st, cfg(), 0)
 	if b.ReplyN != 4 {
@@ -953,10 +953,10 @@ func TestBatchCapsAtFourFrames(t *testing.T) {
 	}
 }
 
-// 验证非请求帧（TypeEvt）被忽略：不产生响应也不产生动作。
+// 验证非请求帧（TYPE_EVT）被忽略：不产生响应也不产生动作。
 func TestIgnoresNonRequestFrames(t *testing.T) {
 	st := car.NewState(cfg())
-	f := protocol.NewFrame(protocol.TypeEvt, protocol.DevSystem, protocol.CmdEvtTelemetry, 1, make([]byte, 16))
+	f := protocol.NewFrame(protocol.TYPE_EVT, protocol.DEV_SYSTEM, protocol.CMD_EVT_TELEMETRY, 1, make([]byte, 16))
 	b := NewHandler().HandleBatch([]protocol.Frame{f}, &st, cfg(), 0)
 	if b.ReplyN != 0 || b.ActionN != 0 {
 		t.Fatalf("non-request produced replies=%d actions=%d", b.ReplyN, b.ActionN)
@@ -970,10 +970,10 @@ func TestHandleBatchDoesNotAllocate(t *testing.T) {
 	h := NewHandler()
 	c := cfg()
 	frames := []protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
-		req(protocol.DevChassis, protocol.CmdChassisDrive, 3, 50, 10),
-		req(protocol.DevChassis, protocol.CmdChassisSetPID, 4, 0, 1, 0, 2, 0, 3),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 50, 10),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 4, 0, 1, 0, 2, 0, 3),
 	}
 	if n := testing.AllocsPerRun(100, func() {
 		b := h.HandleBatch(frames, &st, c, 100)
@@ -984,19 +984,19 @@ func TestHandleBatchDoesNotAllocate(t *testing.T) {
 }
 
 // 验证没有转向舵机的车型（Arcade）上，三条转向执行器命令都返回
-// ResultUnsupported 且不产生动作；车型能力检查优先于武装状态。
+// RESULT_UNSUPPORTED 且不产生动作；车型能力检查优先于武装状态。
 func TestSteeringUnsupportedWithoutServo(t *testing.T) {
 	c := bareCfg()
 	st := car.NewState(c)
 	h := NewHandler()
 	frames := []protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 1, 45),
-		req(protocol.DevSteering, protocol.CmdSteeringPulse, 2, 0x05, 0xDC),
-		req(protocol.DevSteering, protocol.CmdSteeringCenter, 3),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 1, 45),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 2, 0x05, 0xDC),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_CENTER, 3),
 	}
 	b := h.HandleBatch(frames, &st, c, 0)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultUnsupported)
+		wantResult(t, b, i, protocol.RESULT_UNSUPPORTED)
 	}
 	if b.ActionN != 0 {
 		t.Fatalf("unsupported steering emitted %d actions", b.ActionN)
@@ -1005,32 +1005,32 @@ func TestSteeringUnsupportedWithoutServo(t *testing.T) {
 	// 即使已武装，无舵机车型仍应报 Unsupported（而非 Busy 或 OK）。
 	st.Armed = true
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringAngle, 4, 45),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 4, 45),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultUnsupported)
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
 	if b.ActionN != 0 {
 		t.Fatalf("armed unsupported steering emitted %d actions", b.ActionN)
 	}
 }
 
-// 验证没有 IMU 的车型上 IMU.ResetYaw 返回 ResultUnsupported 且不产生动作；
+// 验证没有 IMU 的车型上 IMU.ResetYaw 返回 RESULT_UNSUPPORTED 且不产生动作；
 // 只读的 ReadYaw 仍然允许。
 func TestIMUResetUnsupportedWithoutIMU(t *testing.T) {
 	c := bareCfg()
 	st := car.NewState(c)
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevIMU, protocol.CmdIMUResetYaw, 1),
+		req(protocol.DEV_IMU, protocol.CMD_IMU_RESET_YAW, 1),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultUnsupported)
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
 	if b.ActionN != 0 {
 		t.Fatalf("unsupported yaw reset emitted %d actions", b.ActionN)
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevIMU, protocol.CmdIMUReadYaw, 2),
+		req(protocol.DEV_IMU, protocol.CMD_IMU_READ_YAW, 2),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 }
 
 // 验证 SetPID 的增益范围 [0,10000]（×1000）：越界返回 BadParam、状态与
@@ -1048,9 +1048,9 @@ func TestPIDGainRangeValidation(t *testing.T) {
 	}
 	for i, p := range bad {
 		b := h.HandleBatch([]protocol.Frame{
-			req(protocol.DevChassis, protocol.CmdChassisSetPID, byte(i+1), p[:]...),
+			req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, byte(i+1), p[:]...),
 		}, &st, c, 0)
-		wantResult(t, b, 0, protocol.ResultBadParam)
+		wantResult(t, b, 0, protocol.RESULT_BAD_PARAM)
 		if b.ActionN != 0 {
 			t.Fatalf("case %d: rejected PID emitted %d actions", i, b.ActionN)
 		}
@@ -1060,13 +1060,13 @@ func TestPIDGainRangeValidation(t *testing.T) {
 	}
 
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetPID, 4, 0, 0, 0x27, 0x10, 0, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 4, 0, 0, 0x27, 0x10, 0, 0),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if st.PID.Kp != 0 || st.PID.Ki != 10000 || st.PID.Kd != 0 {
 		t.Fatalf("boundary PID = %+v", st.PID)
 	}
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ActionSetPID, A: 0, B: 10000, C: 0}) {
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_SET_PID, A: 0, B: 10000, C: 0}) {
 		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
 	}
 }
@@ -1077,17 +1077,17 @@ func TestSteeringPulseClampsToServoRange(t *testing.T) {
 	c := cfg()
 	st := car.NewState(c)
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSteering, protocol.CmdSteeringPulse, 1, 0x0B, 0xB8), // 3000µs，超上限
-		req(protocol.DevSteering, protocol.CmdSteeringPulse, 2, 0x00, 0x64), // 100µs，低于下限
-		req(protocol.DevSteering, protocol.CmdSteeringPulse, 3, 0x09, 0xC4), // 2500µs，恰为上限
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 1, 0x0B, 0xB8), // 3000µs，超上限
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 2, 0x00, 0x64), // 100µs，低于下限
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 3, 0x09, 0xC4), // 2500µs，恰为上限
 	}, &st, c, 0)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultOK)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
 	want := []Action{
-		{Kind: ActionSteeringPulse, A: 2_500_000},
-		{Kind: ActionSteeringPulse, A: 500_000},
-		{Kind: ActionSteeringPulse, A: 2_500_000},
+		{Kind: ACTION_STEERING_PULSE, A: 2_500_000},
+		{Kind: ACTION_STEERING_PULSE, A: 500_000},
+		{Kind: ACTION_STEERING_PULSE, A: 2_500_000},
 	}
 	if b.ActionN != len(want) {
 		t.Fatalf("ActionN = %d, want %d", b.ActionN, len(want))
@@ -1100,36 +1100,36 @@ func TestSteeringPulseClampsToServoRange(t *testing.T) {
 }
 
 // 验证 Batch.Stop 只在 System.Stop/Chassis.Stop 被接受时置位；车辆已处于
-// FailsafeDisarmed 时重复 Stop 仍置位，普通命令不置位。
+// FAILSAFE_DISARMED 时重复 Stop 仍置位，普通命令不置位。
 func TestBatchStopFlag(t *testing.T) {
 	c := cfg()
 	st := car.NewState(c)
 	h := NewHandler()
 
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemPing, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 1),
 	}, &st, c, 0)
 	if b.Stop {
 		t.Fatal("ping batch must not set Stop")
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemStop, 2),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 2),
 	}, &st, c, 10)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if !b.Stop {
 		t.Fatal("System.Stop must set Batch.Stop")
 	}
 
 	// 已锁存 Disarmed 的车辆重复 Stop：仍要置位，应用层据此清除主机覆盖。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisStop, 3),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_STOP, 3),
 	}, &st, c, 20)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if !b.Stop {
 		t.Fatal("repeated Chassis.Stop must set Batch.Stop")
 	}
-	if !st.Failsafe || st.Reason != car.FailsafeDisarmed {
+	if !st.Failsafe || st.Reason != car.FAILSAFE_DISARMED {
 		t.Fatalf("stop latch lost: %+v", st.Safety)
 	}
 }
@@ -1139,9 +1139,9 @@ func TestStatusIMUBit(t *testing.T) {
 	withIMU := cfg()
 	st := car.NewState(withIMU)
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemStatus, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 1),
 	}, &st, withIMU, 0)
-	f := wantResult(t, b, 0, protocol.ResultOK)
+	f := wantResult(t, b, 0, protocol.RESULT_OK)
 	if f.Payload[4]&(1<<4) == 0 {
 		t.Fatalf("HasIMU config must set bit4: %08b", f.Payload[4])
 	}
@@ -1152,9 +1152,9 @@ func TestStatusIMUBit(t *testing.T) {
 	noIMU := bareCfg()
 	st = car.NewState(noIMU)
 	b = NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemStatus, 2),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 2),
 	}, &st, noIMU, 0)
-	f = wantResult(t, b, 0, protocol.ResultOK)
+	f = wantResult(t, b, 0, protocol.RESULT_OK)
 	if f.Payload[4]&(1<<4) != 0 {
 		t.Fatalf("no-IMU config must keep bit4 0: %08b", f.Payload[4])
 	}
@@ -1170,9 +1170,9 @@ func TestSpeedLoopTuningCommands(t *testing.T) {
 
 	// Kp=500 (0x01F4), Ki=800 (0x0320), Kd=0。
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 1, 0x01, 0xF4, 0x03, 0x20, 0, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 1, 0x01, 0xF4, 0x03, 0x20, 0, 0),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if kp, ki, kd := st.Speed.PID(); kp != 500 || ki != 800 || kd != 0 {
 		t.Fatalf("speed PID = (%d,%d,%d), want (500,800,0)", kp, ki, kd)
 	}
@@ -1181,25 +1181,25 @@ func TestSpeedLoopTuningCommands(t *testing.T) {
 	}
 
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 2, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 2, 1),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if !st.Speed.Enabled() {
 		t.Fatal("SetClosedLoop(1) did not enable the speed loop")
 	}
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 3, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 3, 0),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if st.Speed.Enabled() {
 		t.Fatal("SetClosedLoop(0) did not disable the speed loop")
 	}
 
 	// 左 400 (0x0190)，右 380 (0x017C)。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 4, 0x01, 0x90, 0x01, 0x7C),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 4, 0x01, 0x90, 0x01, 0x7C),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultOK)
+	wantResult(t, b, 0, protocol.RESULT_OK)
 	if l, r := st.Speed.MaxPulses(); l != 400 || r != 380 {
 		t.Fatalf("max pulses = (%d,%d), want (400,380)", l, r)
 	}
@@ -1213,12 +1213,12 @@ func TestSpeedLoopTuningRequiresPermTune(t *testing.T) {
 	st.Armed = true
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 1, 0, 1, 0, 2, 0, 3),
-		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 2, 0),
-		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 3, 0, 1, 0, 2),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 1, 0, 1, 0, 2, 0, 3),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 2, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 3, 0, 1, 0, 2),
 	}, &st, c, 0)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultBusy)
+		wantResult(t, b, i, protocol.RESULT_BUSY)
 	}
 	if !st.Speed.Enabled() == false {
 		// 默认 Enabled=false；Busy 分支不得把它改成 true。
@@ -1238,19 +1238,19 @@ func TestSpeedLoopTuningAllowedInLinkArmed(t *testing.T) {
 	st := car.NewState(c)
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DevSystem, protocol.CmdSystemSetMode, 1, byte(car.ModeLink)),
-		req(protocol.DevSystem, protocol.CmdSystemSetReady, 2, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(car.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, c, 0)
-	if !st.Armed || st.Mode != car.ModeLink {
+	if !st.Armed || st.Mode != car.MODE_LINK {
 		t.Fatalf("setup failed: mode=%v armed=%v", st.Mode, st.Armed)
 	}
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 3, 0, 2, 0, 3, 0, 4),
-		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 4, 0),
-		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 5, 0, 10, 0, 20),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 3, 0, 2, 0, 3, 0, 4),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 4, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 5, 0, 10, 0, 20),
 	}, &st, c, 10)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultOK)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
 	if kp, ki, kd := st.Speed.PID(); kp != 2 || ki != 3 || kd != 4 {
 		t.Fatalf("speed PID = (%d,%d,%d)", kp, ki, kd)
@@ -1270,20 +1270,20 @@ func TestSpeedLoopBadParams(t *testing.T) {
 	st := car.NewState(c)
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 1, 0, 1, 0, 2, 0),
-		req(protocol.DevChassis, protocol.CmdChassisSetClosedLoop, 2, 2),
-		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 3, 0, 0, 0, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 1, 0, 1, 0, 2, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 2, 2),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 3, 0, 0, 0, 1),
 	}, &st, c, 0)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.ResultBadParam)
+		wantResult(t, b, i, protocol.RESULT_BAD_PARAM)
 	}
 	// 负增益：0xFFFF = -1。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DevChassis, protocol.CmdChassisSetSpeedPID, 4, 0xFF, 0xFF, 0, 2, 0, 3),
-		req(protocol.DevChassis, protocol.CmdChassisSetMaxPulses, 5, 0, 0, 0, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 4, 0xFF, 0xFF, 0, 2, 0, 3),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 5, 0, 0, 0, 0),
 	}, &st, c, 0)
-	wantResult(t, b, 0, protocol.ResultBadParam)
-	wantResult(t, b, 1, protocol.ResultBadParam)
+	wantResult(t, b, 0, protocol.RESULT_BAD_PARAM)
+	wantResult(t, b, 1, protocol.RESULT_BAD_PARAM)
 	if b.ActionN != 0 {
 		t.Fatalf("bad speed params emitted %d actions", b.ActionN)
 	}

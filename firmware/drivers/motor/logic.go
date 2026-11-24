@@ -23,10 +23,10 @@ package motor
 // PWM 周期常量，单位纳秒，供 machine.PWMConfig 使用。tb6612 默认 20 kHz：
 // 高于人耳可闻范围，电流纹波也比旧 L298N 的 100 Hz 小得多。
 const (
-	Period100Hz = 10_000_000 // 10 ms
-	Period1kHz  = 1_000_000  // 1 ms
-	Period10kHz = 100_000    // 100 µs
-	Period20kHz = 50_000     // 50 µs（默认）
+	PERIOD_100HZ = 10_000_000 // 10 ms
+	PERIOD_1KHZ  = 1_000_000  // 1 ms
+	PERIOD_10KHZ = 100_000    // 100 µs
+	PERIOD_20KHZ = 50_000     // 50 µs（默认）
 )
 
 // Normalize 把任意 int16 速度夹到 [-100,100]。

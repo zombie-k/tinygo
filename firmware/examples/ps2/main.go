@@ -20,11 +20,11 @@ import (
 	"machine"
 	"time"
 
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/dwt"
 	"github.com/zombie-k/tinygo/firmware/drivers/oled"
 	"github.com/zombie-k/tinygo/firmware/drivers/ps2"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -149,7 +149,7 @@ func show(a, b, c, d string) {
 	_ = disp.Flush() // 非阻塞；DMA 忙时本帧丢弃，不等待
 }
 
-const buttonCount = 14
+const BUTTON_COUNT = 14
 
 var buttonMasks = [...]uint16{
 	ps2.PSB_SELECT, ps2.PSB_START,
@@ -158,8 +158,8 @@ var buttonMasks = [...]uint16{
 	ps2.PSB_TRIANGLE, ps2.PSB_CIRCLE, ps2.PSB_CROSS, ps2.PSB_SQUARE,
 }
 
-func buttonBits(pad *ps2.PlayStation) [buttonCount]bool {
-	var bits [buttonCount]bool
+func buttonBits(pad *ps2.PlayStation) [BUTTON_COUNT]bool {
+	var bits [BUTTON_COUNT]bool
 	for i, mask := range buttonMasks {
 		bits[i] = pad.Button(mask)
 	}

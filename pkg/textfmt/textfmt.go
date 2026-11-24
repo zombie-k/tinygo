@@ -7,8 +7,8 @@
 // 不引入 strconv 是为了控制 TinyGo 固件体积，并让同一实现可在主机测试。
 package textfmt
 
-// hexDigits 是 16 进制大写数字表，下标 0..15 对应 0..F。
-const hexDigits = "0123456789ABCDEF"
+// HEX_DIGITS 是 16 进制大写数字表，下标 0..15 对应 0..F。
+const HEX_DIGITS = "0123456789ABCDEF"
 
 // Itoa 将 v 转换为十进制字符串。
 //
@@ -92,7 +92,7 @@ func HexString(v uint32) string {
 	buf[1] = 'x'
 	for i := 0; i < 8; i++ {
 		shift := uint(28 - 4*i)
-		buf[2+i] = hexDigits[(v>>shift)&0xF]
+		buf[2+i] = HEX_DIGITS[(v>>shift)&0xF]
 	}
 	return string(buf[:])
 }

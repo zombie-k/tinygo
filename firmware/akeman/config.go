@@ -19,9 +19,9 @@ import (
 // 单位：速度/转向为百分比（[0,100] 或 [-100,100]），舵机脉宽 ns，距离 mm，
 // 角度 0.01°，时间 ms；PID 增益 ×1000。
 var cfg = car.Config{
-	DefaultMode:      car.ModeManual,       // 上电手动，操作员显式武装
-	Chassis:          car.ChassisAckermann, // 阿克曼：内轮按转向比例减速
-	AllowAuto:        true,                 // 有 IR/IMU，支持自动避障
+	DefaultMode:      car.MODE_MANUAL,       // 上电手动，操作员显式武装
+	Chassis:          car.CHASSIS_ACKERMANN, // 阿克曼：内轮按转向比例减速
+	AllowAuto:        true,                  // 有 IR/IMU，支持自动避障
 	AllowLink:        true,
 	HasSteeringServo: true,
 	HasIMU:           true,
@@ -38,27 +38,27 @@ var cfg = car.Config{
 	},
 	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
-	ObstacleDistThresholdMM:   350,               // 声呐 <350mm 视为障碍；等于阈值仍可通行
-	SonarValidWindowMs:        150,               // 回波超过 150ms 未更新即无效
-	ScanSettleMs:              250,               // 扫描舵机到位后等待 250ms 再采样
-	AvoidCooldownMs:           300,               // 转向结束后的冷却时间
-	AvoidPrefer45HysteresisMM: 100,               // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
-	AvoidTurnMode:             car.AvoidTurnTank, // 坦克转向，不依赖转向舵机
-	TankTurnSpeedPct:          50,                // 坦克转向轮速 ±50%
-	ArcTurnThrottlePct:        60,                // 仅 Arc 转向模式使用；Tank 下不生效
-	Turn45TimeoutMs:           2500,              // 无 yaw 判据时的 45° 转向时间兜底
-	Turn90TimeoutMs:           3000,              // 90° 转向时间兜底
-	Turn180TimeoutMs:          4000,              // 180° 转向时间兜底
-	TurnToleranceCentiDeg:     500,               // 到达容差 5°，滤除 yaw 噪声
-	YawSign:                   1,                 // yaw 与转向方向对齐；0 会关闭 yaw 判据
+	ObstacleDistThresholdMM:   350,                 // 声呐 <350mm 视为障碍；等于阈值仍可通行
+	SonarValidWindowMs:        150,                 // 回波超过 150ms 未更新即无效
+	ScanSettleMs:              250,                 // 扫描舵机到位后等待 250ms 再采样
+	AvoidCooldownMs:           300,                 // 转向结束后的冷却时间
+	AvoidPrefer45HysteresisMM: 100,                 // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
+	AvoidTurnMode:             car.AVOID_TURN_TANK, // 坦克转向，不依赖转向舵机
+	TankTurnSpeedPct:          50,                  // 坦克转向轮速 ±50%
+	ArcTurnThrottlePct:        60,                  // 仅 Arc 转向模式使用；Tank 下不生效
+	Turn45TimeoutMs:           2500,                // 无 yaw 判据时的 45° 转向时间兜底
+	Turn90TimeoutMs:           3000,                // 90° 转向时间兜底
+	Turn180TimeoutMs:          4000,                // 180° 转向时间兜底
+	TurnToleranceCentiDeg:     500,                 // 到达容差 5°，滤除 yaw 噪声
+	YawSign:                   1,                   // yaw 与转向方向对齐；0 会关闭 yaw 判据
 
-	TrackerKp:          300,                        // ×1000 = 0.3
-	TrackerKi:          0,                          // 循迹不使用积分
-	TrackerKd:          800,                        // ×1000 = 0.8
-	TrackerMaxIntegral: 100000,                     // 积分项限幅；Ki=0 时实际不生效
-	TrackerLostLineMs:  200,                        // 丢线搜索 200ms 后按策略停车
-	LostLinePolicy:     car.LostLineSearchThenStop, // 先沿最后方向搜索，超时停车
-	LineOrder:          car.LineTracking1Leftmost,  // Tracking1 在最左
+	TrackerKp:          300,                            // ×1000 = 0.3
+	TrackerKi:          0,                              // 循迹不使用积分
+	TrackerKd:          800,                            // ×1000 = 0.8
+	TrackerMaxIntegral: 100000,                         // 积分项限幅；Ki=0 时实际不生效
+	TrackerLostLineMs:  200,                            // 丢线搜索 200ms 后按策略停车
+	LostLinePolicy:     car.LOST_LINE_SEARCH_THEN_STOP, // 先沿最后方向搜索，超时停车
+	LineOrder:          car.LINE_TRACKING1_LEFTMOST,    // Tracking1 在最左
 
 	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲
 	// 增量。增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后
@@ -89,17 +89,17 @@ var cfg = car.Config{
 var pins = board.Akeman
 
 const (
-	// steeringServoChannel 是 PCA9685 上前轮转向舵机的通道；sonarServoChannel
+	// STEERING_SERVO_CHANNEL 是 PCA9685 上前轮转向舵机的通道；SONAR_SERVO_CHANNEL
 	// 是 HC-SR04 扫描舵机的通道。
-	steeringServoChannel uint8 = 0
-	sonarServoChannel    uint8 = 1
+	STEERING_SERVO_CHANNEL uint8 = 0
+	SONAR_SERVO_CHANNEL    uint8 = 1
 
-	// firmwareVersion 显示在 OLED 最后一行。
-	firmwareVersion = "v2.0"
+	// FIRMWARE_VERSION 显示在 OLED 最后一行。
+	FIRMWARE_VERSION = "v2.0"
 
-	// motorHasSTBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V；驱动不配置
+	// MOTOR_HAS_STBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V；驱动不配置
 	// PB0。若模块把 STBY 改接 GPIO，把这里改为 true。
-	motorHasSTBY = false
+	MOTOR_HAS_STBY = false
 )
 
 // motorCalib 只改接线极性，不改控制层混控符号。实车步骤见
@@ -113,16 +113,16 @@ var motorCalib = motor.Calib{
 
 const (
 	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
-	ps2ReadTicks      uint32 = 5 // 50ms：PS2 快读
-	irReadTicks       uint32 = 5 // 50ms：IR 直接轮询 GPIO
-	sonarTriggerTicks uint32 = 5 // 50ms：Take 上次回波，Trigger 下次
-	mpuUpdateTicks    uint32 = 2 // 20ms：MPU6050 采样与 yaw 积分
-	encoderReadTicks  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
+	PS2_READ_TICKS      uint32 = 5 // 50ms：PS2 快读
+	IR_READ_TICKS       uint32 = 5 // 50ms：IR 直接轮询 GPIO
+	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：Take 上次回波，Trigger 下次
+	MPU_UPDATE_TICKS    uint32 = 2 // 20ms：MPU6050 采样与 yaw 积分
+	ENCODER_READ_TICKS  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
 
-	ps2ReconfigIntervalMs int64 = 1000 // 缺失接收机最多每秒重握手一次
-	ps2FailLimit          uint8 = 3    // 连续 3 个坏包 = 接收机掉线
-	telemetryIntervalMs   int64 = 100  // 遥测事件周期
-	drawIntervalMs        int64 = 250  // 整屏重绘周期
-	flushIntervalMs       int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
-	mpuCalibrateDelayMs   int64 = 2000 // 校准前的静止提示时间
+	PS2_RECONFIG_INTERVAL_MS int64 = 1000 // 缺失接收机最多每秒重握手一次
+	PS2_FAIL_LIMIT           uint8 = 3    // 连续 3 个坏包 = 接收机掉线
+	TELEMETRY_INTERVAL_MS    int64 = 100  // 遥测事件周期
+	DRAW_INTERVAL_MS         int64 = 250  // 整屏重绘周期
+	FLUSH_INTERVAL_MS        int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
+	MPU_CALIBRATE_DELAY_MS   int64 = 2000 // 校准前的静止提示时间
 )

@@ -29,11 +29,11 @@ func TestPageLayout(t *testing.T) {
 // TestPageSlices 验证常量取值，并确认 Page 返回的是显存视图而非拷贝。
 func TestPageSlices(t *testing.T) {
 	var b fb.Buffer
-	if fb.Width != 128 || fb.Height != 64 || fb.Pages != 8 || fb.BufLen != 1024 {
-		t.Fatalf("constants: %d %d %d %d", fb.Width, fb.Height, fb.Pages, fb.BufLen)
+	if fb.WIDTH != 128 || fb.HEIGHT != 64 || fb.PAGES != 8 || fb.BUF_LEN != 1024 {
+		t.Fatalf("constants: %d %d %d %d", fb.WIDTH, fb.HEIGHT, fb.PAGES, fb.BUF_LEN)
 	}
-	for page := 0; page < fb.Pages; page++ {
-		if got := len(b.Page(page)); got != fb.Width {
+	for page := 0; page < fb.PAGES; page++ {
+		if got := len(b.Page(page)); got != fb.WIDTH {
 			t.Fatalf("page %d len=%d", page, got)
 		}
 	}
@@ -42,7 +42,7 @@ func TestPageSlices(t *testing.T) {
 	if b.Page(3)[0] != 0xFF {
 		t.Fatal("Page does not alias the buffer")
 	}
-	if b.Page(-1) != nil || b.Page(fb.Pages) != nil {
+	if b.Page(-1) != nil || b.Page(fb.PAGES) != nil {
 		t.Fatal("out-of-range page should be nil")
 	}
 }
@@ -64,7 +64,7 @@ func TestSetPixelClips(t *testing.T) {
 	b.SetPixel(0, -1, true)
 	b.SetPixel(128, 0, true)
 	b.SetPixel(0, 64, true)
-	for page := 0; page < fb.Pages; page++ {
+	for page := 0; page < fb.PAGES; page++ {
 		if b.Dirty(page) {
 			t.Fatalf("page %d dirty after clipped writes", page)
 		}
@@ -132,7 +132,7 @@ func TestShowLineBytesMatchesShowLine(t *testing.T) {
 	text := "Lv:90 T:10101 ~ok"
 	want.ShowLine(4, text)
 	got.ShowLineBytes(4, []byte(text))
-	for page := 0; page < fb.Pages; page++ {
+	for page := 0; page < fb.PAGES; page++ {
 		for i := range want.Page(page) {
 			if want.Page(page)[i] != got.Page(page)[i] {
 				t.Fatalf("page %d byte %d differs: %02X vs %02X",
@@ -157,8 +157,8 @@ func TestShowLineBytesNoAlloc(t *testing.T) {
 func TestShowLineRowBounds(t *testing.T) {
 	var b fb.Buffer
 	b.ShowLine(-1, "A")
-	b.ShowLine(fb.Pages, "A")
-	for page := 0; page < fb.Pages; page++ {
+	b.ShowLine(fb.PAGES, "A")
+	for page := 0; page < fb.PAGES; page++ {
 		if b.Dirty(page) {
 			t.Fatalf("page %d dirty after out-of-range ShowLine", page)
 		}
@@ -171,7 +171,7 @@ func TestClear(t *testing.T) {
 	b.SetPixel(0, 0, true)
 	b.SetPixel(127, 63, true)
 	b.Clear()
-	for page := 0; page < fb.Pages; page++ {
+	for page := 0; page < fb.PAGES; page++ {
 		if !b.Dirty(page) {
 			t.Fatalf("page %d not dirty after Clear", page)
 		}
@@ -187,7 +187,7 @@ func TestClear(t *testing.T) {
 func TestMarkAllDirty(t *testing.T) {
 	var b fb.Buffer
 	b.MarkAllDirty()
-	for page := 0; page < fb.Pages; page++ {
+	for page := 0; page < fb.PAGES; page++ {
 		if !b.Dirty(page) {
 			t.Fatalf("page %d not dirty", page)
 		}
@@ -196,7 +196,7 @@ func TestMarkAllDirty(t *testing.T) {
 	if b.Dirty(0) {
 		t.Fatal("ClearDirty failed")
 	}
-	if b.Dirty(-1) || b.Dirty(fb.Pages) {
+	if b.Dirty(-1) || b.Dirty(fb.PAGES) {
 		t.Fatal("out-of-range page reports dirty")
 	}
 }

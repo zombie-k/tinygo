@@ -54,26 +54,26 @@ func TestSetPIDResets(t *testing.T) {
 // PID 参数按 cfg 装载。
 func TestNewState(t *testing.T) {
 	cfg := Config{
-		DefaultMode:        ModeTracker,
+		DefaultMode:        MODE_TRACKER,
 		TrackerKp:          300,
 		TrackerKi:          0,
 		TrackerKd:          800,
 		TrackerMaxIntegral: 100000,
 	}
 	st := NewState(cfg)
-	if st.Mode != ModeTracker {
+	if st.Mode != MODE_TRACKER {
 		t.Fatalf("mode %d", st.Mode)
 	}
 	if st.Level != 0 {
 		t.Fatalf("level %d", st.Level)
 	}
-	if st.Armed || st.Failsafe || st.Reason != FailsafeNone {
+	if st.Armed || st.Failsafe || st.Reason != FAILSAFE_NONE {
 		t.Fatalf("safety %+v", st.Safety)
 	}
 	if !st.TelemetryEnabled {
 		t.Fatal("telemetry disabled")
 	}
-	if st.Avoid.Phase != AvoidIdle {
+	if st.Avoid.Phase != AVOID_IDLE {
 		t.Fatalf("avoid phase %d", st.Avoid.Phase)
 	}
 	if st.PID.Kp != 300 || st.PID.Ki != 0 || st.PID.Kd != 800 || st.PID.maxIntegral != 100000 {

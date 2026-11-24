@@ -37,17 +37,17 @@ const (
 	CLOCK_INTERNAL = 0x00 // PWR_MGMT_1 clock = internal 8 MHz; clears SLEEP
 )
 
-// CalibrateGyroSamples 是 Calibrate 用来求陀螺零偏的静止样本数。
-const CalibrateGyroSamples = 256
+// CALIBRATE_GYRO_SAMPLES 是 Calibrate 用来求陀螺零偏的静止样本数。
+const CALIBRATE_GYRO_SAMPLES = 256
 
 // GyroDeadzoneDefault 是积分时滤除微小角速度的死区，单位 µ°/s：
 // 1.5 °/s = 1,500,000。
 const GyroDeadzoneDefault int32 = 1500000
 
-// YawAxisZ、YawAxisY 选择 yaw 积分轴：水平放置用 Z，竖直安装的板子用 Y。
+// YAW_AXIS_Z、YAW_AXIS_Y 选择 yaw 积分轴：水平放置用 Z，竖直安装的板子用 Y。
 const (
-	YawAxisZ = 0
-	YawAxisY = 1
+	YAW_AXIS_Z = 0
+	YAW_AXIS_Y = 1
 )
 
 // Dev 是挂在一条 I²C 总线上的 MPU6050。
@@ -70,7 +70,7 @@ type Dev struct {
 
 	gyroDeadzone int32 // 单位 µ°/s；0 表示关闭死区
 
-	yawAxis uint8 // YawAxisZ 或 YawAxisY
+	yawAxis uint8 // YAW_AXIS_Z 或 YAW_AXIS_Y
 	yawSign int32 // 1 或 -1
 
 	healthy bool // 最近一次传感器读取或校准是否成功
@@ -83,7 +83,7 @@ func New(bus drivers.I2C) (*Dev, error) {
 		bus:          bus,
 		address:      Address,
 		gyroDeadzone: GyroDeadzoneDefault,
-		yawAxis:      YawAxisZ,
+		yawAxis:      YAW_AXIS_Z,
 		yawSign:      1,
 	}
 	if err := d.configure(); err != nil {
@@ -141,13 +141,13 @@ func be16(hi, lo byte) int16 {
 }
 
 // SetYawAxis 选择用于 yaw 积分的陀螺轴与符号。
-// 水平放置用 YawAxisZ；竖直安装且转向相反时通常用 YawAxisY 加 sign=-1。
-// 非 YawAxisY 的轴值都归一为 Z，sign 非负归一为 +1。
+// 水平放置用 YAW_AXIS_Z；竖直安装且转向相反时通常用 YAW_AXIS_Y 加 sign=-1。
+// 非 YAW_AXIS_Y 的轴值都归一为 Z，sign 非负归一为 +1。
 func (d *Dev) SetYawAxis(axis uint8, sign int32) {
-	if axis == YawAxisY {
-		d.yawAxis = YawAxisY
+	if axis == YAW_AXIS_Y {
+		d.yawAxis = YAW_AXIS_Y
 	} else {
-		d.yawAxis = YawAxisZ
+		d.yawAxis = YAW_AXIS_Z
 	}
 	if sign < 0 {
 		d.yawSign = -1
@@ -162,7 +162,7 @@ func (d *Dev) SetYawAxis(axis uint8, sign int32) {
 func (d *Dev) Calibrate() {
 	var sumX, sumY, sumZ int64
 	var n int64
-	for i := 0; i < CalibrateGyroSamples; i++ {
+	for i := 0; i < CALIBRATE_GYRO_SAMPLES; i++ {
 		s, err := d.readSample()
 		if err != nil {
 			continue
@@ -223,7 +223,7 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	rotZ := s.gz - d.gyroZ0
 
 	rot := rotZ
-	if d.yawAxis == YawAxisY {
+	if d.yawAxis == YAW_AXIS_Y {
 		rot = rotY
 	}
 	// 死区：|rot| < 1.5 °/s 时视为静止；边界值本身不滤除。

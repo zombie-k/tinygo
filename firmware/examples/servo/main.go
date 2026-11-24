@@ -15,15 +15,15 @@ import (
 	"machine"
 	"time"
 
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/servo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"tinygo.org/x/drivers/pca9685"
 )
 
 const (
-	steeringChannel uint8 = 0 // AkeMan ch0
-	sonarChannel    uint8 = 1 // 两车 ch1
+	STEERING_CHANNEL uint8 = 0 // AkeMan ch0
+	SONAR_CHANNEL    uint8 = 1 // 两车 ch1
 )
 
 func main() {
@@ -42,23 +42,23 @@ func main() {
 	time.Sleep(50 * time.Millisecond)
 
 	pca := pca9685.New(machine.I2C1, 0x40)
-	pca.Configure(pca9685.PWMConfig{Period: servo.PeriodNs})
+	pca.Configure(pca9685.PWMConfig{Period: servo.PERIOD_NS})
 	ctrl := servo.New(&pca)
 
 	// 先把两路放到安全中位，再开始缓慢摆动。
-	ctrl.SetAngle(steeringChannel, 90)
-	ctrl.SetAngle(sonarChannel, 90)
+	ctrl.SetAngle(STEERING_CHANNEL, 90)
+	ctrl.SetAngle(SONAR_CHANNEL, 90)
 	time.Sleep(time.Second)
 
 	for {
 		for _, angle := range []int{60, 90, 120} {
 			demo.WriteKV("[servo] ch0 angle", angle)
-			ctrl.SetAngle(steeringChannel, angle)
+			ctrl.SetAngle(STEERING_CHANNEL, angle)
 			time.Sleep(700 * time.Millisecond)
 		}
 		for _, angle := range []int{45, 90, 135} {
 			demo.WriteKV("[servo] ch1 angle", angle)
-			ctrl.SetAngle(sonarChannel, angle)
+			ctrl.SetAngle(SONAR_CHANNEL, angle)
 			time.Sleep(700 * time.Millisecond)
 		}
 	}

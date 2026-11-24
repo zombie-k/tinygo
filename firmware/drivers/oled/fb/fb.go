@@ -6,19 +6,19 @@
 // 单位：坐标 x∈[0,127]、y∈[0,63]，页号 row∈[0,7]，每页 8 个像素高。
 package fb
 
-// Width、Height、Pages、BufLen 描述屏幕尺寸与显存大小：128x64 像素、
+// WIDTH、HEIGHT、PAGES、BUF_LEN 描述屏幕尺寸与显存大小：128x64 像素、
 // 8 页、1024 字节（每页 128 字节，每字节竖排 8 个像素）。
 const (
-	Width  = 128
-	Height = 64
-	Pages  = Height / 8 // 8
-	BufLen = Width * Pages
+	WIDTH   = 128
+	HEIGHT  = 64
+	PAGES   = HEIGHT / 8 // 8
+	BUF_LEN = WIDTH * PAGES
 )
 
 // Buffer 是一整屏图像，外加每页一个 dirty 标志。
 type Buffer struct {
-	pix   [BufLen]byte // 1024 字节显存
-	dirty [Pages]bool
+	pix   [BUF_LEN]byte // 1024 字节显存
+	dirty [PAGES]bool
 }
 
 // Clear 清空图像并把所有页标脏：把可见像素擦掉也是对屏幕的一次修改，
@@ -33,12 +33,12 @@ func (b *Buffer) Clear() {
 // SetPixel 打开或关闭一个像素，越界坐标直接裁剪。
 // 只有字节内容真的变化时才把该页标脏，避免无意义的 I²C 刷新。
 func (b *Buffer) SetPixel(x, y int16, on bool) {
-	if x < 0 || x >= Width || y < 0 || y >= Height {
+	if x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT {
 		return
 	}
 	// 页内布局：页号 = y/8，页内位 = y%8（bit0 在最上）。
 	page := int(y >> 3)
-	i := page*Width + int(x)
+	i := page*WIDTH + int(x)
 	mask := byte(1) << uint(y&7)
 	if on {
 		if b.pix[i]&mask != 0 {
@@ -68,13 +68,13 @@ func (b *Buffer) ShowLine(row int, text string) {
 // ShowLineBytes 是 ShowLine 的字节切片版本。调用方切片已存在时完全不分配
 // 内存，适合周期性的 UI 重绘。
 func (b *Buffer) ShowLineBytes(row int, text []byte) {
-	if row < 0 || row >= Pages {
+	if row < 0 || row >= PAGES {
 		return
 	}
 	top := int16(row * 8)
 	x := 0
 	for i := 0; i < len(text); i++ {
-		if x >= Width {
+		if x >= WIDTH {
 			return // 行满，截断剩余字符
 		}
 		ch := text[i]
@@ -103,10 +103,10 @@ func (b *Buffer) MarkAllDirty() {
 // Page 返回第 page 页（0..7）的 128 字节切片，直接指向显存，不分配内存。
 // 页号越界返回 nil。该切片是视图，调用方不得修改。
 func (b *Buffer) Page(page int) []byte {
-	if page < 0 || page >= Pages {
+	if page < 0 || page >= PAGES {
 		return nil
 	}
-	return b.pix[page*Width : (page+1)*Width]
+	return b.pix[page*WIDTH : (page+1)*WIDTH]
 }
 
 // Bytes 返回完整 1024 字节显存的只读视图，按页连续排列（page*128+x）。
@@ -117,7 +117,7 @@ func (b *Buffer) Bytes() []byte {
 
 // Dirty 报告该页自上次成功刷新后是否发生过变化。页号越界返回 false。
 func (b *Buffer) Dirty(page int) bool {
-	if page < 0 || page >= Pages {
+	if page < 0 || page >= PAGES {
 		return false
 	}
 	return b.dirty[page]
@@ -125,7 +125,7 @@ func (b *Buffer) Dirty(page int) bool {
 
 // ClearDirty 记录该页已经成功刷新到显示屏。页号越界时为空操作。
 func (b *Buffer) ClearDirty(page int) {
-	if page < 0 || page >= Pages {
+	if page < 0 || page >= PAGES {
 		return
 	}
 	b.dirty[page] = false

@@ -10,10 +10,10 @@ STM32（以及大多数 Cortex-M3/M4 芯片）内部有一个调试单元叫做 
 /*
 // --- Cortex-M DWT 寄存器定义 ---
 const (
-	DemCr     = 0xE000EDFC
-	DwtCtrl   = 0xE0001000
-	DwtCycCnt = 0xE0001004
-	DwtLar    = 0xE000FB00
+	DEM_CR     = 0xE000EDFC
+	DWT_CTRL   = 0xE0001000
+	DWT_CYCCNT = 0xE0001004
+	DWT_LAR    = 0xE000FB00
 )
 
 const (
@@ -26,8 +26,8 @@ var (
 	cpuFreq         uint32 // CPU 主频 (Hz)
 	cyclesPerMicros uint32 // 每微秒周期数 (缓存用于快速计算) // 72MHz 下，1us = 72 cycles
 
-	regCycCnt = (*volatile.Register32)(unsafe.Pointer(uintptr(DwtCycCnt)))
-	regCtrl   = (*volatile.Register32)(unsafe.Pointer(uintptr(DwtCtrl)))
+	regCycCnt = (*volatile.Register32)(unsafe.Pointer(uintptr(DWT_CYCCNT)))
+	regCtrl   = (*volatile.Register32)(unsafe.Pointer(uintptr(DWT_CTRL)))
 )
 
 func Enable() bool {
@@ -35,17 +35,17 @@ func Enable() bool {
 		return true
 	}
 	// 1. 软件解锁
-	lar := (*uint32)(unsafe.Pointer(uintptr(DwtLar)))
+	lar := (*uint32)(unsafe.Pointer(uintptr(DWT_LAR)))
 	*lar = 0xC5ACCE55
 
 	// 2. 开启调试时钟
-	demcr := (*uint32)(unsafe.Pointer(uintptr(DemCr)))
+	demcr := (*uint32)(unsafe.Pointer(uintptr(DEM_CR)))
 	*demcr |= 0x0100000
 
 	regCycCnt.Set(0)
 
 	// 3. 开启周期计数
-	//dwtCtrl := (*uint32)(unsafe.Pointer(uintptr(DwtCtrl)))
+	//dwtCtrl := (*uint32)(unsafe.Pointer(uintptr(DWT_CTRL)))
 	//*dwtCtrl |= 1
 	currentCtrl := regCtrl.Get()
 	regCtrl.Set(currentCtrl | 1)

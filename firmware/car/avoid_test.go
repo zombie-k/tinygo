@@ -11,27 +11,27 @@ import "testing"
 // 验证触发后进入 Stopping，100ms 后到 ScanSet 并对准 180°；
 // 稳定结束且回波仍无效时记为 0mm（阻塞），不会当成 999mm 通畅。
 func TestAvoidScanAndTurn(t *testing.T) {
-	cfg := Config{ObstacleDistThresholdMM: 350, ScanSettleMs: 250, AvoidCooldownMs: 300, TankTurnSpeedPct: 50, AvoidTurnMode: AvoidTurnTank, Turn45TimeoutMs: 2500, Turn90TimeoutMs: 3000, Turn180TimeoutMs: 4000}
+	cfg := Config{ObstacleDistThresholdMM: 350, ScanSettleMs: 250, AvoidCooldownMs: 300, TankTurnSpeedPct: 50, AvoidTurnMode: AVOID_TURN_TANK, Turn45TimeoutMs: 2500, Turn90TimeoutMs: 3000, Turn180TimeoutMs: 4000}
 	var st AvoidState
 	in := AvoidInput{NowMs: 0, DistMM: 200, DistValid: true, Armed: true, CruiseThrottle: 50, Config: cfg}
 	out := UpdateAvoid(&st, in)
-	if st.Phase != AvoidStopping || out.Avoiding != true {
+	if st.Phase != AVOID_STOPPING || out.Avoiding != true {
 		t.Fatalf("phase=%d out=%+v", st.Phase, out)
 	}
 	in.NowMs = 100
 	in.DistValid = false
 	out = UpdateAvoid(&st, in)
-	if st.Phase != AvoidScanSet || out.SonarAngle != 180 {
+	if st.Phase != AVOID_SCAN_SET || out.SonarAngle != 180 {
 		t.Fatalf("phase=%d angle=%d", st.Phase, out.SonarAngle)
 	}
 	in.NowMs = 350
 	UpdateAvoid(&st, in) // ScanSet → ScanSettle
-	if st.Phase != AvoidScanSettle {
+	if st.Phase != AVOID_SCAN_SETTLE {
 		t.Fatalf("phase=%d", st.Phase)
 	}
 	in.NowMs = 600
 	UpdateAvoid(&st, in) // ScanSettle：到位但回波仍无效，再等一帧
-	if st.Phase != AvoidScanSettle {
+	if st.Phase != AVOID_SCAN_SETTLE {
 		t.Fatalf("want extra echo wait, phase=%d", st.Phase)
 	}
 	in.NowMs = 650
@@ -43,32 +43,32 @@ func TestAvoidScanAndTurn(t *testing.T) {
 
 // 验证 IMU 不可用时按 Turn90TimeoutMs 超时刹车并进入 Cooldown，不会无限旋转。
 func TestAvoidTurnTimeFallback(t *testing.T) {
-	cfg := Config{AvoidTurnMode: AvoidTurnTank, TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300}
-	st := AvoidState{Phase: AvoidTurn, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, PhaseStartMs: 0}
+	cfg := Config{AvoidTurnMode: AVOID_TURN_TANK, TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300}
+	st := AvoidState{Phase: AVOID_TURN, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, PhaseStartMs: 0}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 3001, Armed: true, IMUOK: false, Config: cfg})
 	if out.Left != 0 || out.Right != 0 {
 		t.Fatalf("should stop at timeout: %+v", out)
 	}
-	if st.Phase != AvoidCooldown {
+	if st.Phase != AVOID_COOLDOWN {
 		t.Fatalf("phase=%d", st.Phase)
 	}
 }
 
 // 验证 yaw 跨过 ±180° 后仍按累计角差结束 90° 转向（不做最短角归一化）。
 func TestAvoidTurnContinuousYawBeyond180(t *testing.T) {
-	cfg := Config{AvoidTurnMode: AvoidTurnTank, TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300, TurnToleranceCentiDeg: 500, YawSign: 1}
-	st := AvoidState{Phase: AvoidTurn, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, PhaseStartMs: 0, StartYaw: 17000}
+	cfg := Config{AvoidTurnMode: AVOID_TURN_TANK, TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300, TurnToleranceCentiDeg: 500, YawSign: 1}
+	st := AvoidState{Phase: AVOID_TURN, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, PhaseStartMs: 0, StartYaw: 17000}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 100, Armed: true, YawCentiDeg: 26000, IMUOK: true, Config: cfg})
-	if st.Phase != AvoidCooldown || out.Left != 0 || out.Right != 0 {
+	if st.Phase != AVOID_COOLDOWN || out.Left != 0 || out.Right != 0 {
 		t.Fatalf("phase=%d out=%+v", st.Phase, out)
 	}
 }
 
 // 验证 disarm 立即复位 FSM 并输出零运动。
 func TestAvoidDisarmStopsTurn(t *testing.T) {
-	st := AvoidState{Phase: AvoidTurn, PhaseStartMs: 0}
+	st := AvoidState{Phase: AVOID_TURN, PhaseStartMs: 0}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 10, Armed: false, Config: Config{}})
-	if st.Phase != AvoidIdle || out.Left != 0 || out.Right != 0 {
+	if st.Phase != AVOID_IDLE || out.Left != 0 || out.Right != 0 {
 		t.Fatalf("phase=%d out=%+v", st.Phase, out)
 	}
 }
@@ -82,7 +82,7 @@ func avoidTestConfig() Config {
 		ScanSettleMs:              250,
 		AvoidCooldownMs:           300,
 		AvoidPrefer45HysteresisMM: 100,
-		AvoidTurnMode:             AvoidTurnTank,
+		AvoidTurnMode:             AVOID_TURN_TANK,
 		TankTurnSpeedPct:          50,
 		ArcTurnThrottlePct:        60,
 		Turn45TimeoutMs:           2500,
@@ -102,28 +102,28 @@ func TestAvoidIdleCruiseAndTrigger(t *testing.T) {
 	if out.Avoiding || out.Throttle != 40 || out.Left != 40 || out.Right != 40 || out.SonarAngle != 90 {
 		t.Fatalf("idle out=%+v", out)
 	}
-	if st.Phase != AvoidIdle {
+	if st.Phase != AVOID_IDLE {
 		t.Fatalf("idle phase=%d", st.Phase)
 	}
 
 	// 距离恰好等于阈值仍视为可通行。
 	var eq AvoidState
 	UpdateAvoid(&eq, AvoidInput{NowMs: 0, DistMM: 350, DistValid: true, Armed: true, Config: cfg})
-	if eq.Phase != AvoidIdle {
+	if eq.Phase != AVOID_IDLE {
 		t.Fatalf("threshold phase=%d", eq.Phase)
 	}
 
 	// 无效读数永不触发。
 	var bad AvoidState
 	UpdateAvoid(&bad, AvoidInput{NowMs: 0, DistMM: 10, DistValid: false, Armed: true, Config: cfg})
-	if bad.Phase != AvoidIdle {
+	if bad.Phase != AVOID_IDLE {
 		t.Fatalf("invalid phase=%d", bad.Phase)
 	}
 
 	// 即使声呐无读数，任一 IR 见障碍也应触发。
 	var ir AvoidState
 	UpdateAvoid(&ir, AvoidInput{NowMs: 0, DistValid: false, IRLeft: true, Armed: true, Config: cfg})
-	if ir.Phase != AvoidStopping {
+	if ir.Phase != AVOID_STOPPING {
 		t.Fatalf("ir phase=%d", ir.Phase)
 	}
 }
@@ -133,13 +133,13 @@ func TestAvoidIdleCruiseAndTrigger(t *testing.T) {
 func TestAvoidScanSequenceAndChooseStraight(t *testing.T) {
 	cfg := avoidTestConfig()
 	dists := [4]int32{300, 400, 600, 800} // 最优为右 90°（index 3）
-	st := AvoidState{Phase: AvoidStopping}
+	st := AvoidState{Phase: AVOID_STOPPING}
 	in := AvoidInput{Armed: true, CruiseThrottle: 50, Config: cfg}
 
 	var angles []int16
 	var last int16 = -1
 	var now int64
-	for now = 0; now <= 5000 && st.Phase != AvoidTurn; now += 10 {
+	for now = 0; now <= 5000 && st.Phase != AVOID_TURN; now += 10 {
 		idx := st.AngleIndex
 		if idx >= len(dists) {
 			idx = len(dists) - 1
@@ -153,7 +153,7 @@ func TestAvoidScanSequenceAndChooseStraight(t *testing.T) {
 			last = out.SonarAngle
 		}
 	}
-	if st.Phase != AvoidTurn {
+	if st.Phase != AVOID_TURN {
 		t.Fatalf("scan did not finish: phase=%d now=%d", st.Phase, now)
 	}
 	wantAngles := []int16{90, 180, 135, 45, 0, 90}
@@ -179,30 +179,30 @@ func TestAvoidChooseIRFusion(t *testing.T) {
 	cfg := avoidTestConfig()
 
 	// 左 IR 封锁左侧两个扇区：转右 45°。
-	left := AvoidState{Phase: AvoidChoose, Dists: [4]int32{999, 999, 999, 999}}
+	left := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{999, 999, 999, 999}}
 	UpdateAvoid(&left, AvoidInput{NowMs: 0, Armed: true, IRLeft: true, Config: cfg})
-	if left.Phase != AvoidTurn || left.TurnLeft || left.TargetCentiDeg != 4500 || left.TurnTimeoutMs != 2500 {
+	if left.Phase != AVOID_TURN || left.TurnLeft || left.TargetCentiDeg != 4500 || left.TurnTimeoutMs != 2500 {
 		t.Fatalf("left ir: %+v", left)
 	}
 
 	// 右 IR 封锁右侧两个扇区：转左 90°。
-	right := AvoidState{Phase: AvoidChoose, Dists: [4]int32{999, 800, 999, 999}}
+	right := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{999, 800, 999, 999}}
 	UpdateAvoid(&right, AvoidInput{NowMs: 0, Armed: true, IRRight: true, Config: cfg})
-	if right.Phase != AvoidTurn || !right.TurnLeft || right.TargetCentiDeg != 9000 || right.TurnTimeoutMs != 3000 {
+	if right.Phase != AVOID_TURN || !right.TurnLeft || right.TargetCentiDeg != 9000 || right.TurnTimeoutMs != 3000 {
 		t.Fatalf("right ir: %+v", right)
 	}
 
 	// 融合后的左 90° 只比左 45° 略好，正常的 45° 优先仍适用。
-	pref := AvoidState{Phase: AvoidChoose, Dists: [4]int32{999, 950, 999, 999}}
+	pref := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{999, 950, 999, 999}}
 	UpdateAvoid(&pref, AvoidInput{NowMs: 0, Armed: true, IRRight: true, Config: cfg})
-	if pref.Phase != AvoidTurn || !pref.TurnLeft || pref.TargetCentiDeg != 4500 {
+	if pref.Phase != AVOID_TURN || !pref.TurnLeft || pref.TargetCentiDeg != 4500 {
 		t.Fatalf("right ir prefer45: %+v", pref)
 	}
 
 	// 双 IR 全阻塞：所有扇区为 0，触发 180° 规则。
-	both := AvoidState{Phase: AvoidChoose, Dists: [4]int32{999, 999, 999, 999}}
+	both := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{999, 999, 999, 999}}
 	UpdateAvoid(&both, AvoidInput{NowMs: 0, Armed: true, IRLeft: true, IRRight: true, Config: cfg})
-	if both.Phase != AvoidTurn || !both.TurnLeft || both.TargetCentiDeg != 18000 || both.TurnTimeoutMs != 4000 {
+	if both.Phase != AVOID_TURN || !both.TurnLeft || both.TargetCentiDeg != 18000 || both.TurnTimeoutMs != 4000 {
 		t.Fatalf("both ir: %+v", both)
 	}
 }
@@ -212,23 +212,23 @@ func TestAvoidChoosePrefers45(t *testing.T) {
 	cfg := avoidTestConfig()
 
 	// 左 90° 最佳，但左 45° 在滞回范围内：优先 45°。
-	pref := AvoidState{Phase: AvoidChoose, Dists: [4]int32{500, 450, 100, 100}}
+	pref := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{500, 450, 100, 100}}
 	UpdateAvoid(&pref, AvoidInput{NowMs: 0, Armed: true, Config: cfg})
-	if pref.Phase != AvoidTurn || !pref.TurnLeft || pref.TargetCentiDeg != 4500 {
+	if pref.Phase != AVOID_TURN || !pref.TurnLeft || pref.TargetCentiDeg != 4500 {
 		t.Fatalf("prefer45: %+v", pref)
 	}
 
 	// 45° 邻扇区落后超出滞回：保持 90°。
-	keep := AvoidState{Phase: AvoidChoose, Dists: [4]int32{500, 350, 100, 100}}
+	keep := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{500, 350, 100, 100}}
 	UpdateAvoid(&keep, AvoidInput{NowMs: 0, Armed: true, Config: cfg})
-	if keep.Phase != AvoidTurn || !keep.TurnLeft || keep.TargetCentiDeg != 9000 {
+	if keep.Phase != AVOID_TURN || !keep.TurnLeft || keep.TargetCentiDeg != 9000 {
 		t.Fatalf("keep90: %+v", keep)
 	}
 
 	// 右侧镜像。
-	right := AvoidState{Phase: AvoidChoose, Dists: [4]int32{100, 100, 450, 500}}
+	right := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{100, 100, 450, 500}}
 	UpdateAvoid(&right, AvoidInput{NowMs: 0, Armed: true, Config: cfg})
-	if right.Phase != AvoidTurn || right.TurnLeft || right.TargetCentiDeg != 4500 {
+	if right.Phase != AVOID_TURN || right.TurnLeft || right.TargetCentiDeg != 4500 {
 		t.Fatalf("right45: %+v", right)
 	}
 }
@@ -237,16 +237,16 @@ func TestAvoidChoosePrefers45(t *testing.T) {
 func TestAvoidAllBlockedTurns180(t *testing.T) {
 	cfg := avoidTestConfig()
 
-	st := AvoidState{Phase: AvoidChoose, Dists: [4]int32{100, 100, 100, 100}}
+	st := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{100, 100, 100, 100}}
 	UpdateAvoid(&st, AvoidInput{NowMs: 0, Armed: true, Config: cfg})
-	if st.Phase != AvoidTurn || !st.TurnLeft || st.TargetCentiDeg != 18000 || st.TurnTimeoutMs != 4000 {
+	if st.Phase != AVOID_TURN || !st.TurnLeft || st.TargetCentiDeg != 18000 || st.TurnTimeoutMs != 4000 {
 		t.Fatalf("default left: %+v", st)
 	}
 
 	// 只有右 IR 参与：改为向右转。
-	ir := AvoidState{Phase: AvoidChoose, Dists: [4]int32{100, 100, 100, 100}}
+	ir := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{100, 100, 100, 100}}
 	UpdateAvoid(&ir, AvoidInput{NowMs: 0, Armed: true, IRRight: true, Config: cfg})
-	if ir.Phase != AvoidTurn || ir.TurnLeft || ir.TargetCentiDeg != 18000 || ir.TurnTimeoutMs != 4000 {
+	if ir.Phase != AVOID_TURN || ir.TurnLeft || ir.TargetCentiDeg != 18000 || ir.TurnTimeoutMs != 4000 {
 		t.Fatalf("right only: %+v", ir)
 	}
 }
@@ -254,7 +254,7 @@ func TestAvoidAllBlockedTurns180(t *testing.T) {
 // 验证坦克转向输出：轮速反向等幅，油门/转向/舵机均保持 0。
 func TestAvoidTankTurnOutput(t *testing.T) {
 	cfg := avoidTestConfig()
-	st := AvoidState{Phase: AvoidTurn, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
+	st := AvoidState{Phase: AVOID_TURN, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 10, Armed: true, Config: cfg})
 	if !out.Avoiding || out.Throttle != 0 || out.Turn != 0 || out.Steering != 0 {
 		t.Fatalf("tank out=%+v", out)
@@ -263,7 +263,7 @@ func TestAvoidTankTurnOutput(t *testing.T) {
 		t.Fatalf("tank wheels l=%d r=%d", out.Left, out.Right)
 	}
 
-	st = AvoidState{Phase: AvoidTurn, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
+	st = AvoidState{Phase: AVOID_TURN, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
 	out = UpdateAvoid(&st, AvoidInput{NowMs: 10, Armed: true, Config: cfg})
 	if out.Left != 50 || out.Right != -50 {
 		t.Fatalf("tank right wheels l=%d r=%d", out.Left, out.Right)
@@ -273,15 +273,15 @@ func TestAvoidTankTurnOutput(t *testing.T) {
 // 验证弧线转向输出：油门 60、转向 ±100，阿克曼混控使内轮为 0、外轮为 60。
 func TestAvoidArcTurnOutput(t *testing.T) {
 	cfg := avoidTestConfig()
-	cfg.AvoidTurnMode = AvoidTurnArc
+	cfg.AvoidTurnMode = AVOID_TURN_ARC
 
-	st := AvoidState{Phase: AvoidTurn, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
+	st := AvoidState{Phase: AVOID_TURN, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 10, Armed: true, Config: cfg})
 	if out.Throttle != 60 || out.Turn != -100 || out.Steering != -100 || out.Left != 0 || out.Right != 60 {
 		t.Fatalf("arc left out=%+v", out)
 	}
 
-	st = AvoidState{Phase: AvoidTurn, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
+	st = AvoidState{Phase: AVOID_TURN, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
 	out = UpdateAvoid(&st, AvoidInput{NowMs: 10, Armed: true, Config: cfg})
 	if out.Throttle != 60 || out.Turn != 100 || out.Steering != 100 || out.Left != 60 || out.Right != 0 {
 		t.Fatalf("arc right out=%+v", out)
@@ -294,24 +294,24 @@ func TestAvoidYawEndsTurn(t *testing.T) {
 	cfg := avoidTestConfig()
 
 	// 左转且 yaw 顺时针增大：-8500（0.01°）达到 9000 目标减去 500 容差。
-	st := AvoidState{Phase: AvoidTurn, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, StartYaw: 1000}
+	st := AvoidState{Phase: AVOID_TURN, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, StartYaw: 1000}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 100, Armed: true, IMUOK: true, YawCentiDeg: 1000 - 8500, Config: cfg})
-	if st.Phase != AvoidCooldown || out.Left != 0 || out.Right != 0 {
+	if st.Phase != AVOID_COOLDOWN || out.Left != 0 || out.Right != 0 {
 		t.Fatalf("yaw done phase=%d out=%+v", st.Phase, out)
 	}
 
 	// 尚未到达目标：继续转向。
-	st = AvoidState{Phase: AvoidTurn, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, StartYaw: 1000}
+	st = AvoidState{Phase: AVOID_TURN, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, StartYaw: 1000}
 	out = UpdateAvoid(&st, AvoidInput{NowMs: 100, Armed: true, IMUOK: true, YawCentiDeg: 1000 - 4000, Config: cfg})
-	if st.Phase != AvoidTurn || out.Left != -50 || out.Right != 50 {
+	if st.Phase != AVOID_TURN || out.Left != -50 || out.Right != 50 {
 		t.Fatalf("yaw mid phase=%d out=%+v", st.Phase, out)
 	}
 
 	// 负 YawSign 反转右转的 yaw 方向约定。
 	cfg.YawSign = -1
-	st = AvoidState{Phase: AvoidTurn, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, StartYaw: 1000}
+	st = AvoidState{Phase: AVOID_TURN, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, StartYaw: 1000}
 	out = UpdateAvoid(&st, AvoidInput{NowMs: 100, Armed: true, IMUOK: true, YawCentiDeg: 1000 - 9000, Config: cfg})
-	if st.Phase != AvoidCooldown || out.Left != 0 || out.Right != 0 {
+	if st.Phase != AVOID_COOLDOWN || out.Left != 0 || out.Right != 0 {
 		t.Fatalf("yaw inverted phase=%d out=%+v", st.Phase, out)
 	}
 }
@@ -319,20 +319,20 @@ func TestAvoidYawEndsTurn(t *testing.T) {
 // 验证冷却：未满继续刹停且 Avoiding=true；满后回 Idle，下一 tick 恢复巡航。
 func TestAvoidCooldownReturnsToIdle(t *testing.T) {
 	cfg := avoidTestConfig()
-	st := AvoidState{Phase: AvoidCooldown, CooldownStartMs: 1000, PhaseStartMs: 1000}
+	st := AvoidState{Phase: AVOID_COOLDOWN, CooldownStartMs: 1000, PhaseStartMs: 1000}
 
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 1299, Armed: true, CruiseThrottle: 40, Config: cfg})
-	if st.Phase != AvoidCooldown || !out.Avoiding || out.Left != 0 || out.Right != 0 {
+	if st.Phase != AVOID_COOLDOWN || !out.Avoiding || out.Left != 0 || out.Right != 0 {
 		t.Fatalf("cooldown phase=%d out=%+v", st.Phase, out)
 	}
 
 	out = UpdateAvoid(&st, AvoidInput{NowMs: 1300, Armed: true, DistMM: 999, DistValid: true, CruiseThrottle: 40, Config: cfg})
-	if st.Phase != AvoidIdle || out.Avoiding || out.Left != 0 || out.Right != 0 {
+	if st.Phase != AVOID_IDLE || out.Avoiding || out.Left != 0 || out.Right != 0 {
 		t.Fatalf("cooldown end phase=%d out=%+v", st.Phase, out)
 	}
 
 	out = UpdateAvoid(&st, AvoidInput{NowMs: 1310, Armed: true, DistMM: 999, DistValid: true, CruiseThrottle: 40, Config: cfg})
-	if st.Phase != AvoidIdle || out.Avoiding || out.Throttle != 40 || out.Left != 40 || out.Right != 40 {
+	if st.Phase != AVOID_IDLE || out.Avoiding || out.Throttle != 40 || out.Left != 40 || out.Right != 40 {
 		t.Fatalf("resume phase=%d out=%+v", st.Phase, out)
 	}
 }
@@ -340,7 +340,7 @@ func TestAvoidCooldownReturnsToIdle(t *testing.T) {
 // 验证 disarm 清空全部 FSM 状态、零运动且声呐回中。
 func TestAvoidDisarmResetsEverything(t *testing.T) {
 	st := AvoidState{
-		Phase:          AvoidTurn,
+		Phase:          AVOID_TURN,
 		AngleIndex:     3,
 		Dists:          [4]int32{1, 2, 3, 4},
 		TurnLeft:       true,
@@ -354,14 +354,14 @@ func TestAvoidDisarmResetsEverything(t *testing.T) {
 		out.Left != 0 || out.Right != 0 || out.Steering != 0 {
 		t.Fatalf("disarm state=%+v out=%+v", st, out)
 	}
-	if out.SonarAngle != sonarCenterDeg {
+	if out.SonarAngle != SONAR_CENTER_DEG {
 		t.Fatalf("disarm sonar=%d", out.SonarAngle)
 	}
 }
 
 // 验证 ResetAvoid 把全部字段清零。
 func TestResetAvoid(t *testing.T) {
-	st := AvoidState{Phase: AvoidCooldown, CooldownStartMs: 50}
+	st := AvoidState{Phase: AVOID_COOLDOWN, CooldownStartMs: 50}
 	ResetAvoid(&st)
 	if st != (AvoidState{}) {
 		t.Fatalf("reset=%+v", st)
@@ -372,16 +372,16 @@ func TestResetAvoid(t *testing.T) {
 func TestAvoidInvalidEchoNotChosenAsClear(t *testing.T) {
 	cfg := avoidTestConfig()
 
-	allMiss := AvoidState{Phase: AvoidChoose, Dists: [4]int32{0, 0, 0, 0}}
+	allMiss := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{0, 0, 0, 0}}
 	UpdateAvoid(&allMiss, AvoidInput{NowMs: 0, Armed: true, Config: cfg})
-	if allMiss.Phase != AvoidTurn || allMiss.TargetCentiDeg != 18000 {
+	if allMiss.Phase != AVOID_TURN || allMiss.TargetCentiDeg != 18000 {
 		t.Fatalf("all invalid should turn 180: %+v", allMiss)
 	}
 
 	// 只有右前 45° 有有效距离，其余缺失：应右转 45°，而不是朝 999 占位。
-	one := AvoidState{Phase: AvoidChoose, Dists: [4]int32{0, 0, 600, 0}}
+	one := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{0, 0, 600, 0}}
 	UpdateAvoid(&one, AvoidInput{NowMs: 0, Armed: true, Config: cfg})
-	if one.Phase != AvoidTurn || one.TurnLeft || one.TargetCentiDeg != 4500 {
+	if one.Phase != AVOID_TURN || one.TurnLeft || one.TargetCentiDeg != 4500 {
 		t.Fatalf("should prefer valid 45° right: %+v", one)
 	}
 }
@@ -389,9 +389,9 @@ func TestAvoidInvalidEchoNotChosenAsClear(t *testing.T) {
 // DistValid 时到位即可采样，不必再空等超声宽限期。
 func TestAvoidSettleSamplesWhenEchoValid(t *testing.T) {
 	cfg := avoidTestConfig()
-	st := AvoidState{Phase: AvoidScanSettle, AngleIndex: 2, PhaseStartMs: 0}
+	st := AvoidState{Phase: AVOID_SCAN_SETTLE, AngleIndex: 2, PhaseStartMs: 0}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 250, DistMM: 420, DistValid: true, Armed: true, Config: cfg})
-	if st.Phase != AvoidScanSample || st.Dists[2] != 420 {
+	if st.Phase != AVOID_SCAN_SAMPLE || st.Dists[2] != 420 {
 		t.Fatalf("phase=%d dists=%v out=%+v", st.Phase, st.Dists, out)
 	}
 }

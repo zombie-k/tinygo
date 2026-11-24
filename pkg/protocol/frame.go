@@ -22,30 +22,30 @@
 // 并发/内存顺序：编解码器无共享状态，每个 goroutine 各持一个 Decoder 即可；
 // Mailbox 用 atomic 发布/获取，细节集中写在 mailbox.go。
 //
-// 安全边界：LEN 上限 MaxPayload=32（整帧上限 MaxFrame=42）；VER/LEN/CRC/TAIL
+// 安全边界：LEN 上限 MAX_PAYLOAD=32（整帧上限 MAX_FRAME=42）；VER/LEN/CRC/TAIL
 // 任一校验失败都会丢弃当前帧并重新搜索 AA 55 同步头，噪声或截断流不会把
 // 解码器卡死。本包不 import machine/time/unsafe，热路径零堆分配，因此同一
 // 份代码可在 TinyGo 固件与主机侧 Go 程序中使用。
 package protocol
 
 const (
-	Sync0   = 0xAA // 同步头第 1 字节
-	Sync1   = 0x55 // 同步头第 2 字节
-	Version = 0x01 // 当前协议版本，编码时写入 VER 字段，解码时校验
+	SYNC0   = 0xAA // 同步头第 1 字节
+	SYNC1   = 0x55 // 同步头第 2 字节
+	VERSION = 0x01 // 当前协议版本，编码时写入 VER 字段，解码时校验
 
-	TypeReq = 0x01 // 上位机 → 小车的请求
-	TypeRsp = 0x02 // 小车 → 上位机的响应
-	TypeEvt = 0x03 // 小车主动上报的事件（遥测/障碍等）
+	TYPE_REQ = 0x01 // 上位机 → 小车的请求
+	TYPE_RSP = 0x02 // 小车 → 上位机的响应
+	TYPE_EVT = 0x03 // 小车主动上报的事件（遥测/障碍等）
 
-	Tail = 0xED // 帧尾固定字节
+	TAIL = 0xED // 帧尾固定字节
 
-	MaxPayload = 32 // PAYLOAD 最大字节数；LEN 超过即判为坏帧
-	MaxFrame   = 42 // 8 字节头 + MaxPayload + CRC + Tail
+	MAX_PAYLOAD = 32 // PAYLOAD 最大字节数；LEN 超过即判为坏帧
+	MAX_FRAME   = 42 // 8 字节头 + MAX_PAYLOAD + CRC + TAIL
 )
 
 const (
-	headerLen = 8    // SYNC0..LEN 共 8 字节，PAYLOAD 紧随其后
-	crcPoly   = 0x07 // CRC-8 多项式 x^8+x^2+x+1
+	HEADER_LEN = 8    // SYNC0..LEN 共 8 字节，PAYLOAD 紧随其后
+	CRC_POLY   = 0x07 // CRC-8 多项式 x^8+x^2+x+1
 )
 
 // Frame 是一帧解析后的协议数据。Len 是 Payload 中的有效字节数（0..32）；
@@ -57,47 +57,47 @@ type Frame struct {
 	Cmd     uint8
 	Seq     uint8
 	Len     uint8
-	Payload [MaxPayload]byte
+	Payload [MAX_PAYLOAD]byte
 }
 
 // NewFrame 构造 Frame 并把 payload 深拷贝进固定数组。payload 超过
-// MaxPayload 的部分被截断，Len 记录截断后的长度；payload 为 nil 时得到
+// MAX_PAYLOAD 的部分被截断，Len 记录截断后的长度；payload 为 nil 时得到
 // 空载荷帧。拷贝完成后调用方可安全复用 payload 的底层数组。
 func NewFrame(typ, dev, cmd, seq uint8, payload []byte) Frame {
 	f := Frame{Type: typ, Dev: dev, Cmd: cmd, Seq: seq}
 	n := len(payload)
-	if n > MaxPayload {
-		n = MaxPayload
+	if n > MAX_PAYLOAD {
+		n = MAX_PAYLOAD
 	}
 	f.Len = uint8(n)
 	copy(f.Payload[:], payload[:n])
 	return f
 }
 
-// Encode 将 f 编码写入 dst，返回写入的字节数 headerLen+Len+2。dst 容量不足
-// 或 f.Len>MaxPayload 时返回 0 且不写 dst。CRC 覆盖 dst[2:8+Len]，即从
+// Encode 将 f 编码写入 dst，返回写入的字节数 HEADER_LEN+Len+2。dst 容量不足
+// 或 f.Len>MAX_PAYLOAD 时返回 0 且不写 dst。CRC 覆盖 dst[2:8+Len]，即从
 // VER 到 PAYLOAD（含 LEN，不含 SYNC 与 CRC/TAIL）。Encode 不分配内存，
 // 可直接用于 UART 发送热路径。
 func Encode(f Frame, dst []byte) int {
-	if f.Len > MaxPayload {
+	if f.Len > MAX_PAYLOAD {
 		return 0
 	}
 	n := int(f.Len)
-	total := headerLen + n + 2
+	total := HEADER_LEN + n + 2
 	if len(dst) < total {
 		return 0
 	}
-	dst[0] = Sync0
-	dst[1] = Sync1
-	dst[2] = Version
+	dst[0] = SYNC0
+	dst[1] = SYNC1
+	dst[2] = VERSION
 	dst[3] = f.Type
 	dst[4] = f.Dev
 	dst[5] = f.Cmd
 	dst[6] = f.Seq
 	dst[7] = f.Len
-	copy(dst[headerLen:headerLen+n], f.Payload[:n])
-	dst[headerLen+n] = CRC8(dst[2 : headerLen+n])
-	dst[headerLen+n+1] = Tail
+	copy(dst[HEADER_LEN:HEADER_LEN+n], f.Payload[:n])
+	dst[HEADER_LEN+n] = CRC8(dst[2 : HEADER_LEN+n])
+	dst[HEADER_LEN+n+1] = TAIL
 	return total
 }
 
@@ -119,7 +119,7 @@ func crc8Update(crc, b byte) byte {
 	crc ^= b
 	for i := 0; i < 8; i++ {
 		if crc&0x80 != 0 {
-			crc = crc<<1 ^ crcPoly
+			crc = crc<<1 ^ CRC_POLY
 		} else {
 			crc <<= 1
 		}
@@ -130,17 +130,17 @@ func crc8Update(crc, b byte) byte {
 // Decoder 状态机的状态。字节流按 SYNC0 → SYNC1 → VER → TYPE → DEV → CMD →
 // SEQ → LEN → PAYLOAD（LEN 个字节）→ CRC → TAIL 的顺序推进。
 const (
-	stSync0 uint8 = iota
-	stSync1
-	stVer
-	stType
-	stDev
-	stCmd
-	stSeq
-	stLen
-	stPayload
-	stCRC
-	stTail
+	ST_SYNC0 uint8 = iota
+	ST_SYNC1
+	ST_VER
+	ST_TYPE
+	ST_DEV
+	ST_CMD
+	ST_SEQ
+	ST_LEN
+	ST_PAYLOAD
+	ST_CRC
+	ST_TAIL
 )
 
 // Decoder 是逐字节帧解码器（状态机）。任何校验失败后都会回到搜索 AA 55
@@ -164,47 +164,47 @@ func NewDecoder() Decoder {
 // UART 接收循环中对每个字节调用一次。
 func (d *Decoder) Feed(b byte) (Frame, bool) {
 	switch d.state {
-	case stSync0:
-		if b == Sync0 {
-			d.state = stSync1
+	case ST_SYNC0:
+		if b == SYNC0 {
+			d.state = ST_SYNC1
 		}
-	case stSync1:
+	case ST_SYNC1:
 		switch b {
-		case Sync1:
+		case SYNC1:
 			d.crc = 0
-			d.state = stVer
-		case Sync0:
+			d.state = ST_VER
+		case SYNC0:
 			// 保持武装：处理 AA AA 55 这类重叠同步序列。
 		default:
-			d.state = stSync0
+			d.state = ST_SYNC0
 		}
-	case stVer:
-		if b != Version {
+	case ST_VER:
+		if b != VERSION {
 			// 版本不符：整帧作废并重新同步。
 			d.resync(b)
 			return Frame{}, false
 		}
 		d.crc = crc8Update(d.crc, b)
-		d.state = stType
-	case stType:
+		d.state = ST_TYPE
+	case ST_TYPE:
 		d.f.Type = b
 		d.crc = crc8Update(d.crc, b)
-		d.state = stDev
-	case stDev:
+		d.state = ST_DEV
+	case ST_DEV:
 		d.f.Dev = b
 		d.crc = crc8Update(d.crc, b)
-		d.state = stCmd
-	case stCmd:
+		d.state = ST_CMD
+	case ST_CMD:
 		d.f.Cmd = b
 		d.crc = crc8Update(d.crc, b)
-		d.state = stSeq
-	case stSeq:
+		d.state = ST_SEQ
+	case ST_SEQ:
 		d.f.Seq = b
 		d.crc = crc8Update(d.crc, b)
-		d.state = stLen
-	case stLen:
+		d.state = ST_LEN
+	case ST_LEN:
 		// LEN 超过 32 直接判坏帧，不能把它当长度去吞后续噪声。
-		if b > MaxPayload {
+		if b > MAX_PAYLOAD {
 			d.resync(b)
 			return Frame{}, false
 		}
@@ -212,44 +212,44 @@ func (d *Decoder) Feed(b byte) (Frame, bool) {
 		d.n = 0
 		d.crc = crc8Update(d.crc, b)
 		if b == 0 {
-			d.state = stCRC
+			d.state = ST_CRC
 		} else {
-			d.state = stPayload
+			d.state = ST_PAYLOAD
 		}
-	case stPayload:
+	case ST_PAYLOAD:
 		d.f.Payload[d.n] = b
 		d.n++
 		d.crc = crc8Update(d.crc, b)
 		if d.n == d.f.Len {
-			d.state = stCRC
+			d.state = ST_CRC
 		}
-	case stCRC:
+	case ST_CRC:
 		// CRC 不匹配：丢弃整帧并重新同步。
 		if b != d.crc {
 			d.resync(b)
 			return Frame{}, false
 		}
-		d.state = stTail
-	case stTail:
+		d.state = ST_TAIL
+	case ST_TAIL:
 		// 帧尾必须是 0xED，否则整帧作废。
-		if b != Tail {
+		if b != TAIL {
 			d.resync(b)
 			return Frame{}, false
 		}
 		f := d.f
-		d.state = stSync0
+		d.state = ST_SYNC0
 		return f, true
 	}
 	return Frame{}, false
 }
 
-// resync 在校验失败后回到同步头搜索。若失败字节恰好是 Sync0，它可能是
+// resync 在校验失败后回到同步头搜索。若失败字节恰好是 SYNC0，它可能是
 // 下一帧的起始字节，因此保留为潜在帧头而不是丢弃（否则 AA AA 55 中的
 // 第二对会丢一个字节）；否则回到初始状态重新找 AA。
 func (d *Decoder) resync(b byte) {
-	if b == Sync0 {
-		d.state = stSync1
+	if b == SYNC0 {
+		d.state = ST_SYNC1
 	} else {
-		d.state = stSync0
+		d.state = ST_SYNC0
 	}
 }

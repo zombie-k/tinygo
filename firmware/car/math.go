@@ -76,13 +76,13 @@ func TankMix(speed int16, turnLeft bool) (left, right int16) {
 }
 
 // TurnPulseNs 把转向量 turn [-100,100] 映射为舵机脉宽（ns）。
-// 中位取 MidPulseNs+TrimNs；负向线性插值到 MinPulseNs，正向插值到
-// MaxPulseNs，公式：
+// 中位取 MID_PULSE_NS+TrimNs；负向线性插值到 MIN_PULSE_NS，正向插值到
+// MAX_PULSE_NS，公式：
 //
-//	t<0: center + t*(center-MinPulseNs)/100
-//	t>0: center + t*(MaxPulseNs-center)/100
+//	t<0: center + t*(center-MIN_PULSE_NS)/100
+//	t>0: center + t*(MAX_PULSE_NS-center)/100
 //
-// 最后再夹到 [MinPulseNs,MaxPulseNs]，保证 Trim 再大也不会越过机械端点。
+// 最后再夹到 [MIN_PULSE_NS,MAX_PULSE_NS]，保证 Trim 再大也不会越过机械端点。
 func TurnPulseNs(turn int16, cfg ServoConfig) int32 {
 	t := int64(Clamp100(int32(turn)))
 	center := int64(cfg.MidPulseNs) + int64(cfg.TrimNs)

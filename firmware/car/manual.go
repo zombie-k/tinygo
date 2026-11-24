@@ -16,7 +16,7 @@ func updateManual(st *State, in Inputs, cfg Config) DriveFrame {
 
 	f := DriveFrame{SonarAngle: sonarAngleFromStick(in.PS2.LY)}
 	if in.IRLeft || in.IRRight {
-		f.Flags |= FlagObstacle
+		f.Flags |= FLAG_OBSTACLE
 		// 前向 IR 只限制前进速度，允许倒车驶离。
 		if throttle > int32(cfg.IRThrottleLimit) {
 			throttle = int32(cfg.IRThrottleLimit)

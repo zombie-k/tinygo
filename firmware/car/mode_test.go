@@ -10,7 +10,7 @@ import "testing"
 
 // 验证手动映射：油门=RY*level/100=45，转向=LX*SteeringGainPct/100=100。
 func TestManualLevelAndTurn(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, SteeringGainPct: 100, IRThrottleLimit: 30, Servo: ServoConfig{}}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, SteeringGainPct: 100, IRThrottleLimit: 30, Servo: ServoConfig{}}
 	st := NewState(cfg)
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, RY: 90, LX: 100, LY: 0}, NowMs: 0}
@@ -23,9 +23,9 @@ func TestManualLevelAndTurn(t *testing.T) {
 
 // 验证线在左（负误差）时循迹转向为负，即向左修正。
 func TestTrackerLineLeftTurnsLeft(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerKd: 0, TrackerLostLineMs: 200, LostLinePolicy: LostLineSearchThenStop}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerKd: 0, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{NowMs: 0, Line: [5]bool{true, false, false, false, false}, PS2: PS2Input{Attempted: true, Present: true}}
@@ -48,9 +48,9 @@ func TestSafetyGate(t *testing.T) {
 
 // 验证 PS2 连续 3 次失败后 disarm，且循迹帧被门控清零。
 func TestUpdateSafetyPS2LossStopsTracker(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, StopOnLinkLoss: true}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 	st.PS2EverConnected = true
 	st.Level = 50
@@ -79,9 +79,9 @@ func TestUpdateSELECTStops(t *testing.T) {
 // 手动模式。
 
 // 验证手动增益与 IR 限速：前进被限到 30，倒车不限；转向=LX*50/100；
-// LY=-90 映射声呐 9°；IR 触发置 FlagObstacle。
+// LY=-90 映射声呐 9°；IR 触发置 FLAG_OBSTACLE。
 func TestManualGainAndIRClamp(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, SteeringGainPct: 50, IRThrottleLimit: 30}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, SteeringGainPct: 50, IRThrottleLimit: 30}
 	st := NewState(cfg)
 	st.Armed = true
 	st.Level = 90
@@ -100,8 +100,8 @@ func TestManualGainAndIRClamp(t *testing.T) {
 	if f.SonarAngle != 9 {
 		t.Fatalf("sonar angle=%d, want 9 for LY=-90", f.SonarAngle)
 	}
-	if f.Flags&FlagObstacle == 0 {
-		t.Fatal("IR trigger should set FlagObstacle")
+	if f.Flags&FLAG_OBSTACLE == 0 {
+		t.Fatal("IR trigger should set FLAG_OBSTACLE")
 	}
 
 	// 倒车不受前向 IR 限速影响。
@@ -117,7 +117,7 @@ func TestManualGainAndIRClamp(t *testing.T) {
 
 // 验证 LY→声呐角分段线性：-100/-90/0/90/100 对应 0/9/90/171/180。
 func TestManualSonarAngleMapping(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, SteeringGainPct: 100}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, SteeringGainPct: 100}
 	cases := []struct {
 		ly   int16
 		want int16
@@ -143,9 +143,9 @@ func TestManualSonarAngleMapping(t *testing.T) {
 
 // 验证 SearchThenStop：搜索期半速，超过窗口停车但保持武装，找回后恢复满速。
 func TestTrackerLostLineSearchThenStop(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LostLineSearchThenStop}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -154,7 +154,7 @@ func TestTrackerLostLineSearchThenStop(t *testing.T) {
 	if f.Throttle != 25 || f.Left != 25 || f.Right != 25 {
 		t.Fatalf("search should run at level/2: %+v", f)
 	}
-	if st.Line.Active || f.Flags&FlagLineActive != 0 {
+	if st.Line.Active || f.Flags&FLAG_LINE_ACTIVE != 0 {
 		t.Fatalf("lost line must not be active: %+v", st.Line)
 	}
 	if f.SonarAngle != 90 {
@@ -175,16 +175,16 @@ func TestTrackerLostLineSearchThenStop(t *testing.T) {
 	if f.Throttle != 50 || f.Left != 50 || f.Right != 50 {
 		t.Fatalf("recovery throttle=%d wheels=%d/%d", f.Throttle, f.Left, f.Right)
 	}
-	if f.Flags&FlagLineActive == 0 {
-		t.Fatal("active line should set FlagLineActive")
+	if f.Flags&FLAG_LINE_ACTIVE == 0 {
+		t.Fatal("active line should set FLAG_LINE_ACTIVE")
 	}
 }
 
 // 验证 Continue 策略：超过搜索窗口仍保持半速继续搜索。
 func TestTrackerLostLineContinue(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LostLineContinue}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_CONTINUE}
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -198,9 +198,9 @@ func TestTrackerLostLineContinue(t *testing.T) {
 
 // 验证 Stop 策略在丢线当 tick 就停车（不等待搜索窗口）。
 func TestTrackerLostLineStopIsImmediate(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LostLineStop}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_STOP}
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -217,14 +217,14 @@ func TestTrackerLostLineStopIsImmediate(t *testing.T) {
 // FSM 独占轮子并置 Avoiding+Obstacle 标志。
 func TestAutoCruiseAndAvoid(t *testing.T) {
 	cfg := Config{
-		Chassis: ChassisAckermann, MaxLevel: 90, AllowAuto: true,
+		Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, AllowAuto: true,
 		ObstacleDistThresholdMM: 350, ScanSettleMs: 250, AvoidCooldownMs: 300,
-		TankTurnSpeedPct: 50, AvoidTurnMode: AvoidTurnTank,
+		TankTurnSpeedPct: 50, AvoidTurnMode: AVOID_TURN_TANK,
 		Turn45TimeoutMs: 2500, Turn90TimeoutMs: 3000, Turn180TimeoutMs: 4000,
 		TurnToleranceCentiDeg: 500,
 	}
 	st := NewState(cfg)
-	st.Mode = ModeAuto
+	st.Mode = MODE_AUTO
 	st.Armed = true
 	st.Level = 60
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -236,19 +236,19 @@ func TestAutoCruiseAndAvoid(t *testing.T) {
 	if f.SonarAngle != 90 {
 		t.Fatalf("auto idle sonar angle=%d, want 90", f.SonarAngle)
 	}
-	if f.Flags&FlagAvoiding != 0 || f.Flags&FlagObstacle != 0 {
+	if f.Flags&FLAG_AVOIDING != 0 || f.Flags&FLAG_OBSTACLE != 0 {
 		t.Fatalf("unexpected flags %08b", f.Flags)
 	}
 
 	in.IRLeft = true
 	f = Update(&st, in, cfg, 10)
-	if st.Avoid.Phase != AvoidStopping {
+	if st.Avoid.Phase != AVOID_STOPPING {
 		t.Fatalf("IR must trigger avoidance, phase=%d", st.Avoid.Phase)
 	}
 	if f.Throttle != 0 || f.Left != 0 || f.Right != 0 {
 		t.Fatalf("avoidance must own the wheels: %+v", f)
 	}
-	if f.Flags&FlagAvoiding == 0 || f.Flags&FlagObstacle == 0 {
+	if f.Flags&FLAG_AVOIDING == 0 || f.Flags&FLAG_OBSTACLE == 0 {
 		t.Fatalf("flags=%08b, want avoiding+obstacle", f.Flags)
 	}
 	if f.SonarAngle != 90 {
@@ -258,9 +258,9 @@ func TestAutoCruiseAndAvoid(t *testing.T) {
 
 // 验证未武装的 Auto 不驱动轮子，并把避障 FSM 复位回 Idle。
 func TestAutoDisarmedStops(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, AllowAuto: true, ObstacleDistThresholdMM: 350}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, AllowAuto: true, ObstacleDistThresholdMM: 350}
 	st := NewState(cfg)
-	st.Mode = ModeAuto
+	st.Mode = MODE_AUTO
 	st.Level = 60 // 故意不武装
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
 
@@ -268,16 +268,16 @@ func TestAutoDisarmedStops(t *testing.T) {
 	if f.Throttle != 0 || f.Left != 0 || f.Right != 0 {
 		t.Fatalf("disarmed auto must stop: %+v", f)
 	}
-	if st.Avoid.Phase != AvoidIdle {
+	if st.Avoid.Phase != AVOID_IDLE {
 		t.Fatalf("disarmed auto must reset the FSM, phase=%d", st.Avoid.Phase)
 	}
 }
 
 // 验证 Auto 下 PS2 掉线：disarm、锁存 PS2Lost、帧清零并复位避障 FSM。
 func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90, AllowAuto: true, StopOnLinkLoss: true, ObstacleDistThresholdMM: 350}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, AllowAuto: true, StopOnLinkLoss: true, ObstacleDistThresholdMM: 350}
 	st := NewState(cfg)
-	st.Mode = ModeAuto
+	st.Mode = MODE_AUTO
 	st.Armed = true
 	st.PS2EverConnected = true
 	st.Level = 50
@@ -286,13 +286,13 @@ func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
 		Update(&st, bad, cfg, int64(i*50))
 	}
 	f := Update(&st, Inputs{NowMs: 200, IRLeft: true, PS2: PS2Input{Attempted: true, Present: false}}, cfg, 200)
-	if st.Armed || !st.Failsafe || st.Reason != FailsafePS2Lost {
+	if st.Armed || !st.Failsafe || st.Reason != FAILSAFE_PS2_LOST {
 		t.Fatalf("auto PS2 loss state=%+v", st.Safety)
 	}
 	if f.Throttle != 0 || f.Left != 0 || f.Right != 0 || f.Turn != 0 || f.Steering != 0 {
 		t.Fatalf("auto PS2 loss must stop: %+v", f)
 	}
-	if st.Avoid.Phase != AvoidIdle {
+	if st.Avoid.Phase != AVOID_IDLE {
 		t.Fatalf("auto PS2 loss must reset the FSM, phase=%d", st.Avoid.Phase)
 	}
 }
@@ -302,9 +302,9 @@ func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
 // 验证 Link 驾驶：DriveSet 按底盘混控，WheelSet 直接给轮速，
 // 无命令时全零，SonarAngle=-1 表示不动舵机。
 func TestLinkDriveAndWheel(t *testing.T) {
-	cfg := Config{Chassis: ChassisAckermann, MaxLevel: 90}
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90}
 	st := NewState(cfg)
-	st.Mode = ModeLink
+	st.Mode = MODE_LINK
 	st.Armed = true
 
 	in := Inputs{Host: HostInput{DriveSet: true, Throttle: 50, Turn: 10}}
@@ -336,11 +336,11 @@ func TestLinkDriveAndWheel(t *testing.T) {
 func TestLinkStartIgnored(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
-	st.Mode = ModeLink
+	st.Mode = MODE_LINK
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BtnStart}}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_START}}
 	Update(&st, in, cfg, 0)
-	if st.Mode != ModeLink || !st.Armed {
+	if st.Mode != MODE_LINK || !st.Armed {
 		t.Fatalf("START must be ignored in Link: mode=%d armed=%v", st.Mode, st.Armed)
 	}
 }
@@ -353,16 +353,16 @@ func TestLinkModeKeyExits(t *testing.T) {
 		allowAuto bool
 		want      Mode
 	}{
-		{"L1 to manual", BtnL1, false, ModeManual},
-		{"L2 to tracker", BtnL2, false, ModeTracker},
-		{"square to auto", BtnSquare, true, ModeAuto},
-		{"square without auto falls back", BtnSquare, false, ModeManual},
+		{"L1 to manual", BTN_L1, false, MODE_MANUAL},
+		{"L2 to tracker", BTN_L2, false, MODE_TRACKER},
+		{"square to auto", BTN_SQUARE, true, MODE_AUTO},
+		{"square without auto falls back", BTN_SQUARE, false, MODE_MANUAL},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := Config{MaxLevel: 90, AllowAuto: c.allowAuto}
 			st := NewState(cfg)
-			st.Mode = ModeLink
+			st.Mode = MODE_LINK
 			st.Armed = true
 			st.LinkStartMs = 0
 			in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: c.key}}
@@ -378,14 +378,14 @@ func TestLinkModeKeyExits(t *testing.T) {
 func TestLinkSelectExitsAndStops(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
-	st.Mode = ModeLink
+	st.Mode = MODE_LINK
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Buttons: BtnSelect}}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Buttons: BTN_SELECT}}
 	f := Update(&st, in, cfg, 0)
-	if st.Mode != ModeManual {
+	if st.Mode != MODE_MANUAL {
 		t.Fatalf("SELECT must exit Link, mode=%d", st.Mode)
 	}
-	if st.Armed || !st.Failsafe || st.Reason != FailsafeDisarmed {
+	if st.Armed || !st.Failsafe || st.Reason != FAILSAFE_DISARMED {
 		t.Fatalf("SELECT must latch Disarmed: %+v", st.Safety)
 	}
 	if f.Left != 0 || f.Right != 0 || f.Throttle != 0 {
@@ -398,37 +398,37 @@ func TestLinkSelectExitsAndStops(t *testing.T) {
 // 验证 START 能清除所有锁存原因（Disarmed/PS2Lost/LinkLost/Protocol）并武装。
 func TestStartClearsFailsafeAndArms(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
-	reasons := []FailsafeReason{FailsafeDisarmed, FailsafePS2Lost, FailsafeLinkLost, FailsafeProtocol}
+	reasons := []FailsafeReason{FAILSAFE_DISARMED, FAILSAFE_PS2_LOST, FAILSAFE_LINK_LOST, FAILSAFE_PROTOCOL}
 	for _, reason := range reasons {
 		st := NewState(cfg)
 		st.Failsafe = true
 		st.Reason = reason
 		// Attempted=false 把 START 规则与 UpdateSafety 隔离：后者允许在
 		// 成功读取时自行清除 PS2Lost。
-		in := Inputs{PS2: PS2Input{Present: true, Pressed: BtnStart}}
+		in := Inputs{PS2: PS2Input{Present: true, Pressed: BTN_START}}
 		Update(&st, in, cfg, 0)
-		if !st.Armed || st.Failsafe || st.Reason != FailsafeNone {
+		if !st.Armed || st.Failsafe || st.Reason != FAILSAFE_NONE {
 			t.Fatalf("reason %d: START did not arm/clear: %+v", reason, st.Safety)
 		}
 	}
 }
 
 // 验证 SuppressStart：同一 tick 已受理上位机 Stop 时，非 Link 的 START 不得
-// 重新武装，且必须保留 FailsafeDisarmed 锁存。
+// 重新武装，且必须保留 FAILSAFE_DISARMED 锁存。
 func TestSuppressStartKeepsDisarmed(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
 	st.Failsafe = true
-	st.Reason = FailsafeDisarmed
+	st.Reason = FAILSAFE_DISARMED
 	in := Inputs{
-		PS2:           PS2Input{Attempted: true, Present: true, Pressed: BtnStart},
+		PS2:           PS2Input{Attempted: true, Present: true, Pressed: BTN_START},
 		SuppressStart: true,
 	}
 	Update(&st, in, cfg, 0)
 	if st.Armed {
 		t.Fatal("suppressed START must not arm")
 	}
-	if !st.Failsafe || st.Reason != FailsafeDisarmed {
+	if !st.Failsafe || st.Reason != FAILSAFE_DISARMED {
 		t.Fatalf("Disarmed latch lost: %+v", st.Safety)
 	}
 }
@@ -438,14 +438,14 @@ func TestStartTogglesOff(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BtnStart}}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_START}}
 	Update(&st, in, cfg, 0)
 	if st.Armed {
 		t.Fatal("START while armed should disarm")
 	}
 }
 
-// 验证模式切换一律 disarm、置 FlagModeChanged，且切换 tick 被门控清零。
+// 验证模式切换一律 disarm、置 FLAG_MODE_CHANGED，且切换 tick 被门控清零。
 func TestModeSwitchDisarms(t *testing.T) {
 	cases := []struct {
 		name string
@@ -453,9 +453,9 @@ func TestModeSwitchDisarms(t *testing.T) {
 		key  uint16
 		want Mode
 	}{
-		{"manual to tracker", ModeManual, BtnL2, ModeTracker},
-		{"tracker to manual", ModeTracker, BtnL1, ModeManual},
-		{"manual to auto", ModeManual, BtnSquare, ModeAuto},
+		{"manual to tracker", MODE_MANUAL, BTN_L2, MODE_TRACKER},
+		{"tracker to manual", MODE_TRACKER, BTN_L1, MODE_MANUAL},
+		{"manual to auto", MODE_MANUAL, BTN_SQUARE, MODE_AUTO},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -472,7 +472,7 @@ func TestModeSwitchDisarms(t *testing.T) {
 			if st.Armed {
 				t.Fatal("mode switch must disarm")
 			}
-			if f.Flags&FlagModeChanged == 0 {
+			if f.Flags&FLAG_MODE_CHANGED == 0 {
 				t.Fatalf("mode change flag missing: %08b", f.Flags)
 			}
 			if f.Throttle != 0 || f.Left != 0 || f.Right != 0 || f.Steering != 0 {
@@ -487,9 +487,9 @@ func TestModeSwitchWinsOverSimultaneousStart(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BtnStart | BtnL2}}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_START | BTN_L2}}
 	Update(&st, in, cfg, 0)
-	if st.Mode != ModeTracker || st.Armed {
+	if st.Mode != MODE_TRACKER || st.Armed {
 		t.Fatalf("mode=%d armed=%v; switch must win and leave the car disarmed", st.Mode, st.Armed)
 	}
 }
@@ -499,9 +499,9 @@ func TestSquareRequiresAllowAuto(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BtnSquare}}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_SQUARE}}
 	Update(&st, in, cfg, 0)
-	if st.Mode != ModeManual {
+	if st.Mode != MODE_MANUAL {
 		t.Fatalf("Square without AllowAuto changed mode to %d", st.Mode)
 	}
 	if !st.Armed {
@@ -522,33 +522,33 @@ func TestLevelButtons(t *testing.T) {
 		in.PS2.Pressed = 0
 	}
 
-	press(BtnTriangle, 0)
+	press(BTN_TRIANGLE, 0)
 	if st.Level != 10 {
 		t.Fatalf("level=%d, want 10", st.Level)
 	}
-	press(BtnTriangle, 10)
+	press(BTN_TRIANGLE, 10)
 	if st.Level != 20 {
 		t.Fatalf("level=%d, want 20", st.Level)
 	}
-	press(BtnCross, 20)
+	press(BTN_CROSS, 20)
 	if st.Level != 10 {
 		t.Fatalf("level=%d, want 10", st.Level)
 	}
-	press(BtnR1, 30)
+	press(BTN_R1, 30)
 	if st.Level != 0 {
 		t.Fatalf("level=%d, want 0 after R1", st.Level)
 	}
 
 	st.Level = 90
-	press(BtnTriangle, 40)
+	press(BTN_TRIANGLE, 40)
 	if st.Level != 90 {
 		t.Fatalf("level=%d, want clamp at MaxLevel 90", st.Level)
 	}
-	press(BtnCross, 50)
+	press(BTN_CROSS, 50)
 	if st.Level != 80 {
 		t.Fatalf("level=%d, want 80", st.Level)
 	}
-	press(BtnR2, 60)
+	press(BTN_R2, 60)
 	if st.Level != 0 {
 		t.Fatalf("level=%d, want 0 after R2", st.Level)
 	}
@@ -562,41 +562,41 @@ func TestUnknownModeFallsBackToManual(t *testing.T) {
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
 	f := Update(&st, in, cfg, 0)
-	if st.Mode != ModeManual || st.Armed {
+	if st.Mode != MODE_MANUAL || st.Armed {
 		t.Fatalf("mode=%d armed=%v", st.Mode, st.Armed)
 	}
-	if f.Mode != ModeManual || f.Flags&FlagModeChanged == 0 {
+	if f.Mode != MODE_MANUAL || f.Flags&FLAG_MODE_CHANGED == 0 {
 		t.Fatalf("frame mode=%d flags=%08b", f.Mode, f.Flags)
 	}
 }
 
-// 验证 SELECT 触发 Stop 的 tick 会置 FlagStopped（经 ApplySafety 保留），
+// 验证 SELECT 触发 Stop 的 tick 会置 FLAG_STOPPED（经 ApplySafety 保留），
 // 重复 SELECT（车辆已 disarm）仍置位；无 SELECT 的 tick 不置位。
 func TestSelectSetsStoppedFlag(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Buttons: BtnSelect}}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Buttons: BTN_SELECT}}
 
 	f := Update(&st, in, cfg, 0)
-	if f.Flags&FlagStopped == 0 {
-		t.Fatalf("SELECT tick missing FlagStopped: %08b", f.Flags)
+	if f.Flags&FLAG_STOPPED == 0 {
+		t.Fatalf("SELECT tick missing FLAG_STOPPED: %08b", f.Flags)
 	}
-	if st.Armed || !st.Failsafe || st.Reason != FailsafeDisarmed {
+	if st.Armed || !st.Failsafe || st.Reason != FAILSAFE_DISARMED {
 		t.Fatalf("SELECT must latch Disarmed: %+v", st.Safety)
 	}
 
 	// 已 disarm 时再次 SELECT：Stop 幂等，但标志仍要置位，应用层据此
 	// 在每个 SELECT tick 清除主机舵机覆盖。
 	f = Update(&st, in, cfg, 10)
-	if f.Flags&FlagStopped == 0 {
-		t.Fatalf("repeated SELECT missing FlagStopped: %08b", f.Flags)
+	if f.Flags&FLAG_STOPPED == 0 {
+		t.Fatalf("repeated SELECT missing FLAG_STOPPED: %08b", f.Flags)
 	}
 
 	in.PS2.Buttons = 0
 	f = Update(&st, in, cfg, 20)
-	if f.Flags&FlagStopped != 0 {
-		t.Fatalf("non-SELECT tick has FlagStopped: %08b", f.Flags)
+	if f.Flags&FLAG_STOPPED != 0 {
+		t.Fatalf("non-SELECT tick has FLAG_STOPPED: %08b", f.Flags)
 	}
 }
 
@@ -607,16 +607,16 @@ func TestLineActiveTracksInputInAllModes(t *testing.T) {
 		name string
 		mode Mode
 	}{
-		{"manual", ModeManual},
-		{"tracker", ModeTracker},
-		{"auto", ModeAuto},
-		{"link", ModeLink},
+		{"manual", MODE_MANUAL},
+		{"tracker", MODE_TRACKER},
+		{"auto", MODE_AUTO},
+		{"link", MODE_LINK},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := Config{
 				MaxLevel: 90, AllowAuto: true, AllowLink: true,
-				LinkTimeoutMs: 500, Chassis: ChassisAckermann,
+				LinkTimeoutMs: 500, Chassis: CHASSIS_ACKERMANN,
 			}
 			st := NewState(cfg)
 			st.Mode = c.mode

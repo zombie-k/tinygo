@@ -19,9 +19,9 @@ import (
 // 单位：速度/转向为百分比（[0,100] 或 [-100,100]），距离 mm，时间 ms；
 // PID 增益 ×1000。
 var cfg = car.Config{
-	DefaultMode:      car.ModeTracker,   // 上电直接循迹
-	Chassis:          car.ChassisArcade, // left=throttle+turn, right=throttle-turn
-	AllowAuto:        false,             // 没有 IR/IMU，不开放自动避障
+	DefaultMode:      car.MODE_TRACKER,   // 上电直接循迹
+	Chassis:          car.CHASSIS_ARCADE, // left=throttle+turn, right=throttle-turn
+	AllowAuto:        false,              // 没有 IR/IMU，不开放自动避障
 	AllowLink:        true,
 	HasSteeringServo: false,
 	HasIMU:           false,
@@ -34,13 +34,13 @@ var cfg = car.Config{
 	SonarValidWindowMs:      150, // 回波超过 150ms 未更新即无效
 
 	// Servo 留零值：Arcade 没有转向舵机，control 不会用 TurnPulseNs。
-	TrackerKp:          300,                        // ×1000 = 0.3
-	TrackerKi:          0,                          // 循迹不使用积分
-	TrackerKd:          0,                          // 与 AkeMan 的 800 不同，Arcade 不用微分
-	TrackerMaxIntegral: 100000,                     // 积分项限幅；Ki=0 时实际不生效
-	TrackerLostLineMs:  200,                        // 丢线搜索 200ms 后按策略停车
-	LostLinePolicy:     car.LostLineSearchThenStop, // 先沿最后方向搜索，超时停车
-	LineOrder:          car.LineTracking1Leftmost,  // Tracking1 在最左
+	TrackerKp:          300,                            // ×1000 = 0.3
+	TrackerKi:          0,                              // 循迹不使用积分
+	TrackerKd:          0,                              // 与 AkeMan 的 800 不同，Arcade 不用微分
+	TrackerMaxIntegral: 100000,                         // 积分项限幅；Ki=0 时实际不生效
+	TrackerLostLineMs:  200,                            // 丢线搜索 200ms 后按策略停车
+	LostLinePolicy:     car.LOST_LINE_SEARCH_THEN_STOP, // 先沿最后方向搜索，超时停车
+	LineOrder:          car.LINE_TRACKING1_LEFTMOST,    // Tracking1 在最左
 
 	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲
 	// 增量。增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后
@@ -71,16 +71,16 @@ var cfg = car.Config{
 var pins = board.Arcade
 
 const (
-	// sonarServoChannel 是 PCA9685 上 HC-SR04 扫描舵机的通道；转向舵机
+	// SONAR_SERVO_CHANNEL 是 PCA9685 上 HC-SR04 扫描舵机的通道；转向舵机
 	// 通道 0 在 Arcade 上未焊接。
-	sonarServoChannel uint8 = 1
+	SONAR_SERVO_CHANNEL uint8 = 1
 
-	// firmwareVersion 显示在 OLED 最后一行。
-	firmwareVersion = "v2.0"
+	// FIRMWARE_VERSION 显示在 OLED 最后一行。
+	FIRMWARE_VERSION = "v2.0"
 
-	// motorHasSTBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V；驱动不配置
+	// MOTOR_HAS_STBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V；驱动不配置
 	// PB0。若模块把 STBY 改接 GPIO，把这里改为 true。
-	motorHasSTBY = false
+	MOTOR_HAS_STBY = false
 )
 
 var motorCalib = motor.Calib{
@@ -92,13 +92,13 @@ var motorCalib = motor.Calib{
 
 const (
 	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
-	ps2ReadTicks      uint32 = 5 // 50ms：PS2 快读
-	sonarTriggerTicks uint32 = 5 // 50ms：Take 上次回波，Trigger 下次
-	encoderReadTicks  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
+	PS2_READ_TICKS      uint32 = 5 // 50ms：PS2 快读
+	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：Take 上次回波，Trigger 下次
+	ENCODER_READ_TICKS  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
 
-	ps2ReconfigIntervalMs int64 = 1000 // 缺失接收机最多每秒重握手一次
-	ps2FailLimit          uint8 = 3    // 连续 3 个坏包 = 接收机掉线，才允许慢恢复
-	telemetryIntervalMs   int64 = 100  // 遥测事件周期
-	drawIntervalMs        int64 = 250  // 整屏重绘周期
-	flushIntervalMs       int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
+	PS2_RECONFIG_INTERVAL_MS int64 = 1000 // 缺失接收机最多每秒重握手一次
+	PS2_FAIL_LIMIT           uint8 = 3    // 连续 3 个坏包 = 接收机掉线，才允许慢恢复
+	TELEMETRY_INTERVAL_MS    int64 = 100  // 遥测事件周期
+	DRAW_INTERVAL_MS         int64 = 250  // 整屏重绘周期
+	FLUSH_INTERVAL_MS        int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
 )

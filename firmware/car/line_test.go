@@ -11,14 +11,14 @@ import "testing"
 // 验证最左/最右权重绝对值 200，且 Tracking1 在最右时权重镜像取反。
 func TestLineErrorOrders(t *testing.T) {
 	left := [5]bool{true, false, false, false, false}
-	if e, a := LineError(left, LineTracking1Leftmost); e != -200 || a != 1 {
+	if e, a := LineError(left, LINE_TRACKING1_LEFTMOST); e != -200 || a != 1 {
 		t.Fatalf("leftmost %d/%d", e, a)
 	}
-	if e, _ := LineError(left, LineTracking1Rightmost); e != 200 {
+	if e, _ := LineError(left, LINE_TRACKING1_RIGHTMOST); e != 200 {
 		t.Fatalf("rightmost %d", e)
 	}
 	right := [5]bool{false, false, false, false, true}
-	if e, _ := LineError(right, LineTracking1Leftmost); e != 200 {
+	if e, _ := LineError(right, LINE_TRACKING1_LEFTMOST); e != 200 {
 		t.Fatalf("right %d", e)
 	}
 }
@@ -27,8 +27,8 @@ func TestLineErrorOrders(t *testing.T) {
 func TestLostLineKeepsLastSign(t *testing.T) {
 	var st LineState
 	// 先看到线在右（+200），再全白
-	UpdateLine(&st, [5]bool{false, false, false, false, true}, LineTracking1Leftmost, 0)
-	err, active, _ := UpdateLine(&st, [5]bool{}, LineTracking1Leftmost, 10)
+	UpdateLine(&st, [5]bool{false, false, false, false, true}, LINE_TRACKING1_LEFTMOST, 0)
+	err, active, _ := UpdateLine(&st, [5]bool{}, LINE_TRACKING1_LEFTMOST, 10)
 	if active || err != 300 {
 		t.Fatalf("lost err=%d active=%v", err, active)
 	}
@@ -47,21 +47,21 @@ func TestTrackerTurnSign(t *testing.T) {
 // 验证中心误差 0、多路取平均、镜像取反与完全无线的 active=0。
 func TestLineErrorCenterAverageAndReversed(t *testing.T) {
 	center := [5]bool{false, false, true, false, false}
-	if e, a := LineError(center, LineTracking1Leftmost); e != 0 || a != 1 {
+	if e, a := LineError(center, LINE_TRACKING1_LEFTMOST); e != 0 || a != 1 {
 		t.Fatalf("center %d/%d", e, a)
 	}
 
 	two := [5]bool{true, true, false, false, false}
-	if e, a := LineError(two, LineTracking1Leftmost); e != -150 || a != 2 {
+	if e, a := LineError(two, LINE_TRACKING1_LEFTMOST); e != -150 || a != 2 {
 		t.Fatalf("average %d/%d", e, a)
 	}
 
 	right := [5]bool{false, false, false, false, true}
-	if e, a := LineError(right, LineTracking1Rightmost); e != -200 || a != 1 {
+	if e, a := LineError(right, LINE_TRACKING1_RIGHTMOST); e != -200 || a != 1 {
 		t.Fatalf("reversed %d/%d", e, a)
 	}
 
-	if e, a := LineError([5]bool{}, LineTracking1Leftmost); e != 0 || a != 0 {
+	if e, a := LineError([5]bool{}, LINE_TRACKING1_LEFTMOST); e != 0 || a != 0 {
 		t.Fatalf("empty %d/%d", e, a)
 	}
 }
@@ -72,7 +72,7 @@ func TestUpdateLineTracksLostTimeAndRecovery(t *testing.T) {
 	center := [5]bool{false, false, true, false, false}
 	none := [5]bool{}
 
-	err, active, lost := UpdateLine(&st, center, LineTracking1Leftmost, 100)
+	err, active, lost := UpdateLine(&st, center, LINE_TRACKING1_LEFTMOST, 100)
 	if err != 0 || !active || lost != 0 {
 		t.Fatalf("center err=%d active=%v lost=%d", err, active, lost)
 	}
@@ -80,7 +80,7 @@ func TestUpdateLineTracksLostTimeAndRecovery(t *testing.T) {
 		t.Fatalf("state=%+v", st)
 	}
 
-	err, active, lost = UpdateLine(&st, none, LineTracking1Leftmost, 150)
+	err, active, lost = UpdateLine(&st, none, LINE_TRACKING1_LEFTMOST, 150)
 	if active || err != 0 || lost != 0 {
 		t.Fatalf("newly lost err=%d active=%v lost=%d", err, active, lost)
 	}
@@ -88,13 +88,13 @@ func TestUpdateLineTracksLostTimeAndRecovery(t *testing.T) {
 		t.Fatalf("state=%+v", st)
 	}
 
-	err, active, lost = UpdateLine(&st, none, LineTracking1Leftmost, 400)
+	err, active, lost = UpdateLine(&st, none, LINE_TRACKING1_LEFTMOST, 400)
 	if active || err != 0 || lost != 250 {
 		t.Fatalf("lost err=%d active=%v lost=%d", err, active, lost)
 	}
 
 	left := [5]bool{true, false, false, false, false}
-	err, active, lost = UpdateLine(&st, left, LineTracking1Leftmost, 500)
+	err, active, lost = UpdateLine(&st, left, LINE_TRACKING1_LEFTMOST, 500)
 	if err != -200 || !active || lost != 0 {
 		t.Fatalf("reacquired err=%d active=%v lost=%d", err, active, lost)
 	}

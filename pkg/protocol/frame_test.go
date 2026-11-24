@@ -18,8 +18,8 @@ func TestCRC8Golden(t *testing.T) {
 
 // 验证编码结果与设计给出的 golden 字节序列逐字节一致。
 func TestEncodeGoldenPing(t *testing.T) {
-	f := NewFrame(TypeReq, DevSystem, CmdSystemPing, 0x2A, nil)
-	var buf [MaxFrame]byte
+	f := NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_PING, 0x2A, nil)
+	var buf [MAX_FRAME]byte
 	n := Encode(f, buf[:])
 	want := []byte{0xAA, 0x55, 0x01, 0x01, 0x00, 0x01, 0x2A, 0x00, 0x0C, 0xED}
 	if n != len(want) || string(buf[:n]) != string(want) {
@@ -40,7 +40,7 @@ func TestDecodeGoldenPing(t *testing.T) {
 	if !ok {
 		t.Fatal("golden ping did not decode")
 	}
-	if got.Type != TypeReq || got.Dev != DevSystem || got.Cmd != CmdSystemPing || got.Seq != 0x2A || got.Len != 0 {
+	if got.Type != TYPE_REQ || got.Dev != DEV_SYSTEM || got.Cmd != CMD_SYSTEM_PING || got.Seq != 0x2A || got.Len != 0 {
 		t.Fatalf("decoded %+v", got)
 	}
 }
@@ -56,7 +56,7 @@ func TestDecoderBadCRCResync(t *testing.T) {
 			break
 		}
 	}
-	if !ok || got.Cmd != CmdSystemPing {
+	if !ok || got.Cmd != CMD_SYSTEM_PING {
 		t.Fatalf("ok=%v %+v", ok, got)
 	}
 }
@@ -69,7 +69,7 @@ func TestDecoderResyncAfterInvalidFrame(t *testing.T) {
 	}{
 		{"bad version", func(p []byte) { p[2] = 0x02 }},
 		{"bad tail", func(p []byte) { p[len(p)-1] = 0x00 }},
-		{"len over max", func(p []byte) { p[7] = MaxPayload + 1 }},
+		{"len over max", func(p []byte) { p[7] = MAX_PAYLOAD + 1 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,7 +83,7 @@ func TestDecoderResyncAfterInvalidFrame(t *testing.T) {
 					break
 				}
 			}
-			if !ok || got.Cmd != CmdSystemPing {
+			if !ok || got.Cmd != CMD_SYSTEM_PING {
 				t.Fatalf("ok=%v %+v", ok, got)
 			}
 		})
@@ -91,7 +91,7 @@ func TestDecoderResyncAfterInvalidFrame(t *testing.T) {
 }
 
 func TestDecoderResyncWhenFailureByteIsSync0(t *testing.T) {
-	// 坏 VER 字节恰好是 Sync0 时，不能被丢弃而吞掉紧随其后的 AA 55。
+	// 坏 VER 字节恰好是 SYNC0 时，不能被丢弃而吞掉紧随其后的 AA 55。
 	d := NewDecoder()
 	stream := []byte{0xAA, 0x55, 0xAA, 0x55, 0x01, 0x01, 0x00, 0x01, 0x2A, 0x00, 0x0C, 0xED}
 	var got Frame
@@ -101,7 +101,7 @@ func TestDecoderResyncWhenFailureByteIsSync0(t *testing.T) {
 			break
 		}
 	}
-	if !ok || got.Cmd != CmdSystemPing {
+	if !ok || got.Cmd != CMD_SYSTEM_PING {
 		t.Fatalf("ok=%v %+v", ok, got)
 	}
 }
@@ -122,7 +122,7 @@ func TestDecoderTruncatedFrameDoesNotEmit(t *testing.T) {
 			break
 		}
 	}
-	if !ok || got.Cmd != CmdSystemPing {
+	if !ok || got.Cmd != CMD_SYSTEM_PING {
 		t.Fatalf("ok=%v %+v", ok, got)
 	}
 }
@@ -144,7 +144,7 @@ func TestDecoderNoiseDoesNotEmit(t *testing.T) {
 			break
 		}
 	}
-	if !ok || got.Cmd != CmdSystemPing {
+	if !ok || got.Cmd != CMD_SYSTEM_PING {
 		t.Fatalf("ok=%v %+v", ok, got)
 	}
 }
@@ -173,14 +173,14 @@ func TestDecoderZeroValueUsable(t *testing.T) {
 			break
 		}
 	}
-	if !ok || got.Cmd != CmdSystemPing {
+	if !ok || got.Cmd != CMD_SYSTEM_PING {
 		t.Fatalf("ok=%v %+v", ok, got)
 	}
 }
 
 // 验证 dst 容量不足（9 字节）或为 nil 时 Encode 返回 0 而不是部分写入。
 func TestEncodeTooSmall(t *testing.T) {
-	f := NewFrame(TypeReq, DevSystem, CmdSystemPing, 0x2A, nil)
+	f := NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_PING, 0x2A, nil)
 	var small [9]byte // golden 帧需要 10 字节
 	if n := Encode(f, small[:]); n != 0 {
 		t.Fatalf("n=%d, want 0 for undersized buffer", n)
@@ -190,53 +190,53 @@ func TestEncodeTooSmall(t *testing.T) {
 	}
 }
 
-// 验证手工构造的 Len>MaxPayload 帧被 Encode 拒绝（防止越界读 Payload）。
+// 验证手工构造的 Len>MAX_PAYLOAD 帧被 Encode 拒绝（防止越界读 Payload）。
 func TestEncodeRejectsOversizedLen(t *testing.T) {
-	var buf [MaxFrame]byte
-	f := Frame{Len: MaxPayload + 1}
+	var buf [MAX_FRAME]byte
+	f := Frame{Len: MAX_PAYLOAD + 1}
 	if n := Encode(f, buf[:]); n != 0 {
-		t.Fatalf("n=%d, want 0 for LEN > MaxPayload", n)
+		t.Fatalf("n=%d, want 0 for LEN > MAX_PAYLOAD", n)
 	}
 }
 
 // 验证 NewFrame 深拷贝载荷（调用方改写源数组不影响帧），且超长载荷被截断。
 func TestNewFrameCopiesPayload(t *testing.T) {
-	var src [MaxPayload]byte
+	var src [MAX_PAYLOAD]byte
 	for i := range src {
 		src[i] = byte(i + 1)
 	}
-	f := NewFrame(TypeReq, DevChassis, CmdChassisDrive, 3, src[:])
+	f := NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_DRIVE, 3, src[:])
 	for i := range src {
 		src[i] = 0xEE
 	}
-	if f.Len != MaxPayload {
-		t.Fatalf("Len=%d, want %d", f.Len, MaxPayload)
+	if f.Len != MAX_PAYLOAD {
+		t.Fatalf("Len=%d, want %d", f.Len, MAX_PAYLOAD)
 	}
-	for i := 0; i < MaxPayload; i++ {
+	for i := 0; i < MAX_PAYLOAD; i++ {
 		if f.Payload[i] != byte(i+1) {
 			t.Fatalf("Payload[%d]=%02X, want %02X (payload must be copied)", i, f.Payload[i], byte(i+1))
 		}
 	}
 
-	var big [MaxPayload + 8]byte
+	var big [MAX_PAYLOAD + 8]byte
 	for i := range big {
 		big[i] = 0x5A
 	}
-	g := NewFrame(TypeReq, DevChassis, CmdChassisDrive, 4, big[:])
-	if g.Len != MaxPayload {
-		t.Fatalf("oversized payload Len=%d, want truncation to %d", g.Len, MaxPayload)
+	g := NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_DRIVE, 4, big[:])
+	if g.Len != MAX_PAYLOAD {
+		t.Fatalf("oversized payload Len=%d, want truncation to %d", g.Len, MAX_PAYLOAD)
 	}
 }
 
 // 对 LEN=0..32 的每种长度做编码→解码往返，验证长度公式 8+n+2 与载荷内容。
 func TestPayloadLengthRoundTrip(t *testing.T) {
-	var payload [MaxPayload]byte
+	var payload [MAX_PAYLOAD]byte
 	for i := range payload {
 		payload[i] = byte(i*7 + 3)
 	}
-	var buf [MaxFrame]byte
-	for n := 0; n <= MaxPayload; n++ {
-		f := NewFrame(TypeRsp, DevChassis, CmdChassisDrive, byte(n), payload[:n])
+	var buf [MAX_FRAME]byte
+	for n := 0; n <= MAX_PAYLOAD; n++ {
+		f := NewFrame(TYPE_RSP, DEV_CHASSIS, CMD_CHASSIS_DRIVE, byte(n), payload[:n])
 		gotN := Encode(f, buf[:])
 		if gotN != 8+n+2 {
 			t.Fatalf("len %d: Encode=%d, want %d", n, gotN, 8+n+2)
@@ -261,15 +261,15 @@ func TestPayloadLengthRoundTrip(t *testing.T) {
 	}
 }
 
-// 验证满载荷帧恰好 42 字节且头尾字段正确（MaxFrame 边界）。
+// 验证满载荷帧恰好 42 字节且头尾字段正确（MAX_FRAME 边界）。
 func TestMaxFrameSize(t *testing.T) {
-	var payload [MaxPayload]byte
-	f := NewFrame(TypeReq, DevChassis, CmdChassisWheel, 1, payload[:])
-	var buf [MaxFrame]byte
-	if n := Encode(f, buf[:]); n != MaxFrame {
-		t.Fatalf("n=%d, want MaxFrame=%d", n, MaxFrame)
+	var payload [MAX_PAYLOAD]byte
+	f := NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_WHEEL, 1, payload[:])
+	var buf [MAX_FRAME]byte
+	if n := Encode(f, buf[:]); n != MAX_FRAME {
+		t.Fatalf("n=%d, want MAX_FRAME=%d", n, MAX_FRAME)
 	}
-	if buf[0] != Sync0 || buf[1] != Sync1 || buf[2] != Version || buf[7] != MaxPayload || buf[MaxFrame-1] != Tail {
+	if buf[0] != SYNC0 || buf[1] != SYNC1 || buf[2] != VERSION || buf[7] != MAX_PAYLOAD || buf[MAX_FRAME-1] != TAIL {
 		t.Fatalf("malformed max frame: % X", buf[:])
 	}
 }
@@ -278,7 +278,7 @@ func TestMaxFrameSize(t *testing.T) {
 func TestTelemetryGoldenLayout(t *testing.T) {
 	in := Telemetry{Mode: 2, Flags: 0x05, Throttle: 40, Turn: -20, DistanceMM: 1234, IRMask: 3, LineMask: 0x1F, YawCenti: -9000, EncL: 100, EncR: -100}
 	f := EncodeTelemetry(in, 7)
-	if f.Type != TypeEvt || f.Dev != DevSystem || f.Cmd != CmdEvtTelemetry || f.Seq != 7 || f.Len != 16 {
+	if f.Type != TYPE_EVT || f.Dev != DEV_SYSTEM || f.Cmd != CMD_EVT_TELEMETRY || f.Seq != 7 || f.Len != 16 {
 		t.Fatalf("frame header %+v", f)
 	}
 	want := []byte{0x02, 0x05, 0x28, 0xEC, 0x04, 0xD2, 0x00, 0x03, 0x00, 0x1F, 0xDC, 0xD8, 0x00, 0x64, 0xFF, 0x9C}
@@ -298,7 +298,7 @@ func TestTelemetryRoundTrip(t *testing.T) {
 
 // 验证 LEN 不是 16 的载荷一律拒绝解析，避免错位读取。
 func TestDecodeTelemetryRejectsWrongLength(t *testing.T) {
-	var p [MaxPayload]byte
+	var p [MAX_PAYLOAD]byte
 	for _, n := range []uint8{0, 1, 15, 17, 32} {
 		if _, ok := DecodeTelemetry(Frame{Len: n, Payload: p}); ok {
 			t.Fatalf("Len=%d decoded, want false", n)
@@ -313,43 +313,43 @@ func TestCommandConstantValues(t *testing.T) {
 		got  uint8
 		want uint8
 	}{
-		{"DevSystem", DevSystem, 0x00},
-		{"DevChassis", DevChassis, 0x01},
-		{"DevSteering", DevSteering, 0x02},
-		{"DevSonar", DevSonar, 0x03},
-		{"DevTracker", DevTracker, 0x04},
-		{"DevIMU", DevIMU, 0x05},
-		{"CmdSystemStop", CmdSystemStop, 0x00},
-		{"CmdSystemPing", CmdSystemPing, 0x01},
-		{"CmdSystemStatus", CmdSystemStatus, 0x02},
-		{"CmdSystemSetMode", CmdSystemSetMode, 0x10},
-		{"CmdSystemSetReady", CmdSystemSetReady, 0x11},
-		{"CmdSystemSetTelemetry", CmdSystemSetTelemetry, 0x12},
-		{"CmdSystemReset", CmdSystemReset, 0xFF},
-		{"CmdChassisStop", CmdChassisStop, 0x00},
-		{"CmdChassisDrive", CmdChassisDrive, 0x01},
-		{"CmdChassisWheel", CmdChassisWheel, 0x02},
-		{"CmdChassisSetPID", CmdChassisSetPID, 0x03},
-		{"CmdChassisSetLevel", CmdChassisSetLevel, 0x04},
-		{"CmdSteeringAngle", CmdSteeringAngle, 0x01},
-		{"CmdSteeringPulse", CmdSteeringPulse, 0x02},
-		{"CmdSteeringCenter", CmdSteeringCenter, 0x03},
-		{"CmdSonarRead", CmdSonarRead, 0x01},
-		{"CmdSonarSetServo", CmdSonarSetServo, 0x02},
-		{"CmdTrackerRead", CmdTrackerRead, 0x01},
-		{"CmdIMUReadYaw", CmdIMUReadYaw, 0x01},
-		{"CmdIMUResetYaw", CmdIMUResetYaw, 0x02},
-		{"CmdEvtTelemetry", CmdEvtTelemetry, 0x20},
-		{"CmdEvtObstacle", CmdEvtObstacle, 0x21},
-		{"CmdEvtModeChanged", CmdEvtModeChanged, 0x22},
-		{"CmdEvtError", CmdEvtError, 0x23},
-		{"ResultOK", ResultOK, 0},
-		{"ResultBadFrame", ResultBadFrame, 1},
-		{"ResultUnknownCmd", ResultUnknownCmd, 2},
-		{"ResultBadParam", ResultBadParam, 3},
-		{"ResultBusy", ResultBusy, 4},
-		{"ResultNotArmed", ResultNotArmed, 5},
-		{"ResultUnsupported", ResultUnsupported, 6},
+		{"DEV_SYSTEM", DEV_SYSTEM, 0x00},
+		{"DEV_CHASSIS", DEV_CHASSIS, 0x01},
+		{"DEV_STEERING", DEV_STEERING, 0x02},
+		{"DEV_SONAR", DEV_SONAR, 0x03},
+		{"DEV_TRACKER", DEV_TRACKER, 0x04},
+		{"DEV_IMU", DEV_IMU, 0x05},
+		{"CMD_SYSTEM_STOP", CMD_SYSTEM_STOP, 0x00},
+		{"CMD_SYSTEM_PING", CMD_SYSTEM_PING, 0x01},
+		{"CMD_SYSTEM_STATUS", CMD_SYSTEM_STATUS, 0x02},
+		{"CMD_SYSTEM_SET_MODE", CMD_SYSTEM_SET_MODE, 0x10},
+		{"CMD_SYSTEM_SET_READY", CMD_SYSTEM_SET_READY, 0x11},
+		{"CMD_SYSTEM_SET_TELEMETRY", CMD_SYSTEM_SET_TELEMETRY, 0x12},
+		{"CMD_SYSTEM_RESET", CMD_SYSTEM_RESET, 0xFF},
+		{"CMD_CHASSIS_STOP", CMD_CHASSIS_STOP, 0x00},
+		{"CMD_CHASSIS_DRIVE", CMD_CHASSIS_DRIVE, 0x01},
+		{"CMD_CHASSIS_WHEEL", CMD_CHASSIS_WHEEL, 0x02},
+		{"CMD_CHASSIS_SET_PID", CMD_CHASSIS_SET_PID, 0x03},
+		{"CMD_CHASSIS_SET_LEVEL", CMD_CHASSIS_SET_LEVEL, 0x04},
+		{"CMD_STEERING_ANGLE", CMD_STEERING_ANGLE, 0x01},
+		{"CMD_STEERING_PULSE", CMD_STEERING_PULSE, 0x02},
+		{"CMD_STEERING_CENTER", CMD_STEERING_CENTER, 0x03},
+		{"CMD_SONAR_READ", CMD_SONAR_READ, 0x01},
+		{"CMD_SONAR_SET_SERVO", CMD_SONAR_SET_SERVO, 0x02},
+		{"CMD_TRACKER_READ", CMD_TRACKER_READ, 0x01},
+		{"CMD_IMU_READ_YAW", CMD_IMU_READ_YAW, 0x01},
+		{"CMD_IMU_RESET_YAW", CMD_IMU_RESET_YAW, 0x02},
+		{"CMD_EVT_TELEMETRY", CMD_EVT_TELEMETRY, 0x20},
+		{"CMD_EVT_OBSTACLE", CMD_EVT_OBSTACLE, 0x21},
+		{"CMD_EVT_MODE_CHANGED", CMD_EVT_MODE_CHANGED, 0x22},
+		{"CMD_EVT_ERROR", CMD_EVT_ERROR, 0x23},
+		{"RESULT_OK", RESULT_OK, 0},
+		{"RESULT_BAD_FRAME", RESULT_BAD_FRAME, 1},
+		{"RESULT_UNKNOWN_CMD", RESULT_UNKNOWN_CMD, 2},
+		{"RESULT_BAD_PARAM", RESULT_BAD_PARAM, 3},
+		{"RESULT_BUSY", RESULT_BUSY, 4},
+		{"RESULT_NOT_ARMED", RESULT_NOT_ARMED, 5},
+		{"RESULT_UNSUPPORTED", RESULT_UNSUPPORTED, 6},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -360,10 +360,10 @@ func TestCommandConstantValues(t *testing.T) {
 
 // 用 testing.AllocsPerRun 强制热路径零分配契约：Encode、Feed、EncodeTelemetry。
 func TestHotPathDoesNotAllocate(t *testing.T) {
-	f := NewFrame(TypeReq, DevChassis, CmdChassisDrive, 1, []byte{50, 10})
-	var buf [MaxFrame]byte
+	f := NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_DRIVE, 1, []byte{50, 10})
+	var buf [MAX_FRAME]byte
 	n := Encode(f, buf[:])
-	var stream [MaxFrame]byte
+	var stream [MAX_FRAME]byte
 	copy(stream[:], buf[:n])
 
 	var d Decoder
@@ -397,13 +397,13 @@ func TestHotPathDoesNotAllocate(t *testing.T) {
 
 // 锁定同步头、版本、帧尾、类型与尺寸常量，防止协议常量被误改。
 func TestFrameConstants(t *testing.T) {
-	if Sync0 != 0xAA || Sync1 != 0x55 || Version != 0x01 || Tail != 0xED {
-		t.Fatalf("sync/version/tail constants wrong: %02X %02X %02X %02X", Sync0, Sync1, Version, Tail)
+	if SYNC0 != 0xAA || SYNC1 != 0x55 || VERSION != 0x01 || TAIL != 0xED {
+		t.Fatalf("sync/version/tail constants wrong: %02X %02X %02X %02X", SYNC0, SYNC1, VERSION, TAIL)
 	}
-	if TypeReq != 0x01 || TypeRsp != 0x02 || TypeEvt != 0x03 {
-		t.Fatalf("type constants wrong: %02X %02X %02X", TypeReq, TypeRsp, TypeEvt)
+	if TYPE_REQ != 0x01 || TYPE_RSP != 0x02 || TYPE_EVT != 0x03 {
+		t.Fatalf("type constants wrong: %02X %02X %02X", TYPE_REQ, TYPE_RSP, TYPE_EVT)
 	}
-	if MaxPayload != 32 || MaxFrame != 42 {
-		t.Fatalf("size constants wrong: %d %d", MaxPayload, MaxFrame)
+	if MAX_PAYLOAD != 32 || MAX_FRAME != 42 {
+		t.Fatalf("size constants wrong: %d %d", MAX_PAYLOAD, MAX_FRAME)
 	}
 }

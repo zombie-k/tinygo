@@ -8,24 +8,24 @@ package car
 // PS2 按键掩码。Buttons/Pressed 使用接收机原始 16 位映射，置位表示按下
 // （驱动层的 Button/ButtonPressed 已完成低有效线序取反）。
 const (
-	// BtnSelect SELECT：急停/停车，电平触发。
-	BtnSelect uint16 = 0x0001
-	// BtnStart START：武装/解除武装，边沿触发。
-	BtnStart uint16 = 0x0008
-	// BtnL2 L2：切到循迹模式。
-	BtnL2 uint16 = 0x0100
-	// BtnR2 R2：速度档清零。
-	BtnR2 uint16 = 0x0200
-	// BtnL1 L1：切到手动模式。
-	BtnL1 uint16 = 0x0400
-	// BtnR1 R1：速度档清零。
-	BtnR1 uint16 = 0x0800
-	// BtnTriangle 三角：速度档 +10。
-	BtnTriangle uint16 = 0x1000
-	// BtnCross 叉：速度档 -10。
-	BtnCross uint16 = 0x4000
-	// BtnSquare 方块：切到自动避障模式（需 AllowAuto）。
-	BtnSquare uint16 = 0x8000
+	// BTN_SELECT SELECT：急停/停车，电平触发。
+	BTN_SELECT uint16 = 0x0001
+	// BTN_START START：武装/解除武装，边沿触发。
+	BTN_START uint16 = 0x0008
+	// BTN_L2 L2：切到循迹模式。
+	BTN_L2 uint16 = 0x0100
+	// BTN_R2 R2：速度档清零。
+	BTN_R2 uint16 = 0x0200
+	// BTN_L1 L1：切到手动模式。
+	BTN_L1 uint16 = 0x0400
+	// BTN_R1 R1：速度档清零。
+	BTN_R1 uint16 = 0x0800
+	// BTN_TRIANGLE 三角：速度档 +10。
+	BTN_TRIANGLE uint16 = 0x1000
+	// BTN_CROSS 叉：速度档 -10。
+	BTN_CROSS uint16 = 0x4000
+	// BTN_SQUARE 方块：切到自动避障模式（需 AllowAuto）。
+	BTN_SQUARE uint16 = 0x8000
 )
 
 // levelStep 是每次三角/叉键调整的速度档步长。
@@ -36,7 +36,7 @@ const levelStep int16 = 10
 //
 // 顺序刻意固定：先跑安全状态机，再刷新循迹在线位与处理 PS2 按键/模式/
 // 速度档，然后由当前模式产生一帧，最后必须经过 ApplySafety。任何模式都
-// 无法绕过这道门控。SELECT 触发的 Stop 会在返回帧上置 FlagStopped。
+// 无法绕过这道门控。SELECT 触发的 Stop 会在返回帧上置 FLAG_STOPPED。
 func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	prevMode := st.Mode
 	UpdateSafety(st, in, cfg, nowMs)
@@ -54,28 +54,28 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 
 	var f DriveFrame
 	switch st.Mode {
-	case ModeTracker:
+	case MODE_TRACKER:
 		f = updateTracker(st, in, cfg, nowMs)
-	case ModeAuto:
+	case MODE_AUTO:
 		f = updateAuto(st, in, cfg, nowMs)
-	case ModeLink:
+	case MODE_LINK:
 		f = updateLink(in, cfg)
-	case ModeManual:
+	case MODE_MANUAL:
 		f = updateManual(st, in, cfg)
 	default:
 		// 模式被破坏/未知：回退 Manual 并 disarm。
-		SetMode(st, cfg, ModeManual, nowMs)
+		SetMode(st, cfg, MODE_MANUAL, nowMs)
 		f = updateManual(st, in, cfg)
 	}
 
 	f.Mode = st.Mode
 	if st.Mode != prevMode {
-		f.Flags |= FlagModeChanged
+		f.Flags |= FLAG_MODE_CHANGED
 	}
 	if stopped {
 		// SELECT 电平触发：即使车辆早已 disarm，每个 SELECT tick 也置位，
 		// 应用层据此清除主机舵机覆盖。
-		f.Flags |= FlagStopped
+		f.Flags |= FLAG_STOPPED
 	}
 
 	// 先过安全门，再跑速度环：未武装/故障时 Left/Right 已被清零，速度环
@@ -97,7 +97,7 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 			// 会在下一 tick 目标清零时复位，但 Failsafe 保持。
 			st.Armed = false
 			st.Failsafe = true
-			st.Reason = FailsafeStall
+			st.Reason = FAILSAFE_STALL
 			f = ApplySafety(st, f)
 		}
 	} else {
@@ -107,32 +107,32 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 }
 
 // handleButtons 应用一帧 PS2 按钮。SELECT 是电平触发且优先级最高：它是
-// 急停，在 Link 下还会退出 Link，并返回 true 让 Update 在帧上置 FlagStopped。
+// 急停，在 Link 下还会退出 Link，并返回 true 让 Update 在帧上置 FLAG_STOPPED。
 // 其余按键都通过 Pressed 边沿触发，长按只生效一次（Pressed 必须是单 tick
 // 脉冲，见 PS2Input）。in.SuppressStart 时非 Link 路径的 START 被忽略，
 // 使同一 tick 的上位机 Stop 保持最终。
 func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool) {
-	if in.PS2.Buttons&BtnSelect != 0 {
+	if in.PS2.Buttons&BTN_SELECT != 0 {
 		Stop(st, nowMs)
-		if st.Mode == ModeLink {
+		if st.Mode == MODE_LINK {
 			// 急停直接退出 Link。Stop 刚保持了链路，这里由 SetMode 丢弃，
 			// 之后操作员必须用 START 重新武装。
-			SetMode(st, cfg, ModeManual, nowMs)
+			SetMode(st, cfg, MODE_MANUAL, nowMs)
 		}
 		return true
 	}
 
-	if st.Mode == ModeLink {
+	if st.Mode == MODE_LINK {
 		// Link 下忽略 START：武装由上位机负责。模式键会退出 Link 并由
 		// SetMode 完成 disarm；不支持的模式（未开 AllowAuto 的 Auto）在
 		// SetMode 内回退 Manual。
 		switch {
-		case in.PS2.Pressed&BtnL1 != 0:
-			SetMode(st, cfg, ModeManual, nowMs)
-		case in.PS2.Pressed&BtnL2 != 0:
-			SetMode(st, cfg, ModeTracker, nowMs)
-		case in.PS2.Pressed&BtnSquare != 0:
-			SetMode(st, cfg, ModeAuto, nowMs)
+		case in.PS2.Pressed&BTN_L1 != 0:
+			SetMode(st, cfg, MODE_MANUAL, nowMs)
+		case in.PS2.Pressed&BTN_L2 != 0:
+			SetMode(st, cfg, MODE_TRACKER, nowMs)
+		case in.PS2.Pressed&BTN_SQUARE != 0:
+			SetMode(st, cfg, MODE_AUTO, nowMs)
 		}
 		return
 	}
@@ -140,7 +140,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 	// 同一 tick 已受理上位机 Stop（应用层置 SuppressStart）时，START 不得
 	// 重新武装：停车赢过本拍。模式键/速度档不受影响（模式键本身会 disarm，
 	// 速度档在未武装时无害）；Link 已在上方忽略 START。
-	if in.PS2.Pressed&BtnStart != 0 && !in.SuppressStart {
+	if in.PS2.Pressed&BTN_START != 0 && !in.SuppressStart {
 		if st.Armed {
 			st.Armed = false
 		} else {
@@ -148,27 +148,27 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 			// 包括 PS2Lost 与 LinkLost。
 			st.Armed = true
 			st.Failsafe = false
-			st.Reason = FailsafeNone
+			st.Reason = FAILSAFE_NONE
 		}
 	}
 
 	// 模式键放在 START 之后处理：同一 tick 同时按下时切换优先，并最终
 	// 保持 disarm。SetMode 会停掉各模式控制器，因此切换后必须重新按 START。
 	switch {
-	case in.PS2.Pressed&BtnL1 != 0:
-		SetMode(st, cfg, ModeManual, nowMs)
-	case in.PS2.Pressed&BtnL2 != 0:
-		SetMode(st, cfg, ModeTracker, nowMs)
-	case in.PS2.Pressed&BtnSquare != 0 && cfg.AllowAuto:
-		SetMode(st, cfg, ModeAuto, nowMs)
+	case in.PS2.Pressed&BTN_L1 != 0:
+		SetMode(st, cfg, MODE_MANUAL, nowMs)
+	case in.PS2.Pressed&BTN_L2 != 0:
+		SetMode(st, cfg, MODE_TRACKER, nowMs)
+	case in.PS2.Pressed&BTN_SQUARE != 0 && cfg.AllowAuto:
+		SetMode(st, cfg, MODE_AUTO, nowMs)
 	}
 
 	switch {
-	case in.PS2.Pressed&BtnTriangle != 0:
+	case in.PS2.Pressed&BTN_TRIANGLE != 0:
 		stepLevel(st, cfg, levelStep)
-	case in.PS2.Pressed&BtnCross != 0:
+	case in.PS2.Pressed&BTN_CROSS != 0:
 		stepLevel(st, cfg, -levelStep)
-	case in.PS2.Pressed&(BtnR1|BtnR2) != 0:
+	case in.PS2.Pressed&(BTN_R1|BTN_R2) != 0:
 		st.Level = 0
 	}
 	return false
@@ -179,18 +179,18 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 // 决定：SearchThenStop 停车、Continue 继续搜索、Stop 一丢线就停。
 // 声呐舵机保持中位。
 func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
-	f := DriveFrame{SonarAngle: sonarCenterDeg}
+	f := DriveFrame{SonarAngle: SONAR_CENTER_DEG}
 	err, active, lostMs := UpdateLine(&st.Line, in.Line, cfg.LineOrder, nowMs)
 	if active {
-		f.Flags |= FlagLineActive
+		f.Flags |= FLAG_LINE_ACTIVE
 	}
 
 	// 丢线时先判断是否应该停车：Stop 策略立即停；其余策略在超过搜索
 	// 窗口后停车，只有 Continue 永不因丢线停车。
 	if !active {
-		stop := cfg.LostLinePolicy == LostLineStop
+		stop := cfg.LostLinePolicy == LOST_LINE_STOP
 		if !stop && lostMs > cfg.TrackerLostLineMs {
-			stop = cfg.LostLinePolicy != LostLineContinue
+			stop = cfg.LostLinePolicy != LOST_LINE_CONTINUE
 		}
 		if stop {
 			return f
@@ -236,10 +236,10 @@ func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		SonarAngle: out.SonarAngle,
 	}
 	if out.Avoiding {
-		f.Flags |= FlagAvoiding
+		f.Flags |= FLAG_AVOIDING
 	}
 	if obstacleDetected(in, cfg) {
-		f.Flags |= FlagObstacle
+		f.Flags |= FLAG_OBSTACLE
 	}
 	return f
 }
@@ -259,13 +259,13 @@ func stepLevel(st *State, cfg Config, delta int16) {
 // mixWheels 按底盘类型选择混控。未知底盘用阿克曼（内轮减速），两种方式中
 // 更保守的一种。
 func mixWheels(kind ChassisKind, throttle, turn int16) (left, right int16) {
-	if kind == ChassisArcade {
+	if kind == CHASSIS_ARCADE {
 		return ArcadeMix(throttle, turn)
 	}
 	return AckermannMix(throttle, turn)
 }
 
-// obstacleDetected 返回 FlagObstacle 对应的传感器条件：任一前向 IR 见障碍，
+// obstacleDetected 返回 FLAG_OBSTACLE 对应的传感器条件：任一前向 IR 见障碍，
 // 或最新声呐有效读数小于避障阈值。
 func obstacleDetected(in Inputs, cfg Config) bool {
 	if in.IRLeft || in.IRRight {

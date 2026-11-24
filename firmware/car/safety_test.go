@@ -18,7 +18,7 @@ func TestPS2LossDisarms(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		UpdateSafety(&st, in, cfg, int64(i*50))
 	}
-	if st.Armed || !st.Safety.Failsafe || st.Safety.Reason != FailsafePS2Lost {
+	if st.Armed || !st.Safety.Failsafe || st.Safety.Reason != FAILSAFE_PS2_LOST {
 		t.Fatalf("state=%+v", st.Safety)
 	}
 }
@@ -39,18 +39,18 @@ func TestBootNoPS2IsNotFailsafe(t *testing.T) {
 // 验证权限表：读写/停车总是允许，驾驶仅 Link，调参仅未武装或 Link。
 func TestHostAllows(t *testing.T) {
 	st := NewState(Config{MaxLevel: 90})
-	if !HostAllows(&st, PermRead) || !HostAllows(&st, PermStop) {
+	if !HostAllows(&st, PERM_READ) || !HostAllows(&st, PERM_STOP) {
 		t.Fatal("read/stop")
 	}
-	if HostAllows(&st, PermDrive) {
+	if HostAllows(&st, PERM_DRIVE) {
 		t.Fatal("drive disarmed")
 	}
 	st.Armed = true
-	if HostAllows(&st, PermTune) {
+	if HostAllows(&st, PERM_TUNE) {
 		t.Fatal("tune armed")
 	}
-	st.Mode = ModeLink
-	if !HostAllows(&st, PermDrive) || !HostAllows(&st, PermTune) {
+	st.Mode = MODE_LINK
+	if !HostAllows(&st, PERM_DRIVE) || !HostAllows(&st, PERM_TUNE) {
 		t.Fatal("link")
 	}
 }
@@ -92,7 +92,7 @@ func TestPS2SuccessClearsLostButKeepsDisarmed(t *testing.T) {
 
 	good := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
 	UpdateSafety(&st, good, cfg, 200)
-	if st.Failsafe || st.Reason != FailsafeNone {
+	if st.Failsafe || st.Reason != FAILSAFE_NONE {
 		t.Fatalf("failsafe not cleared: %+v", st.Safety)
 	}
 	if st.Armed {
@@ -105,11 +105,11 @@ func TestPS2SuccessKeepsOtherFailsafe(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
 	st.Failsafe = true
-	st.Reason = FailsafeDisarmed
+	st.Reason = FAILSAFE_DISARMED
 
 	good := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
 	UpdateSafety(&st, good, cfg, 0)
-	if !st.Failsafe || st.Reason != FailsafeDisarmed {
+	if !st.Failsafe || st.Reason != FAILSAFE_DISARMED {
 		t.Fatalf("non-PS2 failsafe cleared: %+v", st.Safety)
 	}
 }
@@ -139,14 +139,14 @@ func TestLinkIgnoresPS2(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	st.PS2EverConnected = true
-	SetMode(&st, cfg, ModeLink, 0)
+	SetMode(&st, cfg, MODE_LINK, 0)
 	st.Armed = true
 
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: false}}
 	for i := 1; i <= 3; i++ {
 		UpdateSafety(&st, in, cfg, int64(i*50))
 	}
-	if st.Mode != ModeLink || !st.Armed || st.Failsafe {
+	if st.Mode != MODE_LINK || !st.Armed || st.Failsafe {
 		t.Fatalf("link state=%+v", st.Safety)
 	}
 	if st.PS2FailCount != 0 {
@@ -159,20 +159,20 @@ func TestLinkTimeoutStopsAndExits(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	st.PID = NewPID(1000, 1000, 0, 100000)
-	SetMode(&st, cfg, ModeLink, 1000)
+	SetMode(&st, cfg, MODE_LINK, 1000)
 	st.Armed = true
 	st.PID.ComputeError(100)
 	st.Line = LineState{LastError: 200, Lost: true, LostSinceMs: 5, Active: true}
-	st.Avoid = AvoidState{Phase: AvoidTurn, AngleIndex: 2}
+	st.Avoid = AvoidState{Phase: AVOID_TURN, AngleIndex: 2}
 
 	in := Inputs{Host: HostInput{LastDriveMs: 0}}
 	UpdateSafety(&st, in, cfg, 1400) // 距 LinkStartMs 400ms
-	if st.Mode != ModeLink || !st.Armed || st.Failsafe {
+	if st.Mode != MODE_LINK || !st.Armed || st.Failsafe {
 		t.Fatalf("premature timeout: mode=%d state=%+v", st.Mode, st.Safety)
 	}
 
 	UpdateSafety(&st, in, cfg, 1600) // 距 LinkStartMs 600ms
-	if st.Mode != ModeManual || st.Armed || !st.Failsafe || st.Reason != FailsafeLinkLost {
+	if st.Mode != MODE_MANUAL || st.Armed || !st.Failsafe || st.Reason != FAILSAFE_LINK_LOST {
 		t.Fatalf("timeout mode=%d state=%+v", st.Mode, st.Safety)
 	}
 	if st.Line != (LineState{}) || st.Avoid != (AvoidState{}) {
@@ -187,17 +187,17 @@ func TestLinkTimeoutStopsAndExits(t *testing.T) {
 func TestLinkTimeoutUsesHostOrLinkStart(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
-	SetMode(&st, cfg, ModeLink, 0)
+	SetMode(&st, cfg, MODE_LINK, 0)
 	st.Armed = true
 
 	in := Inputs{Host: HostInput{LastDriveMs: 300}}
 	UpdateSafety(&st, in, cfg, 700) // 距最近驾驶命令 400ms
-	if st.Mode != ModeLink || !st.Armed {
+	if st.Mode != MODE_LINK || !st.Armed {
 		t.Fatalf("premature timeout: mode=%d state=%+v", st.Mode, st.Safety)
 	}
 
 	UpdateSafety(&st, in, cfg, 900) // 距最近驾驶命令 600ms
-	if st.Mode != ModeManual || st.Armed || st.Reason != FailsafeLinkLost {
+	if st.Mode != MODE_MANUAL || st.Armed || st.Reason != FAILSAFE_LINK_LOST {
 		t.Fatalf("timeout mode=%d state=%+v", st.Mode, st.Safety)
 	}
 }
@@ -206,27 +206,27 @@ func TestLinkTimeoutUsesHostOrLinkStart(t *testing.T) {
 func TestStop(t *testing.T) {
 	cfg := Config{MaxLevel: 90, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 
 	Stop(&st, 123)
-	if st.Armed || !st.Failsafe || st.Reason != FailsafeDisarmed {
+	if st.Armed || !st.Failsafe || st.Reason != FAILSAFE_DISARMED {
 		t.Fatalf("state=%+v", st.Safety)
 	}
-	if st.Mode != ModeTracker {
+	if st.Mode != MODE_TRACKER {
 		t.Fatalf("mode changed to %d", st.Mode)
 	}
 
 	link := NewState(cfg)
-	SetMode(&link, cfg, ModeLink, 100)
+	SetMode(&link, cfg, MODE_LINK, 100)
 	link.Armed = true
 	Stop(&link, 200)
-	if link.Mode != ModeLink || link.Armed || !link.Failsafe {
+	if link.Mode != MODE_LINK || link.Armed || !link.Failsafe {
 		t.Fatalf("link stop mode=%d state=%+v", link.Mode, link.Safety)
 	}
 	// Link 中的 Stop 会刷新链路丢失计时，给上位机再次发送 SetReady 的机会。
 	UpdateSafety(&link, Inputs{Host: HostInput{LastDriveMs: 0}}, cfg, 650)
-	if link.Mode != ModeLink || link.Reason != FailsafeDisarmed {
+	if link.Mode != MODE_LINK || link.Reason != FAILSAFE_DISARMED {
 		t.Fatalf("stop grace lost: mode=%d state=%+v", link.Mode, link.Safety)
 	}
 }
@@ -236,15 +236,15 @@ func TestStop(t *testing.T) {
 func TestSetModeResetsAndFallsBack(t *testing.T) {
 	cfg := Config{MaxLevel: 90} // AllowAuto 与 AllowLink 均为 false
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 	st.PID = NewPID(1000, 1000, 0, 100000)
 	st.PID.ComputeError(100)
 	st.Line = LineState{LastError: 200, Lost: true, LostSinceMs: 5, Active: true}
-	st.Avoid = AvoidState{Phase: AvoidTurn, AngleIndex: 2}
+	st.Avoid = AvoidState{Phase: AVOID_TURN, AngleIndex: 2}
 
-	SetMode(&st, cfg, ModeAuto, 100)
-	if st.Mode != ModeManual {
+	SetMode(&st, cfg, MODE_AUTO, 100)
+	if st.Mode != MODE_MANUAL {
 		t.Fatalf("disallowed auto mode=%d", st.Mode)
 	}
 	if st.Armed {
@@ -258,24 +258,24 @@ func TestSetModeResetsAndFallsBack(t *testing.T) {
 	}
 
 	cfg.AllowAuto = true
-	SetMode(&st, cfg, ModeAuto, 100)
-	if st.Mode != ModeAuto {
+	SetMode(&st, cfg, MODE_AUTO, 100)
+	if st.Mode != MODE_AUTO {
 		t.Fatalf("allowed auto mode=%d", st.Mode)
 	}
 
 	failsafe := NewState(cfg)
 	failsafe.Failsafe = true
-	failsafe.Reason = FailsafePS2Lost
-	SetMode(&failsafe, cfg, ModeLink, 100)
-	if failsafe.Mode != ModeManual {
+	failsafe.Reason = FAILSAFE_PS2_LOST
+	SetMode(&failsafe, cfg, MODE_LINK, 100)
+	if failsafe.Mode != MODE_MANUAL {
 		t.Fatalf("disallowed link mode=%d", failsafe.Mode)
 	}
-	if !failsafe.Failsafe || failsafe.Reason != FailsafePS2Lost {
+	if !failsafe.Failsafe || failsafe.Reason != FAILSAFE_PS2_LOST {
 		t.Fatalf("fallback cleared failsafe: %+v", failsafe.Safety)
 	}
 
 	SetMode(&st, cfg, Mode(99), 100)
-	if st.Mode != ModeManual {
+	if st.Mode != MODE_MANUAL {
 		t.Fatalf("invalid mode=%d", st.Mode)
 	}
 }
@@ -286,18 +286,18 @@ func TestSetModeLinkEntryAndExit(t *testing.T) {
 	st := NewState(cfg)
 	st.PS2EverConnected = true
 	st.Failsafe = true
-	st.Reason = FailsafePS2Lost
+	st.Reason = FAILSAFE_PS2_LOST
 	st.Armed = true
 	st.PS2FailCount = 3
 
-	SetMode(&st, cfg, ModeLink, 1000)
-	if st.Mode != ModeLink {
+	SetMode(&st, cfg, MODE_LINK, 1000)
+	if st.Mode != MODE_LINK {
 		t.Fatalf("mode=%d", st.Mode)
 	}
 	if st.Armed {
 		t.Fatal("entering Link must stay disarmed")
 	}
-	if st.Failsafe || st.Reason != FailsafeNone {
+	if st.Failsafe || st.Reason != FAILSAFE_NONE {
 		t.Fatalf("failsafe not cleared: %+v", st.Safety)
 	}
 	if st.LinkStartMs != 1000 {
@@ -308,8 +308,8 @@ func TestSetModeLinkEntryAndExit(t *testing.T) {
 	}
 
 	st.Armed = true
-	SetMode(&st, cfg, ModeTracker, 2000)
-	if st.Mode != ModeTracker || st.Armed {
+	SetMode(&st, cfg, MODE_TRACKER, 2000)
+	if st.Mode != MODE_TRACKER || st.Armed {
 		t.Fatalf("exit link mode=%d armed=%v", st.Mode, st.Armed)
 	}
 }
@@ -319,28 +319,28 @@ func TestHostAllowsTable(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 
 	st := NewState(cfg)
-	if !HostAllows(&st, PermTune) {
+	if !HostAllows(&st, PERM_TUNE) {
 		t.Fatal("tune disarmed non-Link should be allowed")
 	}
 
 	st.Armed = true
-	if !HostAllows(&st, PermRead) || !HostAllows(&st, PermStop) {
+	if !HostAllows(&st, PERM_READ) || !HostAllows(&st, PERM_STOP) {
 		t.Fatal("read/stop must always be allowed")
 	}
-	if HostAllows(&st, PermTune) {
+	if HostAllows(&st, PERM_TUNE) {
 		t.Fatal("tune armed non-Link must be rejected")
 	}
-	if HostAllows(&st, PermDrive) {
+	if HostAllows(&st, PERM_DRIVE) {
 		t.Fatal("drive outside Link must be rejected")
 	}
 
 	st.Failsafe = true
-	if !HostAllows(&st, PermRead) || !HostAllows(&st, PermStop) {
+	if !HostAllows(&st, PERM_READ) || !HostAllows(&st, PERM_STOP) {
 		t.Fatal("failsafe must not block read/stop")
 	}
 
-	st.Mode = ModeLink
-	if !HostAllows(&st, PermDrive) || !HostAllows(&st, PermTune) {
+	st.Mode = MODE_LINK
+	if !HostAllows(&st, PERM_DRIVE) || !HostAllows(&st, PERM_TUNE) {
 		t.Fatal("Link must allow drive and tune")
 	}
 
@@ -353,16 +353,16 @@ func TestHostAllowsTable(t *testing.T) {
 func TestApplySafety(t *testing.T) {
 	st := NewState(Config{MaxLevel: 90})
 	f := DriveFrame{
-		Mode:       ModeTracker,
+		Mode:       MODE_TRACKER,
 		Throttle:   50,
 		Turn:       20,
 		Left:       40,
 		Right:      60,
 		Steering:   30,
 		SonarAngle: 135,
-		Flags:      FlagLineActive,
+		Flags:      FLAG_LINE_ACTIVE,
 	}
-	want := DriveFrame{Mode: ModeTracker, SonarAngle: 90, Flags: FlagLineActive}
+	want := DriveFrame{Mode: MODE_TRACKER, SonarAngle: 90, Flags: FLAG_LINE_ACTIVE}
 
 	if got := ApplySafety(&st, f); got != want {
 		t.Fatalf("disarmed got %+v", got)
@@ -383,17 +383,17 @@ func TestApplySafety(t *testing.T) {
 func TestLinkTimeoutZeroUsesDefault(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true} // LinkTimeoutMs=0
 	st := NewState(cfg)
-	SetMode(&st, cfg, ModeLink, 1000)
+	SetMode(&st, cfg, MODE_LINK, 1000)
 	st.Armed = true
 
 	in := Inputs{}
 	UpdateSafety(&st, in, cfg, 1400) // 距 LinkStartMs 400ms
-	if st.Mode != ModeLink || !st.Armed || st.Failsafe {
+	if st.Mode != MODE_LINK || !st.Armed || st.Failsafe {
 		t.Fatalf("premature timeout: mode=%d state=%+v", st.Mode, st.Safety)
 	}
 
 	UpdateSafety(&st, in, cfg, 1600) // 距 LinkStartMs 600ms
-	if st.Mode != ModeManual || st.Armed || !st.Failsafe || st.Reason != FailsafeLinkLost {
+	if st.Mode != MODE_MANUAL || st.Armed || !st.Failsafe || st.Reason != FAILSAFE_LINK_LOST {
 		t.Fatalf("default timeout missed: mode=%d state=%+v", st.Mode, st.Safety)
 	}
 }
@@ -402,12 +402,12 @@ func TestLinkTimeoutZeroUsesDefault(t *testing.T) {
 // 且进入 Link 仍保持 disarm（武装只能由 SetReady(true) 完成）。
 func TestSetModeLinkEntryKeepsOtherFailsafes(t *testing.T) {
 	cfg := Config{MaxLevel: 90, AllowLink: true}
-	for _, reason := range []FailsafeReason{FailsafeDisarmed, FailsafeLinkLost, FailsafeProtocol} {
+	for _, reason := range []FailsafeReason{FAILSAFE_DISARMED, FAILSAFE_LINK_LOST, FAILSAFE_PROTOCOL} {
 		st := NewState(cfg)
 		st.Failsafe = true
 		st.Reason = reason
-		SetMode(&st, cfg, ModeLink, 100)
-		if st.Mode != ModeLink {
+		SetMode(&st, cfg, MODE_LINK, 100)
+		if st.Mode != MODE_LINK {
 			t.Fatalf("reason %d: mode=%d, want Link", reason, st.Mode)
 		}
 		if st.Armed {
@@ -421,39 +421,39 @@ func TestSetModeLinkEntryKeepsOtherFailsafes(t *testing.T) {
 	// PS2Lost 是进入 Link 唯一会清除的锁存。
 	st := NewState(cfg)
 	st.Failsafe = true
-	st.Reason = FailsafePS2Lost
-	SetMode(&st, cfg, ModeLink, 100)
-	if st.Mode != ModeLink {
+	st.Reason = FAILSAFE_PS2_LOST
+	SetMode(&st, cfg, MODE_LINK, 100)
+	if st.Mode != MODE_LINK {
 		t.Fatalf("mode=%d, want Link", st.Mode)
 	}
-	if st.Failsafe || st.Reason != FailsafeNone {
+	if st.Failsafe || st.Reason != FAILSAFE_NONE {
 		t.Fatalf("PS2Lost not cleared: %+v", st.Safety)
 	}
 }
 
-// 验证非法模式（>ModeLink）回退 Manual 并锁存 FailsafeModeChange；
+// 验证非法模式（>MODE_LINK）回退 Manual 并锁存 FAILSAFE_MODE_CHANGE；
 // 合法但车型不支持的模式只回退，不额外锁存。
 func TestSetModeInvalidModeLatchesFailsafe(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 
 	st := NewState(cfg)
-	st.Mode = ModeTracker
+	st.Mode = MODE_TRACKER
 	st.Armed = true
 	SetMode(&st, cfg, Mode(99), 100)
-	if st.Mode != ModeManual || st.Armed {
+	if st.Mode != MODE_MANUAL || st.Armed {
 		t.Fatalf("invalid mode=%d armed=%v", st.Mode, st.Armed)
 	}
-	if !st.Failsafe || st.Reason != FailsafeModeChange {
+	if !st.Failsafe || st.Reason != FAILSAFE_MODE_CHANGE {
 		t.Fatalf("invalid mode did not latch: %+v", st.Safety)
 	}
 
 	// AllowAuto=false 的 Auto 属合法模式，回退不应产生新的锁存。
 	st = NewState(cfg)
-	SetMode(&st, cfg, ModeAuto, 100)
-	if st.Mode != ModeManual {
+	SetMode(&st, cfg, MODE_AUTO, 100)
+	if st.Mode != MODE_MANUAL {
 		t.Fatalf("disallowed auto mode=%d", st.Mode)
 	}
-	if st.Failsafe || st.Reason != FailsafeNone {
+	if st.Failsafe || st.Reason != FAILSAFE_NONE {
 		t.Fatalf("supported fallback latched: %+v", st.Safety)
 	}
 }
@@ -464,7 +464,7 @@ func TestLinkTracksPS2WithoutFailsafe(t *testing.T) {
 	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	st.PS2EverConnected = true
-	SetMode(&st, cfg, ModeLink, 0)
+	SetMode(&st, cfg, MODE_LINK, 0)
 	st.Armed = true
 
 	good := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -477,7 +477,7 @@ func TestLinkTracksPS2WithoutFailsafe(t *testing.T) {
 	for i := 1; i <= 4; i++ {
 		UpdateSafety(&st, bad, cfg, int64(100+i*10))
 	}
-	if st.Mode != ModeLink || !st.Armed || st.Failsafe {
+	if st.Mode != MODE_LINK || !st.Armed || st.Failsafe {
 		t.Fatalf("PS2 loss in Link must not trigger failsafe: mode=%d state=%+v", st.Mode, st.Safety)
 	}
 	if st.PS2OK {

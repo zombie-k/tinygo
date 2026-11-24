@@ -56,7 +56,7 @@ func (p *fakePort) Break(time.Duration) error { return nil }
 // frameBytes 把一帧编码成字节切片，供 fakePort 的读取块使用。
 func frameBytes(t *testing.T, f protocol.Frame) []byte {
 	t.Helper()
-	buf := make([]byte, protocol.MaxFrame)
+	buf := make([]byte, protocol.MAX_FRAME)
 	n := protocol.Encode(f, buf)
 	if n == 0 {
 		t.Fatal("frame encode failed")
@@ -75,14 +75,14 @@ func concat(parts ...[]byte) []byte {
 
 // telemetryFrame 构造一个 16 字节载荷的遥测事件帧，便于和非匹配帧区分。
 func telemetryFrame(seq uint8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeEvt, protocol.DevSystem, protocol.CmdEvtTelemetry, seq, make([]byte, 16))
+	return protocol.NewFrame(protocol.TYPE_EVT, protocol.DEV_SYSTEM, protocol.CMD_EVT_TELEMETRY, seq, make([]byte, 16))
 }
 
 // TestPollQueuesFramesFromSingleRead 验证一次 Read 到达两帧时，第一次 Poll
 // 返回第一帧、其余帧入队，第二次 Poll 直接从队列返回且不再读串口。
 func TestPollQueuesFramesFromSingleRead(t *testing.T) {
 	tel := telemetryFrame(1)
-	rsp := protocol.NewFrame(protocol.TypeRsp, protocol.DevSystem, protocol.CmdSystemPing, 2, []byte{protocol.ResultOK})
+	rsp := protocol.NewFrame(protocol.TYPE_RSP, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 2, []byte{protocol.RESULT_OK})
 	port := &fakePort{chunks: [][]byte{concat(frameBytes(t, tel), frameBytes(t, rsp))}}
 	c := &Conn{port: port, timeout: time.Second}
 
@@ -90,7 +90,7 @@ func TestPollQueuesFramesFromSingleRead(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("first Poll: ok=%v err=%v", ok, err)
 	}
-	if first.Cmd != protocol.CmdEvtTelemetry || first.Seq != 1 {
+	if first.Cmd != protocol.CMD_EVT_TELEMETRY || first.Seq != 1 {
 		t.Fatalf("first Poll got cmd=%#x seq=%d, want telemetry seq=1", first.Cmd, first.Seq)
 	}
 
@@ -98,7 +98,7 @@ func TestPollQueuesFramesFromSingleRead(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("second Poll: ok=%v err=%v", ok, err)
 	}
-	if second.Cmd != protocol.CmdSystemPing || second.Seq != 2 {
+	if second.Cmd != protocol.CMD_SYSTEM_PING || second.Seq != 2 {
 		t.Fatalf("second Poll got cmd=%#x seq=%d, want ping rsp seq=2", second.Cmd, second.Seq)
 	}
 
@@ -113,8 +113,8 @@ func TestPollQueuesFramesFromSingleRead(t *testing.T) {
 func TestRequestQueuesNonMatchingFrames(t *testing.T) {
 	tel := telemetryFrame(3)
 	req := StatusFrame(7)
-	rsp := protocol.NewFrame(protocol.TypeRsp, protocol.DevSystem, protocol.CmdSystemStatus, 7,
-		[]byte{protocol.ResultOK, ModeLink, 1, 50, 0})
+	rsp := protocol.NewFrame(protocol.TYPE_RSP, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 7,
+		[]byte{protocol.RESULT_OK, MODE_LINK, 1, 50, 0})
 	port := &fakePort{chunks: [][]byte{concat(frameBytes(t, tel), frameBytes(t, rsp))}}
 	c := &Conn{port: port, timeout: time.Second}
 
@@ -122,7 +122,7 @@ func TestRequestQueuesNonMatchingFrames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if got.Cmd != protocol.CmdSystemStatus || got.Seq != 7 || got.Payload[0] != protocol.ResultOK {
+	if got.Cmd != protocol.CMD_SYSTEM_STATUS || got.Seq != 7 || got.Payload[0] != protocol.RESULT_OK {
 		t.Fatalf("Request got cmd=%#x seq=%d payload=%v", got.Cmd, got.Seq, got.Payload[:got.Len])
 	}
 
@@ -130,7 +130,7 @@ func TestRequestQueuesNonMatchingFrames(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Poll after Request: ok=%v err=%v", ok, err)
 	}
-	if queued.Cmd != protocol.CmdEvtTelemetry || queued.Seq != 3 {
+	if queued.Cmd != protocol.CMD_EVT_TELEMETRY || queued.Seq != 3 {
 		t.Fatalf("queued frame got cmd=%#x seq=%d, want telemetry seq=3", queued.Cmd, queued.Seq)
 	}
 	if port.writes != 1 {
@@ -143,14 +143,14 @@ func TestRequestQueuesNonMatchingFrames(t *testing.T) {
 func TestRequestTakesPendingResponseBeforeSending(t *testing.T) {
 	port := &fakePort{}
 	c := &Conn{port: port, timeout: time.Second}
-	c.queueFrame(protocol.NewFrame(protocol.TypeRsp, protocol.DevSystem,
-		protocol.CmdSystemStatus, 9, []byte{protocol.ResultOK}))
+	c.queueFrame(protocol.NewFrame(protocol.TYPE_RSP, protocol.DEV_SYSTEM,
+		protocol.CMD_SYSTEM_STATUS, 9, []byte{protocol.RESULT_OK}))
 
 	got, err := c.Request(StatusFrame(9))
 	if err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if got.Cmd != protocol.CmdSystemStatus || got.Seq != 9 {
+	if got.Cmd != protocol.CMD_SYSTEM_STATUS || got.Seq != 9 {
 		t.Fatalf("got cmd=%#x seq=%d, want status rsp seq=9", got.Cmd, got.Seq)
 	}
 	if port.writes != 0 || port.reads != 0 {
@@ -158,19 +158,19 @@ func TestRequestTakesPendingResponseBeforeSending(t *testing.T) {
 	}
 }
 
-// TestPendingQueueDropsOldest 验证队列上限 maxPending：超出后丢弃最旧帧。
+// TestPendingQueueDropsOldest 验证队列上限 MAX_PENDING：超出后丢弃最旧帧。
 func TestPendingQueueDropsOldest(t *testing.T) {
 	c := &Conn{}
-	for i := 0; i < maxPending+4; i++ {
-		c.queueFrame(protocol.NewFrame(protocol.TypeEvt, protocol.DevSystem,
-			protocol.CmdEvtTelemetry, uint8(i), nil))
+	for i := 0; i < MAX_PENDING+4; i++ {
+		c.queueFrame(protocol.NewFrame(protocol.TYPE_EVT, protocol.DEV_SYSTEM,
+			protocol.CMD_EVT_TELEMETRY, uint8(i), nil))
 	}
-	if len(c.pending) != maxPending {
-		t.Fatalf("pending len = %d, want %d", len(c.pending), maxPending)
+	if len(c.pending) != MAX_PENDING {
+		t.Fatalf("pending len = %d, want %d", len(c.pending), MAX_PENDING)
 	}
-	if c.pending[0].Seq != 4 || c.pending[maxPending-1].Seq != uint8(maxPending+3) {
+	if c.pending[0].Seq != 4 || c.pending[MAX_PENDING-1].Seq != uint8(MAX_PENDING+3) {
 		t.Fatalf("pending range = %d..%d, want 4..%d",
-			c.pending[0].Seq, c.pending[maxPending-1].Seq, maxPending+3)
+			c.pending[0].Seq, c.pending[MAX_PENDING-1].Seq, MAX_PENDING+3)
 	}
 }
 
@@ -213,7 +213,7 @@ func TestParseSpeedLoopCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("speedpid: %v", err)
 	}
-	if f.Dev != protocol.DevChassis || f.Cmd != protocol.CmdChassisSetSpeedPID || f.Len != 6 {
+	if f.Dev != protocol.DEV_CHASSIS || f.Cmd != protocol.CMD_CHASSIS_SET_SPEED_PID || f.Len != 6 {
 		t.Fatalf("speedpid frame = %+v", f)
 	}
 	want := []byte{0x01, 0xF4, 0x03, 0x20, 0x00, 0x00}
@@ -227,7 +227,7 @@ func TestParseSpeedLoopCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("closedloop: %v", err)
 	}
-	if f.Cmd != protocol.CmdChassisSetClosedLoop || f.Len != 1 || f.Payload[0] != 1 {
+	if f.Cmd != protocol.CMD_CHASSIS_SET_CLOSED_LOOP || f.Len != 1 || f.Payload[0] != 1 {
 		t.Fatalf("closedloop frame = %+v", f)
 	}
 	f, _ = ParseCommand([]string{"closedloop", "0"}, 2)
@@ -239,7 +239,7 @@ func TestParseSpeedLoopCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("maxpulses: %v", err)
 	}
-	if f.Cmd != protocol.CmdChassisSetMaxPulses || f.Len != 4 {
+	if f.Cmd != protocol.CMD_CHASSIS_SET_MAX_PULSES || f.Len != 4 {
 		t.Fatalf("maxpulses frame = %+v", f)
 	}
 	wantP := []byte{0x01, 0x90, 0x01, 0x7C}

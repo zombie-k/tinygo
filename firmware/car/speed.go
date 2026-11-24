@@ -19,7 +19,7 @@
 //	    ├─ 斜率限制：|u - u_prev| ≤ SlewLimit
 //	    ├─ 死区补偿：0<|u|<MinPWM 时抬到 ±MinPWM
 //	    └─ 堵转：|u|≥StallPWM 且 |actual|<MaxPulses/10，连续 StallCycles 次
-//	         → 锁定双轮输出 0，控制层撤销武装并锁存 FailsafeStall
+//	         → 锁定双轮输出 0，控制层撤销武装并锁存 FAILSAFE_STALL
 //
 // 为什么 50ms：低速时每周期脉冲少，窗口太短会得到 0/1 的量化噪声；50ms
 // 有足够分辨率，20Hz 也远快于车体机械响应。

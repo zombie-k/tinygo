@@ -17,9 +17,9 @@ import (
 	"machine"
 	"time"
 
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/motor"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 
 func main() {
@@ -41,7 +41,7 @@ func main() {
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
 		HasSTBY:  false, // PCB V2 默认把 STBY 硬件上拉到 3.3V
-		PeriodNs: motor.Period20kHz,
+		PeriodNs: motor.PERIOD_20KHZ,
 		// 先用全 false 看方向；标定步骤见 docs/motor-calibration.md。
 		Calib: motor.Calib{},
 	})

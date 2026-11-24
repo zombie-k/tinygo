@@ -8,20 +8,20 @@
 package car
 
 const (
-	// avoidStoppingMs 是扫描前的刹车时间，先让车身停稳，避免声呐首读被
+	// AVOID_STOPPING_MS 是扫描前的刹车时间，先让车身停稳，避免声呐首读被
 	// 自身运动污染。
-	avoidStoppingMs int64 = 100
-	// avoidInvalidDistanceMM 是无效回波的占位：记为 0（完全阻塞），
+	AVOID_STOPPING_MS int64 = 100
+	// AVOID_INVALID_DISTANCE_MM 是无效回波的占位：记为 0（完全阻塞），
 	// 选择方向时不会把“没测到”当成最通畅扇区。旧实现用 999mm，
 	// 会在全无效扫描时朝未知方向转向。
-	avoidInvalidDistanceMM int32 = 0
-	// avoidMinEchoWaitMs 是舵机到位后再等一帧超声的下限（板上 50ms 触发）。
-	avoidMinEchoWaitMs int64 = 50
+	AVOID_INVALID_DISTANCE_MM int32 = 0
+	// AVOID_MIN_ECHO_WAIT_MS 是舵机到位后再等一帧超声的下限（板上 50ms 触发）。
+	AVOID_MIN_ECHO_WAIT_MS int64 = 50
 
 	// 转向目标角，单位 0.01°。
-	avoidTarget45CentiDeg  int32 = 4500
-	avoidTarget90CentiDeg  int32 = 9000
-	avoidTarget180CentiDeg int32 = 18000
+	AVOID_TARGET_45_CENTI_DEG  int32 = 4500
+	AVOID_TARGET_90_CENTI_DEG  int32 = 9000
+	AVOID_TARGET_180_CENTI_DEG int32 = 18000
 )
 
 // avoidScanAngles 是扫描顺序下的声呐舵机角度 180°/135°/45°/0°，对应车体
@@ -76,15 +76,15 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 	// 主动停止，确保重新武装时从 Idle 干净起步。
 	if !in.Armed {
 		ResetAvoid(st)
-		return AvoidOutput{SonarAngle: sonarCenterDeg}
+		return AvoidOutput{SonarAngle: SONAR_CENTER_DEG}
 	}
 
-	out := AvoidOutput{SonarAngle: sonarCenterDeg}
+	out := AvoidOutput{SonarAngle: SONAR_CENTER_DEG}
 
 	switch st.Phase {
-	case AvoidIdle:
+	case AVOID_IDLE:
 		if avoidTriggered(in, cfg) {
-			st.Phase = AvoidStopping
+			st.Phase = AVOID_STOPPING
 			st.PhaseStartMs = in.NowMs
 			st.AngleIndex = 0
 			st.Dists = [4]int32{}
@@ -97,24 +97,24 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		out.Left = cruise
 		out.Right = cruise
 
-	case AvoidStopping:
+	case AVOID_STOPPING:
 		out.Avoiding = true
-		if in.NowMs-st.PhaseStartMs >= avoidStoppingMs {
-			st.Phase = AvoidScanSet
+		if in.NowMs-st.PhaseStartMs >= AVOID_STOPPING_MS {
+			st.Phase = AVOID_SCAN_SET
 			st.AngleIndex = 0
 			st.PhaseStartMs = in.NowMs
 			out.SonarAngle = avoidScanAngles[0]
 		}
 
-	case AvoidScanSet:
+	case AVOID_SCAN_SET:
 		// 进入本相位时已经下发角度，这里只启动稳定计时，保证舵机获得
 		// 完整的 ScanSettleMs。
 		out.Avoiding = true
 		out.SonarAngle = avoidScanAngle(st.AngleIndex)
-		st.Phase = AvoidScanSettle
+		st.Phase = AVOID_SCAN_SETTLE
 		st.PhaseStartMs = in.NowMs
 
-	case AvoidScanSettle:
+	case AVOID_SCAN_SETTLE:
 		out.Avoiding = true
 		idx := avoidScanIndex(st)
 		out.SonarAngle = avoidScanAngles[idx]
@@ -127,41 +127,41 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 			break
 		}
 		st.Dists[idx] = avoidSample(in)
-		st.Phase = AvoidScanSample
+		st.Phase = AVOID_SCAN_SAMPLE
 		st.PhaseStartMs = in.NowMs
 
-	case AvoidScanSample:
+	case AVOID_SCAN_SAMPLE:
 		out.Avoiding = true
 		st.AngleIndex = avoidScanIndexValue(st.AngleIndex) + 1
 		st.PhaseStartMs = in.NowMs
 		if st.AngleIndex < len(avoidScanAngles) {
-			st.Phase = AvoidScanSet
+			st.Phase = AVOID_SCAN_SET
 			out.SonarAngle = avoidScanAngles[st.AngleIndex]
 		} else {
-			st.Phase = AvoidChoose
-			out.SonarAngle = sonarCenterDeg
+			st.Phase = AVOID_CHOOSE
+			out.SonarAngle = SONAR_CENTER_DEG
 		}
 
-	case AvoidChoose:
+	case AVOID_CHOOSE:
 		out.Avoiding = true
-		out.SonarAngle = sonarCenterDeg
+		out.SonarAngle = SONAR_CENTER_DEG
 		avoidChoose(st, in, cfg)
 
-	case AvoidTurn:
+	case AVOID_TURN:
 		out.Avoiding = true
-		out.SonarAngle = sonarCenterDeg
+		out.SonarAngle = SONAR_CENTER_DEG
 		if avoidTurnDone(st, in, cfg) {
 			// 结束转向的这一 tick 直接刹车；随后 Cooldown 让声呐稳定，
 			// 避免回到 Idle 后立刻再次触发。
-			st.Phase = AvoidCooldown
+			st.Phase = AVOID_COOLDOWN
 			st.PhaseStartMs = in.NowMs
 			st.CooldownStartMs = in.NowMs
 			break
 		}
 		avoidDriveTurn(st, &out, cfg)
 
-	case AvoidCooldown:
-		out.SonarAngle = sonarCenterDeg
+	case AVOID_COOLDOWN:
+		out.SonarAngle = SONAR_CENTER_DEG
 		if in.NowMs-st.CooldownStartMs >= cfg.AvoidCooldownMs {
 			ResetAvoid(st)
 			break
@@ -206,16 +206,16 @@ func avoidScanIndexValue(idx int) int {
 
 // avoidEchoGrace 是到位后再等回波的时间。优先用配置的有效窗，至少 50ms。
 func avoidEchoGrace(cfg Config) int64 {
-	if cfg.SonarValidWindowMs > avoidMinEchoWaitMs {
+	if cfg.SonarValidWindowMs > AVOID_MIN_ECHO_WAIT_MS {
 		return cfg.SonarValidWindowMs
 	}
-	return avoidMinEchoWaitMs
+	return AVOID_MIN_ECHO_WAIT_MS
 }
 
 // avoidSample 把一次声呐读数转成存入扫描表的距离；无效/负值记 0（阻塞）。
 func avoidSample(in AvoidInput) int32 {
 	if !in.DistValid || in.DistMM < 0 {
-		return avoidInvalidDistanceMM
+		return AVOID_INVALID_DISTANCE_MM
 	}
 	return in.DistMM
 }
@@ -243,12 +243,12 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 
 	st.StartYaw = in.YawCentiDeg
 	st.PhaseStartMs = in.NowMs
-	st.Phase = AvoidTurn
+	st.Phase = AVOID_TURN
 
 	// 四个扇区全部阻塞：转 180°。默认向左；若只有右侧 IR 触发则改为向右。
 	if dists[best] < cfg.ObstacleDistThresholdMM {
 		st.TurnLeft = !(in.IRRight && !in.IRLeft)
-		st.TargetCentiDeg = avoidTarget180CentiDeg
+		st.TargetCentiDeg = AVOID_TARGET_180_CENTI_DEG
 		st.TurnTimeoutMs = cfg.Turn180TimeoutMs
 		return
 	}
@@ -269,10 +269,10 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	st.TurnLeft = best <= 1
 	switch best {
 	case 1, 2:
-		st.TargetCentiDeg = avoidTarget45CentiDeg
+		st.TargetCentiDeg = AVOID_TARGET_45_CENTI_DEG
 		st.TurnTimeoutMs = cfg.Turn45TimeoutMs
 	default:
-		st.TargetCentiDeg = avoidTarget90CentiDeg
+		st.TargetCentiDeg = AVOID_TARGET_90_CENTI_DEG
 		st.TurnTimeoutMs = cfg.Turn90TimeoutMs
 	}
 }
@@ -309,7 +309,7 @@ func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 // avoidDriveTurn 填充当前转向的轮速/舵机命令。坦克模式原地反向旋转、舵机
 // 保持中位；弧线模式打前轮并按阿克曼混控前进。
 func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
-	if cfg.AvoidTurnMode == AvoidTurnArc {
+	if cfg.AvoidTurnMode == AVOID_TURN_ARC {
 		turn := int16(100)
 		if st.TurnLeft {
 			turn = -100

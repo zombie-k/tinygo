@@ -13,7 +13,7 @@ import "machine"
 //	STBY       高电平使能；HasSTBY=false 表示模块 STBY 已在硬件上拉高
 //
 // 速度单位是百分比 [-100,100]，负值反转。PWM 默认 20 kHz（PeriodNs=0 时取
-// Period20kHz）：20 kHz 在音频范围之外，且电流纹波小于旧 L298N 的 100 Hz。
+// PERIOD_20KHZ）：20 kHz 在音频范围之外，且电流纹波小于旧 L298N 的 100 Hz。
 // 安全边界：PWM 配置或通道查询失败会在构造时 panic，因为引脚接错时继续
 // 运行只会静默驱动错误通道；调用方仍须保证该定时器与六个引脚未被占用。
 type TB6612 struct {
@@ -58,7 +58,7 @@ func NewTB6612(cfg Config) *TB6612 {
 
 	period := cfg.PeriodNs
 	if period == 0 {
-		period = Period20kHz
+		period = PERIOD_20KHZ
 	}
 	if err := cfg.PWM.Configure(machine.PWMConfig{Period: period}); err != nil {
 		panic("motor: PWM configure failed for " + pinName(cfg.PWMA) + "/" + pinName(cfg.PWMB) + ": " + err.Error())

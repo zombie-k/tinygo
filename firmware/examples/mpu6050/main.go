@@ -15,9 +15,9 @@ import (
 	"machine"
 	"time"
 
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/drivers/mpu6050"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
 )
 
 func main() {
@@ -43,8 +43,8 @@ func main() {
 			time.Sleep(500 * time.Millisecond)
 		}
 	}
-	// PCB 竖直安装时 yaw 轴用 Y；水平放置可改 YawAxisZ。
-	dev.SetYawAxis(mpu6050.YawAxisY, 1)
+	// PCB 竖直安装时 yaw 轴用 Y；水平放置可改 YAW_AXIS_Z。
+	dev.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
 	dev.Update()
 	if !dev.Healthy() {
 		demo.WriteLine("[mpu] not responding; IMU unusable")

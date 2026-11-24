@@ -2,7 +2,7 @@
 //
 // 串口默认 /dev/rfcomm0 @115200，响应超时 1.5s；帧格式与固件完全一致
 // （AA 55 ... CRC-8 0xED，整帧最多 42 字节，响应首字节为结果码）。子命令
-// 与参数范围见 link.Usage；命令权限由固件裁决（非 Link 只读+Stop；调参需
+// 与参数范围见 link.USAGE；命令权限由固件裁决（非 Link 只读+Stop；调参需
 // disarmed 或 Link；驱动需 Link+armed）。
 // 退出码：0 结果 OK；1 固件返回非 OK；2 命令行/参数错误；3 串口打开失败或
 // 响应超时。
@@ -38,15 +38,15 @@ func run(argv []string) int {
 	fs.StringVar(&opts.port, "port", "/dev/rfcomm0", "serial port")
 	fs.IntVar(&opts.baud, "baud", 115200, "baud rate")
 	fs.DurationVar(&opts.timeout, "timeout", 1500*time.Millisecond, "response timeout")
-	fs.Usage = func() {
+	fs.USAGE = func() {
 		fmt.Fprintln(os.Stderr, "usage: ioctl [-port /dev/rfcomm0] [-baud 115200] <command> [args]")
-		fmt.Fprintln(os.Stderr, link.Usage)
+		fmt.Fprintln(os.Stderr, link.USAGE)
 	}
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
 	if fs.NArg() == 0 {
-		fs.Usage()
+		fs.USAGE()
 		return 2
 	}
 
@@ -55,7 +55,7 @@ func run(argv []string) int {
 	frame, err := link.ParseCommand(fs.Args(), 1)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ioctl:", err)
-		fmt.Fprintln(os.Stderr, link.Usage)
+		fmt.Fprintln(os.Stderr, link.USAGE)
 		return 2
 	}
 
@@ -80,14 +80,14 @@ func run(argv []string) int {
 	// Status 的 bit4 是能力位 HasIMU，用 StatusFlagNames 渲染成 imu_cap；
 	// 遥测同名位是 IMU 健康，仍用 FlagNames 渲染成 imu。
 	fmt.Println(link.FormatReply(resp))
-	if resp.Cmd == protocol.CmdSystemStatus {
+	if resp.Cmd == protocol.CMD_SYSTEM_STATUS {
 		if st, ok := link.DecodeStatus(resp); ok {
 			fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
 				link.ModeName(st.Mode), st.Armed, st.Level, link.StatusFlagNames(st.Flags))
 		}
 	}
 	// 固件明确拒绝（非 OK）时退出码 1，便于 shell 脚本区分“链路通但命令被拒”。
-	if resp.Len == 0 || resp.Payload[0] != protocol.ResultOK {
+	if resp.Len == 0 || resp.Payload[0] != protocol.RESULT_OK {
 		return 1
 	}
 	return 0

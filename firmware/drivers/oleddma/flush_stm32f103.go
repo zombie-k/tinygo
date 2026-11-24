@@ -48,7 +48,7 @@ func (d *Device) startDMA(flushIdx uint8) bool {
 	ch.PAR.Set(uint32(uintptr(unsafe.Pointer(&stm32.I2C1.DR))))
 	// 内存地址 = 帧头 &ctrl，之后连续 1024 像素（Go 结构体字段顺序保证连续）
 	ch.MAR.Set(uint32(uintptr(unsafe.Pointer(&src.ctrl))))
-	ch.NDTR.Set(uint32(1 + BufLen)) // 1025 = 1×0x40 + 1024×pix
+	ch.NDTR.Set(uint32(1 + BUF_LEN)) // 1025 = 1×0x40 + 1024×pix
 
 	// CR：内存→外设、内存地址递增、优先级高、传完中断
 	var cr uint32

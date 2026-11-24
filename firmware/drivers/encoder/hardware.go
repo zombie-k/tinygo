@@ -17,24 +17,24 @@ import (
 
 // STM32F103 上把定时器切到正交编码器模式所需的寄存器地址。
 const (
-	rccBase    = 0x40021000     // 复位与时钟控制
-	rccApb1EnR = rccBase + 0x1C // APB1 外设时钟使能
-	rccApb2EnR = rccBase + 0x18 // APB2 外设时钟使能
+	RCC_BASE    = 0x40021000      // 复位与时钟控制
+	RCC_APB1ENR = RCC_BASE + 0x1C // APB1 外设时钟使能
+	RCC_APB2ENR = RCC_BASE + 0x18 // APB2 外设时钟使能
 
-	tim1Base = 0x40012C00
-	tim2Base = 0x40000000
-	tim3Base = 0x40000400
-	tim4Base = 0x40000800
+	TIM1_BASE = 0x40012C00
+	TIM2_BASE = 0x40000000
+	TIM3_BASE = 0x40000400
+	TIM4_BASE = 0x40000800
 )
 
 // 定时器寄存器偏移。
 const (
-	timCR1   = 0x00 // 控制寄存器 1
-	timSMCR  = 0x08 // 从模式控制寄存器
-	timCCMR1 = 0x18 // 捕获/比较模式寄存器 1
-	timCCER  = 0x20 // 捕获/比较使能寄存器
-	timCNT   = 0x24 // 计数器
-	timARR   = 0x2C // 自动重装寄存器
+	TIM_CR1   = 0x00 // 控制寄存器 1
+	TIM_SMCR  = 0x08 // 从模式控制寄存器
+	TIM_CCMR1 = 0x18 // 捕获/比较模式寄存器 1
+	TIM_CCER  = 0x20 // 捕获/比较使能寄存器
+	TIM_CNT   = 0x24 // 计数器
+	TIM_ARR   = 0x2C // 自动重装寄存器
 )
 
 // HardwareEncoder 用定时器的编码器模式统计正交边沿。
@@ -62,16 +62,16 @@ func NewHardwareEncoder(timer int, pinA, pinB machine.Pin) *HardwareEncoder {
 	switch timer {
 	case 1:
 		// TIM1 是高级定时器，挂在 APB2。
-		base, rccReg, clockBit = tim1Base, rccApb2EnR, 1<<11 // TIM1EN
+		base, rccReg, clockBit = TIM1_BASE, RCC_APB2ENR, 1<<11 // TIM1EN
 		ch1, ch2, expect = machine.PA8, machine.PA9, "TIM1 expects CH1=PA8, CH2=PA9"
 	case 2:
-		base, rccReg, clockBit = tim2Base, rccApb1EnR, 1<<0 // TIM2EN
+		base, rccReg, clockBit = TIM2_BASE, RCC_APB1ENR, 1<<0 // TIM2EN
 		ch1, ch2, expect = machine.PA0, machine.PA1, "TIM2 expects CH1=PA0, CH2=PA1"
 	case 3:
-		base, rccReg, clockBit = tim3Base, rccApb1EnR, 1<<1 // TIM3EN
+		base, rccReg, clockBit = TIM3_BASE, RCC_APB1ENR, 1<<1 // TIM3EN
 		ch1, ch2, expect = machine.PA6, machine.PA7, "TIM3 expects CH1=PA6, CH2=PA7"
 	case 4:
-		base, rccReg, clockBit = tim4Base, rccApb1EnR, 1<<2 // TIM4EN
+		base, rccReg, clockBit = TIM4_BASE, RCC_APB1ENR, 1<<2 // TIM4EN
 		ch1, ch2, expect = machine.PB6, machine.PB7, "TIM4 expects CH1=PB6, CH2=PB7"
 	default:
 		return nil
@@ -89,23 +89,23 @@ func NewHardwareEncoder(timer int, pinA, pinB machine.Pin) *HardwareEncoder {
 	enableClock(rccReg, clockBit)
 
 	// 先把定时器停掉并复位计数，ARR 设为满量程，让回绕间隔尽可能长。
-	*reg16(base, timCR1) = 0
-	*reg16(base, timARR) = 0xFFFF
+	*reg16(base, TIM_CR1) = 0
+	*reg16(base, TIM_ARR) = 0xFFFF
 
 	// 将 TI1 映射到 IC1、TI2 映射到 IC2，并开启最大输入滤波。
 	// 0xF1F1：CC1S=01（IC1←TI1），IC1F=1111（f_DTS/32 采样、连续 8 次一致），
 	// 高字节对通道 2 同理。滤波抑制电机换向和长线引入的毛刺。
-	*reg16(base, timCCMR1) = 0xF1F1
+	*reg16(base, TIM_CCMR1) = 0xF1F1
 	// 两通道均为非反相捕获（上升沿有效）；编码器模式下由模式 3 决定双边沿。
-	*reg16(base, timCCER) = 0x0000
+	*reg16(base, TIM_CCER) = 0x0000
 	// SMS=011（编码器模式 3）：根据两相电平在 A、B 的每个边沿计数，4 倍频。
-	*reg16(base, timSMCR) = 0x0003
+	*reg16(base, TIM_SMCR) = 0x0003
 	// CEN=1，启动计数器。
-	*reg16(base, timCR1) |= 0x0001
+	*reg16(base, TIM_CR1) |= 0x0001
 
 	return &HardwareEncoder{
 		timBase:   base,
-		lastCount: int16(*reg16(base, timCNT)),
+		lastCount: int16(*reg16(base, TIM_CNT)),
 	}
 }
 
@@ -113,7 +113,7 @@ func NewHardwareEncoder(timer int, pinA, pinB machine.Pin) *HardwareEncoder {
 // 两个 int16 相减再转 int32，利用二进制补码让 0xFFFF→0 这样的回绕也得到
 // 正确的小增量（例如 -1），不会出现 ±65535 的跳变。
 func (e *HardwareEncoder) Get() int32 {
-	current := int16(*reg16(e.timBase, timCNT))
+	current := int16(*reg16(e.timBase, TIM_CNT))
 	delta := int32(current - e.lastCount) // int16 环绕差，符号正确
 	e.lastCount = current
 	e.total += delta

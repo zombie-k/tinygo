@@ -1,5 +1,5 @@
-// 本文件定义 System.Telemetry 事件的 16 字节定长载荷（TypeEvt / DevSystem /
-// CmdEvtTelemetry）。多字节字段一律大端序，与帧头字节序一致；有符号字段
+// 本文件定义 System.Telemetry 事件的 16 字节定长载荷（TYPE_EVT / DEV_SYSTEM /
+// CMD_EVT_TELEMETRY）。多字节字段一律大端序，与帧头字节序一致；有符号字段
 // 用补码表示。遥测是单向事件：控制 tick 填充快照，UART 发送侧编码，上位机
 // 解码，不产生响应。编解码均为纯函数，不分配内存。
 // 安全边界：距离 0xFFFF 表示本次读数无效；编码器速度在采样侧饱和到 int16。
@@ -29,13 +29,13 @@ type Telemetry struct {
 	YawCenti, EncL, EncR         int16
 }
 
-const telemetryLen = 16
+const TELEMETRY_LEN = 16
 
-// EncodeTelemetry 将 t 序列化为序号 seq 的 TypeEvt System.Telemetry 帧，
+// EncodeTelemetry 将 t 序列化为序号 seq 的 TYPE_EVT System.Telemetry 帧，
 // 返回固定数组承载的 Frame（不分配内存）。16 位字段按大端序拆分，有符号
 // 字段先转无符号再取字节，保持补码位模式。
 func EncodeTelemetry(t Telemetry, seq uint8) Frame {
-	var p [telemetryLen]byte
+	var p [TELEMETRY_LEN]byte
 	p[0] = t.Mode
 	p[1] = t.Flags
 	p[2] = byte(t.Throttle)
@@ -52,16 +52,16 @@ func EncodeTelemetry(t Telemetry, seq uint8) Frame {
 	p[13] = byte(t.EncL)
 	p[14] = byte(uint16(t.EncR) >> 8)
 	p[15] = byte(t.EncR)
-	return NewFrame(TypeEvt, DevSystem, CmdEvtTelemetry, seq, p[:])
+	return NewFrame(TYPE_EVT, DEV_SYSTEM, CMD_EVT_TELEMETRY, seq, p[:])
 }
 
 // DecodeTelemetry 解析遥测帧。仅当 f.Len 恰好为 16 时返回 (t, true)，
 // 其他长度一律返回 (Telemetry{}, false)，避免把截断/错位载荷当遥测。
 func DecodeTelemetry(f Frame) (Telemetry, bool) {
-	if f.Len != telemetryLen {
+	if f.Len != TELEMETRY_LEN {
 		return Telemetry{}, false
 	}
-	p := f.Payload[:telemetryLen]
+	p := f.Payload[:TELEMETRY_LEN]
 	return Telemetry{
 		Mode:       p[0],
 		Flags:      p[1],

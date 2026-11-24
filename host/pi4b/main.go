@@ -1,7 +1,7 @@
 // Command pi4b 是树莓派上的交互式控制台：从标准输入读子命令，经 UART1
 // （树莓派默认 /dev/serial0）@115200 发给小车并打印响应。
 //
-// 帧格式与固件 pkg/protocol 一致，子命令与 ioctl 相同（见 link.Usage），
+// 帧格式与固件 pkg/protocol 一致，子命令与 ioctl 相同（见 link.USAGE），
 // 另有 help 与 q|quit|exit。每条命令后只短轮询 30ms 打印刚到达的遥测，不做
 // 常驻后台接收；命令权限由固件裁决。退出码：0 正常，1 标准输入错误，
 // 3 串口打开失败。
@@ -28,9 +28,9 @@ func run() int {
 	port := flag.String("port", "/dev/serial0", "serial port")
 	baud := flag.Int("baud", 115200, "baud rate")
 	timeout := flag.Duration("timeout", 1500*time.Millisecond, "response timeout")
-	flag.Usage = func() {
+	flag.USAGE = func() {
 		fmt.Fprintln(os.Stderr, "usage: pi4b [-port /dev/serial0] [-baud 115200]")
-		fmt.Fprintln(os.Stderr, link.Usage)
+		fmt.Fprintln(os.Stderr, link.USAGE)
 		fmt.Fprintln(os.Stderr, "  help, q|quit|exit")
 	}
 	flag.Parse()
@@ -59,7 +59,7 @@ func run() int {
 		case "q", "quit", "exit":
 			return 0
 		case "help", "?":
-			fmt.Println(link.Usage)
+			fmt.Println(link.USAGE)
 			fmt.Println("  help, q|quit|exit")
 			continue
 		}
@@ -76,7 +76,7 @@ func run() int {
 			continue
 		}
 		fmt.Println(link.FormatReply(resp))
-		if resp.Cmd == protocol.CmdSystemStatus {
+		if resp.Cmd == protocol.CMD_SYSTEM_STATUS {
 			if st, ok := link.DecodeStatus(resp); ok {
 				// Status bit4 是能力位 HasIMU → imu_cap；遥测 bit4 是
 				// IMU 健康 → imu（printEvent 仍用 FlagNames）。
@@ -102,11 +102,11 @@ func run() int {
 	return 0
 }
 
-// printEvent 把主动上报的遥测事件渲染成一行紧凑文本。过滤只检查 TypeEvt +
-// CmdEvtTelemetry，未校验 DEV 是否为 DevSystem：其他设备同 Cmd 号的 16 字节
+// printEvent 把主动上报的遥测事件渲染成一行紧凑文本。过滤只检查 TYPE_EVT +
+// CMD_EVT_TELEMETRY，未校验 DEV 是否为 DEV_SYSTEM：其他设备同 Cmd 号的 16 字节
 // 事件也会被按遥测解析打印。距离 0xFFFF 是固件的“本次读数无效”约定。
 func printEvent(f protocol.Frame) {
-	if f.Type != protocol.TypeEvt || f.Cmd != protocol.CmdEvtTelemetry {
+	if f.Type != protocol.TYPE_EVT || f.Cmd != protocol.CMD_EVT_TELEMETRY {
 		return
 	}
 	t, ok := protocol.DecodeTelemetry(f)

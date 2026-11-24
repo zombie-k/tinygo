@@ -22,12 +22,12 @@ import (
 // 安全边界：启动/收尾都有循环上限；超时会关闭 DMA、发 STOP、置 dmaOK=false，
 // 后续 Flush 回退阻塞 I²C，绝不无限等待。
 
-// dmaChannel=5 对应 DMA1_Channel6（数组下标从 0 起）。
-const dmaChannel = 5
+// DMA_CHANNEL=5 对应 DMA1_Channel6（数组下标从 0 起）。
+const DMA_CHANNEL = 5
 
-// waitLimit 是寄存器轮询上限：72MHz 下约数万次循环，足以覆盖 23ms 传输，
+// WAIT_LIMIT 是寄存器轮询上限：72MHz 下约数万次循环，足以覆盖 23ms 传输，
 // 又不会在总线拉死时永久阻塞。
-const waitLimit = 200000
+const WAIT_LIMIT = 200000
 
 // dmaState 保存 DMA 后端需要的硬件句柄。缓冲区在 Device 的 stage 中。
 type dmaState struct {
@@ -43,7 +43,7 @@ func (d *Device) initDMA() bool {
 	}
 
 	stm32.RCC.AHBENR.SetBits(stm32.RCC_AHBENR_DMA1EN)
-	ch := &stm32.DMA1.CH[dmaChannel]
+	ch := &stm32.DMA1.CH[DMA_CHANNEL]
 	ch.PAR.Set(uint32(uintptr(unsafe.Pointer(&stm32.I2C1.DR))))
 	// DIR=1（内存→外设）、MINC=1（内存地址递增）、PL=2（高优先级）；
 	// 不开 TCIE，完成状态由 Busy() 轮询 ISR。
@@ -64,14 +64,14 @@ func (d *Device) startDMA() bool {
 		return false
 	}
 
-	ch := &stm32.DMA1.CH[dmaChannel]
+	ch := &stm32.DMA1.CH[DMA_CHANNEL]
 	ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 	stm32.DMA1.IFCR.Set(stm32.DMA_IFCR_CGIF6)
 
 	// 整帧都由 DMA 发送：stage[0]=0x40 数据控制字节，随后 1024 字节显存。
 	// 不再由 CPU 先写 DR，避免 DMAEN 与 TXE 的时序竞争导致丢请求。
 	ch.MAR.Set(uint32(uintptr(unsafe.Pointer(&d.stage[0]))))
-	ch.NDTR.Set(uint32(frameLen))
+	ch.NDTR.Set(uint32(FRAME_LEN))
 	ch.CR.Set(stm32.DMA_CH_CR_DIR |
 		stm32.DMA_CH_CR_MINC |
 		(2 << stm32.DMA_CH_CR_PL_Pos))
@@ -88,7 +88,7 @@ func (d *Device) startDMA() bool {
 	stm32.I2C1.DR.Set(uint32(d.addr << 1))
 	// 等 ADDR 或 NACK；只等 ADDR 会在从机缺失时白等满超时。
 	addrOK := false
-	for i := 0; i < waitLimit; i++ {
+	for i := 0; i < WAIT_LIMIT; i++ {
 		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_AF) {
 			stm32.I2C1.SR1.ClearBits(stm32.I2C_SR1_AF)
 			d.abortDMA()
@@ -128,7 +128,7 @@ func (d *Device) pollDMA() bool {
 	}
 
 	stm32.DMA1.IFCR.Set(stm32.DMA_IFCR_CTCIF6)
-	ch := &stm32.DMA1.CH[dmaChannel]
+	ch := &stm32.DMA1.CH[DMA_CHANNEL]
 	ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 
 	// TC 后最后一个字节可能仍在移位；等 BTF 再发 STOP，否则会截断末字节。
@@ -146,7 +146,7 @@ func (d *Device) pollDMA() bool {
 // abortDMA 在启动/收尾失败时强制关闭通道、清 DMAEN 并发 STOP，然后标记
 // DMA 后端不可用，后续 Flush 回退阻塞。
 func (d *Device) abortDMA() {
-	ch := &stm32.DMA1.CH[dmaChannel]
+	ch := &stm32.DMA1.CH[DMA_CHANNEL]
 	ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 	stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
@@ -157,7 +157,7 @@ func (d *Device) abortDMA() {
 
 // waitI2CIdle 等待 I2C 总线空闲（BUSY=0），超时返回 false。
 func waitI2CIdle() bool {
-	for i := 0; i < waitLimit; i++ {
+	for i := 0; i < WAIT_LIMIT; i++ {
 		if !stm32.I2C1.SR2.HasBits(stm32.I2C_SR2_BUSY) {
 			return true
 		}
@@ -167,7 +167,7 @@ func waitI2CIdle() bool {
 
 // waitSR1 轮询 I2C1_SR1 的指定位，超时返回 false。
 func waitSR1(bit uint32) bool {
-	for i := 0; i < waitLimit; i++ {
+	for i := 0; i < WAIT_LIMIT; i++ {
 		if stm32.I2C1.SR1.HasBits(bit) {
 			return true
 		}

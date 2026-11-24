@@ -21,11 +21,11 @@ import (
 
 const (
 	// 轴编号（Switch Joy-Con / Pro Controller / Xbox 一般相同）。
-	AxisY = 1 // 左摇杆 Y：前后油门
-	AxisX = 2 // 右摇杆 X：左右转向
+	AXIS_Y = 1 // 左摇杆 Y：前后油门
+	AXIS_X = 2 // 右摇杆 X：左右转向
 
-	// DeadZone 是摇杆回中附近的死区，用来滤掉抖动；小于该值一律映射为 0。
-	DeadZone = 4000
+	// DEAD_ZONE 是摇杆回中附近的死区，用来滤掉抖动；小于该值一律映射为 0。
+	DEAD_ZONE = 4000
 )
 
 func main() {
@@ -40,8 +40,8 @@ func main() {
 	defer js.Close()
 	log.Printf("已连接手柄: %s", js.Name())
 	log.Printf("轴数: %d, 按键数: %d", js.AxisCount(), js.ButtonCount())
-	if js.AxisCount() <= AxisX {
-		log.Fatalf("手柄轴数不足: 需要轴 %d，实际 %d", AxisX, js.AxisCount())
+	if js.AxisCount() <= AXIS_X {
+		log.Fatalf("手柄轴数不足: 需要轴 %d，实际 %d", AXIS_X, js.AxisCount())
 	}
 
 	conn, err := link.Open(*port, *baud, time.Second)
@@ -78,8 +78,8 @@ func main() {
 
 		// AxisData 为 int16（-32767..32767），摇杆上推是负值，因此 Y 取反后
 		// 再映射为“前进为正”的百分比；X 直接映射为转向。
-		throttle := mapping(-int(state.AxisData[AxisY]))
-		turn := mapping(int(state.AxisData[AxisX]))
+		throttle := mapping(-int(state.AxisData[AXIS_Y]))
+		turn := mapping(int(state.AxisData[AXIS_X]))
 
 		// 每 tick 都发，即使数值未变：固件 Link 超时是 500ms，“仅变化时发送”
 		// 会让车在摇杆保持不动时误判掉线而停车。
@@ -103,7 +103,7 @@ func main() {
 // mapping 把 int 摇杆值映射为 -100..100 的百分比：死区内归零，按满量程
 // 32767 线性缩放，结果夹紧到 ±100。
 func mapping(val int) int16 {
-	if math.Abs(float64(val)) < DeadZone {
+	if math.Abs(float64(val)) < DEAD_ZONE {
 		return 0
 	}
 

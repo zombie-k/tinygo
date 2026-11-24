@@ -37,7 +37,7 @@ func LineError(pins [5]bool, order LineOrder) (err int32, active int) {
 		}
 		w := lineWeights[i]
 		// 传感器顺序镜像时权重取反，保持正误差始终表示线在右侧。
-		if order == LineTracking1Rightmost {
+		if order == LINE_TRACKING1_RIGHTMOST {
 			w = -w
 		}
 		sum += w

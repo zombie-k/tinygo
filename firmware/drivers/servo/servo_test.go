@@ -9,12 +9,12 @@ func TestPulseToTickClamps(t *testing.T) {
 		pulseNs int32
 		want    uint32
 	}{
-		{0, 102},          // 低于 MinPulseNs，按最小脉宽输出
-		{-1_000_000, 102}, // 负脉宽同样夹到最小
-		{MinPulseNs, 102}, // 0.5 ms
-		{MidPulseNs, 307}, // 1.5 ms 中位
-		{MaxPulseNs, 512}, // 2.5 ms
-		{5_000_000, 512},  // 高于 MaxPulseNs，夹到最大
+		{0, 102},            // 低于 MIN_PULSE_NS，按最小脉宽输出
+		{-1_000_000, 102},   // 负脉宽同样夹到最小
+		{MIN_PULSE_NS, 102}, // 0.5 ms
+		{MID_PULSE_NS, 307}, // 1.5 ms 中位
+		{MAX_PULSE_NS, 512}, // 2.5 ms
+		{5_000_000, 512},    // 高于 MAX_PULSE_NS，夹到最大
 	}
 	for _, c := range cases {
 		if got := pulseToTick(c.pulseNs); got != c.want {

@@ -2,7 +2,7 @@
 //
 // 帧格式与固件 pkg/protocol 完全一致：AA 55 同步头，CRC-8（多项式 0x07、
 // 初值 0）覆盖 VER..PAYLOAD，0xED 帧尾，整帧最多 42 字节；串口 8N1，默认
-// 115200。请求/响应按 TypeRsp + Dev + Cmd + Seq 四项匹配，遥测/障碍等事件
+// 115200。请求/响应按 TYPE_RSP + Dev + Cmd + Seq 四项匹配，遥测/障碍等事件
 // 帧不参与匹配。本包只处理字节与帧，不含控制语义。
 // 边界：命令是否生效由固件权限裁决——非 Link 只读+Stop；调参仅在 disarmed
 // 或 Link；驱动仅 Link+armed（500ms 无新驱动则超时停车）。
@@ -24,28 +24,28 @@ import (
 // 线上模式字节，镜像 firmware/internal/car.Mode。host 无法 import 固件
 // 内部包，因此数值在此重复声明，改动时必须与固件保持同步。
 const (
-	// ModeManual 是手动模式（PS2/手柄直接驱动）。
-	ModeManual uint8 = 0
-	// ModeTracker 是循迹模式。
-	ModeTracker uint8 = 1
-	// ModeAuto 是自动避障模式。
-	ModeAuto uint8 = 2
-	// ModeLink 是上位机 Link 模式：仅此模式下 SetReady(true) 可武装，
+	// MODE_MANUAL 是手动模式（PS2/手柄直接驱动）。
+	MODE_MANUAL uint8 = 0
+	// MODE_TRACKER 是循迹模式。
+	MODE_TRACKER uint8 = 1
+	// MODE_AUTO 是自动避障模式。
+	MODE_AUTO uint8 = 2
+	// MODE_LINK 是上位机 Link 模式：仅此模式下 SetReady(true) 可武装，
 	// 也只有 Link+armed 时驱动命令才被受理。
-	ModeLink uint8 = 3
+	MODE_LINK uint8 = 3
 )
 
 // ErrTimeout 表示小车在截止时间前没有回出与请求匹配的响应帧。
 var ErrTimeout = errors.New("no response from car (timeout)")
 
-// readSlice 是单次串口 Read 的阻塞上限；Request/Poll 每轮读后都会重新检查
+// READ_SLICE 是单次串口 Read 的阻塞上限；Request/Poll 每轮读后都会重新检查
 // 截止时间，短片读让超时判断与 Ctrl-C 都能及时响应。
-const readSlice = 20 * time.Millisecond
+const READ_SLICE = 20 * time.Millisecond
 
-// maxPending 是待取帧队列上限。一次串口读取可能解出多帧（遥测、其他请求
+// MAX_PENDING 是待取帧队列上限。一次串口读取可能解出多帧（遥测、其他请求
 // 的响应），读侧只消费其中一帧时其余帧暂存于此；队列满时丢弃最旧的帧，
 // 保证长时间只读遥测也不会让内存无限增长。
-const maxPending = 32
+const MAX_PENDING = 32
 
 // Conn 是一条到小车的串口连接：持有增量解码器、一个 8 位请求序号和待取
 // 帧队列。读侧（Request 或 Poll）应由单个 goroutine 使用；Send 可与读并行。
@@ -58,14 +58,14 @@ type Conn struct {
 	pending []protocol.Frame
 }
 
-// Open 打开串口并把单次读超时设为 readSlice；timeout 只约束 Request 等待
+// Open 打开串口并把单次读超时设为 READ_SLICE；timeout 只约束 Request 等待
 // 匹配响应的总时长。设置读超时失败时会关闭刚打开的端口再返回错误。
 func Open(name string, baud int, timeout time.Duration) (*Conn, error) {
 	p, err := serial.Open(name, &serial.Mode{BaudRate: baud})
 	if err != nil {
 		return nil, err
 	}
-	if err := p.SetReadTimeout(readSlice); err != nil {
+	if err := p.SetReadTimeout(READ_SLICE); err != nil {
 		p.Close()
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func (c *Conn) NextSeq() uint8 {
 // Send 写出一个已构造好的帧，属 fire-and-forget：不等待响应。编码失败
 // （载荷超过 32 字节）或写入不足会返回错误。
 func (c *Conn) Send(f protocol.Frame) error {
-	var buf [protocol.MaxFrame]byte
+	var buf [protocol.MAX_FRAME]byte
 	n := protocol.Encode(f, buf[:])
 	if n == 0 {
 		return errors.New("frame encode failed (payload too large)")
@@ -103,7 +103,7 @@ func (c *Conn) Send(f protocol.Frame) error {
 	return nil
 }
 
-// Request 发送 f，并等待 Dev、Cmd、Seq 全部回显匹配的 TypeRsp 帧。先查待取
+// Request 发送 f，并等待 Dev、Cmd、Seq 全部回显匹配的 TYPE_RSP 帧。先查待取
 // 队列——之前某次读取解出的响应可能已经命中，此时直接返回且不再发帧；未命中
 // 才发送并读串口。一次读取中解出的全部帧都会处理：匹配帧立即返回，其余帧
 // （遥测/障碍事件、其他请求的响应）压入待取队列，供后续 Poll/Request 取用，
@@ -126,7 +126,7 @@ func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
 			if !ok {
 				continue
 			}
-			if fr.Type == protocol.TypeRsp && fr.Dev == f.Dev && fr.Cmd == f.Cmd && fr.Seq == f.Seq {
+			if fr.Type == protocol.TYPE_RSP && fr.Dev == f.Dev && fr.Cmd == f.Cmd && fr.Seq == f.Seq {
 				return fr, nil
 			}
 			c.queueFrame(fr)
@@ -168,9 +168,9 @@ func (c *Conn) Poll(wait time.Duration) (protocol.Frame, bool, error) {
 // queueFrame 把解码出的帧追加到待取队列尾部；队列已满时丢弃最旧一帧
 // （drop-oldest），保持内存有界。读侧单 goroutine 使用，无需加锁。
 func (c *Conn) queueFrame(f protocol.Frame) {
-	if len(c.pending) >= maxPending {
+	if len(c.pending) >= MAX_PENDING {
 		copy(c.pending, c.pending[1:])
-		c.pending = c.pending[:maxPending-1]
+		c.pending = c.pending[:MAX_PENDING-1]
 	}
 	c.pending = append(c.pending, f)
 }
@@ -186,11 +186,11 @@ func (c *Conn) takePending() (protocol.Frame, bool) {
 	return f, true
 }
 
-// takeMatching 在待取队列中查找 TypeRsp + Dev + Cmd + Seq 四项全部匹配的
+// takeMatching 在待取队列中查找 TYPE_RSP + Dev + Cmd + Seq 四项全部匹配的
 // 响应并移除；未匹配的帧保持原有相对顺序留在队列中。
 func (c *Conn) takeMatching(req protocol.Frame) (protocol.Frame, bool) {
 	for i, f := range c.pending {
-		if f.Type == protocol.TypeRsp && f.Dev == req.Dev && f.Cmd == req.Cmd && f.Seq == req.Seq {
+		if f.Type == protocol.TYPE_RSP && f.Dev == req.Dev && f.Cmd == req.Cmd && f.Seq == req.Seq {
 			copy(c.pending[i:], c.pending[i+1:])
 			c.pending = c.pending[:len(c.pending)-1]
 			return f, true
@@ -203,23 +203,23 @@ func (c *Conn) takeMatching(req protocol.Frame) (protocol.Frame, bool) {
 
 // StopFrame 构造 System.Stop：永远受理的急停，固件停车并 disarm。
 func StopFrame(seq uint8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemStop, seq, nil)
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, seq, nil)
 }
 
 // PingFrame 构造 System.Ping（只读探活）。
 func PingFrame(seq uint8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemPing, seq, nil)
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, seq, nil)
 }
 
 // StatusFrame 构造 System.Status（只读查询）；成功响应载荷为
 // [result,mode,armed,level,flags]。
 func StatusFrame(seq uint8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemStatus, seq, nil)
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, seq, nil)
 }
 
-// ModeFrame 构造 System.SetMode，mode 取 ModeManual..ModeLink。
+// ModeFrame 构造 System.SetMode，mode 取 MODE_MANUAL..MODE_LINK。
 func ModeFrame(seq, mode uint8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemSetMode, seq, []byte{mode})
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, seq, []byte{mode})
 }
 
 // ArmFrame 构造 System.SetReady：armed=true 仅在 Link 模式内受理（武装并
@@ -229,19 +229,19 @@ func ArmFrame(seq uint8, armed bool) protocol.Frame {
 	if armed {
 		p = 1
 	}
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevSystem, protocol.CmdSystemSetReady, seq, []byte{p})
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, seq, []byte{p})
 }
 
 // DriveFrame 构造 Chassis.SetDrive：throttle/turn 为 int8 百分比（-100..100）。
 // 仅 Link 且已武装时受理；固件会锁存最后一条驱动并以 500ms 超时兜底。
 func DriveFrame(seq uint8, throttle, turn int8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisDrive, seq, []byte{byte(throttle), byte(turn)})
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, seq, []byte{byte(throttle), byte(turn)})
 }
 
 // WheelFrame 构造 Chassis.SetWheel：left/right 为 int8 百分比（-100..100）。
 // 与 SetDrive 一样仅 Link+armed 受理。
 func WheelFrame(seq uint8, left, right int8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisWheel, seq, []byte{byte(left), byte(right)})
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, seq, []byte{byte(left), byte(right)})
 }
 
 // PIDFrame 构造 Chassis.SetPID：Kp/Ki/Kd 为三个大端 int16，调用方须先把
@@ -251,12 +251,12 @@ func PIDFrame(seq uint8, kp, ki, kd int16) protocol.Frame {
 	putBE16(p[0:], kp)
 	putBE16(p[2:], ki)
 	putBE16(p[4:], kd)
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetPID, seq, p)
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, seq, p)
 }
 
 // LevelFrame 构造 Chassis.SetLevel（速度档 0..255，固件再按 MaxLevel 夹紧）。
 func LevelFrame(seq, level uint8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetLevel, seq, []byte{level})
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, seq, []byte{level})
 }
 
 // SpeedPIDFrame 构造 Chassis.SetSpeedPID：编码器闭环速度环的 Kp/Ki/Kd，
@@ -267,26 +267,26 @@ func SpeedPIDFrame(seq uint8, kp, ki, kd int16) protocol.Frame {
 	putBE16(p[0:], kp)
 	putBE16(p[2:], ki)
 	putBE16(p[4:], kd)
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetSpeedPID, seq, p)
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, seq, p)
 }
 
 // ClosedLoopFrame 构造 Chassis.SetClosedLoop：1=启用编码器速度环，
-// 0=关闭并退回目标直通 PWM。仅 PermTune（未武装或 Link）受理。
+// 0=关闭并退回目标直通 PWM。仅 PERM_TUNE（未武装或 Link）受理。
 func ClosedLoopFrame(seq uint8, enabled bool) protocol.Frame {
 	var p byte
 	if enabled {
 		p = 1
 	}
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetClosedLoop, seq, []byte{p})
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, seq, []byte{p})
 }
 
 // MaxPulsesFrame 构造 Chassis.SetMaxPulses：左右轮满速 50ms 编码器脉冲数，
-// 各为大端 u16，必须 >0。仅 PermTune 受理。
+// 各为大端 u16，必须 >0。仅 PERM_TUNE 受理。
 func MaxPulsesFrame(seq uint8, left, right uint16) protocol.Frame {
 	p := make([]byte, 4)
 	putBE16(p[0:], int16(left))
 	putBE16(p[2:], int16(right))
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevChassis, protocol.CmdChassisSetMaxPulses, seq, p)
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, seq, p)
 }
 
 // ServoAngleFrame 构造舵机角度请求：ch0 = Steering.SetAngle（转向舵机），
@@ -298,9 +298,9 @@ func ServoAngleFrame(seq, ch, angle uint8) (protocol.Frame, error) {
 	}
 	switch ch {
 	case 0:
-		return protocol.NewFrame(protocol.TypeReq, protocol.DevSteering, protocol.CmdSteeringAngle, seq, []byte{angle}), nil
+		return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, seq, []byte{angle}), nil
 	case 1:
-		return protocol.NewFrame(protocol.TypeReq, protocol.DevSonar, protocol.CmdSonarSetServo, seq, []byte{angle}), nil
+		return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, seq, []byte{angle}), nil
 	default:
 		return protocol.Frame{}, fmt.Errorf("servo channel %d unsupported (0=steering, 1=sonar)", ch)
 	}
@@ -314,12 +314,12 @@ func ServoPulseFrame(seq, ch uint8, us uint16) (protocol.Frame, error) {
 	}
 	p := make([]byte, 2)
 	putBE16(p, int16(us))
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevSteering, protocol.CmdSteeringPulse, seq, p), nil
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, seq, p), nil
 }
 
 // SonarFrame 构造 Sonar.Read（只读测距）。
 func SonarFrame(seq uint8) protocol.Frame {
-	return protocol.NewFrame(protocol.TypeReq, protocol.DevSonar, protocol.CmdSonarRead, seq, nil)
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SONAR, protocol.CMD_SONAR_READ, seq, nil)
 }
 
 // ParseCommand 把 CLI 单词序列转成请求帧，ioctl 与 pi4b 交互台共用；seq 由
@@ -403,13 +403,13 @@ func ParseCommand(words []string, seq uint8) (protocol.Frame, error) {
 		var mode uint8
 		switch args[0] {
 		case "manual":
-			mode = ModeManual
+			mode = MODE_MANUAL
 		case "tracker":
-			mode = ModeTracker
+			mode = MODE_TRACKER
 		case "auto":
-			mode = ModeAuto
+			mode = MODE_AUTO
 		case "link":
-			mode = ModeLink
+			mode = MODE_LINK
 		default:
 			return protocol.Frame{}, fmt.Errorf("unknown mode %q", args[0])
 		}
@@ -517,8 +517,8 @@ func ParseCommand(words []string, seq uint8) (protocol.Frame, error) {
 	}
 }
 
-// Usage 是 ioctl 与 pi4b 共用的命令清单文本；注意 arm 1 必须先 mode link。
-const Usage = `commands:
+// USAGE 是 ioctl 与 pi4b 共用的命令清单文本；注意 arm 1 必须先 mode link。
+const USAGE = `commands:
   stop
   ping
   status
@@ -538,19 +538,19 @@ const Usage = `commands:
 // ResultName 把响应首字节的结果码翻译成固件定义的名称。
 func ResultName(code uint8) string {
 	switch code {
-	case protocol.ResultOK:
+	case protocol.RESULT_OK:
 		return "OK"
-	case protocol.ResultBadFrame:
+	case protocol.RESULT_BAD_FRAME:
 		return "BAD_FRAME"
-	case protocol.ResultUnknownCmd:
+	case protocol.RESULT_UNKNOWN_CMD:
 		return "UNKNOWN_CMD"
-	case protocol.ResultBadParam:
+	case protocol.RESULT_BAD_PARAM:
 		return "BAD_PARAM"
-	case protocol.ResultBusy:
+	case protocol.RESULT_BUSY:
 		return "BUSY"
-	case protocol.ResultNotArmed:
+	case protocol.RESULT_NOT_ARMED:
 		return "NOT_ARMED"
-	case protocol.ResultUnsupported:
+	case protocol.RESULT_UNSUPPORTED:
 		return "UNSUPPORTED"
 	default:
 		return "UNKNOWN(" + textfmt.Itoa(int(code)) + ")"
@@ -560,13 +560,13 @@ func ResultName(code uint8) string {
 // ModeName 把模式字节翻译成 CLI 使用的名称。
 func ModeName(mode uint8) string {
 	switch mode {
-	case ModeManual:
+	case MODE_MANUAL:
 		return "manual"
-	case ModeTracker:
+	case MODE_TRACKER:
 		return "tracker"
-	case ModeAuto:
+	case MODE_AUTO:
 		return "auto"
-	case ModeLink:
+	case MODE_LINK:
 		return "link"
 	default:
 		return "mode(" + textfmt.Itoa(int(mode)) + ")"
@@ -574,17 +574,17 @@ func ModeName(mode uint8) string {
 }
 
 // Status 是 System.Status 成功响应的解码结果，对应载荷
-// [result, mode, armed, level, flags]；其中 result 已校验为 ResultOK。
-// Mode 取 ModeManual..ModeLink；Armed 0/1；Level 为速度档；Flags 位定义见
+// [result, mode, armed, level, flags]；其中 result 已校验为 RESULT_OK。
+// Mode 取 MODE_MANUAL..MODE_LINK；Armed 0/1；Level 为速度档；Flags 位定义见
 // StatusFlagNames（Status 的 bit4 是车型能力 HasIMU，不是 IMU 健康）。
 type Status struct {
 	Mode, Armed, Level, Flags uint8
 }
 
 // DecodeStatus 解析 System.Status 响应；载荷不足 5 字节或首字节不是
-// ResultOK 时返回 false。
+// RESULT_OK 时返回 false。
 func DecodeStatus(f protocol.Frame) (Status, bool) {
-	if f.Len < 5 || f.Payload[0] != protocol.ResultOK {
+	if f.Len < 5 || f.Payload[0] != protocol.RESULT_OK {
 		return Status{}, false
 	}
 	return Status{

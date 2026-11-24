@@ -76,8 +76,8 @@ func main() {
 	period := 10 * time.Millisecond
 	next := start
 
-	var tick uint32                                // 10ms 拍计数，用于取模分频；回绕只让采样相位错一拍
-	lastTelemetryMs := int64(-telemetryIntervalMs) // 负初值让首拍就发一次遥测
+	var tick uint32                                  // 10ms 拍计数，用于取模分频；回绕只让采样相位错一拍
+	lastTelemetryMs := int64(-TELEMETRY_INTERVAL_MS) // 负初值让首拍就发一次遥测
 
 	for {
 		// 先推进到下一网格点；若已落后超过一拍，直接从当前时刻重开网格。
@@ -125,7 +125,7 @@ func main() {
 		//    动作，让上位机声呐命令覆盖本拍的安全回中。
 		//
 		//    上位机 Stop 与 PS2 SELECT 总是让主机声呐覆盖失效，包括车辆已处于
-		//    FailsafeDisarmed 时的重复 Stop/重复 SELECT：操作员按停车就是要求
+		//    FAILSAFE_DISARMED 时的重复 Stop/重复 SELECT：操作员按停车就是要求
 		//    回到安全姿态，不能因为本拍没有状态迁移而保留之前调过的舵机角度。
 		//    只要本拍武装状态或模式发生变化（任一方向：SELECT/模式键/Link
 		//    超时导致的 disarm，START/SetReady 导致的 arm，模式切换），整批
@@ -133,7 +133,7 @@ func main() {
 		//    转动舵机，或在刚武装的车上留下潜在的主机覆盖；未武装时接受的
 		//    调参动作尤其不能在同拍 START 之后执行。重复 Stop/SELECT（无
 		//    状态迁移）同样丢弃本批动作：停车意图优先于同拍接受的调参动作。
-		stopped := batch.Stop || frame.Flags&car.FlagStopped != 0
+		stopped := batch.Stop || frame.Flags&car.FLAG_STOPPED != 0
 		if stopped {
 			clearHostOverrides()
 		}
@@ -156,7 +156,7 @@ func main() {
 		servicePS2Recovery(nowMs, st.Armed)
 
 		// 7) 遥测：每 100ms 一帧；seq 是 uint8，自然回绕。
-		if nowMs-lastTelemetryMs >= telemetryIntervalMs {
+		if nowMs-lastTelemetryMs >= TELEMETRY_INTERVAL_MS {
 			lastTelemetryMs = nowMs
 			if st.TelemetryEnabled {
 				SendTelemetry(&st, telemetrySeq)
