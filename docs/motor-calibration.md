@@ -5,12 +5,21 @@
 `firmware/arcade/config.go` 的 `motorCalib`；示例在 `NewTB6612`/`NewL298N` 参数里），
 不要改混控符号。
 
-驱动选择：PCB V2 默认 TB6612（`NewTB6612`，PWM **1 kHz**）；L298N 用 `NewL298N`
-（同为 1 kHz，过钝可改 `PERIOD_100HZ`）。二者共用 `Direction`/`Duty`/`Calib`。
+驱动选择：PCB V2 默认 TB6612（`NewTB6612`，PWM **20 kHz**）；L298N 用 `NewL298N`
+（默认 1 kHz，过钝可改 `PERIOD_100HZ`）。二者共用 `Direction`/`Duty`/`Calib`。
 
-> 板测 `examples/motor_bisect`：mode1（仅改 **20kHz**）失败，mode5（含 20kHz
-> 的组合）失败；1kHz 基线稳定。因此本板勿再默认 20kHz（常量 `PERIOD_20KHZ`
-> 仅保留试验）。
+## TinyGo 节拍与 TIM4（必读）
+
+本板电机 PWM 占用 **TIM4**（PB8/PB9）。TinyGo 默认也用 TIM4 做 `time.Sleep`
+节拍。未打补丁时，`NewTB6612` 的 `Configure` 会覆盖节拍 → Sleep 明显偏短
+（例如 `Sleep(5s)` 不到 1s）甚至像卡死。早期 bisect 把这误判成「20kHz 有问题」。
+
+```bash
+# 每个 TinyGo 安装/升级后执行一次（需要写权限）
+sudo ./scripts/patch-tinygo-f103-tick.sh
+```
+
+补丁把节拍改到空闲的 **TIM1**。烧录后用秒表核对 `examples/motor` 里的 Sleep。
 
 ```go
 var motorCalib = motor.Calib{
@@ -37,13 +46,3 @@ var motorCalib = motor.Calib{
 4. 改完 `calib` 再烧 `motor_calib` 确认，然后复制到两车 `config.go` 并烧整车固件。
    闭环速度环的 `EncoderSignL/R`、`MaxPulsesL/R` 是另一套标定（手推前进看计数符号；
    开环满速读 50ms 脉冲），见 `examples/encoder` 与 `docs/known-limitations.md`。
-
-## 烧录注意
-
-本机若装了 OpenCV，必须清掉 `CGO_*`，否则 TinyGo 0.44 会编坏标准库：
-
-```bash
-./scripts/flash.sh ./firmware/akeman
-./scripts/flash.sh ./firmware/examples/motor_calib
-./scripts/flash.sh ./firmware/examples/motor
-```

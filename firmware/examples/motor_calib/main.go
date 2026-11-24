@@ -71,7 +71,7 @@ func main() {
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
 		HasSTBY:  false, // PCB V2 STBY 硬件上拉
-		PeriodNs: motor.PERIOD_1KHZ, // 与板测一致；20kHz 会挂
+		PeriodNs: motor.PERIOD_20KHZ, // 需 TinyGo 节拍补丁（TIM4→TIM1）
 		Calib:    calib,
 	})
 	m.Stop()

@@ -30,7 +30,7 @@
 
 | 项 | 风险 | 当前缓解 | 关闭/降级条件 |
 |----|------|----------|----------------|
-| TB6612 PWM 频率 | 本板 `motor_bisect` mode1：仅 20kHz 即失败；1kHz OK | 默认已改为 1kHz | 勿再把整车 `PeriodNs` 设回 `PERIOD_20KHZ` 除非复测通过 |
+| TB6612 / TIM4 节拍冲突 | TinyGo 默认 TIM4 做 Sleep 节拍，电机 PWM 也占 TIM4 → Sleep 偏短/像卡死；曾误判为 20kHz 问题 | `scripts/patch-tinygo-f103-tick.sh` 把节拍改到 TIM1；默认恢复 20kHz | 升级 TinyGo 后须重打补丁；用秒表核对 `Sleep(5s)` |
 | STBY 配置 | `HasSTBY=false` 但模块 STBY 未上拉 → 电机不转 | PCB 默认硬件上拉；文档标注 | 实测不转先查 STBY；接 GPIO 时置 true/PB0 |
 | 编码器闭环 | `MaxPulses`/PID 未标定 → 振荡或堵转锁存 | 默认开启；可 `closedloop 0`；堵转撤销武装 | 未标定前不得载人/高速；先架起车轮 |
 | 编码器方向 | `EncoderSign` 错 → 正反馈 | 可运行时 `speedpid`/重编译修正 | 首次闭环前必须手推确认 |
@@ -69,7 +69,7 @@
 在 `verification.md` 的实车项（含 A6–A10）回填前，不得写：
 
 - “闭环速度已调好/速度稳定”；
-- “TB6612 20kHz 已验证”（本板已证伪；默认 1kHz）；
+- “TB6612 20kHz / TIM1 节拍补丁已实车验证”（编译路径已改；秒表核对前勿宣称）；
 - “OLED DMA 无冲突/不卡顿”；
 - “实车验证通过”或“全部验收通过”。
 

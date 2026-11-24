@@ -12,9 +12,9 @@ import "machine"
 //	AIN1/AIN2  左电机方向；BIN1/BIN2 右电机方向
 //	STBY       高电平使能；HasSTBY=false 表示模块 STBY 已在硬件上拉高
 //
-// 速度单位是百分比 [-100,100]，负值反转。PWM 默认 1 kHz（PeriodNs=0 时取
-// PERIOD_1KHZ）。板测 motor_bisect：仅改 20kHz（mode1）即失败，1kHz 稳定；
-// PERIOD_20KHZ 仍保留供试验，勿作本板默认。
+// 速度单位是百分比 [-100,100]，负值反转。PWM 默认 20 kHz（PeriodNs=0 时取
+// PERIOD_20KHZ）。本板 PWM 用 TIM4：必须先打 TinyGo 节拍补丁（TIM4→TIM1），
+// 否则 Configure 会覆盖系统节拍，time.Sleep 偏短甚至像卡死。
 // 安全边界：PWM 配置或通道查询失败会在构造时 panic，因为引脚接错时继续
 // 运行只会静默驱动错误通道；调用方仍须保证该定时器与六个引脚未被占用。
 type TB6612 struct {
@@ -27,7 +27,7 @@ type TB6612 struct {
 	calib    Calib
 }
 
-// Config 是 TB6612 的板级连接。PeriodNs 单位纳秒，0 表示默认 1 kHz。
+// Config 是 TB6612 的板级连接。PeriodNs 单位纳秒，0 表示默认 20 kHz。
 // HasSTBY=false 时 STBY 引脚不会被配置或驱动，适用于 STBY 焊死接 3.3V 的
 // 模块；若模块把 STBY 引出到 GPIO，必须置 true，否则电机不会转。
 type Config struct {
@@ -59,7 +59,7 @@ func NewTB6612(cfg Config) *TB6612 {
 
 	period := cfg.PeriodNs
 	if period == 0 {
-		period = PERIOD_1KHZ
+		period = PERIOD_20KHZ
 	}
 	if err := cfg.PWM.Configure(machine.PWMConfig{Period: period}); err != nil {
 		panic("motor: PWM configure failed for " + pinName(cfg.PWMA) + "/" + pinName(cfg.PWMB) + ": " + err.Error())

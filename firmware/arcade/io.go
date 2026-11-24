@@ -97,7 +97,7 @@ func setup() {
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
 		HasSTBY:  MOTOR_HAS_STBY,
-		PeriodNs: motor.PERIOD_1KHZ,
+		PeriodNs: motor.PERIOD_20KHZ,
 		Calib:    motorCalib,
 	})
 	drive.Stop()
