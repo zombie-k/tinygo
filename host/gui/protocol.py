@@ -46,7 +46,7 @@ DEV_SYSTEM = 0x00
 DEV_CHASSIS = 0x01
 DEV_STEERING = 0x02
 DEV_SONAR = 0x03
-DEV_TRACKER = 0x04
+DEV_LINE = 0x04
 DEV_IMU = 0x05
 
 # System 命令（DEV_SYSTEM）。
@@ -74,10 +74,10 @@ CMD_STEERING_ANGLE = 0x01
 CMD_STEERING_PULSE = 0x02  # payload u16, MICROSECONDS
 CMD_STEERING_CENTER = 0x03
 
-# Sonar / tracker / IMU 命令。
+# Sonar / line / IMU 命令。
 CMD_SONAR_READ = 0x01
 CMD_SONAR_SET_SERVO = 0x02
-CMD_TRACKER_READ = 0x01
+CMD_LINE_READ = 0x01
 CMD_IMU_READ_YAW = 0x01
 CMD_IMU_RESET_YAW = 0x02
 
@@ -108,13 +108,13 @@ RESULT_NAMES = {
 
 # 模式字节（镜像 firmware/internal/control.Mode）。
 MODE_MANUAL = 0
-MODE_TRACKER = 1
+MODE_LINE = 1
 MODE_AUTO = 2
 MODE_LINK = 3
 
 MODE_NAMES = {
     MODE_MANUAL: "manual",
-    MODE_TRACKER: "tracker",
+    MODE_LINE: "line",
     MODE_AUTO: "auto",
     MODE_LINK: "link",
 }

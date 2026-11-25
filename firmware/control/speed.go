@@ -28,7 +28,7 @@
 // 单位：target/PWM 为百分比，actual/setpoint 为每控制周期脉冲数；增益 ×1000。
 // 本文件不 import machine/time，可在主机上直接单元测试。
 
-package car
+package control
 
 // SpeedConfig 是编码器闭环速度环的标定参数。MaxPulses 必须与
 // ControlPeriodMs 对应：满速直行一个控制周期（默认 50ms）的编码器脉冲数，

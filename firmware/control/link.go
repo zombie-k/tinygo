@@ -1,5 +1,5 @@
 // Link 上位机驾驶输出。
-package car
+package control
 
 // 本文件实现 Link 模式的输出：只读取 Host 的 DriveSet/WheelSet，
 // 命令锁存与超时判定由 comm 层负责；没有驾驶命令时运动输出全零。

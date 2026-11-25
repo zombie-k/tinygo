@@ -9,7 +9,7 @@ PCB V2 + STM32F103C8T6（bluepill）。简易车：Arcade 混控、五路循迹�
 | 文件 | 职责 |
 |------|------|
 | `main.go` | 启动、单 10ms 循环、UART RX goroutine、协议应答/遥测 |
-| `config.go` | `car.Config` 参数、`board.Arcade` 引脚、周期常量 |
+| `config.go` | `control.Config` 参数、`board.Arcade` 引脚、周期常量 |
 | `io.go` | 外设构造、`ReadInputs`/`ApplyDrive`/`SendTelemetry`/`ServiceDisplay` |
 | `ui.go` | 8 行 OLED 调试画面（只写 framebuffer，不直接 I2C） |
 | `uart.go` | 收包 mailbox 与少量命令辅助 |
@@ -22,7 +22,7 @@ PCB V2 + STM32F103C8T6（bluepill）。简易车：Arcade 混控、五路循迹�
 2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与
    应答/动作。armed Link 期间 `Host` 含**锁存的最后一条驱动**（每拍回放，
    直到 500ms 超时/Stop/模式切换），不再要求主机逐拍发送。
-3. `car.Update` 纯逻辑（含 50ms 编码器闭环，`DriveFrame.PWML/PWMR`）。
+3. `control.Update` 纯逻辑（含 50ms 编码器闭环，`DriveFrame.PWML/PWMR`）。
 4. `ApplyDrive` 是唯一电机驱动写入点；舵机由 `ApplyDrive`（安全/控制帧）、
    `ApplyAction`（主机延迟动作）与构造初始化写入 → 执行 batch 动作
    （`SonarAngle` → PCA9685 ch1；无转向舵机/IMU 的动作忽略）。主环在
@@ -51,12 +51,12 @@ tinygo flash -target=bluepill ./firmware/arcade
 |------|------|
 | START | 非 Link 下 arm/disarm（arm 清除已锁存的 failsafe） |
 | SELECT | 急停：disarm；在 Link 中同时退回 Manual |
-| L1 / L2 | 切 Manual / Tracker |
+| L1 / L2 | 切 Manual / Line |
 | Square | Auto（Arcade 不支持：非 Link 下忽略，Link 中按拒绝回退 Manual） |
 | Triangle / Cross | level +10 / -10（0..90） |
 | R1 / R2 | level 归零 |
 
-默认 `ModeTracker`；未接手柄不算 failsafe，UI 显示 `DISARMED`，主环在
+默认 `ModeLine`；未接手柄不算 failsafe，UI 显示 `DISARMED`，主环在
 disarm 时最多每秒重试一次 `ps2.Reconfigure()`。
 
 ## 硬件映射

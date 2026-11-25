@@ -27,13 +27,13 @@ func main() {
 	demo.InitUART()
 	demo.WriteLine("[line] boot; low-active sensors")
 
-	tracker := line.NewTracker(
+	lineSensor := line.NewSensor(
 		pins.Tracking1, pins.Tracking2, pins.Tracking3,
 		pins.Tracking4, pins.Tracking5,
 	)
 	var rawBits, lineBits [5]bool
 	for {
-		raw := tracker.Read()
+		raw := lineSensor.Read()
 		for i := range raw {
 			rawBits[i] = raw[i]
 			lineBits[i] = !raw[i] // 低有效：压线=0，逻辑 true=压线

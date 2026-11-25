@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/car"
 	"github.com/zombie-k/tinygo/firmware/comm"
+	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/encoder"
 	"github.com/zombie-k/tinygo/firmware/driver/line"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
@@ -42,10 +42,10 @@ var (
 	encL, encR           int16 // 同一增量换算的 counts/s，已饱和到 int16
 	encPrimed            bool  // 首个 delta 已丢弃
 
-	drive   *motor.TB6612
-	pca     pca9685.Dev
-	servos  *servo.Controller
-	tracker *line.Tracker
+	drive      *motor.TB6612
+	pca        pca9685.Dev
+	servos     *servo.Controller
+	lineSensor *line.Sensor
 
 	// 声呐舵机写缓存：值未变化时跳过共享 I2C 上的重复事务。
 	lastSonarAngle int16
@@ -57,10 +57,10 @@ var (
 	hostSonarActive bool
 
 	// 上一拍安全状态：用于在“失去调参权限”的瞬间清除上面的覆盖，且只清一次。
-	lastMode     car.Mode
+	lastMode     control.Mode
 	lastArmed    bool
 	lastFailsafe bool
-	lastReason   car.FailsafeReason
+	lastReason   control.FailsafeReason
 
 	display      *oled.Device
 	displayOK    bool
@@ -69,8 +69,8 @@ var (
 	lastDrawMs   int64
 	lastFlushMs  int64
 
-	lastInputs   car.Inputs // 供遥测/UI 的快照
-	lastFrame    car.DriveFrame
+	lastInputs   control.Inputs // 供遥测/UI 的快照
+	lastFrame    control.DriveFrame
 	telemetrySeq uint8
 )
 
@@ -103,7 +103,7 @@ func setup() {
 	drive.Stop()
 
 	// 五路循迹引脚全部配置为上拉输入。
-	tracker = line.NewTracker(
+	lineSensor = line.NewSensor(
 		pins.Tracking1, pins.Tracking2, pins.Tracking3,
 		pins.Tracking4, pins.Tracking5)
 
@@ -176,8 +176,8 @@ func servicePS2Recovery(nowMs int64, armed bool) {
 // ReadInputs 为一个 10ms tick 采样全部传感器，返回硬件无关快照。PS2、超声
 // 与编码器按 50ms 节拍（tick%5），循迹每拍。编码器增量同时供 50ms 速度环与
 // counts/s 遥测；PS2 在非读取拍沿用按键电平，但 Pressed 只作为单拍脉冲上报。
-func ReadInputs(tick uint32, nowMs int64) car.Inputs {
-	var in car.Inputs
+func ReadInputs(tick uint32, nowMs int64) control.Inputs {
+	var in control.Inputs
 	in.NowMs = nowMs
 
 	// 每拍先清边沿掩码；只有 readPS2 的拍会重新填充，保证单拍脉冲。
@@ -187,7 +187,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 	}
 
 	// 循迹每拍采样；传感器低有效，取反后 true=压线。
-	raw := tracker.Read()
+	raw := lineSensor.Read()
 	for i := range raw {
 		lineBits[i] = !raw[i]
 	}
@@ -227,7 +227,7 @@ func ReadInputs(tick uint32, nowMs int64) car.Inputs {
 
 	// Present 用最近一次快读结果（而非“已握手”），让安全层把坏包当作掉线；
 	// Attempted 只在真正尝试读取的拍为真，避免非采样拍推进失败计数。
-	in.PS2 = car.PS2Input{
+	in.PS2 = control.PS2Input{
 		Attempted: tick%PS2_READ_TICKS == 0,
 		Present:   ps2OK,
 		LX:        ps2LX,
@@ -287,17 +287,17 @@ func readPS2() {
 
 // ps2ButtonMasks 是控制层认识的全部按键。掩码语义：SELECT 急停、START 武装、
 // L1/L2/Square 切模式、Triangle/Cross 调速度档、R1/R2 档位清零；详见
-// car.Btn* 常量。手柄的 D-pad、L3/R3 等其余位不参与车辆控制，故不采集。
+// control.Btn* 常量。手柄的 D-pad、L3/R3 等其余位不参与车辆控制，故不采集。
 var ps2ButtonMasks = [...]uint16{
-	car.BTN_SELECT,
-	car.BTN_START,
-	car.BTN_L1,
-	car.BTN_L2,
-	car.BTN_R1,
-	car.BTN_R2,
-	car.BTN_TRIANGLE,
-	car.BTN_CROSS,
-	car.BTN_SQUARE,
+	control.BTN_SELECT,
+	control.BTN_START,
+	control.BTN_L1,
+	control.BTN_L2,
+	control.BTN_R1,
+	control.BTN_R2,
+	control.BTN_TRIANGLE,
+	control.BTN_CROSS,
+	control.BTN_SQUARE,
 }
 
 // readEncoders 取一次 50ms 正交增量，同时缓存原始值与 counts/s。与旧实现
@@ -347,17 +347,17 @@ func countsPerSec(delta int32) int16 {
 
 // ApplyDrive 是唯一电机驱动写入点。控制层已在 DriveFrame.PWML/PWMR 中完成
 // 开环直通或 50ms 闭环速度环计算，这里只按 PWM 驱动 TB6612。电机只在
-// Armed && !Failsafe 时输出，否则滑行停车；car.ApplySafety 已把未武装/
+// Armed && !Failsafe 时输出，否则滑行停车；control.ApplySafety 已把未武装/
 // 故障时的声呐角固定为 90°，因此舵机在所有状态下都有安全目标。Arcade 没有
 // 转向舵机，只有声呐一路覆盖。
 //
 // 上位机声呐覆盖只在“允许调参”时压过控制帧；车辆在 Link 之外被武装、急停
 // 或切换模式时，覆盖在迁移瞬间清除，之后由控制/安全帧接管。
-func ApplyDrive(st *car.State, f car.DriveFrame) {
+func ApplyDrive(st *control.State, f control.DriveFrame) {
 	lastFrame = f
 
 	// 安全门：武装且无锁存故障才给电机 PWM，否则滑行停车。速度环的堵转
-	// 锁存已在 car.Update 中撤销武装并清零 PWM，这里再按状态门控一次。
+	// 锁存已在 control.Update 中撤销武装并清零 PWM，这里再按状态门控一次。
 	if st.Armed && !st.Failsafe {
 		drive.SetSpeed(f.PWML, f.PWMR)
 	} else {
@@ -368,9 +368,9 @@ func ApplyDrive(st *car.State, f car.DriveFrame) {
 	// （FAILSAFE_DISARMED）。只在迁移瞬间清除；之后未武装/Link 中写入的主机
 	// 角度可以继续保持。
 	if st.Mode != lastMode ||
-		(st.Armed && !lastArmed && st.Mode != car.MODE_LINK) ||
-		(st.Failsafe && (!lastFailsafe || lastReason != car.FAILSAFE_DISARMED) &&
-			st.Reason == car.FAILSAFE_DISARMED) {
+		(st.Armed && !lastArmed && st.Mode != control.MODE_LINK) ||
+		(st.Failsafe && (!lastFailsafe || lastReason != control.FAILSAFE_DISARMED) &&
+			st.Reason == control.FAILSAFE_DISARMED) {
 		clearHostOverrides()
 	}
 	lastMode = st.Mode
@@ -378,8 +378,8 @@ func ApplyDrive(st *car.State, f car.DriveFrame) {
 	lastFailsafe = st.Failsafe
 	lastReason = st.Reason
 
-	// 未武装或 Link 模式允许上位机调舵机（car.PERM_TUNE）。
-	hostTune := car.HostAllows(st, car.PERM_TUNE)
+	// 未武装或 Link 模式允许上位机调舵机（control.PERM_TUNE）。
+	hostTune := control.HostAllows(st, control.PERM_TUNE)
 
 	// SonarAngle=-1 表示 Link 下“保持不动”；有覆盖时让主机角度优先。
 	sonar := f.SonarAngle
@@ -441,7 +441,7 @@ func ApplyAction(a comm.Action) {
 // IMU/IR，因此 bit4 恒为 0、IRMask 恒为 0；LineMask 低 5 位对应 Tracking1..5；
 // 距离无效或超出 uint16 时填 0xFFFF；yaw 字段保留但恒为 0；编码器单位
 // counts/s，已在采样处饱和。
-func SendTelemetry(st *car.State, seq uint8) {
+func SendTelemetry(st *control.State, seq uint8) {
 	var t protocol.Telemetry
 	t.Mode = uint8(st.Mode)
 
@@ -452,7 +452,7 @@ func SendTelemetry(st *car.State, seq uint8) {
 	if st.PS2OK {
 		flags |= 1 << 1 // bit1: PS2 最近一次读取正常
 	}
-	if st.Avoid.Phase != car.AVOID_IDLE {
+	if st.Avoid.Phase != control.AVOID_IDLE {
 		flags |= 1 << 2 // bit2: 避障 FSM 非 Idle（Arcade 不会进入）
 	}
 	if obstacle() {
@@ -464,7 +464,7 @@ func SendTelemetry(st *car.State, seq uint8) {
 	if st.Line.Active {
 		flags |= 1 << 5 // bit5: 循迹看到线
 	}
-	if st.Mode == car.MODE_LINK {
+	if st.Mode == control.MODE_LINK {
 		flags |= 1 << 6 // bit6: Link 模式
 	}
 	if st.Failsafe {
@@ -497,7 +497,7 @@ func SendTelemetry(st *car.State, seq uint8) {
 // obstacle 计算遥测的实时障碍位：本拍驾驶帧已标记，或声呐有效读数严格
 // 小于阈值（等于阈值仍可通行）。Arcade 没有 IR。
 func obstacle() bool {
-	if lastFrame.Flags&car.FLAG_OBSTACLE != 0 {
+	if lastFrame.Flags&control.FLAG_OBSTACLE != 0 {
 		return true
 	}
 	return lastInputs.SonarValid && lastInputs.SonarMM >= 0 &&
@@ -518,7 +518,7 @@ func writeFrame(f protocol.Frame) {
 // 整帧 DMA 约 23ms @400kHz，刷新间隔取 50ms。FlushAsync 非阻塞：DMA 在途
 // 或总线被占用时返回 false，本帧保持 dirty，下个 50ms 重试。
 // 连续 5 次启动失败即永久关闭显示。
-func ServiceDisplay(nowMs int64, st *car.State) {
+func ServiceDisplay(nowMs int64, st *control.State) {
 	if !displayOK || display == nil {
 		return
 	}

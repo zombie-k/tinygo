@@ -38,7 +38,7 @@ AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
   `System.SetTelemetry=0x12`；`Steering.SetAngle` 载荷只有 1 字节角度
   （固定 ch0，无通道字节），`SetPulse` 为 u16 µs，`Center` 无载荷。
 - `System.Status` 成功响应为 5 字节 `[result, mode, armed, level, flags]`；
-  `Sonar.Read`/`Tracker.Read`/`IMU.ReadYaw` 只回结果码，实时值看
+  `Sonar.Read`/`Line.Read`/`IMU.ReadYaw` 只回结果码，实时值看
   100ms 遥测（encL/encR 为 counts/s）。
 - **Link 心跳只由** `Chassis.SetDrive/SetWheel`（格式正确即刷新，**含被权限
   拒绝的帧**）、`System.SetMode(Link)`、`System.SetReady(true)` 刷新；
@@ -94,7 +94,7 @@ python3 -m unittest discover -s host/desktop -p 'test_*.py'
 ```
 
 功能：连接/状态、油门/转向/左右轮、Level、显式 UART Link 驾驶（150ms
-续期）、Manual/Tracker/Auto/Link、Armed、急停、循迹 PID、速度环 PID、
+续期）、Manual/Line/Auto/Link、Armed、急停、循迹 PID、速度环 PID、
 闭环开关、`MaxPulses`、遥测开关、转向/声呐舵机、日志/CSV、速度/距离/偏航
 曲线。协议细节见 [`desktop/README.md`](desktop/README.md)。
 
@@ -175,10 +175,10 @@ python3 host/bluetooth/btctl.py --self-test
 | 命令 | 非 Link | Link |
 |------|---------|------|
 | `System.Stop`、`Chassis.Stop` | 接受；停车并 disarm | 接受；停车并 disarm（留在 Link，可重新 arm） |
-| `Ping/Status/SetTelemetry`、`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw` | 接受（只读） | 接受 |
+| `Ping/Status/SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | 接受（只读） | 接受 |
 | `SetPID/SetLevel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、`Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
 | `SetReady(true)` (arm) | 拒绝 `NOT_ARMED`（PS2 用 START arm） | 接受 |
-| `SetMode(manual/tracker/auto)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Link + disarm |
+| `SetMode(manual/line/auto)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Link + disarm |
 | `SetMode(link)` | 需固件允许 Link（默认允许） | — |
 | `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED`（只能走 Link） | 接受并锁存最后驱动；超过 `LinkTimeoutMs`（默认 500ms）无新帧则超时停车 |
 | `System.Reset` | `UNSUPPORTED`（本版不实现） | 同左 |

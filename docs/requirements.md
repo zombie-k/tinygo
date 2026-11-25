@@ -17,7 +17,7 @@
 **包含：**
 
 - 两辆 PCB V2 小车固件：AkeMan（完整车）与 Arcade（简易车）。
-- 固件分层：`firmware/{board,car,comm,driver}`（`driver` 单数；超声=`sonar`，循迹=`line`）。
+- 固件分层：`firmware/{board,control,comm,driver}`（`driver` 单数；超声=`sonar`，循迹=`line`）。
 - 固件与上位机共享协议：`pkg/protocol`、`pkg/textfmt`。
 - 上位机工具：`host/desktop`（canonical）、`host/ioctl`、`host/pi4b`、`host/gamepad`、`host/bluetooth/btctl.py`；`host/gui` 为 legacy。
 - 外设示例：`firmware/examples/*`（含 oled/oled_demo/bluetooth/ps2/motor/sonar/line/mpu/servo/servo_ps2/encoder），不参与生产构建。
@@ -39,7 +39,7 @@
 | Armed | 操作者显式允许执行器输出；`Armed=true` 且 `Failsafe=false` 才允许电机/舵机运动 |
 | Failsafe | 带原因的锁存停止位；置位后执行器强制 0/回中，必须显式重新 arm |
 | Level | 全局速度档，0..`MaxLevel`（默认 90），步进 10；油门按 level 缩放，转向不按 level 缩放 |
-| Manual / Tracker / Auto / Link | 四种顶层模式；Auto 仅 AkeMan 启用 |
+| Manual / Line / Auto / Link | 四种顶层模式；Auto 仅 AkeMan 启用 |
 | Line logical active | 循迹逻辑值 `true` = 检测到线；硬件低有效 GPIO 由驱动/硬件层取反 |
 | LineError | 循迹误差：正数表示线在右侧，负数表示线在左侧；多路取平均 |
 | Track `turn` | 正数右转，负数左转，范围 -100..100 |
@@ -69,7 +69,7 @@
 
 - 底盘：Ackermann 类前轮转向 + 后轮差速；PCA9685 ch0 转向舵机；内侧轮按 turn 减速。
 - 传感器：5 路循迹（Tracking5=PC1）、HC-SR04 + 扫描舵机 ch1、前向双 IR、MPU6050、双编码器。
-- 模式：Manual（默认）、Tracker、Auto 避障、Link。
+- 模式：Manual（默认）、Line、Auto 避障、Link。
 - 特色：避障 4 角扫描、IR 融合、45° 优先、Tank/Arc 转向、MPU 偏航结束、时间兜底。
 - 遥测：默认 100ms 开启；OLED 8 行调试画面。
 
@@ -77,7 +77,7 @@
 
 - 底盘：左右轮差速（`ArcadeMix`）；无转向舵机、无 IMU、无前向 IR。
 - 传感器：5 路循迹（Tracking5=PC14）、HC-SR04 + 扫描舵机 ch1、双编码器。
-- 模式：Manual、Tracker（默认）、Link；Auto 关闭（`AllowAuto=false`）。
+- 模式：Manual、Line（默认）、Link；Auto 关闭（`AllowAuto=false`）。
 - 特色：默认上电即循迹；Link 可用；遥测默认 100ms 开启。
 - 注意：PCA9685 ch0 未接转向舵机；是否实际存在见 OI-01。
 
@@ -85,7 +85,7 @@
 
 | 能力 | AkeMan | Arcade |
 |------|--------|--------|
-| 默认模式 | Manual | Tracker |
+| 默认模式 | Manual | Line |
 | 混控 | `AckermannMix` | `ArcadeMix` |
 | 转向舵机 ch0 | 有（1.166/1.5/1.833ms + 50µs trim） | 无（`HasSteeringServo=false`） |
 | MPU6050 | 有（YawSign=1，启动校准） | 无 |
@@ -117,11 +117,11 @@
 | UC-01 | 操作者 | 上电，未接 PS2 | 固件启动 → OLED 显示 `DISARMED` → 主环运行 → 每秒尝试重连 PS2 | 不进入 failsafe；电机 PWM=0；无 panic；UI 可读 |
 | UC-02 | 操作者 | PS2 在线，Manual | START arm → 推 RY 前进 → LX 转向 → Triangle/Cross 调 level → SELECT 停车 | 油门=RY×level/100；转向=LX×100/100；SELECT 立即 disarm 停车回中 |
 | UC-03 | 操作者 | 任意模式 | 按 START 切换 arm；按 SELECT 急停 | arm 仅在非 Link 有效；SELECT 任何模式都停车、disarm；Link 中 SELECT 退回 Manual |
-| UC-04 | 操作者 | 已 arm | L2 切 Tracker → 放线 → 观察循迹 | 线在左/右时向对应方向修正；丢线按策略搜索/停车；>200ms 默认停车 |
+| UC-04 | 操作者 | 已 arm | L2 切 Line → 放线 → 观察循迹 | 线在左/右时向对应方向修正；丢线按策略搜索/停车；>200ms 默认停车 |
 | UC-05 | 操作者 | AkeMan，已 arm | Square 切 Auto → 前方放障碍 | 350mm 或 IR 触发 → 停车 → 4 角扫描 → 选向 → 转向 → 冷却 → 继续巡航 |
 | UC-06 | 上位机操作员 | UART 连接 | `mode link` → `arm 1` → `drive 40 10` 或 `wheel 30 -30` → `stop` | 非 Link 驱动被拒绝；Link+arm 后执行；500ms 无驱动帧自动停车 disarm 退回 Manual |
 | UC-07 | 上位机操作员 | 非 Link 或 Link | `status`、`ping`、`sonar`；disarm 时 `pid/level/servo`；Link 中调参 | 只读/急停总可用；调参在 armed 非 Link 返回 BUSY；结果码与权限表一致 |
-| UC-08 | 操作者 | 任意模式 | 按键切 Manual/Tracker/Auto（Auto 需允许） | 切模式一律 disarm、PID/line/avoid 复位、舵机回中；Auto 不允许时忽略/回 Manual |
+| UC-08 | 操作者 | 任意模式 | 按键切 Manual/Line/Auto（Auto 需允许） | 切模式一律 disarm、PID/line/avoid 复位、舵机回中；Auto 不允许时忽略/回 Manual |
 | UC-09 | 操作者 | 已 arm，PS2 在线 | 拔掉 PS2 接收器 | 约 150ms 内停车、disarm、`PS2Lost` failsafe；重新连接后必须按 START 才可行驶 |
 | UC-10 | 维护者 | 上电 | 阅读 OLED 8 行 | 模式/armed/PS2、距离/IR、油门/转向、level/循迹、误差/原始、编码器、避障相位/版本/原因可读 |
 | UC-11 | 开发者 | 仓库 | `tinygo build` 两车、`go test` 纯包、`go build host` | 全部 exit 0；尺寸 ≤63,000 Flash / ≤12KB RAM |
@@ -253,7 +253,7 @@
 |----|------|------|
 | FR-BOOT-01 | 上电顺序：关闭 JTAG（保留 SWD）→ 配置 UART/LED → 启动闪烁 6 次 → DWT → 构造硬件 → PS2 握手 →（AkeMan）MPU 探测/校准 → 初始化状态 → 启动 RX goroutine → 主循环 | 代码审查 + 实车启动日志 |
 | FR-BOOT-02 | 启动指示灯：LED 翻转 6 次（约 600ms）；之后由 UI/业务决定 | 实车观察 |
-| FR-BOOT-03 | 初始状态：`Armed=false`、`Failsafe=false`、`Reason=None`、`Level=0`、`TelemetryEnabled=true`、`Avoid=Idle`；模式取 `DefaultMode`（AkeMan=Manual，Arcade=Tracker） | `TestNewState`；实车 UI `DISARMED` |
+| FR-BOOT-03 | 初始状态：`Armed=false`、`Failsafe=false`、`Reason=None`、`Level=0`、`TelemetryEnabled=true`、`Avoid=Idle`；模式取 `DefaultMode`（AkeMan=Manual，Arcade=Line） | `TestNewState`；实车 UI `DISARMED` |
 | FR-BOOT-04 | PS2/MPU/OLED 缺失均不致命：PS2 缺失保持 disarmed 并定期重连；MPU 缺失 `IMUOK=false`；OLED 失败关闭显示；主环继续 | 拔掉对应器件启动；`TestNewReturnsConfigureError` 等 |
 | FR-BOOT-05 | MPU 校准：`New` 成功后先 `Update()` 探测；健康才等待 2s 并 `Calibrate()`；只有校准成功才锁存 `IMUOK` 可信；失败本次上电不再信任 | 代码审查 + 实车；`mpuCalibrated` 逻辑 |
 | FR-BOOT-06 | UART RX goroutine 必须在硬件构造完成后启动；它只解析并入 mailbox，不直接访问 PCA9685/OLED/电机 | 代码审查；无 nil panic |
@@ -265,12 +265,12 @@
 |----|------|------|
 | FR-SAFE-01 | **唯一最终安全门**：任何**运动**输出（左右轮/转向/声呐扫描）只有 `Armed && !Failsafe` 才允许；不满足时左右轮 0、转向中位、声呐 90°。所有模式/FSM 不得绕过。**显式例外**：主机在 `!Armed 或 Link` 下的舵机定位（FR-ACT-04/08）是允许的调参动作，不产生运动；运动仍严格 armed-only | `ApplySafety` + `hw.ApplyDrive`；`TestSafetyGate`、`TestApplySafety`、`TestActuatorActionsWhileDisarmed` |
 | FR-SAFE-02 | 上电不自动 arm；未接 PS2 不算 failsafe，只显示 `DISARMED`；电机 PWM=0、方向脚低 | `TestBootNoPS2IsNotFailsafe`；实车 |
-| FR-SAFE-03 | 非 Link 下 PS2 连续 3 次快速读失败（约 150ms，50ms 周期）→ `PS2OK=false`、`Failsafe=true`、`Reason=PS2Lost`；`StopOnLinkLoss=true` 时同时 `Armed=false`；立即停车、转向/声呐回中 | `TestPS2LossDisarms`、`TestUpdateSafetyPS2LossStopsTracker` |
+| FR-SAFE-03 | 非 Link 下 PS2 连续 3 次快速读失败（约 150ms，50ms 周期）→ `PS2OK=false`、`Failsafe=true`、`Reason=PS2Lost`；`StopOnLinkLoss=true` 时同时 `Armed=false`；立即停车、转向/声呐回中 | `TestPS2LossDisarms`、`TestUpdateSafetyPS2LossStopsLine` |
 | FR-SAFE-04 | PS2 恢复不自动 arm，且只清除 `PS2Lost` 锁存：一次成功读取仅在 `Reason==PS2Lost` 时清 `Failsafe`/`Reason`；`Disarmed`/`LinkLost` 等其它原因保持。默认 `StopOnLinkLoss=true` 时车辆已 disarmed，操作者必须重新按 START（非 Link）。START 清除所有锁存原因。`StopOnLinkLoss=false` 时 `PS2Lost` 期间保持 Armed，恢复后回到 READY | `TestPS2SuccessClearsLostButKeepsDisarmed`、`TestPS2SuccessKeepsOtherFailsafe`、`TestStartClearsFailsafeAndArms` |
 | FR-SAFE-05 | SELECT 是电平触发急停，优先级最高：任何模式立即停车、disarm、`Failsafe=true`、`Reason=Disarmed`；Link 中同时退出到 Manual | `TestUpdateSELECTStops`、`TestLinkSelectExitsAndStops` |
 | FR-SAFE-06 | START 在非 Link 下切换 arm：arm 时清 `Failsafe`/`Reason`；disarm 时只清 `Armed`（不清 `Failsafe`/`Reason`）。Link 中 START 被忽略（arm 由主机 `SetReady` 决定） | `TestStartTogglesOff`、`TestLinkStartIgnored` |
 | FR-SAFE-07 | 被接受的切模式（按键；主机在 disarmed 非 Link 或 Link 中发出的 `SetMode(0/1/2)`；任意状态下的 `SetMode(Link)`）一律 `Armed=false`、PID `Reset()`、Line/Avoid 清空、舵机由安全帧回中；操作者需重新 START。被拒绝的主机模式请求不改变状态（FR-SAFE-08） | `TestModeSwitchDisarms`、`TestSetModeResetsAndFallsBack` |
-| FR-SAFE-08 | 模式拒绝与回退分离：主机 `SetMode` 非法值返回 `BAD_PARAM`、不支持的 Auto/Link 返回 `UNSUPPORTED`、非 Link armed 的 `SetMode(0/1/2)` 返回 `BUSY`，三者都不改变 `car.State`；`car.SetMode` 是唯一回退路径（PS2 按键/控制层兜底）。非法模式号（>3）回退 Manual 并锁存 `FailsafeModeChange`，但该路径只经控制 API/测试兜底可达：生产 host `SetMode` 对 >3 返回 `BAD_PARAM` 且不改状态，PS2 只产生合法模式，因此它不是正常生产回退；合法但不支持的 Auto/Link 只回退 Manual，不额外锁存。`FailsafeProtocol` 仍预留未使用（OI-20） | `TestSetModeResetsAndFallsBack`、`TestSetModeUnsupportedByConfig`、`TestSetModeRequiresDisarmOutsideLink`、`TestSetModeInvalidModeLatchesFailsafe` |
+| FR-SAFE-08 | 模式拒绝与回退分离：主机 `SetMode` 非法值返回 `BAD_PARAM`、不支持的 Auto/Link 返回 `UNSUPPORTED`、非 Link armed 的 `SetMode(0/1/2)` 返回 `BUSY`，三者都不改变 `control.State`；`control.SetMode` 是唯一回退路径（PS2 按键/控制层兜底）。非法模式号（>3）回退 Manual 并锁存 `FailsafeModeChange`，但该路径只经控制 API/测试兜底可达：生产 host `SetMode` 对 >3 返回 `BAD_PARAM` 且不改状态，PS2 只产生合法模式，因此它不是正常生产回退；合法但不支持的 Auto/Link 只回退 Manual，不额外锁存。`FailsafeProtocol` 仍预留未使用（OI-20） | `TestSetModeResetsAndFallsBack`、`TestSetModeUnsupportedByConfig`、`TestSetModeRequiresDisarmOutsideLink`、`TestSetModeInvalidModeLatchesFailsafe` |
 | FR-SAFE-09 | Link 模式无有效 `SetDrive`/`SetWheel` 超过 `LinkTimeoutMs`（默认 500ms；从进入 Link 或最后驱动命令计；配置 ≤0 仍回退 500ms，超时不会关闭）→ 停车、disarm、`Reason=LinkLost`、退回 Manual、PID/Line/Avoid 复位 | `TestLinkTimeoutStopsAndExits`、`TestLinkTimeoutUsesHostOrLinkStart`、`TestLinkTimeoutZeroUsesDefault` |
 | FR-SAFE-10 | 所有运动输出先 `Clamp100(-100..100)`；电机驱动不得使用 `-1` 哨兵；安全停车时舵机中位/声呐 90° | `TestClamp100`、`TestApplySafety`；代码审查 |
 | FR-SAFE-11 | Failsafe 是带原因的锁存位：`Disarmed`（SELECT/Stop）、`PS2Lost`、`LinkLost`、`ModeChange`（仅控制 API/测试传入非法模式号 >3 时锁存；生产 host 拒绝 >3、PS2 只发合法模式）当前实际使用；`Protocol` 预留未使用（OI-20）。上电是 `Failsafe=false/Reason=None`，不是锁存 `Disarmed`。进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm；清除不等于自动 arm；`SetReady(false)` 只清 `Armed`，不清 `Failsafe`/`Reason` | `TestNewState`、`TestStop`、`TestPS2Success...`、`TestSetModeLinkEntryAndExit`、`TestSetModeLinkEntryKeepsOtherFailsafes` |
@@ -289,28 +289,28 @@
 | FR-MAN-06 | Manual 与其它模式一样经过 `ApplySafety`；未 arm/失联时无运动输出 | `TestSafetyGate` |
 | FR-MAN-07 | AkeMan 输出 `Steering=turn` 供 ch0；Arcade 无转向舵机，`Steering` 不写硬件 | 代码审查；实车 |
 
-### 6.4 FR-TRK：Tracker 循迹
+### 6.4 FR-TRK：Line 循迹
 
 | ID | 需求 | 验证 |
 |----|------|------|
 | FR-TRK-01 | 循迹每 10ms 更新一次；5 路 GPIO 每拍读取 | `ReadInputs`；实车 |
 | FR-TRK-02 | 硬件层把低有效原始电平取反为逻辑有效：`Line[i]=!raw[i]`；`true`=检测到线 | 代码审查；放线测试 |
 | FR-TRK-03 | 误差权重默认 `Tracking1Leftmost`：`[-200,-100,0,100,200]`；若 Tracking1 实际在最右，`LineTracking1Rightmost` 取反；多路取平均 | `TestLineErrorOrders`、`TestLineErrorCenterAverageAndReversed` |
-| FR-TRK-04 | 符号契约：正误差=线在右；正 turn=右转；线在左必须左转。不得靠改 PID 符号“修方向” | `TestTrackerLineLeftTurnsLeft`、`TestTrackerTurnSign` |
-| FR-TRK-05 | 丢线 ≤`TrackerLostLineMs(200ms)`：沿上次误差符号外推 ±300；上次误差为 0 时保持 0；油门降为 `level/2` | `TestLostLineKeepsLastSign`、`TestUpdateLineTracksLostTimeAndRecovery` |
-| FR-TRK-06 | 丢线 >200ms：默认 `SearchThenStop` 停车；`Continue` 持续半速搜索；`Stop` 一丢线立即停车；重新看到线恢复 | `TestTrackerLostLineSearchThenStop`、`TestTrackerLostLineContinue`、`TestTrackerLostLineStopIsImmediate` |
+| FR-TRK-04 | 符号契约：正误差=线在右；正 turn=右转；线在左必须左转。不得靠改 PID 符号“修方向” | `TestLineLeftTurnsLeft`、`TestLineTurnSign` |
+| FR-TRK-05 | 丢线 ≤`LineLostMs(200ms)`：沿上次误差符号外推 ±300；上次误差为 0 时保持 0；油门降为 `level/2` | `TestLostLineKeepsLastSign`、`TestUpdateLineTracksLostTimeAndRecovery` |
+| FR-TRK-06 | 丢线 >200ms：默认 `SearchThenStop` 停车；`Continue` 持续半速搜索；`Stop` 一丢线立即停车；重新看到线恢复 | `TestLineLostLineSearchThenStop`、`TestLineLostLineContinue`、`TestLineLostLineStopIsImmediate` |
 | FR-TRK-07 | PID：`Kp=300,Ki=0,Kd=800(AkeMan)/0(Arcade)`，`maxIntegral=100000`；`ComputeError` 输入“目标-当前”，正误差→正输出；输出缩放 1000 | `TestPIDComputeError`、`TestPIDIntegralClamp`、`TestPIDDerivative` |
-| FR-TRK-08 | 转向：`raw=ComputeError(err)/1000`；`maxTurn=clamp(level×2,30,100)`；`turn` 钳到 ±maxTurn | `TestTrackerTurnClampsToLevelRange` |
+| FR-TRK-08 | 转向：`raw=ComputeError(err)/1000`；`maxTurn=clamp(level×2,30,100)`；`turn` 钳到 ±maxTurn | `TestLineTurnClampsToLevelRange` |
 | FR-TRK-09 | 有线时油门=`level`；声呐舵机保持 90° | 代码审查；实车 |
 | FR-TRK-10 | 切模式、Link 超时退出时 `PID.Reset()`；当前丢线停车未显式 Reset（OI-17） | `TestSetModeResetsAndFallsBack`、`TestLinkTimeoutStopsAndExits` |
 | FR-TRK-11 | Tracking5 必须按车种：AkeMan=PC1，Arcade=PC14；不得混用 | `board.go`；实车 |
-| FR-TRK-12 | Tracker 输出同样经过安全门；未 arm/PS2 失联立即停车 | `TestUpdateSafetyPS2LossStopsTracker` |
+| FR-TRK-12 | Line 输出同样经过安全门；未 arm/PS2 失联立即停车 | `TestUpdateSafetyPS2LossStopsLine` |
 
 ### 6.5 FR-AUTO：自动避障（仅 AkeMan）
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| FR-AUTO-01 | 仅 `AllowAuto=true` 的车可用。Arcade 非 Link 时 Square 按键无效；Link 中 Square 退出 Link 并由 `car.SetMode` 回退到 Manual；主机 `SetMode(Auto)` 返回 `UNSUPPORTED` 且状态不变 | `TestSquareRequiresAllowAuto`、`TestSetModeAutoUnsupported`、`TestLinkModeKeyExits` |
+| FR-AUTO-01 | 仅 `AllowAuto=true` 的车可用。Arcade 非 Link 时 Square 按键无效；Link 中 Square 退出 Link 并由 `control.SetMode` 回退到 Manual；主机 `SetMode(Auto)` 返回 `UNSUPPORTED` 且状态不变 | `TestSquareRequiresAllowAuto`、`TestSetModeAutoUnsupported`、`TestLinkModeKeyExits` |
 | FR-AUTO-02 | 触发条件：`SonarValid && 0 ≤ dist < ObstacleDistThresholdMM(350)` 或左/右 IR 任一触发 | `TestAvoidScanAndTurn`、`TestAutoCruiseAndAvoid` |
 | FR-AUTO-03 | FSM：Idle → Stopping(100ms) → 4×[ScanSet → ScanSettle(250ms) → ScanSample] → Choose → Turn → Cooldown(300ms) → Idle；扫描期间每 50ms 仍调用超声 `Trigger()`（与协议命令 `System.Ping` 无关） | `TestAvoidScanAndTurn`；代码审查 |
 | FR-AUTO-04 | 扫描角顺序 `[180,135,45,0]`（左90/左45/右45/右90），中心 90°；每角等待 `ScanSettleMs=250ms` 后采样 | `TestAvoidScanAndTurn` |
@@ -371,10 +371,10 @@
 | FR-COMM-01 | 帧格式/CRC/尾字节按 IF-UART-02；`Encode` 写调用方固定数组，容量不足返回 0；`NewFrame` 截断 >32B payload | `TestEncodeGoldenPing`、`TestEncodeTooSmall`、`TestMaxFrameSize`、`TestNewFrameCopiesPayload` |
 | FR-COMM-02 | 解码器逐字节状态机；VER 不符、LEN>32、CRC 错、TAIL 错均重同步到 `AA 55`；截断/噪声不得 panic；坏帧直接丢弃，不产生 BAD_FRAME 响应（该结果码预留给未来显式校验） | `TestDecoderBadCRCResync`、`TestDecoderTruncatedFrameDoesNotEmit`、`TestDecoderNeverPanicsOnArbitraryBytes` |
 | FR-COMM-03 | 响应首字节结果码：0 OK、1 BAD_FRAME、2 UNKNOWN_CMD、3 BAD_PARAM、4 BUSY、5 NOT_ARMED、6 UNSUPPORTED；响应回填 DEV/CMD/SEQ | `TestReplyEchoesRequest`、`TestUnknownCommands`、`TestBadPayloadLengthsAndValues` |
-| FR-COMM-04 | 权限表：只读/急停总接受；调参仅 `!Armed 或 Link`；驱动仅 Link+armed；`SetReady(true)` 仅 Link；非 Link `SetMode` 仅 disarmed；Auto/Link 受 Allow 配置限制；`System.Reset` 不支持。车型能力检查先于权限/武装（FR-COMM-12）。被拒绝的请求不改变 `car.State` | `TestHostAllowsTable`、`TestDriveOnlyInLink`、`TestPIDTuningWhileArmedRejected`、`TestSetModeRequiresDisarmOutsideLink` |
+| FR-COMM-04 | 权限表：只读/急停总接受；调参仅 `!Armed 或 Link`；驱动仅 Link+armed；`SetReady(true)` 仅 Link；非 Link `SetMode` 仅 disarmed；Auto/Link 受 Allow 配置限制；`System.Reset` 不支持。车型能力检查先于权限/武装（FR-COMM-12）。被拒绝的请求不改变 `control.State` | `TestHostAllowsTable`、`TestDriveOnlyInLink`、`TestPIDTuningWhileArmedRejected`、`TestSetModeRequiresDisarmOutsideLink` |
 | FR-COMM-05 | Mailbox：8 槽 SPSC，`head/tail` 原子；满时丢新帧并置 overflow；零值可用；不阻塞 | `TestMailboxFIFOAndOverflow`、`TestMailboxConcurrentSPSC`、`TestMailboxClearOverflow` |
 | FR-COMM-06 | 主环每 10ms 最多 drain 4 帧；每批最多 4 应答/4 动作；应答只在主环写 | `TestBatchCapsAtFourFrames`；代码审查 |
-| FR-COMM-07 | 命令只修改 `car.State` 或产生 `Action`；应用层在 `ApplyDrive` 后执行动作；SetPID/SetLevel 立即生效并附 Action；不分配 | `TestHandleBatchDoesNotAllocate`、`TestActuatorActionsWhileDisarmed` |
+| FR-COMM-07 | 命令只修改 `control.State` 或产生 `Action`；应用层在 `ApplyDrive` 后执行动作；SetPID/SetLevel 立即生效并附 Action；不分配 | `TestHandleBatchDoesNotAllocate`、`TestActuatorActionsWhileDisarmed` |
 | FR-COMM-08 | `System.GetStatus` 返回 `[result,mode,armed,level,flags]`；flags bit0 armed、bit1 PS2、bit2 avoiding、bit4 `HasIMU`（能力位，host `status` 显示 `imu_cap`；遥测 bit4 才是 IMU 健康 `imu`）、bit5 line、bit6 Link、bit7 failsafe；bit3（obstacle）恒 0，障碍位只在遥测。`Line.Active` 每 tick 按输入刷新（与模式无关）；Link 中 `PS2OK` 每 tick 按最近读取刷新 | `TestStatusReply`、`TestStatusIMUBit`、`TestLineActiveTracksInputInAllModes` |
 | FR-COMM-09 | `System.SetTelemetry(0/1)` 开/关遥测；其他值 BAD_PARAM；命令不写入 Flash | `TestSetTelemetry` |
 | FR-COMM-10 | `SetPID` 载荷为 3×int16 大端（增益×1000），每项必须在 `0..10000`，越界 `BAD_PARAM` 且不修改 PID；`SetLevel` 为 u8，超过 MaxLevel 钳位；长度不足 `BAD_PARAM` | `TestPIDTuningWhileDisarmed`、`TestPIDGainRangeValidation`、`TestLevelClampAndAction`、`TestBadPayloadLengthsAndValues` |
@@ -397,7 +397,7 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| FR-CFG-01 | 每车参数集中在 `firmware/<car>/config.go` 的 `car.Config`；控制包不猜默认值 | 代码审查 |
+| FR-CFG-01 | 每车参数集中在 `firmware/<car>/config.go` 的 `control.Config`；控制包不猜默认值 | 代码审查 |
 | FR-CFG-02 | 参数默认值按 §9 表；实车不得通过改控制符号“修方向”，只能改 `LineOrder`/`YawSign`/`TrimNs`/PID/阈值 | 代码审查；`verification.md` |
 | FR-CFG-03 | 两车差异必须由配置表达：`DefaultMode`、`Chassis`、`AllowAuto`、`HasSteeringServo`、`HasIMU`、`Servo`、PID | `config.go`；构建 |
 | FR-CFG-04 | Level：0..90，步进 10；Triangle +10、Cross -10、R1/R2 归零；上电 level=0；START 不改变 level | `TestLevelButtons`；实车 |
@@ -468,7 +468,7 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| NFR-TEST-01 | 纯包测试命令通过：`go test ./firmware/car ./firmware/comm ./pkg/protocol ./pkg/textfmt` | 2026-11-23 通过 |
+| NFR-TEST-01 | 纯包测试命令通过：`go test ./firmware/control ./firmware/comm ./pkg/protocol ./pkg/textfmt` | 2026-11-23 通过 |
 | NFR-TEST-02 | 驱动/传输测试通过：`motor`（方向/Duty）、`oled`（整帧/回退/预算）、`driver/oled`、`servo`、`mpu6050`、`ps2`、`host/internal/link`（帧队列/速度环 CLI） | 2026-11-23 通过 |
 | NFR-TEST-03 | 两车 TinyGo 构建通过；host `go build ./host/ioctl ./host/pi4b ./host/gamepad` 通过；Go 测试 207 项、Python 33 项（desktop/bluetooth/gui）通过；8 个外设示例构建通过 | 2026-11-23 通过 |
 | NFR-TEST-04 | 协议 golden、CRC、遥测布局、坏帧重同步、mailbox 并发必须有测试 | `pkg/protocol/*_test.go` |
@@ -479,28 +479,28 @@
 
 ### 8.1 顶层模式状态机
 
-状态：`Manual`、`Tracker`、`Auto`（仅 AkeMan）、`Link`。模式切换有两条入口，行为不同：PS2 按键/控制层兜底走 `car.SetMode`（会回退 Manual）；主机请求走 `comm` 校验（拒绝且**不改变状态**）。
+状态：`Manual`、`Line`、`Auto`（仅 AkeMan）、`Link`。模式切换有两条入口，行为不同：PS2 按键/控制层兜底走 `control.SetMode`（会回退 Manual）；主机请求走 `comm` 校验（拒绝且**不改变状态**）。
 
-**A. PS2 按键与控制层（`car.SetMode`）**
+**A. PS2 按键与控制层（`control.SetMode`）**
 
 | 当前 | 事件 | 守卫 | 新状态 | 动作 |
 |------|------|------|--------|------|
-| 上电 | — | — | `DefaultMode`（AkeMan Manual / Arcade Tracker） | disarmed，level=0，PID/line/avoid 复位 |
+| 上电 | — | — | `DefaultMode`（AkeMan Manual / Arcade Line） | disarmed，level=0，PID/line/avoid 复位 |
 | 任意非 Link | L1 | — | Manual | disarm、PID/line/avoid 复位、舵机回中 |
-| 任意非 Link | L2 | — | Tracker | 同上 |
+| 任意非 Link | L2 | — | Line | 同上 |
 | 任意非 Link | Square | `AllowAuto=true` | Auto | 同上 |
 | 任意非 Link | Square | `AllowAuto=false` | 原模式 | 忽略（Arcade 无 Auto） |
-| Link | L1 / L2 | — | Manual / Tracker | 退出 Link、disarm、复位 |
+| Link | L1 / L2 | — | Manual / Line | 退出 Link、disarm、复位 |
 | Link | Square | `AllowAuto=true` | Auto | 退出 Link、disarm、复位 |
-| Link | Square | `AllowAuto=false` | Manual | 退出 Link、disarm、复位（`car.SetMode` 回退） |
+| Link | Square | `AllowAuto=false` | Manual | 退出 Link、disarm、复位（`control.SetMode` 回退） |
 | Link | 500ms 无驱动 | — | Manual | disarm、LinkLost、PID/line/avoid 复位 |
 | 任意 | SELECT | — | 原模式（Link→Manual） | `Stop`（disarm、Disarmed）；Link 中退出 |
 | Link | START | — | Link | 忽略 |
 | 任意非 Link | START（`Armed=false`） | — | 原模式 | Armed=true，清全部锁存/Reason |
 | 任意非 Link | START（`Armed=true`） | — | 原模式 | Armed=false；不清 Failsafe/Reason |
-| 任意（控制层兜底） | `car.SetMode` 非法（>3）/不支持 | — | Manual | disarm、PID/line/avoid 复位；非法模式号锁存 `FailsafeModeChange`（保留/仅控制 API 路径可达：生产 host `SetMode` 对 >3 回 `BAD_PARAM`，PS2 只发合法模式），合法但不支持的模式不额外锁存 |
+| 任意（控制层兜底） | `control.SetMode` 非法（>3）/不支持 | — | Manual | disarm、PID/line/avoid 复位；非法模式号锁存 `FailsafeModeChange`（保留/仅控制 API 路径可达：生产 host `SetMode` 对 >3 回 `BAD_PARAM`，PS2 只发合法模式），合法但不支持的模式不额外锁存 |
 
-`car.SetMode` 是唯一的“回退 Manual”路径，只在按键处理和控制层未知模式兜底时被调用；主机请求不会走到回退（见 B）。因此 `FailsafeModeChange` 是保留的控制 API/测试兜底，不是正常生产回退路径。
+`control.SetMode` 是唯一的“回退 Manual”路径，只在按键处理和控制层未知模式兜底时被调用；主机请求不会走到回退（见 B）。因此 `FailsafeModeChange` 是保留的控制 API/测试兜底，不是正常生产回退路径。
 
 **B. 主机 `System.SetMode`（`comm.Handler` 校验）**
 
@@ -509,9 +509,9 @@
 | 任意 | `SetMode(>Link)` | `BAD_PARAM` | 无 |
 | 任意 | `SetMode(Auto)` 且 `AllowAuto=false` | `UNSUPPORTED` | 无 |
 | 任意 | `SetMode(Link)` 且 `AllowLink=false` | `UNSUPPORTED` | 无 |
-| 非 Link、`Armed=true` | `SetMode(Manual/Tracker)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `BUSY` | 无 |
-| 非 Link、`Armed=false` | `SetMode(Manual/Tracker)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `OK` | 对应模式，disarm、复位 |
-| Link、任意 Armed | `SetMode(Manual/Tracker)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `OK` | 退出 Link、disarm、复位 |
+| 非 Link、`Armed=true` | `SetMode(Manual/Line)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `BUSY` | 无 |
+| 非 Link、`Armed=false` | `SetMode(Manual/Line)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `OK` | 对应模式，disarm、复位 |
+| Link、任意 Armed | `SetMode(Manual/Line)` 或 `SetMode(Auto)`（`AllowAuto=true`） | `OK` | 退出 Link、disarm、复位 |
 | 任意 | `SetMode(Link)` | `OK` | Link、disarm、只清 PS2Lost（其他锁存保留）、记录 LinkStartMs |
 
 主机校验顺序为：长度 → 非法值 → `AllowAuto`/`AllowLink` → 非 Link armed 的 BUSY；因此不支持的模式在 armed 时仍返回 `UNSUPPORTED` 而非 `BUSY`。
@@ -546,7 +546,7 @@
 | FAILSAFE | `SetReady(false)` | 只清 Armed；Failsafe/Reason 保持 | FAILSAFE |
 | FAILSAFE | SELECT / Stop | Armed=false，Reason 覆盖为 Disarmed（仍锁存） | FAILSAFE |
 | DISARMED | SELECT / Stop | Armed=false，Failsafe=true，Reason=Disarmed | FAILSAFE |
-| 任意 | 模式切换（`car.SetMode`） | Armed=false；进入 Link 只清 PS2Lost；非法模式号（>3）锁存 ModeChange；退出 Link 或其它切换不清 | 进入 Link → 保留已有锁存；否则按锁存 → FAILSAFE/DISARMED |
+| 任意 | 模式切换（`control.SetMode`） | Armed=false；进入 Link 只清 PS2Lost；非法模式号（>3）锁存 ModeChange；退出 Link 或其它切换不清 | 进入 Link → 保留已有锁存；否则按锁存 → FAILSAFE/DISARMED |
 
 ### 8.3 避障 FSM（仅 AkeMan Auto）
 
@@ -585,7 +585,7 @@
 | 命令 | 非 Link、disarmed | 非 Link、armed | Link、disarmed | Link、armed |
 |------|-------------------|----------------|----------------|-------------|
 | `System.Stop`、`Chassis.Stop` | OK（停车 disarm） | OK（停车 disarm） | OK（停车 disarm，仍 Link） | OK（停车 disarm，仍 Link） |
-| `Ping`、`GetStatus`、`SetTelemetry`、`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
+| `Ping`、`GetStatus`、`SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
 | `SetPID`、`SetLevel` | OK | BUSY | OK | OK |
 | `Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | OK | BUSY | OK | OK |
 | `SetReady(true)` | NOT_ARMED | NOT_ARMED | OK（arm） | OK |
@@ -598,15 +598,15 @@
 | 未知 DEV/CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD |
 | 长度/参数非法 | BAD_PARAM | BAD_PARAM | BAD_PARAM | BAD_PARAM |
 
-表中的 `BUSY`/`NOT_ARMED`/`UNSUPPORTED`/`BAD_PARAM` 均不改变 `car.State`；被拒绝的 Drive/Wheel 仍刷新 Link 保活时间戳但不产生驱动。心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，Ping/Status/调参帧不保活；因此 host 进入 Link 后需在 500ms 内 arm（GUI Link+Arm 一键）。Arcade 的 `Steering.*` 与 `IMU.ResetYaw` 因车型能力返回 `UNSUPPORTED`（先于权限/武装检查）；PID 增益越界为 `BAD_PARAM`。只有 `car.SetMode`（按键/控制层兜底，非主机路径）会回退 Manual。
+表中的 `BUSY`/`NOT_ARMED`/`UNSUPPORTED`/`BAD_PARAM` 均不改变 `control.State`；被拒绝的 Drive/Wheel 仍刷新 Link 保活时间戳但不产生驱动。心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，Ping/Status/调参帧不保活；因此 host 进入 Link 后需在 500ms 内 arm（GUI Link+Arm 一键）。Arcade 的 `Steering.*` 与 `IMU.ResetYaw` 因车型能力返回 `UNSUPPORTED`（先于权限/武装检查）；PID 增益越界为 `BAD_PARAM`。只有 `control.SetMode`（按键/控制层兜底，非主机路径）会回退 Manual。
 
 ## 9. 配置默认值
 
-### 9.1 `car.Config`（`firmware/<car>/config.go`）
+### 9.1 `control.Config`（`firmware/<car>/config.go`）
 
 | 配置 | AkeMan | Arcade | 说明 |
 |------|--------|--------|------|
-| `DefaultMode` | `Manual` | `Tracker` | 上电模式 |
+| `DefaultMode` | `Manual` | `Line` | 上电模式 |
 | `Chassis` | `Ackermann` | `Arcade` | 混控 |
 | `AllowAuto` | `true` | `false` | Arcade 无 Auto |
 | `AllowLink` | `true` | `true` | Link 可用 |
@@ -632,11 +632,11 @@
 | `Turn180TimeoutMs` | `4_000` | 0（未用） | 180° |
 | `TurnToleranceCentiDeg` | `500` | 0（未用） | 5° |
 | `YawSign` | `1` | 0（未用） | 实车标定 |
-| `TrackerKp` | `300` | `300` | ×1000 |
-| `TrackerKi` | `0` | `0` | |
-| `TrackerKd` | `800` | `0` | Arcade 无 D |
-| `TrackerMaxIntegral` | `100_000` | `100_000` | 抗饱和 |
-| `TrackerLostLineMs` | `200` | `200` | 丢线搜索窗 |
+| `LineKp` | `300` | `300` | ×1000 |
+| `LineKi` | `0` | `0` | |
+| `LineKd` | `800` | `0` | Arcade 无 D |
+| `LineMaxIntegral` | `100_000` | `100_000` | 抗饱和 |
+| `LineLostMs` | `200` | `200` | 丢线搜索窗 |
 | `LostLinePolicy` | `SearchThenStop` | `SearchThenStop` | 可选 Continue/Stop |
 | `LineOrder` | `Tracking1Leftmost` | `Tracking1Leftmost` | 实车可切 Rightmost |
 | `Speed.Enabled` | `true` | `true` | 编码器闭环默认开启 |
@@ -649,7 +649,7 @@
 | `StopOnLinkLoss` | `true` | `true` | PS2 失联 disarm |
 | `LinkTimeoutMs` | `500` | `500` | 无驱动超时；≤0 仍回退 500ms，不会关闭 |
 
-PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`；`TrackerMaxIntegral=100_000`。速度环 PID 两车 `500/800/0`，`MaxPulses=370` 为 JBG520 估算值，必须实车标定。
+PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`；`LineMaxIntegral=100_000`。速度环 PID 两车 `500/800/0`，`MaxPulses=370` 为 JBG520 估算值，必须实车标定。
 
 ### 9.2 周期/通道/常量
 
@@ -677,10 +677,10 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | ID | 验收标准 | 状态 |
 |----|----------|------|
 | AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23：37,940/4,312、34,420/4,312（另 OLED 堆约 2.1KB） |
-| AC-02 | `go test ./firmware/car ./firmware/comm ./pkg/protocol ./pkg/textfmt ./firmware/driver/motor ...` 全通过；驱动/传输测试（含 `motor`、`oled`、`host/internal/link`）通过 | ✅ 2026-11-23（207 项 Go 测试） |
+| AC-02 | `go test ./firmware/control ./firmware/comm ./pkg/protocol ./pkg/textfmt ./firmware/driver/motor ...` 全通过；驱动/传输测试（含 `motor`、`oled`、`host/internal/link`）通过 | ✅ 2026-11-23（207 项 Go 测试） |
 | AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；`host/desktop`/`btctl` 自检通过；Python 33 项测试通过 | ✅ 2026-11-23（33 tests） |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
-| AC-05 | 所有**电机**写入经 `hw.ApplyDrive` 门（舵机定位另经 `ApplyAction`，不产生运动）；PS2 失联、Tracker、Auto、坦克转向、SELECT 场景均停车 | ✅ host 测试；实车待验证 |
+| AC-05 | 所有**电机**写入经 `hw.ApplyDrive` 门（舵机定位另经 `ApplyAction`，不产生运动）；PS2 失联、Line、Auto、坦克转向、SELECT 场景均停车 | ✅ host 测试；实车待验证 |
 | AC-06 | `-1` 速度、负 Itoa、IR 回高、循迹丢线方向、声呐 `-1` 覆盖均有代码修复或测试 | ✅ 代码/测试；IR 旧包已移出主路径 |
 | AC-07 | 新协议帧/CRC/遥测在固件与 host CLI 互通；错误帧可重同步 | ✅ host 测试/golden；实车待验证 |
 | AC-08 | 避障 FSM 无不可达状态；扫描约 1.1–1.2s；冷却/45° 优先/超时生效 | ✅ host 测试；实车待验证 |
@@ -710,11 +710,11 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | HR-I2C-01..02、IF-I2C-01..05 | `akeman/io.go:129-158,595-629`、`arcade/io.go:95-110` | 代码审查；实车 |
 | HR-UART-01、IF-UART-01..07 | `main.go`、`pkg/protocol`、`host/internal/link` | `frame_test.go`、`mailbox_test.go`、host 构建 |
 | HR-PS2-01..02、IF-PS2-01..04 | `driver/ps2`（`ButtonState`）、两车 `io.go` | `button_state_test.go`；实车 |
-| HR-SERVO-01、FR-ACT-03..05 | `driver/servo`、`car/math.go` | `servo_test.go`、`TestTurnPulseNs` |
+| HR-SERVO-01、FR-ACT-03..05 | `driver/servo`、`control/actuator.go` | `servo_test.go`、`TestTurnPulseNs` |
 | FR-BOOT-01..07 | `firmware/*/main.go`、`io.go` | 代码审查；实车启动 |
 | FR-SAFE-01..13 | `control/safety.go`、`mode.go`、`akeman/io.go:385-423`、`arcade/io.go:266-278` | `safety_test.go`、`mode_test.go` |
 | FR-MAN-01..07 | `control/manual.go:8-26`、`mode.go:64-122` | `TestManualLevelAndTurn`、`TestManualGainAndIRClamp`、`TestManualSonarAngleMapping` |
-| FR-TRK-01..12 | `car/line.go`、`tracker.go`、`mode.go`；`driver/line` | `line_test.go`、`TestTracker...` |
+| FR-TRK-01..12 | `control/line.go`、`mode.go`；`driver/line` | `line_test.go`、`TestLine...` |
 | FR-AUTO-01..15 | `control/avoid.go`、`mode.go:163-192`；`akeman/io.go:243-265` | `avoid_test.go`、`TestAuto...` |
 | FR-LINK-01..09 | `control/link.go:8-22`、`safety.go:25-47,97-124`、`comm/commander.go` | `mode_test.go` Link 测试、`commander_test.go` |
 | FR-ACT-01..08 | `driver/motor`、`driver/servo`、`akeman/io.go:385-497`、`arcade/io.go:266-287` | 代码审查；`servo_test.go` |
@@ -740,7 +740,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | 1.4 | 2026-11-23 | **历史，资源数字已被 1.5 取代**：当时终审同步，尺寸 AkeMan 34,776/4,312（余量 28,224）、Arcade 31,240/4,312（余量 31,760）；新增 FR-COMM-13 stop-wins（同批 host Stop 丢弃全部动作，重复 Stop/SELECT 跳过动作批，`SuppressStart` 抑制同拍 START）；Arcade `ActionSonarAngle` 持久覆盖 + 写缓存；Arcade UI 线误差标签 `Trk:`；host Status flags bit4 渲染 `imu_cap`（能力）而遥测保留 `imu`（健康）；GUI Link+Arm 一键同发 `SetMode(Link)`+`SetReady(1)`；测试 183 Go + 18 Python |
 | 1.3 | 2026-11-23 | 审计修复同步（历史，资源数字已被 1.4 取代）：当时尺寸 AkeMan 35,080/4,312、Arcade 31,464/4,312；Arcade 改用 `Sleep` 10ms 网格（OI-10 关闭）；`LinkTimeoutMs<=0` 回退 500ms；进入 Link 只清 `PS2Lost`，`SetReady(true)` 清全部锁存；非法模式号（>3）锁存 `FailsafeModeChange`（OI-16 关闭，新增 OI-20 跟踪 `FailsafeProtocol` 预留）；Arcade `Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；PID 增益 `0..10000`；`SetPulse` µs 夹紧；Status bit4=`HasIMU`；Arcade 声呐缓存/覆盖持久化（OI-19 关闭）、PS2 三态（OI-13 关闭）；驱动加固；host 帧队列与 GUI Link/Arm；测试 181 Go + 18 Python |
 | 1.2 | 2026-11-22 | Task 21：旧 `pkg/*`、`sensor/*` 归档至 `legacy/`，`firmware/compilecheck` 删除（由两车构建替代）；AC-13/AC-17 闭环，OI-12 关闭；`pkg/` 仅剩 `protocol`、`textfmt`。终审修正：OLED 页分命令/数据两次事务（IF-I2C-02）、armed Link 最后驱动锁存（FR-LINK-08）、Stop/转换清动作、UI 热路径零分配、FR-SAFE-01 明确舵机定位例外、遥测 bit7 统一 failsafe；资源复测（旧基线，已被 1.3 取代） |
-| 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `car.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
+| 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
 | 1.0 | 2026-11-22 | 首次建立当前实现需求基线（Task 18）：HR/IF/FR/NFR/AC/OI 编号、两车画像、状态机、配置默认值、追溯矩阵 |
 | — | 2026-11-22 | 设计批准：分层重写、单 10ms 环、页级 OLED、统一协议、Link 权限表 |
 | — | 2026-11-20 | 历史版本：`docs/stm32-project/06-requirements-from-code.md`（历史，不再维护） |

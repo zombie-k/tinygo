@@ -2,7 +2,7 @@
 // 触发与扫描序列、IR 融合、45° 滞回优先、全阻塞 180°、
 // yaw/超时结束转向、冷却与 disarm 复位。
 
-package car
+package control
 
 import "testing"
 

@@ -2,7 +2,7 @@
 // Clamp100 限幅、Arcade/Ackermann/Tank 三种混控、TurnPulseNs 分段线性与端点夹紧。
 // 测试名保持英文，断言值与生产常量一致。
 
-package car
+package control
 
 import "testing"
 

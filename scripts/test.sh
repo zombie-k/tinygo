@@ -17,7 +17,7 @@ fi
 # 2) 纯逻辑包：不依赖 machine/外设，可在主机直接跑单测。
 echo "== go test: pure packages =="
 go test -count=1 \
-  ./firmware/car \
+  ./firmware/control \
   ./firmware/comm \
   ./pkg/protocol \
   ./pkg/textfmt

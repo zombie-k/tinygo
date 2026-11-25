@@ -21,13 +21,13 @@ import (
 	"go.bug.st/serial"
 )
 
-// 线上模式字节，镜像 firmware/car.Mode。host 无法 import 固件
+// 线上模式字节，镜像 firmware/control.Mode。host 无法 import 固件
 // 内部包，因此数值在此重复声明，改动时必须与固件保持同步。
 const (
 	// MODE_MANUAL 是手动模式（PS2/手柄直接驱动）。
 	MODE_MANUAL uint8 = 0
-	// MODE_TRACKER 是循迹模式。
-	MODE_TRACKER uint8 = 1
+	// MODE_LINE 是循迹模式。
+	MODE_LINE uint8 = 1
 	// MODE_AUTO 是自动避障模式。
 	MODE_AUTO uint8 = 2
 	// MODE_LINK 是上位机 Link 模式：仅此模式下 SetReady(true) 可武装，
@@ -331,7 +331,7 @@ func SonarFrame(seq uint8) protocol.Frame {
 //	ping / status           System.Ping / Status：只读
 //	drive <t> <turn>        Chassis.SetDrive，int8×2，-100..100；仅 Link+armed
 //	wheel <l> <r>           Chassis.SetWheel，int8×2，-100..100；仅 Link+armed
-//	mode manual|tracker|auto|link   System.SetMode
+//	mode manual|line|auto|link   System.SetMode
 //	arm 0|1                 System.SetReady；arm=1 仅 Link 内有效
 //	pid <kp> <ki> <kd>      Chassis.SetPID，int16×3 大端，增益×1000（循迹）
 //	speedpid <kp> <ki> <kd> Chassis.SetSpeedPID，编码器速度环，增益×1000
@@ -397,15 +397,15 @@ func ParseCommand(words []string, seq uint8) (protocol.Frame, error) {
 		}
 		return WheelFrame(seq, int8(l), int8(r)), nil
 	case "mode":
-		if err := exact(args, 1, "mode manual|tracker|auto|link"); err != nil {
+		if err := exact(args, 1, "mode manual|line|auto|link"); err != nil {
 			return protocol.Frame{}, err
 		}
 		var mode uint8
 		switch args[0] {
 		case "manual":
 			mode = MODE_MANUAL
-		case "tracker":
-			mode = MODE_TRACKER
+		case "line":
+			mode = MODE_LINE
 		case "auto":
 			mode = MODE_AUTO
 		case "link":
@@ -524,9 +524,9 @@ const USAGE = `commands:
   status
   drive <throttle> <turn>      throttle/turn -100..100
   wheel <left> <right>         wheel speeds -100..100
-  mode manual|tracker|auto|link
+  mode manual|line|auto|link
   arm 0|1                      arm only works after entering Link
-  pid <kp> <ki> <kd>           tracker PID, gains scaled by 1000 (int16)
+  pid <kp> <ki> <kd>           line PID, gains scaled by 1000 (int16)
   speedpid <kp> <ki> <kd>      encoder speed-loop PID, gains scaled by 1000
   closedloop <0|1>             1=closed-loop speed control, 0=open-loop
   maxpulses <l> <r>            full-speed encoder pulses per 50ms (>0)
@@ -562,8 +562,8 @@ func ModeName(mode uint8) string {
 	switch mode {
 	case MODE_MANUAL:
 		return "manual"
-	case MODE_TRACKER:
-		return "tracker"
+	case MODE_LINE:
+		return "line"
 	case MODE_AUTO:
 		return "auto"
 	case MODE_LINK:

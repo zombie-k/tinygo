@@ -7,15 +7,15 @@ PCB V2 + STM32F103C8T6。扁平共享驱动 + 薄车入口；PS2 / OLED（DMA）
 
 | 入口 | 说明 |
 |------|------|
-| `firmware/akeman` | Manual/Tracker/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器 |
-| `firmware/arcade` | Manual/Tracker/Link；差速；无 MPU/转向舵机 |
+| `firmware/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器 |
+| `firmware/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机 |
 
 ## 目录
 
 ```
 firmware/{akeman,arcade}   装配 + 主循环（main/config/io/ui/uart）
 firmware/board             引脚 + DisableJTAG
-firmware/car               混控/PID/安全/模式（纯包，可 go test）
+firmware/control               混控/PID/安全/模式（纯包，可 go test）
 firmware/comm              协议 → Action（纯包）
 firmware/driver/*          motor ps2 oled dwt servo sonar line …
                            encoder mpu6050 i2cbus
@@ -39,7 +39,7 @@ legacy/                    旧 app/pkg/sensor 快照
 ```
 
 ```bash
-go test ./pkg/protocol ./pkg/textfmt ./firmware/car ./firmware/comm \
+go test ./pkg/protocol ./pkg/textfmt ./firmware/control ./firmware/comm \
   ./firmware/driver/motor ./firmware/driver/ps2 ./firmware/driver/servo \
   ./firmware/driver/sonar ./firmware/driver/line ./firmware/driver/i2cbus
 go run ./host/ioctl -port /dev/ttyUSB0 -ping -listen 3s

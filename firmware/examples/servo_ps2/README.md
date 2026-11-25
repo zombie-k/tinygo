@@ -1,7 +1,7 @@
 # examples/servo_ps2 — PS2 控转向 + 声呐云台
 
 用手柄实机标定 PCA9685：左摇杆 X → 转向 ch0，左摇杆 Y → 声呐云台 ch1。
-映射对齐 `firmware/car/manual.go`；转向使用 AkeMan 安全脉宽（约 1.17–1.83 ms），
+映射对齐 `firmware/control/manual.go`；转向使用 AkeMan 安全脉宽（约 1.17–1.83 ms），
 ○ / START 回中。不驱动电机。
 
 ## 接线

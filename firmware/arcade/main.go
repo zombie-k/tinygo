@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/car"
 	"github.com/zombie-k/tinygo/firmware/comm"
+	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
@@ -36,7 +36,7 @@ func init() {
 
 // main 完成上电指示、DWT 时基、外设构造与 PS2 握手，然后进入固定 10ms 的
 // 控制循环。每拍顺序固定：ReadInputs → 最多取 4 帧 → comm.HandleBatch →
-// car.Update → ApplyDrive → Actions → 回复 → PS2 慢恢复 → 100ms 遥测 →
+// control.Update → ApplyDrive → Actions → 回复 → PS2 慢恢复 → 100ms 遥测 →
 // 显示。
 func main() {
 	// 等电源与串口稳定，确保复位后的第一行启动日志能被抓到。
@@ -59,7 +59,7 @@ func main() {
 	configurePS2()
 
 	// 纯控制状态：未武装、速度档 0、遥测默认开启。
-	st := car.NewState(cfg)
+	st := control.NewState(cfg)
 
 	// SPSC 邮箱：UART 接收 goroutine 是唯一生产者，主循环是唯一消费者。
 	var mailbox protocol.Mailbox
@@ -119,7 +119,7 @@ func main() {
 
 		// 3) 控制：先跑安全状态机，再处理 PS2 按键/模式；SELECT、模式键或
 		//    Link 超时可能在同一拍内 disarm/切模式。
-		frame := car.Update(&st, in, cfg, nowMs)
+		frame := control.Update(&st, in, cfg, nowMs)
 
 		// 4) 执行器：先处理操作员的停车意图，再写驾驶帧，最后执行本批延迟
 		//    动作，让上位机声呐命令覆盖本拍的安全回中。
@@ -133,7 +133,7 @@ func main() {
 		//    转动舵机，或在刚武装的车上留下潜在的主机覆盖；未武装时接受的
 		//    调参动作尤其不能在同拍 START 之后执行。重复 Stop/SELECT（无
 		//    状态迁移）同样丢弃本批动作：停车意图优先于同拍接受的调参动作。
-		stopped := batch.Stop || frame.Flags&car.FLAG_STOPPED != 0
+		stopped := batch.Stop || frame.Flags&control.FLAG_STOPPED != 0
 		if stopped {
 			clearHostOverrides()
 		}

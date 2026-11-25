@@ -53,7 +53,7 @@ Windows 串口为 `COMx`，在界面中刷新选择即可。
   - 油门/转向（-100..100）、左右轮独立测试、Level；
   - “启用 UART 驾驶”显式进入 Link，并每 150ms 续期；
   - 普通驾驶用 `SetDrive`，轮速模式用 `SetWheel`（闭环标定）；
-  - 模式按钮 Manual/Tracker/Auto（仅 AkeMan）/Link，Armed ON/OFF，停止；
+  - 模式按钮 Manual/Line/Auto（仅 AkeMan）/Link，Armed ON/OFF，停止；
   - 键盘 W/S/A/D，空格急停。
 - **调参**：
   - 循迹 PID（`SetPID`，默认 300/0/800，0..10000）；
@@ -77,7 +77,7 @@ Windows 串口为 `COMx`，在界面中刷新选择即可。
 | `Chassis.SetClosedLoop/SetMaxPulses` | 1 字节 0/1；2×u16 大端，>0 |
 | `Steering.SetAngle/SetPulse/Center` | **载荷无通道字节**；固定 ch0；Arcade 返回 `UNSUPPORTED` |
 | `Sonar.SetServoAngle` | 固定 ch1，1 字节角度 |
-| `Sonar.Read`/`Tracker.Read`/`IMU.ReadYaw` | 仅结果码，实时值看遥测 |
+| `Sonar.Read`/`Line.Read`/`IMU.ReadYaw` | 仅结果码，实时值看遥测 |
 | `System.Status` | 5 字节 `[result, mode, armed, level, flags]`；bit4 是 `HasIMU` 能力 |
 | 遥测 | 16B；bit0 armed、bit7 failsafe；encL/encR 为 counts/s |
 

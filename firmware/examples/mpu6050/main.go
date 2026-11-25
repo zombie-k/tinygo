@@ -73,6 +73,6 @@ func main() {
 			demo.WriteLine("[mpu] healthy=0")
 			pins.LED.Low()
 		}
-		demo.SleepMS(100)
+		demo.SleepMS(1000)
 	}
 }

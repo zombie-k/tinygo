@@ -6,7 +6,7 @@
 package main
 
 import (
-	"github.com/zombie-k/tinygo/firmware/car"
+	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
@@ -24,7 +24,7 @@ import (
 //	5 左右编码器 counts/s
 //	6 PS2 已配置 Link 故障锁存
 //	7 固件版本 安全原因
-func Draw(d *oled.Device, st *car.State) {
+func Draw(d *oled.Device, st *control.State) {
 	d.Clear()
 
 	// 使用包级快照字段。
@@ -88,7 +88,7 @@ func Draw(d *oled.Device, st *car.State) {
 	line = append(line, "PS2:"...)
 	line = appendBit(line, ps2PresentFlag)
 	line = append(line, " Link:"...)
-	line = appendBit(line, st.Mode == car.MODE_LINK)
+	line = appendBit(line, st.Mode == control.MODE_LINK)
 	line = append(line, " FS:"...)
 	line = appendBit(line, st.Failsafe)
 	d.ShowLineBytes(6, line)
@@ -111,7 +111,7 @@ func appendBit(dst []byte, v bool) []byte {
 }
 
 // appendDistance 追加声呐距离（mm）；回波超出有效窗时显示 "--"。
-func appendDistance(dst []byte, in car.Inputs) []byte {
+func appendDistance(dst []byte, in control.Inputs) []byte {
 	if !in.SonarValid || in.SonarMM < 0 {
 		return append(dst, '-', '-')
 	}
@@ -128,15 +128,15 @@ func appendLine(dst []byte, pins [5]bool) []byte {
 
 // modeName 返回模式的三/四字母缩写，未知模式显示 "?"。Arcade 不允许 Auto，
 // 但显示函数仍保留该分支以便共用格式。
-func modeName(m car.Mode) string {
+func modeName(m control.Mode) string {
 	switch m {
-	case car.MODE_MANUAL:
+	case control.MODE_MANUAL:
 		return "MAN"
-	case car.MODE_TRACKER:
+	case control.MODE_LINE:
 		return "TRK"
-	case car.MODE_AUTO:
+	case control.MODE_AUTO:
 		return "AUTO"
-	case car.MODE_LINK:
+	case control.MODE_LINK:
 		return "LINK"
 	default:
 		return "?"
@@ -152,21 +152,21 @@ func armedName(armed bool) string {
 }
 
 // reasonName 把锁存的停车原因缩成 OLED 可显示的短名。
-func reasonName(r car.FailsafeReason) string {
+func reasonName(r control.FailsafeReason) string {
 	switch r {
-	case car.FAILSAFE_NONE:
+	case control.FAILSAFE_NONE:
 		return "None"
-	case car.FAILSAFE_DISARMED:
+	case control.FAILSAFE_DISARMED:
 		return "Disarm"
-	case car.FAILSAFE_PS2_LOST:
+	case control.FAILSAFE_PS2_LOST:
 		return "PS2Lost"
-	case car.FAILSAFE_LINK_LOST:
+	case control.FAILSAFE_LINK_LOST:
 		return "LinkLost"
-	case car.FAILSAFE_MODE_CHANGE:
+	case control.FAILSAFE_MODE_CHANGE:
 		return "ModeChg"
-	case car.FAILSAFE_PROTOCOL:
+	case control.FAILSAFE_PROTOCOL:
 		return "Proto"
-	case car.FAILSAFE_STALL:
+	case control.FAILSAFE_STALL:
 		return "Stall"
 	default:
 		return "?"

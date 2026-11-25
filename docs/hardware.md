@@ -21,7 +21,7 @@
 | MPU6050 | 0x68，已启用 | 不安装/不使用 |
 | 转向舵机 | PCA9685 ch0，已启用 | 不使用 ch0（`HasSteeringServo=false`） |
 | 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 |
-| 默认模式 | Manual | Tracker |
+| 默认模式 | Manual | Line |
 | Auto 避障 | 支持 | 不支持（`AllowAuto=false`） |
 | 固件入口 | `firmware/akeman` | `firmware/arcade` |
 
@@ -232,7 +232,7 @@ goroutine 只解析字节并入 mailbox。
 
 - `SetAngle(0..180)` 映射到 0.5–2.5ms；**90° = 1.5ms = 车头正前**。
 - Manual：LY 摇杆 `(LY+100)*180/200`，±90 对应约 9..171°。
-- Tracker：保持 90°。
+- Line：保持 90°。
 - Auto（AkeMan）：扫描角 `[180,135,45,0]`（左 90/左 45/右 45/右 90）；
   退出/失联回 90°。
 - 若角度与车头方向不符，先检查舵机安装/连杆，再考虑改角度表。

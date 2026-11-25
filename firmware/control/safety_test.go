@@ -2,7 +2,7 @@
 // PS2 三连败判定、Link 超时与宽限、Stop/SetMode 的复位与锁存语义、
 // HostAllows 权限表以及 ApplySafety 最终门控。
 
-package car
+package control
 
 import "testing"
 
@@ -176,7 +176,7 @@ func TestLinkTimeoutStopsAndExits(t *testing.T) {
 		t.Fatalf("timeout mode=%d state=%+v", st.Mode, st.Safety)
 	}
 	if st.Line != (LineState{}) || st.Avoid != (AvoidState{}) {
-		t.Fatalf("tracker/avoid not reset: %+v %+v", st.Line, st.Avoid)
+		t.Fatalf("line/avoid not reset: %+v %+v", st.Line, st.Avoid)
 	}
 	if got := st.PID.ComputeError(0); got != 0 {
 		t.Fatalf("PID not reset: %d", got)
@@ -206,14 +206,14 @@ func TestLinkTimeoutUsesHostOrLinkStart(t *testing.T) {
 func TestStop(t *testing.T) {
 	cfg := Config{MaxLevel: 90, AllowLink: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 
 	Stop(&st, 123)
 	if st.Armed || !st.Failsafe || st.Reason != FAILSAFE_DISARMED {
 		t.Fatalf("state=%+v", st.Safety)
 	}
-	if st.Mode != MODE_TRACKER {
+	if st.Mode != MODE_LINE {
 		t.Fatalf("mode changed to %d", st.Mode)
 	}
 
@@ -236,7 +236,7 @@ func TestStop(t *testing.T) {
 func TestSetModeResetsAndFallsBack(t *testing.T) {
 	cfg := Config{MaxLevel: 90} // AllowAuto 与 AllowLink 均为 false
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 	st.PID = NewPID(1000, 1000, 0, 100000)
 	st.PID.ComputeError(100)
@@ -308,8 +308,8 @@ func TestSetModeLinkEntryAndExit(t *testing.T) {
 	}
 
 	st.Armed = true
-	SetMode(&st, cfg, MODE_TRACKER, 2000)
-	if st.Mode != MODE_TRACKER || st.Armed {
+	SetMode(&st, cfg, MODE_LINE, 2000)
+	if st.Mode != MODE_LINE || st.Armed {
 		t.Fatalf("exit link mode=%d armed=%v", st.Mode, st.Armed)
 	}
 }
@@ -353,7 +353,7 @@ func TestHostAllowsTable(t *testing.T) {
 func TestApplySafety(t *testing.T) {
 	st := NewState(Config{MaxLevel: 90})
 	f := DriveFrame{
-		Mode:       MODE_TRACKER,
+		Mode:       MODE_LINE,
 		Throttle:   50,
 		Turn:       20,
 		Left:       40,
@@ -362,7 +362,7 @@ func TestApplySafety(t *testing.T) {
 		SonarAngle: 135,
 		Flags:      FLAG_LINE_ACTIVE,
 	}
-	want := DriveFrame{Mode: MODE_TRACKER, SonarAngle: 90, Flags: FLAG_LINE_ACTIVE}
+	want := DriveFrame{Mode: MODE_LINE, SonarAngle: 90, Flags: FLAG_LINE_ACTIVE}
 
 	if got := ApplySafety(&st, f); got != want {
 		t.Fatalf("disarmed got %+v", got)
@@ -437,7 +437,7 @@ func TestSetModeInvalidModeLatchesFailsafe(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 	SetMode(&st, cfg, Mode(99), 100)
 	if st.Mode != MODE_MANUAL || st.Armed {

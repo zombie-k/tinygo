@@ -7,7 +7,7 @@ package main
 
 import (
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/car"
+	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 )
 
@@ -18,10 +18,10 @@ import (
 // Auto 避障；上电直接进入循迹，Link 保留给上位机。
 // 单位：速度/转向为百分比（[0,100] 或 [-100,100]），距离 mm，时间 ms；
 // PID 增益 ×1000。
-var cfg = car.Config{
-	DefaultMode:      car.MODE_TRACKER,   // 上电直接循迹
-	Chassis:          car.CHASSIS_ARCADE, // left=throttle+turn, right=throttle-turn
-	AllowAuto:        false,              // 没有 IR/IMU，不开放自动避障
+var cfg = control.Config{
+	DefaultMode:      control.MODE_LINE,      // 上电直接循迹
+	Chassis:          control.CHASSIS_ARCADE, // left=throttle+turn, right=throttle-turn
+	AllowAuto:        false,                  // 没有 IR/IMU，不开放自动避障
 	AllowLink:        true,
 	HasSteeringServo: false,
 	HasIMU:           false,
@@ -34,19 +34,19 @@ var cfg = car.Config{
 	SonarValidWindowMs:      150, // 回波超过 150ms 未更新即无效
 
 	// Servo 留零值：Arcade 没有转向舵机，control 不会用 TurnPulseNs。
-	TrackerKp:          300,                            // ×1000 = 0.3
-	TrackerKi:          0,                              // 循迹不使用积分
-	TrackerKd:          0,                              // 与 AkeMan 的 800 不同，Arcade 不用微分
-	TrackerMaxIntegral: 100000,                         // 积分项限幅；Ki=0 时实际不生效
-	TrackerLostLineMs:  200,                            // 丢线搜索 200ms 后按策略停车
-	LostLinePolicy:     car.LOST_LINE_SEARCH_THEN_STOP, // 先沿最后方向搜索，超时停车
-	LineOrder:          car.LINE_TRACKING1_LEFTMOST,    // Tracking1 在最左
+	LineKp:          300,                                // ×1000 = 0.3
+	LineKi:          0,                                  // 循迹不使用积分
+	LineKd:          0,                                  // 与 AkeMan 的 800 不同，Arcade 不用微分
+	LineMaxIntegral: 100000,                             // 积分项限幅；Ki=0 时实际不生效
+	LineLostMs:      200,                                // 丢线搜索 200ms 后按策略停车
+	LostLinePolicy:  control.LOST_LINE_SEARCH_THEN_STOP, // 先沿最后方向搜索，超时停车
+	LineOrder:       control.LINE_TRACKING1_LEFTMOST,    // Tracking1 在最左
 
 	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲
 	// 增量。增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后
 	// 写 TB6612。MaxPulses 默认为 JBG520 估算值，必须实车标定后才能声称
 	// 速度稳定；首次烧录应架起车轮或先 closedloop 0。
-	Speed: car.SpeedConfig{
+	Speed: control.SpeedConfig{
 		Enabled:         true,
 		MaxPulsesL:      370, // 必须实测：满速直行 50ms 的左轮脉冲数
 		MaxPulsesR:      370, // 必须实测：满速直行 50ms 的右轮脉冲数

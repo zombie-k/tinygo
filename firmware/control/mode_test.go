@@ -2,7 +2,7 @@
 // 手动/循迹/自动/Link 的输出与安全门控、START/SELECT/模式键/速度档行为，
 // 以及非法模式回退。
 
-package car
+package control
 
 import "testing"
 
@@ -22,10 +22,10 @@ func TestManualLevelAndTurn(t *testing.T) {
 }
 
 // 验证线在左（负误差）时循迹转向为负，即向左修正。
-func TestTrackerLineLeftTurnsLeft(t *testing.T) {
-	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerKd: 0, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
+func TestLineLeftTurnsLeft(t *testing.T) {
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineKd: 0, LineLostMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{NowMs: 0, Line: [5]bool{true, false, false, false, false}, PS2: PS2Input{Attempted: true, Present: true}}
@@ -47,10 +47,10 @@ func TestSafetyGate(t *testing.T) {
 // 第三阶段的原始用例。
 
 // 验证 PS2 连续 3 次失败后 disarm，且循迹帧被门控清零。
-func TestUpdateSafetyPS2LossStopsTracker(t *testing.T) {
+func TestUpdateSafetyPS2LossStopsLine(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 	st.PS2EverConnected = true
 	st.Level = 50
@@ -142,10 +142,10 @@ func TestManualSonarAngleMapping(t *testing.T) {
 // 循迹模式。
 
 // 验证 SearchThenStop：搜索期半速，超过窗口停车但保持武装，找回后恢复满速。
-func TestTrackerLostLineSearchThenStop(t *testing.T) {
-	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
+func TestLineLostLineSearchThenStop(t *testing.T) {
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -158,7 +158,7 @@ func TestTrackerLostLineSearchThenStop(t *testing.T) {
 		t.Fatalf("lost line must not be active: %+v", st.Line)
 	}
 	if f.SonarAngle != 90 {
-		t.Fatalf("tracker sonar angle=%d, want 90", f.SonarAngle)
+		t.Fatalf("line sonar angle=%d, want 90", f.SonarAngle)
 	}
 
 	f = Update(&st, in, cfg, 250)
@@ -166,7 +166,7 @@ func TestTrackerLostLineSearchThenStop(t *testing.T) {
 		t.Fatalf("lost line past window must stop: %+v", f)
 	}
 	if !st.Armed || st.Failsafe {
-		t.Fatalf("tracker stop must not disarm: %+v", st.Safety)
+		t.Fatalf("line stop must not disarm: %+v", st.Safety)
 	}
 
 	// 重新看到线后恢复。
@@ -181,10 +181,10 @@ func TestTrackerLostLineSearchThenStop(t *testing.T) {
 }
 
 // 验证 Continue 策略：超过搜索窗口仍保持半速继续搜索。
-func TestTrackerLostLineContinue(t *testing.T) {
-	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_CONTINUE}
+func TestLineLostLineContinue(t *testing.T) {
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_CONTINUE}
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -197,10 +197,10 @@ func TestTrackerLostLineContinue(t *testing.T) {
 }
 
 // 验证 Stop 策略在丢线当 tick 就停车（不等待搜索窗口）。
-func TestTrackerLostLineStopIsImmediate(t *testing.T) {
-	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, TrackerKp: 300, TrackerLostLineMs: 200, LostLinePolicy: LOST_LINE_STOP}
+func TestLineLostLineStopIsImmediate(t *testing.T) {
+	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_STOP}
 	st := NewState(cfg)
-	st.Mode = MODE_TRACKER
+	st.Mode = MODE_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -354,7 +354,7 @@ func TestLinkModeKeyExits(t *testing.T) {
 		want      Mode
 	}{
 		{"L1 to manual", BTN_L1, false, MODE_MANUAL},
-		{"L2 to tracker", BTN_L2, false, MODE_TRACKER},
+		{"L2 to line", BTN_L2, false, MODE_LINE},
 		{"square to auto", BTN_SQUARE, true, MODE_AUTO},
 		{"square without auto falls back", BTN_SQUARE, false, MODE_MANUAL},
 	}
@@ -453,8 +453,8 @@ func TestModeSwitchDisarms(t *testing.T) {
 		key  uint16
 		want Mode
 	}{
-		{"manual to tracker", MODE_MANUAL, BTN_L2, MODE_TRACKER},
-		{"tracker to manual", MODE_TRACKER, BTN_L1, MODE_MANUAL},
+		{"manual to line", MODE_MANUAL, BTN_L2, MODE_LINE},
+		{"line to manual", MODE_LINE, BTN_L1, MODE_MANUAL},
 		{"manual to auto", MODE_MANUAL, BTN_SQUARE, MODE_AUTO},
 	}
 	for _, c := range cases {
@@ -489,7 +489,7 @@ func TestModeSwitchWinsOverSimultaneousStart(t *testing.T) {
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_START | BTN_L2}}
 	Update(&st, in, cfg, 0)
-	if st.Mode != MODE_TRACKER || st.Armed {
+	if st.Mode != MODE_LINE || st.Armed {
 		t.Fatalf("mode=%d armed=%v; switch must win and leave the car disarmed", st.Mode, st.Armed)
 	}
 }
@@ -601,14 +601,14 @@ func TestSelectSetsStoppedFlag(t *testing.T) {
 }
 
 // 验证 State.Line.Active 每个 tick 都按 Line 输入刷新，而不是仅循迹模式：
-// Manual/Auto/Tracker/Link 下看到线为 true、全白为 false。
+// Manual/Auto/Line/Link 下看到线为 true、全白为 false。
 func TestLineActiveTracksInputInAllModes(t *testing.T) {
 	cases := []struct {
 		name string
 		mode Mode
 	}{
 		{"manual", MODE_MANUAL},
-		{"tracker", MODE_TRACKER},
+		{"line", MODE_LINE},
 		{"auto", MODE_AUTO},
 		{"link", MODE_LINK},
 	}

@@ -1,6 +1,6 @@
 // Command servo_ps2：用 PS2 手柄实机控制转向舵机与声呐云台。
 //
-// 映射对齐车上手动模式（firmware/car/manual.go）：
+// 映射对齐车上手动模式（firmware/control/manual.go）：
 //
 //	LX → 转向 ch0（TurnPulseNs，AkeMan 机械端点约 1.17–1.83 ms）
 //	LY → 声呐云台 ch1（角度 0..180，中位 90°）
@@ -25,7 +25,7 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/car"
+	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
@@ -36,15 +36,17 @@ import (
 
 const (
 	STEERING_CHANNEL uint8 = 0
-	SONAR_CHANNEL    uint8 = 1
+	SONAR_CHANNEL    uint8 = 15
 	stickDeadzone    int16 = 8 // 小于此绝对值视为 0，减少 I2C 抖动写
 )
 
 // 与 AkeMan config.Servo 一致的安全端点，避免 SetFromStick 全行程顶死。
-var steerCfg = car.ServoConfig{
-	MinPulseNs: 1_166_666,
+var steerCfg = control.ServoConfig{
+	//MinPulseNs: 1_166_666,
+	MinPulseNs: 500_000,
 	MidPulseNs: 1_500_000,
-	MaxPulseNs: 1_833_333,
+	MaxPulseNs: 2_500_000,
+	//MaxPulseNs: 1_833_333,
 }
 
 func main() {
@@ -149,7 +151,7 @@ func main() {
 			uart.Write([]byte("servo_ps2: center\r\n"))
 		}
 
-		pulse := car.TurnPulseNs(lx, steerCfg)
+		pulse := control.TurnPulseNs(lx, steerCfg)
 		sonarAngle := sonarAngleFromStick(ly)
 
 		if pulse != lastSteerPulse {
@@ -175,7 +177,7 @@ func main() {
 		}
 		disp.WaitIdle()
 
-		if n%10 == 0 {
+		if n%100 == 0 {
 			uart.Write([]byte(
 				"servo_ps2 n=" + itoa(n) +
 					" LX=" + i16toa(lx) + " us=" + itoa(int(pulse/1000)) +
@@ -188,14 +190,14 @@ func main() {
 }
 
 func applySteer(ctrl *servo.Controller, turn int16) {
-	ctrl.SetPulse(STEERING_CHANNEL, car.TurnPulseNs(turn, steerCfg))
+	ctrl.SetPulse(STEERING_CHANNEL, control.TurnPulseNs(turn, steerCfg))
 }
 
 func applySonar(ctrl *servo.Controller, angle int16) {
 	ctrl.SetAngle(SONAR_CHANNEL, int(angle))
 }
 
-// sonarAngleFromStick 与 car/manual.go 一致：LY [-100,100] → [0,180]，0→90°。
+// sonarAngleFromStick 与 control/manual.go 一致：LY [-100,100] → [0,180]，0→90°。
 func sonarAngleFromStick(ly int16) int16 {
 	angle := (int32(ly) + 100) * 180 / 200
 	if angle < 0 {

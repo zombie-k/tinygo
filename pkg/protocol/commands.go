@@ -13,7 +13,7 @@ const (
 	DEV_CHASSIS  uint8 = 0x01 // 底盘：驾驶、轮速、PID、速度档
 	DEV_STEERING uint8 = 0x02 // 转向舵机：角度、脉宽、回中
 	DEV_SONAR    uint8 = 0x03 // 超声波：测距、扫描舵机
-	DEV_TRACKER  uint8 = 0x04 // 五路循迹
+	DEV_LINE     uint8 = 0x04 // 五路循迹
 	DEV_IMU      uint8 = 0x05 // MPU6050：读/复位 yaw
 )
 
@@ -56,9 +56,9 @@ const (
 	CMD_SONAR_SET_SERVO uint8 = 0x02 // PAYLOAD[0]=扫描舵机角 0..180 度
 )
 
-// Tracker 命令。
+// Line 命令。
 const (
-	CMD_TRACKER_READ uint8 = 0x01 // 读五路循迹原始电平
+	CMD_LINE_READ uint8 = 0x01 // 读五路循迹原始电平
 )
 
 // IMU 命令。

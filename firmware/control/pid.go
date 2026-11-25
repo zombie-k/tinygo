@@ -1,5 +1,5 @@
 // 增量式 PID（循迹等共用）。
-package car
+package control
 
 // 本文件是整数 PID：u = Kp·e + Ki·Σe + Kd·(e-e_prev)。
 // 增益约定 ×1000，输出同样 ×1000，调用方除回 1000；积分项按绝对值限幅

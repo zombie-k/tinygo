@@ -1,5 +1,5 @@
 // Update 入口：按键、模式分发。
-package car
+package control
 
 // 本文件是控制器的模式仲裁入口：按键映射、模式/速度档更新、
 // 各模式输出分发，以及 Safety 门控。固定顺序为
@@ -42,7 +42,7 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	UpdateSafety(st, in, cfg, nowMs)
 
 	// Line.Active 是只读状态位，与模式无关：每 tick 都按 Line 输入刷新，
-	// 使 Manual/Auto/Link 的状态与遥测也能看到实时见线情况。Tracker 模式
+	// 使 Manual/Auto/Link 的状态与遥测也能看到实时见线情况。Line 模式
 	// 随后由 UpdateLine 用同一输入再次更新，结果一致。
 	st.Line.Active = lineSensorActive(in.Line)
 
@@ -54,8 +54,8 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 
 	var f DriveFrame
 	switch st.Mode {
-	case MODE_TRACKER:
-		f = updateTracker(st, in, cfg, nowMs)
+	case MODE_LINE:
+		f = updateLine(st, in, cfg, nowMs)
 	case MODE_AUTO:
 		f = updateAuto(st, in, cfg, nowMs)
 	case MODE_LINK:
@@ -130,7 +130,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		case in.PS2.Pressed&BTN_L1 != 0:
 			SetMode(st, cfg, MODE_MANUAL, nowMs)
 		case in.PS2.Pressed&BTN_L2 != 0:
-			SetMode(st, cfg, MODE_TRACKER, nowMs)
+			SetMode(st, cfg, MODE_LINE, nowMs)
 		case in.PS2.Pressed&BTN_SQUARE != 0:
 			SetMode(st, cfg, MODE_AUTO, nowMs)
 		}
@@ -158,7 +158,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 	case in.PS2.Pressed&BTN_L1 != 0:
 		SetMode(st, cfg, MODE_MANUAL, nowMs)
 	case in.PS2.Pressed&BTN_L2 != 0:
-		SetMode(st, cfg, MODE_TRACKER, nowMs)
+		SetMode(st, cfg, MODE_LINE, nowMs)
 	case in.PS2.Pressed&BTN_SQUARE != 0 && cfg.AllowAuto:
 		SetMode(st, cfg, MODE_AUTO, nowMs)
 	}
@@ -174,11 +174,11 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 	return false
 }
 
-// updateTracker 执行一个循迹 tick。看到线时按操作员速度档行驶；丢线搜索
-// 窗口内油门减半，便于平缓找回；超过 TrackerLostLineMs 后由 LostLinePolicy
+// updateLine 执行一个循迹 tick。看到线时按操作员速度档行驶；丢线搜索
+// 窗口内油门减半，便于平缓找回；超过 LineLostMs 后由 LostLinePolicy
 // 决定：SearchThenStop 停车、Continue 继续搜索、Stop 一丢线就停。
 // 声呐舵机保持中位。
-func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
+func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	f := DriveFrame{SonarAngle: SONAR_CENTER_DEG}
 	err, active, lostMs := UpdateLine(&st.Line, in.Line, cfg.LineOrder, nowMs)
 	if active {
@@ -189,7 +189,7 @@ func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	// 窗口后停车，只有 Continue 永不因丢线停车。
 	if !active {
 		stop := cfg.LostLinePolicy == LOST_LINE_STOP
-		if !stop && lostMs > cfg.TrackerLostLineMs {
+		if !stop && lostMs > cfg.LineLostMs {
 			stop = cfg.LostLinePolicy != LOST_LINE_CONTINUE
 		}
 		if stop {
@@ -203,7 +203,7 @@ func updateTracker(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		throttle = st.Level / 2
 	}
 
-	turn := TrackerTurn(err, st.Level, &st.PID)
+	turn := LineTurn(err, st.Level, &st.PID)
 	f.Throttle = Clamp100(int32(throttle))
 	f.Turn = turn
 	f.Steering = turn

@@ -3,7 +3,7 @@
 // 映射（对齐整车手动油门/转向语义，本例不做舵机）：
 //
 //	RY  油门（前推为正；与 akeman 一样对 GetStick 取反）
-//	LX  转向（右为正）→ car.ArcadeMix 差速混控
+//	LX  转向（右为正）→ control.ArcadeMix 差速混控
 //	START  解锁（armed）后才出扭矩
 //	○ / SELECT  上锁并 Stop
 //	×  按住 Brake（短路刹车）
@@ -25,7 +25,7 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/car"
+	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
@@ -159,9 +159,9 @@ func main() {
 
 		ry := deadzone(-pad.GetStick(ps2.PSS_RY)) // 前推为正
 		lx := deadzone(pad.GetStick(ps2.PSS_LX))
-		throttle := car.Clamp100(int32(ry) * int32(levelPct) / 90)
-		turn := car.Clamp100(int32(lx) * int32(levelPct) / 90)
-		left, right := car.ArcadeMix(throttle, turn)
+		throttle := control.Clamp100(int32(ry) * int32(levelPct) / 90)
+		turn := control.Clamp100(int32(lx) * int32(levelPct) / 90)
+		left, right := control.ArcadeMix(throttle, turn)
 
 		armStr := "DISARM"
 		if armed {

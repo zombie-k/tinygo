@@ -1,5 +1,5 @@
-// Package car 是双车共用控制逻辑（纯 Go，主机可 go test）。
-package car
+// Package control 是双车共用控制逻辑（纯 Go，主机可 go test）。
+package control
 
 // Mode 是顶层运行模式。
 type Mode uint8
@@ -7,8 +7,8 @@ type Mode uint8
 const (
 	// MODE_MANUAL 手动：PS2 直接驾驶，前向 IR 只限制前进速度。
 	MODE_MANUAL Mode = iota
-	// MODE_TRACKER 循迹：五路传感器误差 + PID 转向。
-	MODE_TRACKER
+	// MODE_LINE 循迹：五路传感器误差 + PID 转向。
+	MODE_LINE
 	// MODE_AUTO 自动避障：定速巡航 + 非阻塞扫描避障 FSM（需 AllowAuto）。
 	MODE_AUTO
 	// MODE_LINK 上位机接管：只接受 Host 的 DriveSet/WheelSet（需 AllowLink）。
@@ -39,7 +39,7 @@ const (
 type LostLinePolicy uint8
 
 const (
-	// LOST_LINE_SEARCH_THEN_STOP 沿最后方向搜索，超过 TrackerLostLineMs 后停车。
+	// LOST_LINE_SEARCH_THEN_STOP 沿最后方向搜索，超过 LineLostMs 后停车。
 	LOST_LINE_SEARCH_THEN_STOP LostLinePolicy = iota
 	// LOST_LINE_CONTINUE 一直沿最后方向搜索，不停车。
 	LOST_LINE_CONTINUE
@@ -120,13 +120,13 @@ type Config struct {
 	TurnToleranceCentiDeg     int32 // 到达判据容差（0.01°）
 	YawSign                   int32 // +1/-1 对齐 yaw 与转向方向；0 关闭 yaw 判据
 
-	TrackerKp          int32 // 循迹 PID 比例增益，×1000
-	TrackerKi          int32 // 积分增益，×1000
-	TrackerKd          int32 // 微分增益，×1000
-	TrackerMaxIntegral int32 // 积分项绝对值限幅
-	TrackerLostLineMs  int64 // 丢线后允许搜索的时长（ms）
-	LostLinePolicy     LostLinePolicy
-	LineOrder          LineOrder
+	LineKp          int32 // 循迹 PID 比例增益，×1000
+	LineKi          int32 // 积分增益，×1000
+	LineKd          int32 // 微分增益，×1000
+	LineMaxIntegral int32 // 积分项绝对值限幅
+	LineLostMs      int64 // 丢线后允许搜索的时长（ms）
+	LostLinePolicy  LostLinePolicy
+	LineOrder       LineOrder
 
 	// Speed 是编码器闭环速度环的标定。零值关闭闭环（Enabled=false），
 	// 其余量在 NewSpeedState 中归一化；两车 config.go 显式给出标定值。
@@ -297,7 +297,7 @@ type State struct {
 func NewState(cfg Config) State {
 	return State{
 		Mode:             cfg.DefaultMode,
-		PID:              NewPID(cfg.TrackerKp, cfg.TrackerKi, cfg.TrackerKd, cfg.TrackerMaxIntegral),
+		PID:              NewPID(cfg.LineKp, cfg.LineKi, cfg.LineKd, cfg.LineMaxIntegral),
 		Speed:            NewSpeedState(cfg.Speed),
 		TelemetryEnabled: true,
 	}

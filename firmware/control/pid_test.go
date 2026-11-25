@@ -2,7 +2,7 @@
 // 比例输出 ×1000、积分限幅抗饱和、微分冲击与 SetPID/Reset 的清历史语义。
 // 另验证 NewState 的初始状态装载。
 
-package car
+package control
 
 import "testing"
 
@@ -54,14 +54,14 @@ func TestSetPIDResets(t *testing.T) {
 // PID 参数按 cfg 装载。
 func TestNewState(t *testing.T) {
 	cfg := Config{
-		DefaultMode:        MODE_TRACKER,
-		TrackerKp:          300,
-		TrackerKi:          0,
-		TrackerKd:          800,
-		TrackerMaxIntegral: 100000,
+		DefaultMode:     MODE_LINE,
+		LineKp:          300,
+		LineKi:          0,
+		LineKd:          800,
+		LineMaxIntegral: 100000,
 	}
 	st := NewState(cfg)
-	if st.Mode != MODE_TRACKER {
+	if st.Mode != MODE_LINE {
 		t.Fatalf("mode %d", st.Mode)
 	}
 	if st.Level != 0 {

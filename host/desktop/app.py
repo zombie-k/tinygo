@@ -61,7 +61,7 @@ import protocol as proto
 from client import SerialClient
 
 SETTINGS_PATH = Path.home() / ".tinygo_car_ui.json"
-MODE_NAMES = {0: "Manual", 1: "Tracker", 2: "Auto", 3: "Link"}
+MODE_NAMES = {0: "Manual", 1: "Line", 2: "Auto", 3: "Link"}
 RESULT_NAMES = {
     0: "OK", 1: "BAD_FRAME", 2: "UNKNOWN_CMD", 3: "BAD_PARAM",
     4: "BUSY", 5: "NOT_ARMED", 6: "UNSUPPORTED",
@@ -69,7 +69,7 @@ RESULT_NAMES = {
 DEFAULT_SETTINGS = {
     "port": "",
     "baud": 115200,
-    "tracker_pid": [300, 0, 800],
+    "line_pid": [300, 0, 800],
     "speed_pid": [500, 800, 0],
     "max_pulses": [370, 370],
     "closed_loop": True,
@@ -141,7 +141,7 @@ class CarApp(tk.Tk):
         data = {
             "port": self.port_var.get(),
             "baud": int_or(self.baud_var, 115200),
-            "tracker_pid": [
+            "line_pid": [
                 int_or(self.trk_kp_var, 300),
                 int_or(self.trk_ki_var, 0),
                 int_or(self.trk_kd_var, 800),
@@ -178,7 +178,7 @@ class CarApp(tk.Tk):
         self.wheel_mode_var = tk.BooleanVar(value=False)
         self.closed_loop_var = tk.BooleanVar(value=bool(s.get("closed_loop", True)))
 
-        trk = list(s.get("tracker_pid", [300, 0, 800]))
+        trk = list(s.get("line_pid", [300, 0, 800]))
         spd = list(s.get("speed_pid", [500, 800, 0]))
         mp = list(s.get("max_pulses", [370, 370]))
         self.trk_kp_var = tk.StringVar(value=str(trk[0]))
@@ -206,7 +206,7 @@ class CarApp(tk.Tk):
         self.conn_text = tk.StringVar(value="未连接")
         self.stats_text = tk.StringVar(value="TX 0 / RX 0 / ERR 0")
         self.sonar_result = tk.StringVar(value="--")
-        self.tracker_result = tk.StringVar(value="--")
+        self.line_result = tk.StringVar(value="--")
         self.yaw_result = tk.StringVar(value="--")
         self.auto_scroll_var = tk.BooleanVar(value=True)
         self.plot_pause_var = tk.BooleanVar(value=False)
@@ -323,7 +323,7 @@ class CarApp(tk.Tk):
 
         modes = ttk.LabelFrame(tab, text="模式")
         modes.grid(row=1, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 8))
-        for text, mode in (("Manual", 0), ("Tracker", 1), ("Auto (akeman)", 2), ("Link", 3)):
+        for text, mode in (("Manual", 0), ("Line", 1), ("Auto (akeman)", 2), ("Link", 3)):
             ttk.Button(modes, text=text, width=14,
                        command=lambda m=mode: self.set_mode(m)).pack(side="left", padx=6, pady=6)
         ttk.Button(modes, text="停止", command=self.emergency_stop).pack(side="left", padx=24, pady=6)
@@ -349,7 +349,7 @@ class CarApp(tk.Tk):
             ttk.Button(box, text="应用", command=apply_cmd).grid(row=0, column=9, padx=8)
 
         pid_group(tab, 0, "循迹 PID（Chassis.SetPID，原始系数）",
-                  self.trk_kp_var, self.trk_ki_var, self.trk_kd_var, self.apply_tracker_pid)
+                  self.trk_kp_var, self.trk_ki_var, self.trk_kd_var, self.apply_line_pid)
         pid_group(tab, 1, "速度环 PID（Chassis.SetSpeedPID，原始系数）",
                   self.spd_kp_var, self.spd_ki_var, self.spd_kd_var, self.apply_speed_pid)
 
@@ -410,8 +410,8 @@ class CarApp(tk.Tk):
             proto.DEV_SONAR, proto.CMD_SONAR_READ, kind="sonar")).grid(row=1, column=0, padx=6, pady=6)
         ttk.Label(sonar, textvariable=self.sonar_result).grid(row=1, column=1, columnspan=3, sticky="w")
         ttk.Button(sonar, text="请求循迹", command=lambda: self._send(
-            proto.DEV_TRACKER, proto.CMD_TRACKER_READ, kind="tracker")).grid(row=2, column=0, padx=6, pady=6)
-        ttk.Label(sonar, textvariable=self.tracker_result).grid(row=2, column=1, columnspan=3, sticky="w")
+            proto.DEV_LINE, proto.CMD_LINE_READ, kind="line")).grid(row=2, column=0, padx=6, pady=6)
+        ttk.Label(sonar, textvariable=self.line_result).grid(row=2, column=1, columnspan=3, sticky="w")
         ttk.Button(sonar, text="请求偏航", command=lambda: self._send(
             proto.DEV_IMU, proto.CMD_IMU_READ_YAW, kind="yaw")).grid(row=3, column=0, padx=6, pady=6)
         ttk.Label(sonar, textvariable=self.yaw_result).grid(row=3, column=1, columnspan=3, sticky="w")
@@ -611,7 +611,7 @@ class CarApp(tk.Tk):
             return
         self._send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, bytes([level]))
 
-    def apply_tracker_pid(self) -> None:
+    def apply_line_pid(self) -> None:
         vals = [self._int_var(v, 0, 10000, n) for v, n in (
             (self.trk_kp_var, "Kp"), (self.trk_ki_var, "Ki"), (self.trk_kd_var, "Kd"))]
         if None in vals:
@@ -705,11 +705,11 @@ class CarApp(tk.Tk):
             self._log(f"WARN {kind} 失败: {RESULT_NAMES.get(result, result)}")
             return
         body = payload[1:]
-        # tinygo-claude 的 Sonar.Read/Tracker.Read/IMU.ReadYaw 只返回结果码；
+        # tinygo-claude 的 Sonar.Read/Line.Read/IMU.ReadYaw 只返回结果码；
         # 实时数据只看 System.Telemetry，避免把截断载荷误当测量值。
-        if kind in ("sonar", "tracker", "yaw"):
+        if kind in ("sonar", "line", "yaw"):
             target = {"sonar": self.sonar_result,
-                      "tracker": self.tracker_result,
+                      "line": self.line_result,
                       "yaw": self.yaw_result}[kind]
             target.set("OK（实时值见遥测）")
         elif kind == "status" and len(body) >= 4:
@@ -739,9 +739,9 @@ class CarApp(tk.Tk):
         self.speed_text.set(f"L {t['speed_l']} / R {t['speed_r']} counts/s")
         self.yaw_text.set(f"{t['yaw']/100.0:.2f}°")
         self.yaw_result.set(f"{t['yaw']/100.0:.2f}°（遥测）")
-        line = "".join("1" if t["tracker"] & (1 << i) else "0" for i in range(5))
+        line = "".join("1" if t["line"] & (1 << i) else "0" for i in range(5))
         self.line_text.set(line)
-        self.tracker_result.set(f"mask=0x{t['tracker']:04X}（遥测）")
+        self.line_result.set(f"mask=0x{t['line']:04X}（遥测）")
 
         now = time.monotonic() - self._plot_t0
         self._plot_t.append(now)
@@ -753,7 +753,7 @@ class CarApp(tk.Tk):
         if self._csv_writer is not None:
             self._csv_writer.writerow([
                 f"{time.time():.3f}", t["mode"], t["flags"], t["throttle"], t["turn"],
-                dist, t["ir"], t["tracker"], t["yaw"], t["speed_l"], t["speed_r"],
+                dist, t["ir"], t["line"], t["yaw"], t["speed_l"], t["speed_r"],
             ])
             self._csv_file.flush()
 
@@ -823,7 +823,7 @@ class CarApp(tk.Tk):
             self._csv_writer = csv.writer(self._csv_file)
             self._csv_writer.writerow([
                 "time", "mode", "flags", "throttle", "turn", "distance_mm",
-                "ir_mask", "tracker_mask", "yaw_centideg", "speed_l", "speed_r",
+                "ir_mask", "line_mask", "yaw_centideg", "speed_l", "speed_r",
             ])
             self._log(f"INFO CSV 记录到 {path}")
         except Exception as exc:

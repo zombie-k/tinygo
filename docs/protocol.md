@@ -87,7 +87,7 @@ AA 55 01 01 00 01 2A 00 0C ED
 | `0x01` | Chassis | 底盘驱动、PID、level |
 | `0x02` | Steering | 转向舵机（ch0） |
 | `0x03` | Sonar | 超声读取、声呐舵机 |
-| `0x04` | Tracker | 循迹读取 |
+| `0x04` | Line | 循迹读取 |
 | `0x05` | IMU | 偏航读取/复位 |
 
 ### 3.2 命令（CMD）
@@ -97,7 +97,7 @@ AA 55 01 01 00 01 2A 00 0C ED
 | System | `0x00` | Stop | 无 | 急停：停车 + disarm；Link 中保持 Link 并重启 `LinkTimeoutMs` grace |
 | System | `0x01` | Ping | 无 | 存活探测 |
 | System | `0x02` | GetStatus | 无 | 返回 `[result, mode, armed, level, flags]` |
-| System | `0x10` | SetMode | u8 `0..3` | Manual/Tracker/Auto/Link |
+| System | `0x10` | SetMode | u8 `0..3` | Manual/Line/Auto/Link |
 | System | `0x11` | SetReady | u8 `0/1` | 1=arm（仅 Link）；0=disarm（任意） |
 | System | `0x12` | SetTelemetry | u8 `0/1` | 开/关 100ms 遥测 EVT |
 | System | `0xFF` | Reset | — | 本版不实现，返回 `UNSUPPORTED` |
@@ -114,11 +114,11 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`；Arcade 无转向舵机：`UNSUPPORTED` |
 | Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
 | Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | 声呐舵机 ch1 |
-| Tracker | `0x01` | Read | 无 | 只回结果码 |
+| Line | `0x01` | Read | 无 | 只回结果码 |
 | IMU | `0x01` | ReadYaw | 无 | 只回结果码 |
 | IMU | `0x02` | ResetYaw | 无 | 仅 AkeMan、MPU 可信时生效；Arcade 无 IMU：`UNSUPPORTED`；仅可调时接受 |
 
-**只读命令的数据返回限制**：`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw`
+**只读命令的数据返回限制**：`Sonar.Read`、`Line.Read`、`IMU.ReadYaw`
 当前应答载荷只有结果码 `OK`，不携带测量值；实时数据通过 `System.Telemetry`
 EVT（§5）或 OLED 获取。`System.GetStatus` 是唯一带结构化载荷的查询。
 
@@ -145,7 +145,7 @@ Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
 | 偏移 | 字段 |
 |-----:|------|
 | 0 | result（`OK`） |
-| 1 | mode（0 Manual、1 Tracker、2 Auto、3 Link） |
+| 1 | mode（0 Manual、1 Line、2 Auto、3 Link） |
 | 2 | armed（0/1） |
 | 3 | level（0..90） |
 | 4 | flags |
@@ -218,7 +218,7 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 
 | 偏移 | 类型 | 字段 | 说明 |
 |-----:|------|------|------|
-| 0 | u8 | mode | 0 Manual、1 Tracker、2 Auto、3 Link |
+| 0 | u8 | mode | 0 Manual、1 Line、2 Auto、3 Link |
 | 1 | u8 | flags | 见下 |
 | 2 | i8 | throttle | 最近驱动帧油门（-100..100） |
 | 3 | i8 | turn | 最近驱动帧转向（-100..100） |
@@ -272,7 +272,7 @@ Host                         Car
 - 响应必须匹配请求的 `DEV/CMD/SEQ`；host 的 `Request` 会跳过遥测和其他
   不相关帧。
 - 遥测是异步的，不要求请求/响应配对。
-- 一条请求最多产生一条响应；`SONAR.Read`/`TRACKER.Read`/`IMU.ReadYaw`
+- 一条请求最多产生一条响应；`SONAR.Read`/`LINE.Read`/`IMU.ReadYaw`
   只回结果码。
 
 ### 6.2 Link 会话（典型）
@@ -333,7 +333,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 | 命令 | 非 Link、disarmed | 非 Link、armed | Link、disarmed | Link、armed |
 |------|-------------------|----------------|----------------|-------------|
 | `System.Stop`、`Chassis.Stop` | OK：停车 + disarm | OK：停车 + disarm | OK：停车 + disarm，仍在 Link | OK：停车 + disarm，仍在 Link |
-| `System.Ping`、`System.GetStatus`、`System.SetTelemetry`、`Sonar.Read`、`Tracker.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
+| `System.Ping`、`System.GetStatus`、`System.SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
 | `Chassis.SetPID`、`Chassis.SetLevel`、`Chassis.SetSpeedPID`、`Chassis.SetClosedLoop`、`Chassis.SetMaxPulses` | OK | BUSY | OK | OK |
 | `Steering.SetAngle/SetPulse/Center`、`Sonar.SetServoAngle`、`IMU.ResetYaw` | OK | BUSY | OK | OK |
 | `System.SetReady(true)` | NOT_ARMED | NOT_ARMED | OK（arm） | OK |
@@ -382,7 +382,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 | `ioctl status` | System.GetStatus | 额外打印 mode/armed/level/flags |
 | `ioctl drive <throttle> <turn>` | Chassis.SetDrive i8,i8 | -100..100；需 Link + armed |
 | `ioctl wheel <left> <right>` | Chassis.SetWheel i8,i8 | -100..100；需 Link + armed |
-| `ioctl mode manual\|tracker\|auto\|link` | System.SetMode u8 | |
+| `ioctl mode manual\|line\|auto\|link` | System.SetMode u8 | |
 | `ioctl arm 0\|1` | System.SetReady u8 | `arm 1` 只在 Link 生效 |
 | `ioctl pid <kp> <ki> <kd>` | Chassis.SetPID 3×i16 | 循迹 PID，增益 ×1000；int16 |
 | `ioctl speedpid <kp> <ki> <kd>` | Chassis.SetSpeedPID 3×i16 | 速度环 PID，增益 ×1000 |
@@ -396,7 +396,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 退出码：`0` 结果码 OK；`1` 固件返回非 OK；`2` CLI 参数错误；
 `3` 串口打开失败/超时。
 
-当前 CLI 没有暴露：`Tracker.Read`、`IMU.ReadYaw`、`IMU.ResetYaw`、
+当前 CLI 没有暴露：`Line.Read`、`IMU.ReadYaw`、`IMU.ResetYaw`、
 `System.SetTelemetry`、`Steering.Center`、`Chassis.Stop`、`System.Reset`。
 GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
 `Chassis.SetDrive` 和退出时的 `System.Stop`。
@@ -452,7 +452,7 @@ SetClosedLoop/SetMaxPulses`、`System.Stop`、`Steering.SetAngle`、
 
 - Go 实现：`pkg/protocol/frame.go`、`commands.go`、`telemetry.go`、`mailbox.go`
 - 命令处理：`firmware/comm/commander.go`
-- 权限/状态：`firmware/car/safety.go`
+- 权限/状态：`firmware/control/safety.go`
 - host 传输层：`host/internal/link/link.go`
 - Python 镜像：`host/gui/protocol.py`
 - Golden/单元测试：`pkg/protocol/frame_test.go`、`pkg/protocol/mailbox_test.go`、

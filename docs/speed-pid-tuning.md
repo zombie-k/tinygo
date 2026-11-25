@@ -1,6 +1,6 @@
 # 速度环 PID 调参指南
 
-闭环在 `firmware/car/speed.go`：每 **50ms** 用编码器脉冲做前馈 + **增量式 PID**，
+闭环在 `firmware/control/speed.go`：每 **50ms** 用编码器脉冲做前馈 + **增量式 PID**，
 再限幅 / 斜率 / 死区 / 堵转。增益约定 **×1000**（`Kp=500` ≈ 0.5）。
 
 自动化例程：`firmware/examples/speed_pid_tune`（架起车轮烧录即可）。
@@ -68,7 +68,7 @@
 3. 扫描 `MinPWM`  
 4. **Kp 扫描**（Ki=Kd=0）：阶跃 50%，算 IAE、过冲、误差过零次数 → 选分最低  
 5. **Ki 扫描**（固定最佳 Kp）  
-6. 打印可粘贴进 `akeman/arcade/config.go` 的 `Speed: car.SpeedConfig{...}`
+6. 打印可粘贴进 `akeman/arcade/config.go` 的 `Speed: control.SpeedConfig{...}`
 
 OLED 显示当前阶段与候选增益；详细看串口 `CSV` 行。
 
@@ -90,7 +90,7 @@ CSV stage=kp kp=500 ki=0 iae=1200 zc=2 over=40 steady=8 score=1380
 
 把例程结尾打印的块复制到：
 
-- `firmware/akeman/config.go` → `Speed: car.SpeedConfig{...}`
+- `firmware/akeman/config.go` → `Speed: control.SpeedConfig{...}`
 - `firmware/arcade/config.go` 同理（左右 MaxPulses 可能不同）
 
 地面实车再验：换电池、地毯/瓷砖、载重后可能要略收 Kp 或加 MinPWM。  

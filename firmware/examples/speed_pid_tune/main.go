@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
-	"github.com/zombie-k/tinygo/firmware/car"
+	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/encoder"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
@@ -255,8 +255,8 @@ func trial(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *enco
 	return runStep(disp, led, m, encL, encR, cfg, stepTarget, tag)
 }
 
-func baseSpeedCfg(signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32) car.SpeedConfig {
-	return car.SpeedConfig{
+func baseSpeedCfg(signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32) control.SpeedConfig {
+	return control.SpeedConfig{
 		Enabled:         true,
 		MaxPulsesL:      maxL,
 		MaxPulsesR:      maxR,
@@ -274,8 +274,8 @@ func baseSpeedCfg(signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int3
 }
 
 func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder,
-	cfg car.SpeedConfig, target int16, tag string) (score int32, ok bool) {
-	st := car.NewSpeedState(cfg)
+	cfg control.SpeedConfig, target int16, tag string) (score int32, ok bool) {
+	st := control.NewSpeedState(cfg)
 	st.SetTarget(target, target)
 
 	sleepDiscard(encL, encR, 2)
@@ -355,7 +355,7 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 
 func printConfig(signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32) {
 	demo.WriteLine("----- copy into akeman/arcade config.go -----")
-	demo.WriteLine("Speed: car.SpeedConfig{")
+	demo.WriteLine("Speed: control.SpeedConfig{")
 	demo.WriteLine("  Enabled:         true,")
 	demo.WriteLine("  MaxPulsesL:      " + itoa(int(maxL)) + ",")
 	demo.WriteLine("  MaxPulsesR:      " + itoa(int(maxR)) + ",")

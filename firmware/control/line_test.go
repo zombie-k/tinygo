@@ -1,8 +1,8 @@
 // 本文件覆盖五路循迹与转向：
-// 权重/镜像、多路平均、丢线符号保持与计时、TrackerTurn 的速度相关限幅。
+// 权重/镜像、多路平均、丢线符号保持与计时、LineTurn 的速度相关限幅。
 // 测试名保持英文。
 
-package car
+package control
 
 import "testing"
 
@@ -35,9 +35,9 @@ func TestLostLineKeepsLastSign(t *testing.T) {
 }
 
 // 验证线在左（负误差）时转向为负，即朝左修正。
-func TestTrackerTurnSign(t *testing.T) {
+func TestLineTurnSign(t *testing.T) {
 	p := NewPID(300, 0, 0, 100000)
-	if got := TrackerTurn(-200, 50, &p); got >= 0 {
+	if got := LineTurn(-200, 50, &p); got >= 0 {
 		t.Fatalf("line-left turn=%d", got)
 	}
 }
@@ -104,24 +104,24 @@ func TestUpdateLineTracksLostTimeAndRecovery(t *testing.T) {
 }
 
 // 验证转向上限 = clamp(level*2,30,100)：低速保底 30、高速封顶 100。
-func TestTrackerTurnClampsToLevelRange(t *testing.T) {
+func TestLineTurnClampsToLevelRange(t *testing.T) {
 	p := NewPID(300, 0, 0, 100000)
-	if got := TrackerTurn(200, 50, &p); got != 60 {
+	if got := LineTurn(200, 50, &p); got != 60 {
 		t.Fatalf("level 50 turn=%d", got)
 	}
 
 	p.Reset()
-	if got := TrackerTurn(200, 10, &p); got != 30 {
+	if got := LineTurn(200, 10, &p); got != 30 {
 		t.Fatalf("level 10 turn=%d", got)
 	}
 
 	p.Reset()
-	if got := TrackerTurn(-200, 90, &p); got != -60 {
+	if got := LineTurn(-200, 90, &p); got != -60 {
 		t.Fatalf("level 90 turn=%d", got)
 	}
 
 	high := NewPID(2000, 0, 0, 100000)
-	if got := TrackerTurn(200, 90, &high); got != 100 {
+	if got := LineTurn(200, 90, &high); got != 100 {
 		t.Fatalf("saturated turn=%d", got)
 	}
 }

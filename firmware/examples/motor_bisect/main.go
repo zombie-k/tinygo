@@ -25,7 +25,7 @@ import (
 )
 
 // ★ 每次只改这一行，然后重新烧录。
-const mode = 5
+const mode = 1
 
 func main() {
 	pins := board.Akeman

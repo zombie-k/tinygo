@@ -1,5 +1,5 @@
 // 武装/失联/急停与输出门控。
-package car
+package control
 
 // 本文件是安全状态机与最终执行器门控。
 // 安全优先级：FAILSAFE（锁存故障）> READY（Armed 且无故障）> DISARMED。

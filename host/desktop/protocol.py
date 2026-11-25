@@ -9,7 +9,7 @@
 2         1      VER        0x01
 3         1      TYPE       0x01 REQ / 0x02 RSP / 0x03 EVT
 4         1      DEV        0x00 System / 0x01 Chassis / 0x02 Steering /
-                           0x03 Sonar / 0x04 Tracker / 0x05 IMU
+                           0x03 Sonar / 0x04 Line / 0x05 IMU
 5         1      CMD        设备内命令号
 6         1      SEQ        请求/应答配对，0..255
 7         1      LEN        载荷长度 0..32
@@ -32,14 +32,14 @@ Chassis (DEV=0x01):
 Steering (DEV=0x02):
   0x01 SetAngle(u8 angle) / 0x02 SetPulse(u16 us) / 0x03 Center（无载荷）
 Sonar (DEV=0x03): 0x01 Read / 0x02 SetServoAngle(u8 angle)
-Tracker (DEV=0x04): 0x01 Read
+Line (DEV=0x04): 0x01 Read
 IMU (DEV=0x05): 0x01 ReadYaw / 0x02 ResetYaw
 事件 (TYPE=EVT, DEV=0x00)：0x20 Telemetry（16B），0x21..0x23 预留。
 
 三、遥测载荷（16 字节，>BBbbHHHhhh）
 --------------------------------------------------------------------------------
 偏移   类型   字段              说明
-0      u8     mode             0 Manual / 1 Tracker / 2 Auto / 3 Link
+0      u8     mode             0 Manual / 1 Line / 2 Auto / 3 Link
 1      u8     flags            bit0 armed, bit1 ps2, bit2 avoiding,
                               bit3 obstacle, bit4 imu, bit5 line,
                               bit6 link, bit7 failsafe
@@ -47,7 +47,7 @@ IMU (DEV=0x05): 0x01 ReadYaw / 0x02 ResetYaw
 3      i8     turn             -100..100
 4..5   u16    distance_mm      0xFFFF 无效
 6..7   u16    ir_mask          bit0 左红外，bit1 右红外
-8..9   u16    tracker_mask     bit0..4 五路循迹
+8..9   u16    line_mask     bit0..4 五路循迹
 10..11 i16    yaw_centideg     0.01°
 12..13 i16    speed_l          counts/s（50ms 增量×20）
 14..15 i16    speed_r          counts/s（50ms 增量×20）
@@ -85,7 +85,7 @@ DEV_SYSTEM = 0x00
 DEV_CHASSIS = 0x01
 DEV_STEERING = 0x02
 DEV_SONAR = 0x03
-DEV_TRACKER = 0x04
+DEV_LINE = 0x04
 DEV_IMU = 0x05
 
 # 系统命令
@@ -117,7 +117,7 @@ CMD_SONAR_READ = 0x01
 CMD_SONAR_SET_SERVO_ANGLE = 0x02
 
 # 循迹命令
-CMD_TRACKER_READ = 0x01
+CMD_LINE_READ = 0x01
 
 # IMU 命令
 CMD_IMU_READ_YAW = 0x01
@@ -187,9 +187,9 @@ def encode_request(dev: int, cmd: int, seq: int, payload: bytes = b"") -> bytes:
     return SYNC + body + bytes([crc8(body), TAIL])
 
 
-def encode_telemetry_payload(mode, flags, throttle, turn, dist, ir, tracker, yaw, speed_l, speed_r):
+def encode_telemetry_payload(mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r):
     """按 >BBbbHHHhhh 打包 16 字节大端遥测载荷（供模拟器/测试侧生成数据）。"""
-    return struct.pack(">BBbbHHHhhh", mode, flags, throttle, turn, dist, ir, tracker, yaw, speed_l, speed_r)
+    return struct.pack(">BBbbHHHhhh", mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r)
 
 
 def decode_telemetry(payload: bytes):
@@ -198,13 +198,13 @@ def decode_telemetry(payload: bytes):
     布局 >BBbbHHHhhh：
       mode/flags        uint8
       throttle/turn     int8（有符号，-100..100）
-      distance/ir/tracker uint16
+      distance/ir/line uint16
       yaw/speed_l/speed_r int16（有符号；yaw 单位为 0.01 度，
       speed_l/r 为 50ms 编码器增量换算的 counts/s）
     """
     if len(payload) < 16:
         return None
-    mode, flags, throttle, turn, dist, ir, tracker, yaw, speed_l, speed_r = struct.unpack(
+    mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r = struct.unpack(
         ">BBbbHHHhhh", payload[:16]
     )
     return {
@@ -214,7 +214,7 @@ def decode_telemetry(payload: bytes):
         "turn": turn,
         "distance": dist,
         "ir": ir,
-        "tracker": tracker,
+        "line": line,
         "yaw": yaw,
         "speed_l": speed_l,
         "speed_r": speed_r,

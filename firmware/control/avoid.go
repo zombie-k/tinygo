@@ -5,7 +5,7 @@
 // 声呐中位为 90°；无效回波按 0mm（阻塞）记录，绝不把缺失读数当成通畅。
 // IR 会否决整侧扇区；45° 扇区带滞回优先；全部阻塞时转 180°；
 // 转向由 yaw 到达判据或时间兜底结束；disarm 立即复位回 Idle。
-package car
+package control
 
 const (
 	// AVOID_STOPPING_MS 是扫描前的刹车时间，先让车身停稳，避免声呐首读被

@@ -2,14 +2,14 @@
 
 PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向舵机、
 五路循迹、HC-SR04 超声（扫描舵机）、前向双 IR、MPU6050 偏航、PS2 手柄。
-上电默认 Manual，支持 Tracker / Auto 避障 / 上位机 Link。
+上电默认 Manual，支持 Line / Auto 避障 / 上位机 Link。
 
 ## 源文件
 
 | 文件 | 职责 |
 |------|------|
 | `main.go` | 启动、单 10ms 循环、UART RX goroutine、协议应答/遥测 |
-| `config.go` | `car.Config` 参数、`board.Akeman` 引脚、周期/通道常量 |
+| `config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 |
 | `io.go` | 外设构造、MPU 校准、`ReadInputs`/`ApplyDrive`/`SendTelemetry`/`ServiceDisplay` |
 | `ui.go` | 8 行 OLED 调试画面（只写 framebuffer，不直接 I2C） |
 | `uart.go` | 收包 mailbox 与少量命令辅助 |
@@ -22,7 +22,7 @@ PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向�
 2. 主环 drain 最多 4 帧 → `comm.Handler.HandleBatch`，取得 `Host` 快照与
    应答/动作。armed Link 期间 `Host` 含**锁存的最后一条驱动**（每拍回放，
    直到 500ms 超时/Stop/模式切换），不再要求主机逐拍发送。
-3. `car.Update` 纯逻辑（含安全门 `ApplySafety` 与 50ms 编码器闭环，`DriveFrame.PWML/PWMR`）。
+3. `control.Update` 纯逻辑（含安全门 `ApplySafety` 与 50ms 编码器闭环，`DriveFrame.PWML/PWMR`）。
 4. `ApplyDrive` 是唯一电机驱动写入点（电机仅在 armed 且无 failsafe 时
    输出）；舵机由 `ApplyDrive`（安全/控制帧）、`ApplyAction`（主机延迟动作）
    与构造初始化写入 → 执行 batch 动作：`SteeringAngle/Pulse/Center` → ch0，
@@ -62,7 +62,7 @@ tinygo flash -target=bluepill ./firmware/akeman
 |------|------|
 | START | 非 Link 下 arm/disarm（arm 清除已锁存的 failsafe） |
 | SELECT | 急停：disarm；在 Link 中同时退回 Manual |
-| L1 / L2 | 切 Manual / Tracker |
+| L1 / L2 | 切 Manual / Line |
 | Square | Auto 避障 |
 | Triangle / Cross | level +10 / -10（0..90） |
 | R1 / R2 | level 归零 |
@@ -82,7 +82,7 @@ IMU 是否可信由**锁存的校准标志**决定：只有成功 `Calibrate()` 
 `IMUOK = 存在 && 校准锁存 && 当前 Healthy`。若启动探测或校准失败，即使
 传感器稍后恢复应答，本次上电也不再信任它（零偏未标定的 yaw 会让 Auto 转
 角判断出错），避障继续用时间兜底。校准后每 20ms `Update()` 一次，yaw 以
-0.01° 供避障与遥测使用；`YawSign` 只在 car 层应用一次，驱动符号固定
+0.01° 供避障与遥测使用；`YawSign` 只在 control 层应用一次，驱动符号固定
 为 +1，避免两次取反相互抵消。OLED 第 6 行 `I:` 与遥测 bit4 均表示该锁存
 后的可信标志。
 

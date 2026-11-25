@@ -1,5 +1,5 @@
 // 手动模式输出。
-package car
+package control
 
 // 本文件实现手动模式映射：
 // 油门 = RY * level / 100，转向 = LX * SteeringGainPct / 100，
