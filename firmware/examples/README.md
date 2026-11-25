@@ -6,8 +6,8 @@
 AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 `board.Arcade`（仅 Tracking5 不同）。
 
-> **安全**：`motor`、`motor_calib`、`speed_pid_tune`、`servo`、`servo_ps2` 会真实驱动执行器。
-> 首次运行必须架起车轮；`motor` 须 START 解锁；`speed_pid_tune` 含满速开环与多次阶跃。
+> **安全**：`motor`、`manual_ps2`、`motor_calib`、`speed_pid_tune`、`servo`、`servo_ps2` 会真实驱动执行器。
+> 首次运行必须架起车轮；`motor`/`manual_ps2` 须 START 解锁；`speed_pid_tune` 含满速开环与多次阶跃。
 
 ## 示例一览
 
@@ -17,15 +17,16 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `oled_demo` | SSD1306 轻量冒烟 | 同上 | 主仓三阶段：count → live → preempt |
 | `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
-| `motor` | TB6612 + PS2 + OLED | TIM4 20kHz PWM；PS2 PA5..PA2；OLED 0x3C；须 TIM1 节拍补丁 | START 解锁；RY 油门 / LX 差速；○ 上锁；× 刹车 |
+| `motor` | TB6612 + PS2 + OLED | TIM4 20kHz PWM；PS2 PA5..PA2；OLED 0x3C；须 TIM1 节拍补丁 | START 解锁；十字键↑↓油门 ←→差速；○ 上锁；× 刹车 |
+| `manual_ps2` | motor + servo_ps2 合并 | 电机 + PCA9685 ch0/ch15 + PS2 + OLED；须 TIM1 节拍 | 十字键开车、RY 云台；START 解锁；○ 停+回中 |
 | `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
 | `speed_pid_tune` | 速度环自动调参 | 电机+编码器+OLED；须架起车轮；TIM1 节拍补丁 | Sign/MaxPulses/MinPWM → Kp/Ki 扫描；UART 出 SpeedConfig |
-| `sonar` | HC-SR04 | Trig=PB10、Echo=PB11，DWT | 距离 mm 或 `no echo` |
+| `sonar` | HC-SR04 + PS2 + 云台 + OLED | Trig/Echo=PB10/PB11；PCA9685 ch15；PS2 PA5..PA2；OLED 0x3C | RY 云台；○/START 回中；OLED/串口出 mm |
 | `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
 | `mpu6050` | MPU6050 | I2C1 PB6/PB7，0x68；启动静止 2s 校准 | yaw 0.01° + healthy |
 | `servo` | PCA9685 舵机 | I2C1 PB6/PB7，0x40；ch0 转向/ch1 云台 | 角度循环 |
-| `servo_ps2` | PS2 + PCA9685 | 同上 + PS2 PA5/PA4/PA3/PA2；OLED 可选 | LX 转向 / LY 云台 |
+| `servo_ps2` | PS2 + PCA9685 | 同上 + PS2 PA5/PA4/PA3/PA2；OLED 可选 | LX 转向 / RY 云台 ch15 |
 | `encoder` | TIM2/TIM3 编码器 | PA6/PA7、PA1/PA0，4 倍频 | 50ms 增量 + counts/s |
 
 `internal/demo` 只是共用 UART 输出，不是示例入口，不要直接烧录。
@@ -71,17 +72,21 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 - 读失败会打印 `read failed` 并保留上一状态；反复失败查 3.3V/接线/接收器
   模式。
 
-### motor / motor_calib
+### motor / manual_ps2 / motor_calib
 
-- **架起车轮**。`motor` 冒烟：串口打印 `forward 20/40/60`、`coast/stop`、
-  `reverse -40`、`brake 1s`（PWM **1kHz**，勿改回 20kHz）。
+- **架起车轮**。`motor`：START 后十字键 ↑↓ 油门、←→ 差速（左摇杆可回落）；○ 上锁；× 刹车。
+- `manual_ps2`：同上 + 转向 ch0 + RY 云台 ch15；○/SELECT 停车并舵机回中；失联自动 Stop。
 - **标定用 `motor_calib`**；卡死因子对照见 `motor_bisect`。
 - 若电机不转：查 TB6612 STBY、电池、PB8/PB9；极性用 `Calib`，勿改混控符号。
 
 ### sonar
 
-- 卷尺对比 0.2/0.5/1/2m；有效时打印 `mm=...`，无回波打印 `no echo`。
-- 4m 外无回波正常；持续 `no echo` 查 DWT、5V、Trig/Echo 交叉。
+- 手柄握手后：RY 控声呐云台 0..180°（中位 90°），○ / START 回中；OLED
+  显示 `RY/ang` 与 `mm=...`；串口约每秒一行。
+- 无手柄时进入 ranging-only：云台保持 90°，仍测距+OLED，LED 继续闪。
+- 卷尺对比 0.2/0.5/1/2m；有效时 `mm=...`，尚无有效回波时 `mm=----`。
+- 4m 外无回波正常；持续无距离查 DWT、5V、Trig/Echo 交叉；云台不动查
+  PCA9685 0x40 / ch15 / 5V 共地。
 
 ### line
 
@@ -103,11 +108,9 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 ### servo_ps2
 
-- 手柄握手成功后：左摇杆 X 控转向（安全脉宽约 1.17–1.83 ms），左摇杆 Y
-  控声呐云台 0..180°；○ / START 回中。
-- OLED 显示 `LX/us` 与 `LY/ang`；串口每约 0.4s 打一行。
-- 不驱动电机。Arcade 无 ch0 转向舵机时只观察 ch1，或把 `pins` 改成
-  `board.Arcade` 并忽略转向通道。
+- 手柄握手成功后：LX 控转向，RY 控声呐云台 ch15（0..180°）；○ / START 回中。
+- OLED 显示 `LX/us` 与 `RY/ang`；串口每约 0.4s 打一行。
+- 不驱动电机。Arcade 无 ch0 时只观察云台，或把 `pins` 改成 `board.Arcade`。
 
 ### encoder
 

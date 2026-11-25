@@ -1,9 +1,10 @@
 // Command motor：PS2 手柄开环驱动 TB6612，OLED 显示状态。
 //
-// 映射（对齐整车手动油门/转向语义，本例不做舵机）：
+// 映射（左侧十字键；本例不做舵机）：
 //
-//	RY  油门（前推为正；与 akeman 一样对 GetStick 取反）
-//	LX  转向（右为正）→ control.ArcadeMix 差速混控
+//	↑/↓  油门（上正下负）→ ArcadeMix
+//	←/→  转向（右为正）→ ArcadeMix 差速
+//	左摇杆 LY/LX 在对应轴未按时作回落
 //	START  解锁（armed）后才出扭矩
 //	○ / SELECT  上锁并 Stop
 //	×  按住 Brake（短路刹车）
@@ -16,6 +17,9 @@
 //
 // TinyGo 节拍须在 TIM1（scripts/patch-tinygo-f103-tick.sh），否则 Sleep 失真。
 // 安全：首次运行必须架起车轮！失联 / 未解锁 → Stop。
+//
+// 显示与生产一致：FlushAsync 非阻塞，DMA 忙则丢帧，主环不 WaitIdle。
+// 若 LED 停闪且串口停在某一行 → 软件卡死；若串口反复 boot → 供电跌落复位。
 //
 //	tinygo flash -target=bluepill ./firmware/examples/motor
 package main
@@ -45,6 +49,8 @@ const (
 	stickDeadzone int16 = 8
 	// levelPct 把摇杆幅值缩到实际轮速上限（GetStick 约 ±90）。
 	levelPct int16 = 60
+	// 与生产 ServiceDisplay 一致：整帧 DMA ~23ms，刷新间隔取 50ms。
+	flushIntervalMs int64 = 50
 )
 
 func main() {
@@ -118,14 +124,16 @@ func main() {
 	}
 
 	typ := pad.GetControllerType()
-	show(disp, "PAD OK", typ, "START to arm", "RY thr LX turn")
+	show(disp, "PAD OK", typ, "START to arm", "UD thr LR turn")
 	disp.Flush()
-	uart.Write([]byte("motor: connected type=" + typ + "\r\n"))
+	uart.Write([]byte("motor: connected type=" + typ + "; D-pad UD=thr LR=turn\r\n"))
 
 	armed := false
 	failStreak := 0
 	n := 0
+	var lastFlushMs int64
 	for {
+		nowMs := time.Now().UnixMilli()
 		ok := pad.ReadGamepad(false, 0)
 		n++
 		if !ok {
@@ -133,8 +141,8 @@ func main() {
 			m.Stop()
 			armed = false
 			show(disp, "READ FAIL", "fail="+itoa(failStreak), "motors STOP", "")
-			_ = disp.FlushAsync()
-			disp.WaitIdle()
+			tryFlush(disp, &lastFlushMs, nowMs)
+			led.Set(!led.Get())
 			if failStreak >= 8 {
 				if pad.ConfigGamepad(false, true) == 0 {
 					failStreak = 0
@@ -157,10 +165,7 @@ func main() {
 			uart.Write([]byte("motor: DISARMED\r\n"))
 		}
 
-		ry := deadzone(-pad.GetStick(ps2.PSS_RY)) // 前推为正
-		lx := deadzone(pad.GetStick(ps2.PSS_LX))
-		throttle := control.Clamp100(int32(ry) * int32(levelPct) / 90)
-		turn := control.Clamp100(int32(lx) * int32(levelPct) / 90)
+		throttle, turn := leftDrive(pad)
 		left, right := control.ArcadeMix(throttle, turn)
 
 		armStr := "DISARM"
@@ -171,39 +176,74 @@ func main() {
 		if !armed {
 			m.Stop()
 			show(disp, armStr+" "+typ, "START=arm",
-				"RY="+i16toa(ry)+" LX="+i16toa(lx),
+				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
 				"L/R idle")
 		} else if pad.Down(ps2.PSB_CROSS) {
 			m.Brake()
 			show(disp, armStr+" BRAKE",
-				"RY="+i16toa(ry)+" LX="+i16toa(lx),
+				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
 				"L="+i16toa(left)+" R="+i16toa(right),
 				"release X")
 		} else {
 			m.SetSpeed(left, right)
 			show(disp, armStr+" run",
-				"RY="+i16toa(ry)+" LX="+i16toa(lx),
 				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
-				"L="+i16toa(left)+" R="+i16toa(right))
+				"L="+i16toa(left)+" R="+i16toa(right),
+				"UD/LR or stick")
 		}
 
-		if !disp.FlushAsync() {
-			disp.WaitIdle()
-			_ = disp.FlushAsync()
-		}
-		disp.WaitIdle()
+		tryFlush(disp, &lastFlushMs, nowMs)
 
 		if n%25 == 0 {
 			uart.Write([]byte(
 				"motor n=" + itoa(n) +
 					" armed=" + armStr +
-					" RY=" + i16toa(ry) + " LX=" + i16toa(lx) +
+					" thr=" + i16toa(throttle) + " turn=" + i16toa(turn) +
 					" L=" + i16toa(left) + " R=" + i16toa(right) +
 					"\r\n",
 			))
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
+}
+
+// tryFlush：非阻塞刷屏；DMA 在途或间隔未到则丢帧，绝不 WaitIdle。
+// 启动后超过 100ms 仍 Busy → AbortDMA（电机 EMI 常见），避免锁永久占用。
+func tryFlush(disp *oled.Device, lastFlushMs *int64, nowMs int64) {
+	if disp.Busy() {
+		if *lastFlushMs != 0 && nowMs-*lastFlushMs >= 100 {
+			oled.AbortDMA()
+		} else {
+			return
+		}
+	}
+	if nowMs-*lastFlushMs < flushIntervalMs {
+		return
+	}
+	if disp.FlushAsync() {
+		*lastFlushMs = nowMs
+	}
+}
+
+// leftDrive：十字键 ↑↓ 油门、←→ 转向；该轴未按时回落左摇杆 LY/LX。
+func leftDrive(pad *ps2.PlayStation) (throttle, turn int16) {
+	if pad.Down(ps2.PSB_PAD_UP) {
+		throttle = levelPct
+	} else if pad.Down(ps2.PSB_PAD_DOWN) {
+		throttle = -levelPct
+	} else {
+		ly := deadzone(-pad.GetStick(ps2.PSS_LY))
+		throttle = control.Clamp100(int32(ly) * int32(levelPct) / 90)
+	}
+	if pad.Down(ps2.PSB_PAD_LEFT) {
+		turn = -levelPct
+	} else if pad.Down(ps2.PSB_PAD_RIGHT) {
+		turn = levelPct
+	} else {
+		lx := deadzone(pad.GetStick(ps2.PSS_LX))
+		turn = control.Clamp100(int32(lx) * int32(levelPct) / 90)
+	}
+	return
 }
 
 func deadzone(v int16) int16 {

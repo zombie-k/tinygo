@@ -1,15 +1,15 @@
 // Command servo_ps2：用 PS2 手柄实机控制转向舵机与声呐云台。
 //
-// 映射对齐车上手动模式（firmware/control/manual.go）：
+// 映射（与 manual_ps2 / motor / sonar 示例统一）：
 //
-//	LX → 转向 ch0（TurnPulseNs，AkeMan 机械端点约 1.17–1.83 ms）
-//	LY → 声呐云台 ch1（角度 0..180，中位 90°）
+//	LX → 转向 ch0（TurnPulseNs）
+//	RY → 声呐云台 ch15（角度 0..180，中位 90°）
 //	○ / START → 两路回中
 //
 // 接线（PCB V2 / AkeMan）：
 //
 //	PS2: CLK=PA5 SEL=PA4 CMD=PA3 DAT=PA2（DAT 上拉）
-//	PCA9685: I2C1 PB6/PB7 @ 0x40，50Hz；ch0 转向、ch1 云台
+//	PCA9685: I2C1 PB6/PB7 @ 0x40，50Hz；ch0 转向、ch15 云台
 //	OLED（可选状态）: 同总线 0x3C
 //	UART1 115200，LED=PC13
 //
@@ -85,7 +85,7 @@ func main() {
 	applySonar(ctrl, 90)
 	show(disp, "servo_ps2", "center OK", "scan pad...", "")
 	disp.Flush()
-	uart.Write([]byte("servo_ps2: PCA9685 OK; LX=steer LY=sonar; O/START=center\r\n"))
+	uart.Write([]byte("servo_ps2: PCA9685 OK; LX=steer RY=sonar; O/START=center\r\n"))
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
 	connected := false
@@ -112,9 +112,9 @@ func main() {
 	}
 
 	typ := pad.GetControllerType()
-	show(disp, "PAD OK", typ, "LX steer", "LY sonar")
+	show(disp, "PAD OK", typ, "LX steer", "RY sonar")
 	disp.Flush()
-	uart.Write([]byte("servo_ps2: connected type=" + typ + "\r\n"))
+	uart.Write([]byte("servo_ps2: connected type=" + typ + "; LX=steer RY=sonar\r\n"))
 
 	var (
 		lastSteerPulse int32 = -1
@@ -144,15 +144,15 @@ func main() {
 		led.Set(!led.Get())
 
 		lx := deadzone(pad.GetStick(ps2.PSS_LX))
-		ly := deadzone(pad.GetStick(ps2.PSS_LY))
+		ry := deadzone(pad.GetStick(ps2.PSS_RY))
 
 		if pad.Pressed(ps2.PSB_CIRCLE) || pad.Pressed(ps2.PSB_START) {
-			lx, ly = 0, 0
+			lx, ry = 0, 0
 			uart.Write([]byte("servo_ps2: center\r\n"))
 		}
 
 		pulse := control.TurnPulseNs(lx, steerCfg)
-		sonarAngle := sonarAngleFromStick(ly)
+		sonarAngle := sonarAngleFromStick(ry)
 
 		if pulse != lastSteerPulse {
 			ctrl.SetPulse(STEERING_CHANNEL, pulse)
@@ -168,7 +168,7 @@ func main() {
 			l0 = l0[:21]
 		}
 		l1 := "LX=" + i16toa(lx) + " us=" + itoa(int(pulse/1000))
-		l2 := "LY=" + i16toa(ly) + " ang=" + i16toa(sonarAngle)
+		l2 := "RY=" + i16toa(ry) + " ang=" + i16toa(sonarAngle)
 		l3 := "O/ST center"
 		show(disp, l0, l1, l2, l3)
 		if !disp.FlushAsync() {
@@ -181,7 +181,7 @@ func main() {
 			uart.Write([]byte(
 				"servo_ps2 n=" + itoa(n) +
 					" LX=" + i16toa(lx) + " us=" + itoa(int(pulse/1000)) +
-					" LY=" + i16toa(ly) + " ang=" + i16toa(sonarAngle) +
+					" RY=" + i16toa(ry) + " ang=" + i16toa(sonarAngle) +
 					"\r\n",
 			))
 		}
@@ -197,9 +197,9 @@ func applySonar(ctrl *servo.Controller, angle int16) {
 	ctrl.SetAngle(SONAR_CHANNEL, int(angle))
 }
 
-// sonarAngleFromStick 与 control/manual.go 一致：LY [-100,100] → [0,180]，0→90°。
-func sonarAngleFromStick(ly int16) int16 {
-	angle := (int32(ly) + 100) * 180 / 200
+// sonarAngleFromStick：摇杆 [-100,100] → [0,180]，0→90°（示例用 RY）。
+func sonarAngleFromStick(v int16) int16 {
+	angle := (int32(v) + 100) * 180 / 200
 	if angle < 0 {
 		angle = 0
 	} else if angle > 180 {

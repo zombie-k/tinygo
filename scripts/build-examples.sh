@@ -11,6 +11,7 @@ examples=(
   bluetooth
   ps2
   motor
+  manual_ps2
   motor_calib
   motor_bisect
   sonar
