@@ -1,7 +1,8 @@
-# TinyGo STM32 双车（`cursor/tinygo_refactor`）
+# TinyGo STM32 车队（`cursor/tinygo_refactor`）
 
-PCB V2 + STM32F103C8T6。扁平共享驱动 + 薄车入口；PS2 / OLED（DMA）/ DWT
-等已板测路径保留在 `firmware/driver/*`。
+自研 PCB + STM32F103C8T6。扁平共享驱动 + 薄车入口；PS2 / OLED（DMA）/ DWT
+等已板测路径保留在 `firmware/driver/*`。`board.Akeman` 与 `board.Arcade`
+引脚相同（Tracking5=PC14）。
 
 ## 正式入口
 
@@ -9,20 +10,21 @@ PCB V2 + STM32F103C8T6。扁平共享驱动 + 薄车入口；PS2 / OLED（DMA）
 |------|------|
 | `firmware/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器 |
 | `firmware/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机 |
+| `firmware/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU；IR；无编码器/转向舵机 |
 
 ## 目录
 
 ```
-firmware/{akeman,arcade}   装配 + 主循环（main/config/io/ui/uart）
-firmware/board             引脚 + DisableJTAG
-firmware/control               混控/PID/安全/模式（纯包，可 go test）
-firmware/comm              协议 → Action（纯包）
-firmware/driver/*          motor ps2 oled dwt servo sonar line …
-                           encoder mpu6050 i2cbus
-firmware/examples/*        单外设实机冒烟（非生产入口）
-pkg/protocol               帧/CRC/遥测（固件+主机共用）
-host/desktop               canonical 上位机；host/ioctl 等 CLI
-legacy/                    旧 app/pkg/sensor 快照
+firmware/{akeman,arcade,tt}  装配 + 主循环（main/config/io/ui/uart）
+firmware/board               引脚 + DisableJTAG
+firmware/control             混控/PID/安全/模式（纯包，可 go test）
+firmware/comm                协议 → Action（纯包）
+firmware/driver/*            motor ps2 oled dwt servo sonar line …
+                             encoder mpu6050 i2cbus
+firmware/examples/*          单外设实机冒烟（非生产入口）
+pkg/protocol                 帧/CRC/遥测（固件+主机共用）
+host/desktop                 canonical 上位机；host/ioctl 等 CLI
+legacy/                      旧 app/pkg/sensor 快照
 ```
 
 ## 构建 / 烧录（TinyGo 0.44 + 清 CGO）
@@ -31,6 +33,7 @@ legacy/                    旧 app/pkg/sensor 快照
 ./scripts/build.sh
 ./scripts/flash.sh ./firmware/akeman
 ./scripts/flash.sh ./firmware/arcade
+./scripts/flash.sh ./firmware/tt
 
 # 冒烟示例（目录路径，不要指到 main.go）
 ./scripts/flash.sh ./firmware/examples/ps2

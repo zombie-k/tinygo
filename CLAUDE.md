@@ -1,6 +1,6 @@
-# CLAUDE.md — TinyGo 双车（refactor）
+# CLAUDE.md — TinyGo 车队（refactor）
 
-- 入口：`firmware/akeman`、`firmware/arcade`
+- 入口：`firmware/akeman`、`firmware/arcade`、`firmware/tt`
 - 已测驱动勿乱改协议时序：`firmware/driver/ps2`、`oled`、`dwt`
 - 驱动根目录是 `firmware/driver`（单数）；超声=`sonar`，循迹=`line`
 - PS2：`ButtonState` 嵌入 `PlayStation`；`Down`/`Pressed`/`Released`

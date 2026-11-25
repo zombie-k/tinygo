@@ -84,7 +84,7 @@ var cfg = control.Config{
 	LinkTimeoutMs:  500,  // Link 超过 500ms 无驾驶命令即判定失联
 }
 
-// pins 是 AkeMan 板级布局：Tracking5 在 PC1，不同于 Arcade 的 PC14。
+// pins 是 AkeMan 板级布局：Tracking5 在 PC14，与 Arcade 同一 PCB。
 // 详见 firmware/board。
 var pins = board.Akeman
 

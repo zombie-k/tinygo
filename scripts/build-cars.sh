@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 构建 AkeMan 与 Arcade 两车固件并打印尺寸摘要（-size short）。
+# 构建 AkeMan / Arcade / TT 固件并打印尺寸摘要（-size short）。
 # 预算：Flash <=63,000B、RAM <=12,288B（STM32F103C8T6 为 64KB/20KB，留余量）。
-# 产物写入 /tmp，不进仓库；实车烧录见 scripts/flash-akeman.sh / flash-arcade.sh。
+# 产物写入 /tmp，不进仓库；实车烧录见 scripts/flash-*.sh。
 set -euo pipefail
 
 # 统一切到仓库根目录，保证相对包路径 ./firmware/<car> 正确。
@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 # 清掉本机 OpenCV CGO_*，避免 TinyGo 0.44 标准库被污染。
 TG=(env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH tinygo)
 
-# 两车依次构建；任一步失败由 set -e 立即终止，不会带着半套产物继续。
+# 三车依次构建；任一步失败由 set -e 立即终止，不会带着半套产物继续。
 "${TG[@]}" build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
 "${TG[@]}" build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
+"${TG[@]}" build -target=bluepill -size short -o /tmp/tt.elf ./firmware/tt
