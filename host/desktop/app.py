@@ -77,6 +77,21 @@ DEFAULT_SETTINGS = {
     "telemetry_enabled": True,
 }
 
+# 系统 Python（带 Xft）下直接钉 Noto；conda 无 Xft 时由 main.py 切换解释器。
+_UI_FONT_FAMILY = "Noto Sans CJK SC"
+_UI_FONT_SIZE_DEFAULT = 14
+_TK_NAMED_FONTS = (
+    "TkDefaultFont",
+    "TkTextFont",
+    "TkFixedFont",
+    "TkMenuFont",
+    "TkHeadingFont",
+    "TkCaptionFont",
+    "TkSmallCaptionFont",
+    "TkIconFont",
+    "TkTooltipFont",
+)
+
 
 class CarApp(tk.Tk):
     """主窗口：连接、驾驶、调参、舵机/传感器、日志和曲线。"""
@@ -86,6 +101,7 @@ class CarApp(tk.Tk):
         self.title("TinyGo STM32 双车上位机")
         self.geometry("1240x800")
         self.minsize(1080, 700)
+        self._ui_font_family, self._ui_font_size = self._configure_ui_fonts()
 
         self.settings = self._load_settings()
         self.client = SerialClient()
@@ -118,6 +134,32 @@ class CarApp(tk.Tk):
             self.port_var.set(initial_port)
         self.baud_var.set(str(initial_baud))
         self.refresh_ports()
+
+    def _configure_ui_fonts(self) -> tuple[str, int]:
+        """钉 Noto + 字号；解释器切换由 main.py 负责，这里不再探测 fontconfig。"""
+        family = os.environ.get("TINYGO_UI_FONT", "").strip() or _UI_FONT_FAMILY
+        try:
+            size = int(os.environ.get("TINYGO_UI_FONT_SIZE", "") or _UI_FONT_SIZE_DEFAULT)
+        except ValueError:
+            size = _UI_FONT_SIZE_DEFAULT
+        size = max(8, min(28, size))
+
+        for named in _TK_NAMED_FONTS:
+            try:
+                named_size = size + 1 if named in ("TkHeadingFont", "TkCaptionFont") else size
+                if named == "TkFixedFont":
+                    named_size = max(10, size - 1)
+                self.tk.call("font", "configure", named, "-family", family, "-size", named_size)
+            except tk.TclError:
+                continue
+
+        try:
+            matplotlib.rcParams["font.family"] = "sans-serif"
+            matplotlib.rcParams["font.sans-serif"] = [family, "DejaVu Sans"]
+            matplotlib.rcParams["axes.unicode_minus"] = False
+        except Exception:
+            pass
+        return family, size
 
     # --------------------------------------------------------------- 设置
     def _load_settings(self) -> dict:
@@ -211,6 +253,23 @@ class CarApp(tk.Tk):
         self.auto_scroll_var = tk.BooleanVar(value=True)
         self.plot_pause_var = tk.BooleanVar(value=False)
 
+    def _apply_ttk_font(self, family: str, size: int) -> None:
+        """theme_use 之后必须重钉，否则 clam 会丢掉前面的字体设置。"""
+        try:
+            style = ttk.Style(self)
+            style.configure(".", font=(family, size))
+            style.configure("TLabelframe.Label", font=(family, size))
+            style.configure("TButton", font=(family, size))
+            style.configure("TLabel", font=(family, size))
+            style.configure("TCheckbutton", font=(family, size))
+            style.configure("TRadiobutton", font=(family, size))
+            style.configure("TNotebook.Tab", font=(family, size))
+            style.configure("TEntry", font=(family, size))
+            style.configure("TCombobox", font=(family, size))
+            style.configure("TSpinbox", font=(family, size))
+        except tk.TclError:
+            pass
+
     # --------------------------------------------------------------- 界面
     def _build_ui(self) -> None:
         style = ttk.Style(self)
@@ -218,6 +277,8 @@ class CarApp(tk.Tk):
             style.theme_use("clam")
         except Exception:
             pass
+        # clam 会重置字体；在此按已选 CJK family + 字号重钉。
+        self._apply_ttk_font(self._ui_font_family, self._ui_font_size)
         self.columnconfigure(0, weight=0)
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
@@ -272,7 +333,7 @@ class CarApp(tk.Tk):
             command=self.emergency_stop,
             bg="#c0392b",
             fg="white",
-            font=("TkDefaultFont", 14, "bold"),
+            font=(self._ui_font_family, self._ui_font_size + 4, "bold"),
             height=2,
         )
         self.stop_btn.pack(fill="x", pady=(4, 8))
@@ -428,7 +489,9 @@ class CarApp(tk.Tk):
         frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=6)
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
-        self.log_text = tk.Text(frame, wrap="none", height=24, font=("TkFixedFont", 9))
+        self.log_text = tk.Text(
+            frame, wrap="none", height=24, font=(self._ui_font_family, max(10, self._ui_font_size - 1))
+        )
         self.log_text.grid(row=0, column=0, sticky="nsew")
         yscroll = ttk.Scrollbar(frame, orient="vertical", command=self.log_text.yview)
         yscroll.grid(row=0, column=1, sticky="ns")
