@@ -76,6 +76,15 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0]["seq"], 7)
 
+    def test_feed_ex_returns_noise_before_sync(self):
+        # 固件启动打印等非协议字节应作为 noise 返回，协议帧仍正常解析。
+        log = b"[STM32] TT firmware booting\r\n"
+        frame = proto.encode_request(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, 1)
+        packets, noise = proto.Parser().feed_ex(log + frame)
+        self.assertEqual(noise, log)
+        self.assertEqual(len(packets), 1)
+        self.assertEqual(packets[0]["seq"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

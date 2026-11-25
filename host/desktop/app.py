@@ -24,7 +24,7 @@ Tk 主线程：
   UART 驾驶开启时：每 150ms 发送 SetDrive/SetWheel（Link 500ms 超时）
 
 读线程（client.py）：
-  serial.read() → protocol.Parser.feed() → 完整帧 → events 队列
+  serial.read() → Parser.feed_ex() → 完整帧(rx) / 非协议字节(raw) → events
 
 安全状态机：
   连接 + 显式 Link + Armed → 允许发驱动
@@ -735,6 +735,11 @@ class CarApp(tk.Tk):
             elif event.direction == "rx":
                 self._log_packet("RX", event.packet)
                 self._handle_rx(event.packet)
+            elif event.direction == "raw":
+                # 非 AA55 协议字节（固件 printf / 启动日志），原样进监视窗口。
+                text = event.packet.get("text", "")
+                if text:
+                    self._log(text)
             elif event.direction == "err":
                 self.conn_text.set("串口错误")
                 self._log(f"ERR 串口: {event.packet.get('error', '')}")

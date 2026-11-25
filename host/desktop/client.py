@@ -45,7 +45,7 @@ import protocol as proto
 
 @dataclass
 class FrameEvent:
-    """一次串口事件：tx=已发送请求，rx=解析出的完整帧，err=串口异常。"""
+    """一次串口事件：tx/rx/err/raw（非协议字节，原样文本）。"""
 
     direction: str
     packet: dict
@@ -63,6 +63,7 @@ class SerialClient:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._seq = 0
+        self._raw_line = bytearray()  # 非协议字节按行拼到 \n 再上报
         self.events: queue.Queue[FrameEvent] = queue.Queue()
         self.port = ""
         self.baud = 115200
@@ -103,6 +104,7 @@ class SerialClient:
         self.port = port
         self.baud = baud
         self._parser = proto.Parser()
+        self._raw_line.clear()
         self._stop.clear()
         self._thread = threading.Thread(target=self._reader, daemon=True, name="serial-reader")
         self._thread.start()
@@ -117,8 +119,34 @@ class SerialClient:
             except Exception:
                 pass
         self._thread = None
+        self._emit_raw_lines(flush=True)
 
     # ------------------------------------------------------------------ 读
+    def _emit_raw_lines(self, data: bytes = b"", flush: bool = False) -> None:
+        """把非协议字节按行（\\n）切成 raw 事件；无换行过长时整段刷出。"""
+        if data:
+            self._raw_line.extend(data)
+        while True:
+            nl = self._raw_line.find(b"\n")
+            if nl < 0:
+                break
+            chunk = bytes(self._raw_line[: nl + 1])
+            del self._raw_line[: nl + 1]
+            text = chunk.decode("utf-8", errors="replace").rstrip("\r\n")
+            if text:
+                self.events.put(FrameEvent("raw", {"text": text}, time.time(), chunk))
+        if flush and self._raw_line:
+            text = bytes(self._raw_line).decode("utf-8", errors="replace").rstrip("\r\n")
+            self._raw_line.clear()
+            if text:
+                self.events.put(FrameEvent("raw", {"text": text}, time.time()))
+        elif len(self._raw_line) >= 200:
+            # 长时间无换行的噪声：避免缓冲区无限涨，整段刷一次。
+            text = bytes(self._raw_line).decode("utf-8", errors="replace")
+            self._raw_line.clear()
+            if text:
+                self.events.put(FrameEvent("raw", {"text": text}, time.time()))
+
     def _reader(self) -> None:
         while not self._stop.is_set():
             ser = self._ser
@@ -133,10 +161,13 @@ class SerialClient:
                 return
             if not chunk:
                 continue
-            # Parser 可能一次产出多帧（粘包），全部入队，不能只取第一帧。
-            for pkt in self._parser.feed(chunk):
+            # 完整协议帧走 rx；同步头之外的字节（固件 printf 等）走 raw。
+            packets, noise = self._parser.feed_ex(chunk)
+            for pkt in packets:
                 self.rx_count += 1
                 self.events.put(FrameEvent("rx", pkt, time.time()))
+            if noise:
+                self._emit_raw_lines(noise)
 
     def drain(self, max_events: int = 200) -> list[FrameEvent]:
         """非阻塞取出最多 max_events 个事件，供 Tk 主循环批量处理。"""

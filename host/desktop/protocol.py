@@ -226,6 +226,7 @@ class Parser:
 
     feed() 可处理任意分片；遇到噪声时滑动窗口重新寻找同步头，
     版本/长度/CRC/尾字节任一校验失败时丢弃 1 字节后继续解析（resync）。
+    feed_ex() 额外返回被跳过的非协议字节，供上位机原样打日志。
     """
 
     def __init__(self):
@@ -234,17 +235,25 @@ class Parser:
 
     def feed(self, data: bytes):
         """追加数据并解析出当前所有完整且校验通过的帧，返回包字典列表。"""
+        packets, _noise = self.feed_ex(data)
+        return packets
+
+    def feed_ex(self, data: bytes) -> tuple[list, bytes]:
+        """与 feed 相同，但同时返回本轮被跳过的非协议字节（噪声/调试打印）。"""
         self.buf.extend(data)
         packets = []
+        noise = bytearray()
         while True:
             start = self.buf.find(SYNC)
             if start < 0:
                 # 没有同步头：只保留最后 1 字节，它可能是下一帧 SYNC 的前半。
                 if len(self.buf) > 1:
+                    noise.extend(self.buf[:-1])
                     del self.buf[:-1]
                 break
             if start > 0:
-                # 丢弃同步头之前的噪声字节。
+                # 同步头之前的字节交给上层原样输出（固件 UART 日志等）。
+                noise.extend(self.buf[:start])
                 del self.buf[:start]
             if len(self.buf) < 8:
                 # 头部（SYNC..LEN）尚未收全，等待后续数据。
@@ -253,6 +262,7 @@ class Parser:
             total = FRAME_OVERHEAD + ln
             if ln > MAX_PAYLOAD:
                 # 长度非法：当前同步头不可信，丢 1 字节后重新同步。
+                noise.append(self.buf[0])
                 del self.buf[0]
                 continue
             if len(self.buf) < total:
@@ -261,6 +271,7 @@ class Parser:
             frame = bytes(self.buf[:total])
             if frame[2] != VER or frame[-1] != TAIL or crc8(frame[2:8 + ln]) != frame[8 + ln]:
                 # 版本、CRC 或尾字节校验失败：丢 1 字节后重新同步。
+                noise.append(self.buf[0])
                 del self.buf[0]
                 continue
             # 校验通过：按帧头偏移拆出 type/dev/cmd/seq 与负载。
@@ -275,4 +286,4 @@ class Parser:
             )
             # 消费掉整个帧，继续解析缓冲区中可能存在的后续帧。
             del self.buf[:total]
-        return packets
+        return packets, bytes(noise)
