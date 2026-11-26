@@ -29,6 +29,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
 	"github.com/zombie-k/tinygo/firmware/driver/servo"
 	"github.com/zombie-k/tinygo/firmware/driver/sonar"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/hostlink"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 	"tinygo.org/x/drivers/pca9685"
 )
@@ -138,12 +139,16 @@ func main() {
 		failStreak = 0
 		led.Set(!led.Get())
 
+		hostlink.Poll(uart, nowMs)
 		ry := deadzone(pad.GetStick(ps2.PSS_RY))
 		if pad.Pressed(ps2.PSB_CIRCLE) || pad.Pressed(ps2.PSB_START) {
 			ry = 0
 			uart.Write([]byte("sonar: center\r\n"))
 		}
 		angle := sonarAngleFromStick(ry)
+		if ang, ok := hostlink.State.SonarAngleSet(); ok {
+			angle = int16(ang)
+		}
 		if angle != lastAngle {
 			applySonar(ctrl, angle)
 			lastAngle = angle

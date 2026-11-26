@@ -34,6 +34,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/hostlink"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -165,8 +166,24 @@ func main() {
 			uart.Write([]byte("motor: DISARMED\r\n"))
 		}
 
+		hostlink.Poll(uart, nowMs)
+		if !hostlink.State.Armed && hostlink.State.Mode == 3 {
+			armed = false
+		}
+		if hostlink.State.Armed {
+			armed = true
+		}
+
 		throttle, turn := leftDrive(pad)
-		left, right := control.ArcadeMix(throttle, turn)
+		var left, right int16
+		if l, r, ok := hostlink.State.WheelFresh(nowMs); ok {
+			left, right = l, r
+		} else if thr, trn, ok := hostlink.State.DriveFresh(nowMs); ok {
+			throttle, turn = thr, trn
+			left, right = control.ArcadeMix(throttle, turn)
+		} else {
+			left, right = control.ArcadeMix(throttle, turn)
+		}
 
 		armStr := "DISARM"
 		if armed {

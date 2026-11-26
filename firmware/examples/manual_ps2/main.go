@@ -34,6 +34,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
 	"github.com/zombie-k/tinygo/firmware/driver/servo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/hostlink"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 	"tinygo.org/x/drivers/pca9685"
 )
@@ -185,12 +186,37 @@ func main() {
 			uart.Write([]byte("manual_ps2: DISARMED+center\r\n"))
 		}
 
+		hostlink.Poll(uart, nowMs)
+		if hostlink.State.Armed {
+			armed = true
+		} else if hostlink.State.Mode == 3 {
+			armed = false
+		}
+
 		throttle, turn := leftDrive(pad)
 		ry := deadzone(pad.GetStick(ps2.PSS_RY))
-		left, right := control.ArcadeMix(throttle, turn)
+		var left, right int16
+		if l, r, ok := hostlink.State.WheelFresh(nowMs); ok {
+			left, right = l, r
+		} else if thr, trn, ok := hostlink.State.DriveFresh(nowMs); ok {
+			throttle, turn = thr, trn
+			left, right = control.ArcadeMix(throttle, turn)
+		} else {
+			left, right = control.ArcadeMix(throttle, turn)
+		}
 
 		pulse := control.TurnPulseNs(turn, steerCfg)
 		sonarAngle := sonarAngleFromStick(ry)
+		if hostlink.State.TakeSteerCenter() {
+			pulse = control.TurnPulseNs(0, steerCfg)
+		} else if us, ok := hostlink.State.SteerPulseSet(); ok {
+			pulse = int32(us) * 1000
+		} else if ang, ok := hostlink.State.SteerAngleSet(); ok {
+			pulse = control.TurnPulseNs(int16(ang)-90, steerCfg)
+		}
+		if ang, ok := hostlink.State.SonarAngleSet(); ok {
+			sonarAngle = int16(ang)
+		}
 		if pulse != lastSteerPulse || sonarAngle != lastSonarAngle {
 			p, a := pulse, sonarAngle
 			i2cbus.RunControl(func() {

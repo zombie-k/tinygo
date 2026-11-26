@@ -30,6 +30,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
 	"github.com/zombie-k/tinygo/firmware/driver/servo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/hostlink"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 	"tinygo.org/x/drivers/pca9685"
 )
@@ -143,6 +144,9 @@ func main() {
 		failStreak = 0
 		led.Set(!led.Get())
 
+		nowMs := time.Now().UnixMilli()
+		hostlink.Poll(uart, nowMs)
+
 		lx := deadzone(pad.GetStick(ps2.PSS_LX))
 		ry := deadzone(pad.GetStick(ps2.PSS_RY))
 
@@ -153,6 +157,16 @@ func main() {
 
 		pulse := control.TurnPulseNs(lx, steerCfg)
 		sonarAngle := sonarAngleFromStick(ry)
+		if hostlink.State.TakeSteerCenter() {
+			pulse = control.TurnPulseNs(0, steerCfg)
+		} else if us, ok := hostlink.State.SteerPulseSet(); ok {
+			pulse = int32(us) * 1000
+		} else if ang, ok := hostlink.State.SteerAngleSet(); ok {
+			pulse = control.TurnPulseNs(int16(ang)-90, steerCfg)
+		}
+		if ang, ok := hostlink.State.SonarAngleSet(); ok {
+			sonarAngle = int16(ang)
+		}
 
 		if pulse != lastSteerPulse {
 			ctrl.SetPulse(STEERING_CHANNEL, pulse)

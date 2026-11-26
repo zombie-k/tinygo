@@ -30,6 +30,9 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `encoder` | TIM2/TIM3 编码器 | PA6/PA7、PA1/PA0，4 倍频 | 50ms 增量 + counts/s |
 
 `internal/demo` 只是共用 UART 输出，不是示例入口，不要直接烧录。
+`internal/hostlink` 解析上位机帧并写入 `hostlink.State`。`motor`、`manual_ps2`、
+`servo_ps2`、`sonar` 每圈 `Poll`：Link 武装后的 Drive/Wheel 覆盖手柄油门；
+转向角/脉宽/回中与声呐云台角度直接赋值。桌面端先连串口再开「UART 驾驶」。
 
 ## 构建 / 烧录
 
