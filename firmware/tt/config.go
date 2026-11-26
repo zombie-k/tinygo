@@ -108,5 +108,7 @@ const (
 	TELEMETRY_INTERVAL_MS    int64 = 100
 	DRAW_INTERVAL_MS         int64 = 250
 	FLUSH_INTERVAL_MS        int64 = 50
+	// 整帧 DMA 正常约 23ms。超过此时仍 Busy 视为卡死（电机 EMI 常见），必须 Abort。
+	DMA_ABORT_MS int64 = 100
 	MPU_CALIBRATE_DELAY_MS   int64 = 2000
 )

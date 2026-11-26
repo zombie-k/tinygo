@@ -72,6 +72,7 @@ var (
 	displayDirty bool  // 自上次成功 Flush 后有新绘制
 	lastDrawMs   int64
 	lastFlushMs  int64
+	dmaStartMs   int64 // 最近一次成功启动 DMA 的时刻；0 表示空闲
 
 	lastInputs   control.Inputs // 供遥测/UI 的快照
 	lastFrame    control.DriveFrame
@@ -574,10 +575,17 @@ func writeFrame(f protocol.Frame) {
 //
 // 整帧 DMA 约 23ms @400kHz，刷新间隔取 50ms。FlushAsync 非阻塞：DMA 在途
 // 或总线被舵机/MPU 占用时返回 false，本帧保持 dirty，下个 50ms 重试。
+// Busy 超过 DMA_ABORT_MS 则 AbortDMA 并释锁，避免 i2cBusy 永久为真
+// （MPU/声呐舵机被跳过、画面停在最后一帧，看起来像整机卡死）。
 // 连续 5 次启动失败即永久关闭显示。
 func ServiceDisplay(nowMs int64, st *control.State) {
 	if !displayOK || display == nil {
 		return
+	}
+
+	if display.Busy() && dmaStartMs != 0 && nowMs-dmaStartMs >= DMA_ABORT_MS {
+		oled.AbortDMA()
+		dmaStartMs = 0
 	}
 
 	if nowMs-lastDrawMs >= DRAW_INTERVAL_MS {
@@ -591,6 +599,7 @@ func ServiceDisplay(nowMs int64, st *control.State) {
 	}
 	lastFlushMs = nowMs
 	if display.FlushAsync() {
+		dmaStartMs = nowMs
 		displayDirty = false
 		displayFails = 0
 		return
@@ -598,6 +607,7 @@ func ServiceDisplay(nowMs int64, st *control.State) {
 	if display.Busy() {
 		return
 	}
+	dmaStartMs = 0
 	if displayFails < 255 {
 		displayFails++
 		if displayFails >= 5 {

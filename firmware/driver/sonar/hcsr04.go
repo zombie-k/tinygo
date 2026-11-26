@@ -25,7 +25,8 @@ var (
 	trigger = machine.PB12
 	echo    = machine.PB13
 
-	echoIRQ bool // EnableIRQ 成功后为 true
+	echoIRQ   bool   // EnableIRQ 成功后为 true
+	echoEdges uint8 // 本次测量已进 ISR 的次数；超限则关中断，防 Echo 噪声把 CPU 占死
 
 	// readTimeoutCycles 是 DEFAULT_READ_TIMEOUT_NS 按当前主频换算的周期数，
 	// 在 Register 里算一次，避免每次 Read 都做 NanosToCycles。
@@ -65,12 +66,22 @@ func EnableIRQ() {
 	}
 	echo.SetInterrupt(machine.PinToggle, echoISP)
 	echoIRQ = true
+	echoEdges = 0
 }
 
 // echoISP 测量 Echo 脉宽：上升沿保存起始周期，下降沿发布宽度。
 // 该函数在中断上下文运行，只做寄存器读取和普通变量写，不做打印或浮点；
 // TryRead 侧在关中断临界区内读取，所以这里无需原子操作。
 func echoISP(pin machine.Pin) {
+	// 一次真实回波只有上升+下降两个沿。电机 EMI 会让 Echo 连跳，
+	// 该中断优先级最高，不掐断的话主循环进不去，板载 LED 也不再翻转。
+	echoEdges++
+	if echoEdges > 8 {
+		_ = pin.SetInterrupt(0, nil)
+		echoIRQ = false
+		startCycle = 0
+		return
+	}
 	now := dwt.Get()
 	if pin.Get() {
 		// 上升沿：Echo 变高，开始计时。
@@ -99,6 +110,11 @@ func Trigger() {
 	}
 
 	startCycle = 0
+	// 每次触发重新计数。上次因噪声关掉的中断在这里打开。
+	echoEdges = 0
+	if !echoIRQ {
+		EnableIRQ()
+	}
 
 	trigger.Low()
 	dwt.DelayNs(2000)
