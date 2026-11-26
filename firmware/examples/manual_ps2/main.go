@@ -257,6 +257,15 @@ func main() {
 		}
 
 		tryFlush(disp, &lastFlushMs, nowMs)
+		hostlink.SendReport(uart, nowMs, hostlink.Report{
+			Armed:      armed,
+			PS2OK:      failStreak == 0,
+			Throttle:   int8(throttle),
+			Turn:       int8(turn),
+			DistanceMM: 0xFFFF,
+			Left:       left,
+			Right:      right,
+		})
 
 		if n%25 == 0 {
 			uart.Write([]byte(

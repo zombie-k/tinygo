@@ -190,6 +190,11 @@ func main() {
 			_ = disp.FlushAsync()
 		}
 		disp.WaitIdle()
+		hostlink.SendReport(uart, nowMs, hostlink.Report{
+			PS2OK:      failStreak == 0,
+			Turn:       int8(lx),
+			DistanceMM: 0xFFFF,
+		})
 
 		if n%100 == 0 {
 			uart.Write([]byte(

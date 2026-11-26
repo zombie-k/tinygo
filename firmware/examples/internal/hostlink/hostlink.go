@@ -46,15 +46,64 @@ type Assign struct {
 	closedLoopOk               bool
 	MaxPulsesL, MaxPulsesR     uint16
 	maxPulsesOk                bool
-	TelemetryOn                bool
-	YawReset                   bool
+	TelemetryOn bool
+	YawReset    bool
+
+	telemSeq uint8
+	telemMs  int64
 }
 
 var (
-	State Assign
+	State = Assign{TelemetryOn: true}
 	dec   protocol.Decoder
 	tx    [protocol.MAX_FRAME]byte
 )
+
+// Report 是例程这一拍真正在用的量，供上位机状态栏显示。
+// DistanceMM 用 0xFFFF 表示这次没有测距。
+type Report struct {
+	Armed          bool
+	PS2OK          bool
+	Throttle, Turn int8
+	DistanceMM     uint16
+	Left, Right    int16
+}
+
+// SendReport 按 100ms 发一帧 System.Telemetry。上位机关了遥测则不再发。
+func SendReport(uart *machine.UART, nowMs int64, r Report) {
+	if uart == nil || !State.TelemetryOn {
+		return
+	}
+	if State.telemMs != 0 && nowMs-State.telemMs < 100 {
+		return
+	}
+	State.telemMs = nowMs
+	var flags uint8
+	if r.Armed {
+		flags |= 1 << 0
+	}
+	if r.PS2OK {
+		flags |= 1 << 1
+	}
+	if State.Mode == 3 {
+		flags |= 1 << 6
+	}
+	f := protocol.EncodeTelemetry(protocol.Telemetry{
+		Mode:       State.Mode,
+		Flags:      flags,
+		Throttle:   r.Throttle,
+		Turn:       r.Turn,
+		DistanceMM: r.DistanceMM,
+		YawCenti:   0,
+		EncL:       r.Left,
+		EncR:       r.Right,
+	}, State.telemSeq)
+	State.telemSeq++
+	n := protocol.Encode(f, tx[:])
+	if n > 0 {
+		_, _ = uart.Write(tx[:n])
+	}
+}
 
 // Poll 读尽当前 UART 缓冲里的请求帧，更新 State，并回写响应。
 func Poll(uart *machine.UART, nowMs int64) {

@@ -161,6 +161,15 @@ func main() {
 			distLine(lastMm),
 			"O/ST center")
 		tryFlush(disp, &lastFlushMs, nowMs)
+		dist := uint16(0xFFFF)
+		if lastMm >= 0 && lastMm <= 0xFFFF {
+			dist = uint16(lastMm)
+		}
+		hostlink.SendReport(uart, nowMs, hostlink.Report{
+			PS2OK:      failStreak == 0,
+			Turn:       int8(angle - 90),
+			DistanceMM: dist,
+		})
 
 		if n%25 == 0 {
 			uart.Write([]byte(
@@ -186,9 +195,18 @@ func rangingOnly(led machine.Pin, uart *machine.UART, disp *oled.Device, ctrl *s
 		nowMs := time.Now().UnixMilli()
 		n++
 		led.Set(!led.Get())
+		hostlink.Poll(uart, nowMs)
+		if ang, ok := hostlink.State.SonarAngleSet(); ok {
+			applySonar(ctrl, int16(ang))
+		}
 		serviceSonar(&lastSonarMs, &lastMm, nowMs)
 		show(disp, "NO PAD", "ang=90", distLine(lastMm), "plug PS2")
 		tryFlush(disp, &lastFlushMs, nowMs)
+		dist := uint16(0xFFFF)
+		if lastMm >= 0 && lastMm <= 0xFFFF {
+			dist = uint16(lastMm)
+		}
+		hostlink.SendReport(uart, nowMs, hostlink.Report{DistanceMM: dist})
 		if n%20 == 0 {
 			uart.Write([]byte("sonar ranging-only " + distLine(lastMm) + "\r\n"))
 		}
