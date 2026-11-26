@@ -58,7 +58,10 @@ const (
 	// pitchChannel 接云台俯仰。协议里的 Steering.SetAngle 写到这里。
 	pitchChannel uint8 = 0
 	// sonarChannel 接超声舵机。跟随期间锁在正前方，门控只信这一路。
+	// HasSonarServoPWM=false 时不对 PCA9685 写该通道（板上 ch1 未接线）。
 	sonarChannel uint8 = 1
+	// HasSonarServoPWM 为 false 时跳过 ch1 的 PCA9685 写；HC-SR04 仍用 PB10/11。
+	HasSonarServoPWM = false
 	// yawChannel 是两自由度云台的水平轴。通道留着，本期只发中位脉宽。
 	yawChannel uint8 = 2
 
@@ -70,6 +73,13 @@ const (
 	PS2_RECONFIG_INTERVAL_MS int64  = 1000
 	PS2_FAIL_LIMIT           uint8  = 3
 	TELEMETRY_INTERVAL_MS    int64  = 100
+	DRAW_INTERVAL_MS         int64  = 250
+	FLUSH_INTERVAL_MS        int64  = 50
+	// 整帧 DMA 正常约 23ms。超过此时仍 Busy 视为卡死，必须 Abort，否则舵机写不进总线。
+	DMA_ABORT_MS int64 = 100
+
+	// FIRMWARE_VERSION 显示在 OLED 最后一行。
+	FIRMWARE_VERSION = "follow"
 )
 
 var motorCalib = motor.Calib{

@@ -12,6 +12,7 @@ examples=(
   ps2
   motor
   manual_ps2
+  manual_motor_sonar
   motor_calib
   motor_bisect
   sonar

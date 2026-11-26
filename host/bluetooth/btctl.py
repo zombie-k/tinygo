@@ -351,6 +351,8 @@ def cmd_link_test(args) -> int:
     print(f"TX {frame.hex(' ').upper()}")
     parser = proto.Parser()
     deadline = time.monotonic() + args.timeout
+    raw_total = 0
+    raw_sample = bytearray()
     try:
         ser.reset_input_buffer()
         ser.write(frame)
@@ -358,6 +360,9 @@ def cmd_link_test(args) -> int:
             chunk = ser.read(64)
             if not chunk:
                 continue
+            raw_total += len(chunk)
+            if len(raw_sample) < 128:
+                raw_sample.extend(chunk[: 128 - len(raw_sample)])
             for packet in parser.feed(chunk):
                 print(f"RX type={packet['type']} dev=0x{packet['dev']:02X} "
                       f"cmd=0x{packet['cmd']:02X} seq={packet['seq']} "
@@ -373,6 +378,13 @@ def cmd_link_test(args) -> int:
     finally:
         ser.close()
     print("超时：没有匹配的 Ping 响应。检查 rfcomm 绑定、波特率、STM32 固件/接线。")
+    if raw_total == 0:
+        print("RX：0 字节 —— 多半 SPP 未真正连接，或 STM32 未上电/接线不对。")
+        print("  试：bluetoothctl → trust/connect MAC；或 sudo rfcomm connect 0；")
+        print("  车已上电后 timeout 5 sudo cat /dev/rfcomm0 | xxd")
+    else:
+        print(f"RX：{raw_total} 字节（有数据但无 Ping RSP，可能波特率/固件/线序）")
+        print("  首段 hex:", raw_sample.hex(" ").upper())
     return 1
 
 

@@ -107,10 +107,8 @@ func main() {
 				ApplyAction(batch.Actions[i])
 			}
 		}
-		for i := 0; i < batch.ReplyN; i++ {
-			if batch.Replies[i].Valid {
-				writeFrame(batch.Replies[i].Frame)
-			}
+		if batch.ReplyN > 0 {
+			flushReplies(&batch)
 		}
 		servicePS2Recovery(nowMs, st.Armed)
 		if nowMs-lastTelemetryMs >= TELEMETRY_INTERVAL_MS {
@@ -119,6 +117,12 @@ func main() {
 				SendTelemetry(&st, telemetrySeq)
 				telemetrySeq++
 			}
+		}
+		ServiceDisplay(nowMs, &st)
+		// PC13 低电平点亮。启动六次翻转结束后灯是灭的，电源灯会一直亮，
+		// 看起来像没跑起来。主循环每 500ms 翻一次，作为还活着的指示。
+		if tick%50 == 0 {
+			led.Set(!led.Get())
 		}
 		tick++
 	}

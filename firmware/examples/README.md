@@ -6,8 +6,8 @@
 AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 `board.Arcade`（仅 Tracking5 不同）。
 
-> **安全**：`motor`、`manual_ps2`、`motor_calib`、`speed_pid_tune`、`servo`、`servo_ps2` 会真实驱动执行器。
-> 首次运行必须架起车轮；`motor`/`manual_ps2` 须 START 解锁；`speed_pid_tune` 含满速开环与多次阶跃。
+> **安全**：`motor`、`manual_ps2`、`manual_motor_sonar`、`motor_calib`、`speed_pid_tune`、`servo`、`servo_ps2` 会真实驱动执行器。
+> 首次运行必须架起车轮；`motor`/`manual_ps2`/`manual_motor_sonar` 须 START 解锁；`speed_pid_tune` 含满速开环与多次阶跃。
 
 ## 示例一览
 
@@ -19,6 +19,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612 + PS2 + OLED | TIM4 20kHz PWM；PS2 PA5..PA2；OLED 0x3C；须 TIM1 节拍补丁 | START 解锁；十字键↑↓油门 ←→差速；○ 上锁；× 刹车 |
 | `manual_ps2` | motor + servo_ps2 合并 | 电机 + PCA9685 ch0/ch15 + PS2 + OLED；须 TIM1 节拍 | 十字键开车、RY 云台；START 解锁；○ 停+回中 |
+| `manual_motor_sonar` | manual_ps2 + 超声 + 编码闭环 | 同上 + PB10/PB11；TIM3/TIM2 正交解码；follow 同一组 SpeedConfig | 开车方式同 manual_ps2；OLED 出 mm 和速度环 PWM |
 | `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
 | `speed_pid_tune` | 速度环自动调参 | 电机+编码器+OLED；须架起车轮；TIM1 节拍补丁 | Sign/MaxPulses/MinPWM → Kp/Ki 扫描；UART 出 SpeedConfig |
@@ -31,7 +32,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 
 `internal/demo` 只是共用 UART 输出，不是示例入口，不要直接烧录。
 `internal/hostlink` 解析上位机帧并写入 `hostlink.State`。`motor`、`manual_ps2`、
-`servo_ps2`、`sonar` 每圈 `Poll`：Link 武装后的 Drive/Wheel 覆盖手柄油门；
+`manual_motor_sonar`、`servo_ps2`、`sonar` 每圈 `Poll`：Link 武装后的 Drive/Wheel 覆盖手柄油门；
 转向角/脉宽/回中与声呐云台角度直接赋值。每 100ms 上报一帧 System.Telemetry，
 桌面状态栏显示武装、PS2、Link、距离和左右轮指令。桌面端先连串口再开「UART 驾驶」。
 
@@ -80,6 +81,7 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 - **架起车轮**。`motor`：START 后十字键 ↑↓ 油门、←→ 差速（左摇杆可回落）；○ 上锁；× 刹车。
 - `manual_ps2`：同上 + 转向 ch0 + RY 云台 ch15；○/SELECT 停车并舵机回中；失联自动 Stop。
+- `manual_motor_sonar`：同上再加 HC-SR04、正交编码和 follow 的速度环。给油门后灯仍翻转且松杆能停，说明这组还没复现 follow 的卡死；灯停、轮子不停，则问题出在编码或闭环。
 - **标定用 `motor_calib`**；卡死因子对照见 `motor_bisect`。
 - 若电机不转：查 TB6612 STBY、电池、PB8/PB9；极性用 `Calib`，勿改混控符号。
 

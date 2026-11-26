@@ -1,0 +1,4 @@
+{
+	"inherits": ["bluepill"],
+	"linkerscript": "targets/bluepill-follow.ld"
+}

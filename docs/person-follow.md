@@ -92,9 +92,9 @@ PING 每 200ms 一次，只说明线还通。它不刷新驾驶计时。只留 P
 | 1 | 超声舵机 | 锁在 90°，正前方。扫描命令被丢掉，门控才打得到车头 |
 | 2 | 水平 | 只发 1.5ms 中位脉宽。通道留着，不搜索 |
 
-本固件没有 OLED。电机、编码器和速度环标定沿用 Arcade 那一组初值（满速 370 脉冲/50ms）。没标定之前，轮子不转先用已有的 `host/pi4b` 发 `closedloop 0`，不要把跟随油门调到 60 以上。`StallPWM` 是 60，堵转约 1 秒会锁存并解除武装。
+OLED 是 0x3C 的 8 行状态：模式、武装、声呐、红外、油门、转向、俯仰、障碍、编码器、PS2、故障原因。刷屏和舵机共用 I2C1，显示让路给舵机。电机、编码器和速度环标定沿用 Arcade 那一组初值（满速 370 脉冲/50ms）。没标定之前，轮子不转先用已有的 `host/pi4b` 发 `closedloop 0`，不要把跟随油门调到 60 以上。`StallPWM` 是 60，堵转约 1 秒会锁存并解除武装。
 
-编译体积：flash 31996 字节，RAM 4508 字节（不含还没做的显示）。
+编译体积：flash 35824 字节，RAM 4552 字节。
 
 ## 在笔记本上
 
@@ -119,9 +119,15 @@ go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
 
 先 `rpicam-hello --timeout 1000` 确认 CSI 有画面。OpenCV 用现成的，不要为了 DNN 再编一遍。推理库用仓库里的 `lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0`，`CGO_ENABLED=1`，Go 1.25.1。从仓库根启动时不用再传 `-ort`。
 
-默认采集管道是 640×480 的 libcamera GStreamer。OpenCV 没编 GStreamer 时改 `-camera 0`。
+默认 `-camera 0`（V4L2）。若 OpenCV 带 GStreamer，可用 libcamerasrc 管道，见 `vision/follow/camera_cv.go` 注释。
 
-架空、轮子离地：
+架空、轮子离地。笔记本蓝牙用 `/dev/rfcomm0`：打开节点后还要几秒才连上，程序会先等到小车的字节再发命令。
+
+```bash
+go run -tags ort ./vision/follow/cmd/follow -bench -port /dev/rfcomm0 -baud 115200
+```
+
+树莓派串口：
 
 ```bash
 go run -tags ort ./vision/follow/cmd/follow -bench -port /dev/serial0 -baud 115200

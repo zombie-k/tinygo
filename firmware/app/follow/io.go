@@ -10,6 +10,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/comm"
 	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/encoder"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
@@ -56,6 +57,14 @@ var (
 	lastInputs   control.Inputs
 	lastFrame    control.DriveFrame
 	telemetrySeq uint8
+
+	display      *oled.Device
+	displayOK    bool
+	displayFails uint8
+	displayDirty bool
+	lastDrawMs   = -DRAW_INTERVAL_MS
+	lastFlushMs  = -FLUSH_INTERVAL_MS
+	dmaStartMs   int64
 )
 
 func setup() {
@@ -100,12 +109,17 @@ func setup() {
 	pca = pca9685.New(machine.I2C1, 0x40)
 	pca.Configure(pca9685.PWMConfig{Period: servo.PERIOD_NS})
 	servos = servo.New(&pca)
-
-	// 上电先把三路舵机放到安全位置：超声正前、俯仰前视、水平中位。
-	// 之后水平轴不再接受任何目标，只重复这个中位脉宽。
 	holdSonarForward()
 	holdYawCenter()
 	setPitchAngle(90)
+
+	// OLED 在 0x3C，和 PCA9685 共用 I2C1。Init 阻塞刷一帧黑屏，再写一行启动字，
+	// 这样 PS2 握手即使多花一点时间，屏幕上也已经能看出这是 follow。
+	display = oled.New(machine.I2C1, 0x3C)
+	display.Init()
+	display.ShowLineBytes(0, []byte("follow boot"))
+	display.Flush()
+	displayOK = true
 }
 
 func configurePS2() {
@@ -257,6 +271,9 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	} else {
 		drive.Stop()
 	}
+	if servos == nil {
+		return
+	}
 	holdSonarForward()
 	holdYawCenter()
 	if pitchPulse {
@@ -275,6 +292,9 @@ func clearHostPitch() {
 // ApplyAction 只接受俯仰。超声扫描命令丢掉，否则门控打到的就不是车头前方。
 // 水平通道没有对应的协议命令，这里也不给它转。
 func ApplyAction(a comm.Action) {
+	if servos == nil {
+		return
+	}
 	switch a.Kind {
 	case comm.ACTION_STEERING_ANGLE:
 		pitchPulse = false
@@ -291,11 +311,20 @@ func ApplyAction(a comm.Action) {
 	}
 }
 
+func i2cBusy() bool {
+	return display != nil && display.Busy()
+}
+
 func holdYawCenter() {
-	if yawCached {
+	if yawCached || servos == nil {
 		return
 	}
-	servos.SetPulse(yawChannel, servo.MID_PULSE_NS)
+	if i2cBusy() {
+		return
+	}
+	i2cbus.RunControl(func() {
+		servos.SetPulse(yawChannel, servo.MID_PULSE_NS)
+	})
 	yawCached = true
 }
 
@@ -303,25 +332,50 @@ func holdSonarForward() {
 	if sonarHeld {
 		return
 	}
-	servos.SetAngle(sonarChannel, 90)
+	if !HasSonarServoPWM {
+		sonarHeld = true
+		return
+	}
+	if servos == nil || i2cBusy() {
+		return
+	}
+	i2cbus.RunControl(func() {
+		servos.SetAngle(sonarChannel, 90)
+	})
 	sonarHeld = true
 }
 
 func setPitchAngle(angle int) {
+	if servos == nil {
+		return
+	}
 	key := int32(angle)
 	if pitchCached && !pitchPulse && key == lastPitchKey {
 		return
 	}
-	servos.SetAngle(pitchChannel, angle)
+	if i2cBusy() {
+		return
+	}
+	i2cbus.RunControl(func() {
+		servos.SetAngle(pitchChannel, angle)
+	})
 	lastPitchKey = key
 	pitchCached = true
 }
 
 func setPitchPulse(pulseNs int32) {
+	if servos == nil {
+		return
+	}
 	if pitchCached && pitchPulse && pulseNs == lastPitchKey {
 		return
 	}
-	servos.SetPulse(pitchChannel, pulseNs)
+	if i2cBusy() {
+		return
+	}
+	i2cbus.RunControl(func() {
+		servos.SetPulse(pitchChannel, pulseNs)
+	})
 	lastPitchKey = pulseNs
 	pitchCached = true
 }
@@ -363,5 +417,43 @@ func SendTelemetry(st *control.State, seq uint8) {
 	}
 	t.EncL = encL
 	t.EncR = encR
-	writeFrame(protocol.EncodeTelemetry(t, seq))
+	writeTelemetryFrame(protocol.EncodeTelemetry(t, seq))
+}
+
+// ServiceDisplay 每 250ms 重绘整屏，然后最多每 50ms 尝试 FlushAsync。
+// 整帧 DMA 约 23ms。舵机和屏幕共用 I2C1，Busy 超过 100ms 就 AbortDMA，
+// 避免总线锁死之后俯仰写不出去。连续 5 次启动失败则关掉显示，控制循环继续。
+func ServiceDisplay(nowMs int64, st *control.State) {
+	if !displayOK || display == nil {
+		return
+	}
+	if display.Busy() && dmaStartMs != 0 && nowMs-dmaStartMs >= DMA_ABORT_MS {
+		oled.AbortDMA()
+		dmaStartMs = 0
+	}
+	if nowMs-lastDrawMs >= DRAW_INTERVAL_MS {
+		lastDrawMs = nowMs
+		Draw(display, st)
+		displayDirty = true
+	}
+	if !displayDirty || nowMs-lastFlushMs < FLUSH_INTERVAL_MS {
+		return
+	}
+	lastFlushMs = nowMs
+	if display.FlushAsync() {
+		dmaStartMs = nowMs
+		displayDirty = false
+		displayFails = 0
+		return
+	}
+	if display.Busy() {
+		return
+	}
+	dmaStartMs = 0
+	if displayFails < 255 {
+		displayFails++
+		if displayFails >= 5 {
+			displayOK = false
+		}
+	}
 }

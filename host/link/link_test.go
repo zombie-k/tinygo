@@ -1,6 +1,7 @@
 package link
 
 import (
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -174,6 +175,16 @@ func TestPendingQueueDropsOldest(t *testing.T) {
 	}
 }
 
+func TestDiscardPending(t *testing.T) {
+	c := &Conn{}
+	c.queueFrame(telemetryFrame(1))
+	c.queueFrame(telemetryFrame(2))
+	c.DiscardPending()
+	if _, ok := c.takePending(); ok {
+		t.Fatal("pending frames survived DiscardPending")
+	}
+}
+
 // TestRequestTimesOut 验证未收到匹配响应时仍按 c.timeout 返回 ErrTimeout，
 // 队列改动没有放宽超时语义。
 func TestRequestTimesOut(t *testing.T) {
@@ -181,6 +192,61 @@ func TestRequestTimesOut(t *testing.T) {
 	if _, err := c.Request(StatusFrame(1)); err != ErrTimeout {
 		t.Fatalf("Request err = %v, want ErrTimeout", err)
 	}
+}
+
+// TestWaitConnectedQueuesEarlyFrame 验证蓝牙连上时第一批字节里的遥测留在队列，
+// 不因为等连接而被丢掉。
+func TestWaitConnectedQueuesEarlyFrame(t *testing.T) {
+	tel := telemetryFrame(9)
+	port := &fakePort{chunks: [][]byte{{}, frameBytes(t, tel)}}
+	c := &Conn{port: port, timeout: time.Second}
+	if err := c.waitConnected(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.pending) != 1 || c.pending[0].Seq != 9 {
+		t.Fatalf("pending = %+v", c.pending)
+	}
+}
+
+// TestWaitConnectedTimesOut 验证一直没有字节时在截止时间返回 ErrTimeout。
+func TestWaitConnectedTimesOut(t *testing.T) {
+	c := &Conn{port: &fakePort{}, timeout: time.Second}
+	err := c.waitConnected(time.Now().Add(40 * time.Millisecond))
+	if err != ErrTimeout {
+		t.Fatalf("err = %v, want ErrTimeout", err)
+	}
+}
+
+func TestIsRFComm(t *testing.T) {
+	if !isRFComm("/dev/rfcomm0") || !isRFComm("rfcomm1") {
+		t.Fatal("rfcomm should wait for the bluetooth link")
+	}
+	if isRFComm("/dev/ttyUSB0") || isRFComm("/dev/serial0") {
+		t.Fatal("wired ports must not use the bluetooth wait")
+	}
+}
+
+// TestLiveRFCommPing 在本机蓝牙小车上确认 open 会等到链路，再收到 Ping OK。
+// 默认跳过，避免没有小车的环境失败。RFCOMM_PING=1 时才打开 /dev/rfcomm0。
+func TestLiveRFCommPing(t *testing.T) {
+	if os.Getenv("RFCOMM_PING") == "" {
+		t.Skip("set RFCOMM_PING=1 to ping the car")
+	}
+	t0 := time.Now()
+	conn, err := Open("/dev/rfcomm0", 115200, 500*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	t.Logf("link up after %s", time.Since(t0).Round(time.Millisecond))
+	rsp, err := conn.Request(PingFrame(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rsp.Payload) == 0 || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("ping payload %v", rsp.Payload[:rsp.Len])
+	}
+	t.Logf("PING OK after %s", time.Since(t0).Round(time.Millisecond))
 }
 
 // TestStatusFlagNamesDistinguishesIMUCapability 验证 Status 的 bit4 渲染为

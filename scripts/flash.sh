@@ -3,5 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TARGET="${1:-./firmware/app/akeman}"
+TGT=bluepill
+case "$TARGET" in
+*firmware/app/follow|*/follow)
+	TGT=./targets/bluepill-follow.json
+	;;
+esac
 env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH \
-  tinygo flash -target=bluepill "$TARGET"
+  tinygo flash -target="$TGT" "$TARGET"

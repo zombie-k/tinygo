@@ -14,9 +14,11 @@ import (
 // 采集只用树莓派上已经编好的 OpenCV：CSI 出来是 BGR，这里转成 image.RGBA
 // 交给 letterbox。推理不进 OpenCV DNN。只保留最新一帧，检测慢的时候旧帧被盖掉。
 
-// DefaultCamera 是树莓派 CSI 的一条 GStreamer 管道。OpenCV 若没编进 GStreamer，
-// 进程用 -camera 0 打开 /dev/video0。drop 和 max-buffers 让管道本身也不堆帧。
-const DefaultCamera = "libcamerasrc ! video/x-raw,width=640,height=480,framerate=15/1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1"
+// DefaultCamera 默认用 V4L2 设备 0（libcamera-v4l2 常见）。OpenCV 带 GStreamer 时
+// 可改 -camera 为下列管道字符串：
+//
+//	libcamerasrc ! video/x-raw,width=640,height=480,framerate=15/1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1
+const DefaultCamera = "0"
 
 // CaptureLatest 不停读摄像头，把最新一帧放进 dst。调用方用 Load 取走，不要在这里做检测。
 func CaptureLatest(ctx context.Context, camera string, dst *Slot[image.Image]) error {

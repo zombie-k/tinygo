@@ -71,6 +71,8 @@ func enterLink(ctx context.Context, conn *link.Conn) error {
 			return fmt.Errorf("startup dev=0x%02X cmd=0x%02X result=%d", f.Dev, f.Cmd, code)
 		}
 	}
+	// 三帧都已 OK。队列里剩下的是进 Link 之前的遥测，mode 仍是 0。
+	conn.DiscardPending()
 	return nil
 }
 
@@ -78,6 +80,8 @@ func enterLink(ctx context.Context, conn *link.Conn) error {
 func hold(ctx context.Context, conn *link.Conn, latest *Slot[Command], phases []Command) error {
 	var prev Command
 	var lastDrive, lastPing, lastPitch time.Time
+	// 武装应答之后，串口缓冲里还可能有一两帧旧遥测。这段时间内 mode=0 不算掉线。
+	grace := time.Now().Add(400 * time.Millisecond)
 	send := func(cmd Command) error {
 		now := time.Now()
 		before := prev
@@ -114,7 +118,7 @@ func hold(ctx context.Context, conn *link.Conn, latest *Slot[Command], phases []
 			}
 			lastPing = now
 		}
-		return drain(conn)
+		return drain(conn, grace)
 	}
 	fail := func(err error) error {
 		_ = sendStop(conn)
@@ -150,7 +154,7 @@ func hold(ctx context.Context, conn *link.Conn, latest *Slot[Command], phases []
 	return sendStop(conn)
 }
 
-func drain(conn *link.Conn) error {
+func drain(conn *link.Conn, grace time.Time) error {
 	for i := 0; i < 8; i++ {
 		f, ok, err := conn.Poll(time.Millisecond)
 		if err != nil {
@@ -167,12 +171,21 @@ func drain(conn *link.Conn) error {
 			if t.DistanceMM != 0xFFFF {
 				fmt.Printf("sonar %dmm\n", t.DistanceMM)
 			}
-			if LinkBroken(t) {
-				return fmt.Errorf("link dropped mode=%d flags=0x%02X", t.Mode, t.Flags)
+			if err := telemetryFault(t, grace); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+// telemetryFault 在链路已经离开可驾驶状态时返回错误。
+// grace 之前的 mode=0 是武装前的旧遥测，丢掉，不停车。
+func telemetryFault(t protocol.Telemetry, grace time.Time) error {
+	if !LinkBroken(t) || time.Now().Before(grace) {
+		return nil
+	}
+	return fmt.Errorf("link dropped mode=%d flags=0x%02X", t.Mode, t.Flags)
 }
 
 // sendStop 按停机顺序尽力写出。某一帧失败不中断后面的帧，最后把第一个错误返回。
