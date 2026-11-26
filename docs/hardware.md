@@ -385,3 +385,16 @@ goroutine 只解析字节并入 mailbox。
 - 外设示例：[`../firmware/examples/README.md`](../firmware/examples/README.md)
 - 蓝牙工具：[`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md)
 - 验证：[`verification.md`](verification.md)
+- 行人跟随：[`person-follow.md`](person-follow.md)
+
+## 17. 跟随车的云台
+
+`firmware/follow` 用同一块 PCB 的电机、超声、红外和 PS2。PCA9685 比阿克曼多占一个通道：
+
+| 通道 | 接什么 | 跟随固件 |
+|------|--------|----------|
+| 0 | 云台俯仰舵机 | 树莓派的 `CMD_STEERING_ANGLE`。在 akeman 上这个命令号仍是前轮，不要烧错固件 |
+| 1 | 超声扫描舵机 | 锁在 90°，正前方 |
+| 2 | 云台水平舵机 | 只发 1.5ms 中位。本期不搜索 |
+
+舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md)。

@@ -4,8 +4,8 @@
 > 2026-11-24 已同步扁平重构落地：`firmware/driver`（单数）、`sonar`/`line`、
 > 单一 DMA OLED、`ButtonState` 嵌入 PS2，以及 `servo_ps2`/`oled_demo`/
 > `bluetooth` 等示例；实车验证状态以 `verification.md` 为准。
-> 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/{board,car,comm,driver}`、
-> `firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*` 为准。
+> 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/follow`、`firmware/{board,comm,driver}`、
+> `firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`、`vision/follow` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/stm32-project/` 是更早历史
 > 快照；两者只用于追溯，**不得作为修改代码的依据**。
 
@@ -22,6 +22,7 @@
 | [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环风险与关闭条件 |
 | [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | OLED/oled_demo/PS2/蓝牙/TB6612/`motor_calib`/超声/循迹/MPU/舵机/servo_ps2/编码器实机示例 |
 | [`motor-calibration.md`](motor-calibration.md) | ✅ 当前 | TB6612/L298N 极性与死区标定；推荐 `examples/motor_calib` |
+| [`person-follow.md`](person-follow.md) | ✅ 当前（未实车） | 树莓派行人跟随：差速新固件、只动俯仰的云台、OpenCV 采集 + ONNX Runtime |
 | [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
 | [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |
 
@@ -50,8 +51,8 @@
 寄存器/中断方案、`firmware/drivers`（复数）/`ultrasonic`/`tracking`、阻塞轮询
 OLED、5 ticker 调度等均已过时。当前 OLED 使用 `driver/oled`（原 oleddma）
 整帧 DMA（DMA1_Channel6/I2C1_TX；`Flush`/`FlushAsync`/`WaitIdle` +
-`i2cbus.RunControl` 抢占）；唯一生产入口是 `firmware/akeman` 与
-`firmware/arcade`。
+`i2cbus.RunControl` 抢占）。阿克曼与街机入口仍是 `firmware/akeman` 与
+`firmware/arcade`。行人跟随使用单独的差速入口 `firmware/follow`，不替换这两套。
 
 ## 阅读顺序
 
@@ -60,7 +61,8 @@ OLED、5 ticker 调度等均已过时。当前 OLED 使用 `driver/oled`（原 o
 3. 接线/烧录：`hardware.md` + `firmware/board`。
 4. 验证/回归：`verification.md` + `requirements.md` 的验收标准与追溯矩阵。
 5. 未标定/风险：`known-limitations.md`。
-6. 追溯设计动机：`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`
+6. 行人跟随：`person-follow.md`（整车）。视觉侧的设计、原理和模型导出：[`../vision/README.md`](../vision/README.md)。
+7. 追溯设计动机：`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`
    （含 As-built）；更早分层稿见同目录 2026-11-22 文档。
 
 ## 文档维护规则

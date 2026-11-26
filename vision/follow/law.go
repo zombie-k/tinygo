@@ -1,0 +1,345 @@
+package follow
+
+import (
+	"math"
+	"time"
+)
+
+// Box 是原图像素里的一个人框。检测器先在 320 模型坐标里解码，再 MapBox
+// 映回采集分辨率；控制律只看这套原图坐标，不知道相机型号和串口。
+type Box struct {
+	X, Y, W, H float64 // 左上角 + 宽高
+	Score      float64
+}
+
+// Command 是一拍要发给车的结果。油门和转向进 CMD_CHASSIS_DRIVE。
+// 俯仰不进驾驶帧：PitchSet 为真时，Pitch 是俯仰舵机目标角（0..180 度），
+// 走已有的 Steering.SetAngle。水平舵机不在这里，固件自己锁在中位。
+type Command struct {
+	Throttle int8
+	Turn     int8
+	Seen     bool
+	PitchSet bool
+	Pitch    int
+}
+
+// Params 是跟随控制律的常数。框高决定油门，水平误差决定转向。
+// 俯仰只在人已经位于水平中央、且这一拍云台不再转动时，用
+// (摄像头高度 − 躯干中心高度) / tan(俯角) 估一个距离；它和框高距离差得
+// 过大就把油门收成 0。云台还在动时不用这个角，也不用舵机角速度去开车。
+type Params struct {
+	// FrameW、FrameH 是采集画面的宽和高，单位像素。水平、垂直误差都除以对应半幅，
+	// 得到 −1..1。用摄像头分辨率，不用模型输入的 320。
+	FrameW, FrameH float64
+	// MaxThrottle 是跟随油门的上限（协议 int8）。结果夹在 0..MaxThrottle，不发倒车。
+	MaxThrottle int8
+	// MaxTurn 是转向绝对值的上限。右为正：人在画面右边时 Turn > 0，左轮更快。
+	MaxTurn int8
+	// TurnGain 把水平误差换成转向刻度。误差已经归一化到 −1..1（贴在画面最右边是 +1），
+	// 乘 TurnGain 后四舍五入，再夹到 ±MaxTurn。默认 70 时满幅会算出 70，被 MaxTurn 55 截断。
+	TurnGain float64
+	// Deadzone 是水平死区，和误差同一套 −1..1。绝对值小于它就当人已在中央，转向记 0。
+	// 默认 0.06 大约是半幅的 6%。俯仰距离核对也要求这一拍误差已经落进死区。
+	Deadzone float64
+	// NearHeight、FarHeight、MinHeight 都是框高除以 FrameH，没有单位，范围 0..1。
+	// NearHeight：框已经这么高，人太近，油门 0。
+	// FarHeight：框只有这么矮或更矮，油门封顶 MaxThrottle。两者之间按框高线性插值。
+	// MinHeight：比这还矮的框直接丢掉，避免把小框当成很远的人并打满油门。
+	NearHeight float64
+	FarHeight  float64
+	MinHeight  float64
+	// MinScore 是检测置信度下限。低于它的框不参与选人。
+	MinScore float64
+	// LostAfter 是「人没了」的等待。连续这么久没有合格框，油门和转向归零；
+	// 没到点沿用上一拍，用来跨过单个丢帧。边界取等号就停。
+	LostAfter time.Duration
+
+	// 俯仰：测到树莓派帧率中位数之前，每拍最多走 PitchStep 度。
+	ForwardPitch int // 前视角，度。人丢失且 PitchHold 结束后回到这里
+	PitchStep    int // 每个检测帧俯仰最多转动的度数。跟踪和回前视共用这一限速
+	// PitchGain 把垂直误差换成期望转动的度数。误差 −1..1（人在画面最下方是 +1），
+	// 乘 PitchGain 再乘 PitchSign，然后夹到 ±PitchStep。默认 40 时满幅想转 40°，实际只走 2°。
+	PitchGain      float64
+	VertDeadzone   float64       // 垂直误差绝对值小于它就不再动云台。和 Deadzone 同一套 −1..1
+	PitchHold      time.Duration // 油门归零之后，俯仰再停在最后角度这么久，才开始朝 ForwardPitch 收回
+	LevelPitch     int           // 舵机读数里「镜头水平」对应的角度。俯角 = (当前角 − LevelPitch) × PitchSign
+	PitchSign      float64       // 角度增大的方向。+1 表示读数变大是低头
+	CamHeightMM    float64       // 镜头离地高度，毫米。上车前按安装位置改
+	TorsoCenterMM  float64       // 框中心离地高度，毫米。全身框且脚在地面上时等于 PersonHeightMM / 2
+	PersonHeightMM float64       // 检测框对应的真实身高，毫米。框高距离 = 身高 × 焦距 / 框高像素
+	VFOVDeg        float64       // 垂直视场角，度。用来从画面高算焦距。默认按 Camera Module 3 Wide 约 67°
+	DisagreeRatio  float64       // |俯仰距离 − 框高距离| / 框高距离。超过它就把这一拍油门收成 0
+	MinPitchDeg    float64       // 俯角绝对值小于它时 tan 不可靠，这一拍不拿俯仰核对距离
+}
+
+// DefaultParams 的数是上地前的初值。frameW、frameH 用采集分辨率，不是模型的 320。
+// 高度和视场角是几何初值，不是已经标定过的测量；差得过大时的反应是停车，不是加速。
+// YOLOv8n 的 person 框是全身。人完整入画、脚在地面上时，框中心离地是身高的一半。
+func DefaultParams(frameW, frameH float64) Params {
+	const personMM = 1700
+	return Params{
+		FrameW: frameW, FrameH: frameH,
+		MaxThrottle: 25,
+		MaxTurn:     55,
+		TurnGain:    70,
+		Deadzone:    0.06,
+		NearHeight:  0.55,
+		FarHeight:   0.18,
+		MinHeight:   0.08,
+		MinScore:    0.45,
+		LostAfter:   300 * time.Millisecond,
+
+		ForwardPitch:   90,
+		PitchStep:      2,
+		PitchGain:      40,
+		VertDeadzone:   0.06,
+		PitchHold:      500 * time.Millisecond,
+		LevelPitch:     90,
+		PitchSign:      1,
+		CamHeightMM:    200,
+		TorsoCenterMM:  personMM / 2,
+		PersonHeightMM: personMM,
+		VFOVDeg:        67,
+		DisagreeRatio:  0.40,
+		MinPitchDeg:    5,
+	}
+}
+
+// Tracker 记住上一拍有人时的指令，用来跨过单个丢帧；也记住俯仰角，
+// 因为云台每拍只走一小步，目标角不能只从当前这一帧的像素重算。
+type Tracker struct {
+	p        Params
+	last     Command
+	lastSeen time.Time
+	seen     bool
+	pitch    int
+}
+
+func NewTracker(p Params) *Tracker {
+	return &Tracker{p: p, pitch: p.ForwardPitch}
+}
+
+// Update 根据这一拍的框计算油门、转向和俯仰目标。
+// 没有合格的人时：未满 LostAfter 沿用上一拍油门和转向；满了就归零。
+// 俯仰在归零之后再保持 PitchHold，然后每拍朝前视角走一步。不做水平搜索。
+func (tr *Tracker) Update(now time.Time, boxes []Box) Command {
+	p := tr.p
+	if p.FrameW == 0 || p.FrameH == 0 {
+		return Command{}
+	}
+	b, ok := pick(p, boxes)
+	if !ok {
+		return tr.lost(now)
+	}
+	cmd := tr.commandFor(b)
+	cmd.Seen = true
+	tr.last = cmd
+	tr.lastSeen = now
+	tr.seen = true
+	return cmd
+}
+
+// lost 处理这一拍没有合格的人。从未见到人时只把云台放在前视角。
+func (tr *Tracker) lost(now time.Time) Command {
+	p := tr.p
+	if !tr.seen {
+		return Command{PitchSet: true, Pitch: tr.pitch}
+	}
+	since := now.Sub(tr.lastSeen)
+	if since < p.LostAfter {
+		prev := tr.last
+		prev.Seen = false
+		return prev
+	}
+	// 油门和转向到点就停。俯仰先停在最后的角度，避免人只是眨眼就被云台甩回。
+	if since < p.LostAfter+p.PitchHold {
+		return Command{PitchSet: true, Pitch: tr.pitch}
+	}
+	tr.stepToward(p.ForwardPitch)
+	return Command{PitchSet: true, Pitch: tr.pitch}
+}
+
+// commandFor 先算转向和框高油门，再让俯仰朝躯干迈一步。
+// 只有水平误差已在死区里、并且这一步没有真的转动，才允许俯仰距离否决油门。
+func (tr *Tracker) commandFor(b Box) Command {
+	p := tr.p
+	err := horizontalErr(p, b)
+	turn := int8(clamp(math.Round(err*p.TurnGain), float64(-p.MaxTurn), float64(p.MaxTurn)))
+	th := throttleFromHeight(p, b.H/p.FrameH)
+
+	pitch, moved := tr.trackPitch(b)
+	// err==0 表示人在水平中央；moved 表示云台这一拍还在动。两者都安静时，
+	// 俯仰角才是距离，而不是舵机正在扫过的一个中间读数。
+	if err == 0 && !moved && distancesDisagree(p, pitch, b.H) {
+		th = 0
+	}
+	return Command{Throttle: th, Turn: turn, PitchSet: true, Pitch: pitch}
+}
+
+// horizontalErr 把人框中心相对画面中心的像素差，收成半幅画面的比例。
+// 人在正中是 0，中心刚好落在右边缘是 +1，左边缘是 −1。除以半幅而不是整幅，
+// 这样 ±1 正好对应「还能看见的最偏位置」，TurnGain 才不用跟着分辨率改。
+// 框有一部分已经出画时，中心会算出 ±1 以外，夹回 ±1：再偏也没有更多画面可转。
+func horizontalErr(p Params, b Box) float64 {
+	cx := b.X + b.W/2
+	err := (cx - p.FrameW/2) / (p.FrameW / 2)
+	err = clamp(err, -1, 1)
+	if math.Abs(err) < p.Deadzone {
+		return 0
+	}
+	return err
+}
+
+// throttleFromHeight 把框高比线性映到 0..MaxThrottle。
+// 框越高人越近，近到 NearHeight 就停；远到 FarHeight 就封顶。跟随不发倒车。
+func throttleFromHeight(p Params, h float64) int8 {
+	var throttle float64
+	switch {
+	case h >= p.NearHeight:
+		throttle = 0
+	case h <= p.FarHeight:
+		throttle = float64(p.MaxThrottle)
+	default:
+		span := p.NearHeight - p.FarHeight
+		if span == 0 {
+			return 0
+		}
+		throttle = float64(p.MaxThrottle) * (p.NearHeight - h) / span
+	}
+	return int8(clamp(math.Round(throttle), 0, float64(p.MaxThrottle)))
+}
+
+// trackPitch 把躯干往画面垂直中央带。正的垂直误差表示人在中线下方，
+// PitchSign 为 +1 时增大舵机角（低头）。变化量先按增益算出，再夹到每拍一步。
+func (tr *Tracker) trackPitch(b Box) (pitch int, moved bool) {
+	p := tr.p
+	cy := b.Y + b.H/2
+	verr := (cy - p.FrameH/2) / (p.FrameH / 2)
+	verr = clamp(verr, -1, 1)
+	if math.Abs(verr) < p.VertDeadzone {
+		verr = 0
+	}
+	step := float64(p.PitchStep)
+	if step < 1 {
+		step = 1
+	}
+	delta := math.Round(verr * p.PitchGain * p.PitchSign)
+	delta = clamp(delta, -step, step)
+	return tr.applyPitchDelta(int(delta))
+}
+
+// stepToward 在人已经丢失、保持时间也过了之后，把俯仰角朝前视角度收回。
+// 仍然每拍只走 PitchStep，和跟踪时同一条限速。
+func (tr *Tracker) stepToward(target int) {
+	delta := target - tr.pitch
+	step := tr.p.PitchStep
+	if step < 1 {
+		step = 1
+	}
+	switch {
+	case delta > step:
+		delta = step
+	case delta < -step:
+		delta = -step
+	}
+	tr.applyPitchDelta(delta)
+}
+
+func (tr *Tracker) applyPitchDelta(delta int) (pitch int, moved bool) {
+	next := tr.pitch + delta
+	if next < 0 {
+		next = 0
+	}
+	if next > 180 {
+		next = 180
+	}
+	moved = next != tr.pitch
+	tr.pitch = next
+	return next, moved
+}
+
+// distancesDisagree 比较两种单目距离。俯仰距离是镜头到躯干中心的斜距投影：
+//
+//	d = (摄像头高度 − 躯干中心高度) / tan(俯角)
+//
+// 俯角 = (舵机角 − 水平角) × PitchSign，低头为正。摄像头比躯干低时要抬头，
+// 俯角为负，分子也是负的，商才是正的前方距离。
+// 框高距离用针孔：焦距 f = (画面高/2) / tan(垂直视场/2)，d = 身高 × f / 框高像素。
+// 任一距离不可用（贴着水平、视场或框高为 0）时不否决，油门仍由框高决定。
+func distancesDisagree(p Params, pitch int, boxH float64) bool {
+	dp, okP := pitchDistanceMM(p, pitch)
+	db, okB := boxDistanceMM(p, boxH)
+	if !okP || !okB || db <= 0 {
+		return false
+	}
+	return math.Abs(dp-db)/db > p.DisagreeRatio
+}
+
+func pitchDistanceMM(p Params, pitch int) (float64, bool) {
+	sign := p.PitchSign
+	if sign == 0 {
+		sign = 1
+	}
+	depDeg := (float64(pitch) - float64(p.LevelPitch)) * sign
+	if math.Abs(depDeg) < p.MinPitchDeg {
+		return 0, false
+	}
+	d := (p.CamHeightMM - p.TorsoCenterMM) / math.Tan(depDeg*math.Pi/180)
+	if d <= 0 || math.IsNaN(d) || math.IsInf(d, 0) {
+		return 0, false
+	}
+	return d, true
+}
+
+func boxDistanceMM(p Params, boxH float64) (float64, bool) {
+	if boxH <= 1 || p.FrameH <= 1 || p.VFOVDeg <= 1 || p.PersonHeightMM <= 0 {
+		return 0, false
+	}
+	focal := (p.FrameH / 2) / math.Tan(p.VFOVDeg*math.Pi/180/2)
+	d := p.PersonHeightMM * focal / boxH
+	if d <= 0 || math.IsNaN(d) || math.IsInf(d, 0) {
+		return 0, false
+	}
+	return d, true
+}
+
+func pick(p Params, boxes []Box) (Box, bool) {
+	var best Box
+	found := false
+	for _, b := range boxes {
+		if b.Score < p.MinScore || p.FrameH == 0 || b.H/p.FrameH < p.MinHeight {
+			continue
+		}
+		if !found || better(p, b, best) {
+			best = b
+			found = true
+		}
+	}
+	return best, found
+}
+
+// better 为真表示 a 比 b 更该跟。先比面积，再比谁的水平中心更靠近画面中心，
+// 再比分数。都一样时留下先出现的那个：调用方只在 a 严格更好时替换。
+func better(p Params, a, b Box) bool {
+	aa := a.W * a.H
+	ba := b.W * b.H
+	if aa != ba {
+		return aa > ba
+	}
+	ac := math.Abs(a.X + a.W/2 - p.FrameW/2)
+	bc := math.Abs(b.X + b.W/2 - p.FrameW/2)
+	if ac != bc {
+		return ac < bc
+	}
+	return a.Score > b.Score
+}
+
+func clamp(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

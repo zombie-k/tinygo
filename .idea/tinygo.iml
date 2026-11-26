@@ -8,7 +8,7 @@
   <component name="Go" enabled="true">
     <buildTags>
       <option name="os" value="linux" />
-      <option name="arch" value="arm" />
+      <option name="arch" value="amd64" />
       <option name="customFlags">
         <array>
           <option value="cortexm" />
@@ -27,6 +27,7 @@
           <option value="scheduler.tasks" />
           <option value="serial.uart" />
           <option value="tinygo.unicore" />
+          <option value="ort" />
         </array>
       </option>
     </buildTags>

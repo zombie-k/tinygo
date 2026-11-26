@@ -26,6 +26,9 @@
 | `firmware/akeman/ui.go` | 8 行 OLED 画面 | 只写 framebuffer，绝不直接碰 I2C |
 | `firmware/akeman/uart.go` | 收包 mailbox + 少量命令辅助 | 与 `comm` 配合，避免入口膨胀 |
 | `firmware/arcade/{main,config,io,ui,uart}.go` | 同上，Arcade 差异见下 | 两车共享纯控制核心，但不合并底盘算法 |
+| `firmware/follow` | 行人跟随差速固件：10ms 环、Link 前进门控、俯仰云台、水平锁中 | 组装现有驱动；不改三套旧入口，也不改 `control/link.go` |
+| `vision/follow` | 跟随库 `package follow`：控制律、YOLO 解码、串口节拍 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
+| `vision/follow/cmd/follow` | 树莓派进程 | 只做装配：OpenCV 采集、ONNX Runtime、调用 `vision/follow` |
 | `firmware/control` | 模式仲裁、安全状态机、Manual/Line/Auto/Link、避障 FSM、PID、混控 | **纯包**：不导入 `machine`、驱动或 `time`；可 `go test` |
 | `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 纯包，只依赖 `control` 与 `pkg/protocol` |
 | `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG` | 引脚真相只有一份 |

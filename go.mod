@@ -12,5 +12,7 @@ require (
 require (
 	github.com/creack/goselect v0.1.2 // indirect
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510 // indirect
+	github.com/yalue/onnxruntime_go v1.21.0 // indirect
+	gocv.io/x/gocv v0.35.0 // indirect
 	golang.org/x/sys v0.19.0 // indirect
 )
