@@ -35,7 +35,7 @@ go test -count=1 \
 
 # 3b) 上位机共享串口/帧队列的单元测试（fake serial port）。
 echo "== go test: host link =="
-go test -count=1 ./host/internal/link
+go test -count=1 ./host/link
 
 # 4) 上位机 Go 工具编译检查（不运行、不需要串口）。
 echo "== go build: host =="

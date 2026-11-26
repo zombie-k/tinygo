@@ -26,7 +26,7 @@ AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
 - Golden 帧：`System.Ping`、seq `0x2A` → `AA 55 01 01 00 01 2A 00 0C ED`。
 - 响应载荷首字节为结果码：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、
   `3 BAD_PARAM`、`4 BUSY`、`5 NOT_ARMED`、`6 UNSUPPORTED`。
-- `host/internal/link` 的 `Conn.Poll/Request` 会把同一次串口 Read 解出的
+- `host/link` 的 `Conn.Poll/Request` 会把同一次串口 Read 解出的
   多余帧放入 pending 队列（上限 32，满时丢最旧），下次调用先取队列；
   遥测/其他响应不会因一次只取一帧而丢失。
 - 固件侧车型能力先于权限：Arcade 的 `Steering.*` 与 `IMU.ResetYaw`

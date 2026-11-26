@@ -15,7 +15,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/zombie-k/tinygo/host/internal/link"
+	"github.com/zombie-k/tinygo/host/link"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/simulatedsimian/joystick"
-	"github.com/zombie-k/tinygo/host/internal/link"
+	"github.com/zombie-k/tinygo/host/link"
 )
 
 const (
