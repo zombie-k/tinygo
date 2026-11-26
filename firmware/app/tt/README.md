@@ -31,7 +31,7 @@ Line / Auto / Link。
 ./scripts/build-cars.sh
 ./scripts/flash-tt.sh
 # 或
-./scripts/flash.sh ./firmware/tt
+./scripts/flash.sh ./firmware/app/tt
 ```
 
 ## 手柄

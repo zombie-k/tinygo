@@ -4,7 +4,7 @@
 - 状态：桌上的纯 Go 测试已通过，差速固件能编过 Blue Pill；**还没有架空，也没有上地**
 - 库：`vision/follow`（`package follow`。控制律、解码、串口节拍。笔记本 `go test` 测这里）
 - 树莓派进程：`vision/follow/cmd/follow`（`package main`。OpenCV 采集 + ONNX Runtime，调用上面的库）
-- 固件：`firmware/follow`（STM32 的 TinyGo 入口，和 `akeman` 一样必须是 `package main`。不烧 `akeman` / `arcade` / `tt`）
+- 固件：`firmware/app/follow`（STM32 的 TinyGo 入口，和 `akeman` 一样必须是 `package main`。不烧 `akeman` / `arcade` / `tt`）
 - 过程稿：`docs/superpowers/plans/2026-11-26-person-follow.md`。和本文或代码不一致时，以代码和本文为准；过程稿文首「最终决策」仍然约束实现，后文与它冲突的地方已经按文首改过
 
 树莓派看见人，差速车慢速把人保持在画面水平中央。云台有两个自由度，本期只动俯仰，水平锁在中位。系统不认识是哪一个人，只认 COCO 的 person。
@@ -13,7 +13,7 @@
 
 树莓派 4B 用已经编好的 OpenCV 从 CSI 取 BGR，再用 ONNX Runtime 跑 YOLOv8n（输入 320）。控制律是纯 Go，算出油门、转向和俯仰角。底盘每 100ms 发一帧已有的 `CMD_CHASSIS_DRIVE`。检测慢的时候，发送循环继续用槽里的最新指令，不等推理返回。
 
-STM32F103 跑 `firmware/follow`。它把现有的 TB6612、编码器、超声、红外、PS2 和 PCA9685 装进一条 10ms 循环。驾驶帧经 `ArcadeMix` 变成左右轮速。超声和红外的前进门控写在这套固件自己的 Link 路径里，不改 `firmware/control/link.go`。
+STM32F103 跑 `firmware/app/follow`。它把现有的 TB6612、编码器、超声、红外、PS2 和 PCA9685 装进一条 10ms 循环。驾驶帧经 `ArcadeMix` 变成左右轮速。超声和红外的前进门控写在这套固件自己的 Link 路径里，不改 `firmware/control/link.go`。
 
 笔记本只跑 `go test`，以及用 `-image` 对一张照片打框。上车推理只在树莓派上做。
 
@@ -76,7 +76,7 @@ PING 每 200ms 一次，只说明线还通。它不刷新驾驶计时。只留 P
 
 ## 固件
 
-`firmware/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Link 超时 500ms，和另外三套一样。PS2 的 SELECT 仍然退出 Link 并解除武装。
+`firmware/app/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Link 超时 500ms，和另外三套一样。PS2 的 SELECT 仍然退出 Link 并解除武装。
 
 前进门控在调用 `control.Update` 之前改写这一拍的油门，速度环因此看到的是已经收过的目标。`control/link.go` 没有改。
 
@@ -99,7 +99,7 @@ PING 每 200ms 一次，只说明线还通。它不刷新驾驶计时。只留 P
 ## 在笔记本上
 
 ```bash
-go test ./vision/follow/ ./firmware/follow/ -count=1
+go test ./vision/follow/ ./firmware/app/follow/ -count=1
 ```
 
 这两条都不链接 OpenCV，也不链接 ONNX Runtime。带 `//go:build ort` 的采集、推理和 `main` 不参与这条测试。
@@ -140,7 +140,7 @@ go run -tags ort ./vision/follow/cmd/follow -port /dev/serial0 -baud 115200 \
 
 ```bash
 ./scripts/build.sh
-./scripts/flash.sh ./firmware/follow
+./scripts/flash.sh ./firmware/app/follow
 ```
 
 声呐正前方约 20cm 放一块板时，两侧轮子都应停。拿到 40cm 以外再转。空地上若超声已经小于 350mm，多半是打到地面或俯仰压得太低：把俯仰回到前视，并确认超声舵机朝前。不要在树莓派里关掉这道门。

@@ -1,7 +1,7 @@
 //go:build ort
 
 // 树莓派上的跟随进程。只负责把库接起来：串口、检测、摄像头。
-// 控制律在 vision/follow，底盘固件在 firmware/follow。
+// 控制律在 vision/follow，底盘固件在 firmware/app/follow。
 // -image 只对一张照片打框，不打开串口。-bench 只发驾驶帧，不加载模型。
 package main
 

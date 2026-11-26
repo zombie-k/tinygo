@@ -1,6 +1,6 @@
 # 视觉跟随
 
-树莓派看见人，算出油门、转向和俯仰角，按已有串口协议发给 `firmware/follow`。这个目录只讲视觉这一侧：怎么设计、代码怎么接、几何原理，以及模型怎么导出。底盘门控、烧录和实车步骤在 [`docs/person-follow.md`](../docs/person-follow.md)。
+树莓派看见人，算出油门、转向和俯仰角，按已有串口协议发给 `firmware/app/follow`。这个目录只讲视觉这一侧：怎么设计、代码怎么接、几何原理，以及模型怎么导出。底盘门控、烧录和实车步骤在 [`docs/person-follow.md`](../docs/person-follow.md)。
 
 包在 `vision/follow`（`package follow`）。树莓派进程在 `vision/follow/cmd/follow`。权重放在 `vision/follow/models/`，`*.onnx` 不进 git。
 
@@ -12,7 +12,7 @@
 |------|--------|----|
 | `vision/follow` | 笔记本 `go test`，也被树莓派进程 import | `follow` |
 | `vision/follow/cmd/follow` | 树莓派。OpenCV 采集，ONNX Runtime 推理 | `main`，构建标签 `ort` |
-| `firmware/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口） |
+| `firmware/app/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口） |
 
 图像不进 STM32。视觉侧不新造命令号，不改 `akeman` / `arcade` / `tt`。水平舵机由固件锁在中位，这里不发水平角。
 
@@ -36,7 +36,7 @@ linkrun.go  RunLink
     │  sched.go       100ms 驾驶、俯仰变化立刻发、200ms PING
     │  linkframes.go  组已有协议帧
     ▼
-host/link → UART → firmware/follow
+host/link → UART → firmware/app/follow
 ```
 
 `Slot` 只有一份最新值。检测比 100ms 慢时，串口继续发上一份指令，不把旧指令排成队。采集比检测快时，旧图像直接被盖掉。
@@ -94,7 +94,7 @@ runFollow                         CaptureLatest                RunLink
 
 - 启动：`Mode(Link)` → `Arm(1)` → `Drive(0,0)`，用 `Request` 等 OK。
 - 稳态：`Send`，不等响应。满 100ms，或油门、转向变了，立刻发驾驶帧。只有俯仰变了不刷新这 500ms。PING 每 200ms 一次，也不刷新。
-- 俯仰：已有的 `DEV_STEERING` / `CMD_STEERING_ANGLE`，通道 0，0..180。在 `firmware/follow` 里这是云台俯仰。`akeman` 里同一条命令仍是前轮，两套固件不能烧错。
+- 俯仰：已有的 `DEV_STEERING` / `CMD_STEERING_ANGLE`，通道 0，0..180。在 `firmware/app/follow` 里这是云台俯仰。`akeman` 里同一条命令仍是前轮，两套固件不能烧错。
 - 遥测里 mode 不是 Link、未武装，或 failsafe（flags bit7）时停止发非零油门。没收到遥测不算断开。超声距离只打印。
 
 默认采集管道在 `DefaultCamera`：640×480、15fps、BGR，`appsink drop=true max-buffers=1`。管道打不开时用 `-camera 0`。
@@ -222,7 +222,7 @@ output0  [1, 84, 2100]
 ### 测试和静态图
 
 ```bash
-go test ./vision/follow/ ./firmware/follow/ -count=1
+go test ./vision/follow/ ./firmware/app/follow/ -count=1
 ```
 
 这条不链接 OpenCV，也不链接 ONNX Runtime。
@@ -261,4 +261,4 @@ go run -tags ort ./vision/follow/cmd/follow -port /dev/serial0 -baud 115200 \
   -model vision/follow/models/yolov8n-320.onnx
 ```
 
-烧录只烧 `firmware/follow`。超声、红外门控和水平锁中不在这个目录里，见 `docs/person-follow.md`。
+烧录只烧 `firmware/app/follow`。超声、红外门控和水平锁中不在这个目录里，见 `docs/person-follow.md`。

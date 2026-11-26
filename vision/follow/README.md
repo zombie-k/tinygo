@@ -6,7 +6,7 @@
 |------|--------|----|
 | `vision/follow` | 笔记本 `go test`；也被树莓派进程 import | `follow` |
 | `vision/follow/cmd/follow` | 树莓派。OpenCV 采集，ONNX Runtime 推理 | `main` |
-| `firmware/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口，和 `akeman` 一样） |
+| `firmware/app/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口，和 `akeman` 一样） |
 
 ```bash
 go test ./vision/follow/ -count=1
@@ -38,7 +38,7 @@ linkrun.go  RunLink
     │  sched.go       100ms 驾驶、俯仰变化立刻发、200ms PING
     │  linkframes.go  组已有协议帧，不新造命令号
     ▼
-host/link → UART → firmware/follow
+host/link → UART → firmware/app/follow
 ```
 
 `cmd/follow/main.go` 不写控制律。它按三个入口把上面的函数接起来：
@@ -103,7 +103,7 @@ Ctrl+C 取消 `context`。`RunLink` 和 `RunBench` 在退出时走 `sendStop`：
 
 - `StartupFrames`：`Mode(Link)` → `Arm(1)` → `Drive(0,0)`。前三帧在 `enterLink` 里用 `Request`，等 OK。
 - 稳态用 `Send`，不等响应。`ShouldSendDrive`：满 100ms，或油门、转向变了，立刻发。只有俯仰变了不刷新驾驶计时。PING 每 200ms 一次，也不刷新这 500ms。
-- `PitchFrame`：已有的 `DEV_STEERING` / `CMD_STEERING_ANGLE`，通道 0，0..180。在 `firmware/follow` 里这是云台俯仰。`akeman` 里同一条命令仍是前轮，两套固件不能烧错。水平舵机不在这帧里。
+- `PitchFrame`：已有的 `DEV_STEERING` / `CMD_STEERING_ANGLE`，通道 0，0..180。在 `firmware/app/follow` 里这是云台俯仰。`akeman` 里同一条命令仍是前轮，两套固件不能烧错。水平舵机不在这帧里。
 - `StopFrames`：`Drive(0,0)` → 急停 → 解除武装 → 手动。
 
 `drain` 顺手读遥测。mode 不是 Link、未武装，或 failsafe（flags bit7）时 `LinkBroken` 为真，跟随停止发非零油门。超声距离只打印。没收到遥测不算断开。

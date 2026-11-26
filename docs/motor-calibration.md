@@ -1,8 +1,8 @@
 # 电机标定（TB6612 / L298N）
 
 控制层输出的轮速约定：**正数前进、负数后退、0 滑行**，范围 `[-100, 100]`。
-接线或减速箱装反时，只改 `motor.Calib`（整车在 `firmware/akeman/config.go` /
-`firmware/arcade/config.go` 的 `motorCalib`；示例在 `NewTB6612`/`NewL298N` 参数里），
+接线或减速箱装反时，只改 `motor.Calib`（整车在 `firmware/app/akeman/config.go` /
+`firmware/app/arcade/config.go` 的 `motorCalib`；示例在 `NewTB6612`/`NewL298N` 参数里），
 不要改混控符号。
 
 驱动选择：PCB V2 默认 TB6612（`NewTB6612`，PWM **20 kHz**）；L298N 用 `NewL298N`

@@ -23,7 +23,7 @@
 | Go | 1.25.1 |
 | 目标 | `-target=bluepill` |
 | 模块 | `github.com/zombie-k/tinygo` |
-| 生产入口 | `./firmware/akeman`、`./firmware/arcade` |
+| 生产入口 | `./firmware/app/akeman`、`./firmware/app/arcade` |
 | 基线版本 | 2026-11-23 工作树（Task 1–21 + 审计修复；旧包已归档 `legacy/`） |
 | 实车 | 未连接/未验证 |
 
@@ -32,8 +32,8 @@
 ### 2.1 两车构建 / 尺寸
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
-tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
+tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/app/akeman
+tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/app/arcade
 ```
 
 预期：两条命令 exit 0，并打印 `code/data/bss/flash/ram` 表。当前实测见 §3。
@@ -114,8 +114,8 @@ grep -R "github.com/zombie-k/tinygo/legacy" firmware pkg host   # 无输出
 ### 2.6 烧录（需要实车）
 
 ```bash
-tinygo flash -target=bluepill ./firmware/akeman
-tinygo flash -target=bluepill ./firmware/arcade
+tinygo flash -target=bluepill ./firmware/app/akeman
+tinygo flash -target=bluepill ./firmware/app/arcade
 ```
 
 烧录前确认 SWD 可用、目标车已断电/复位；一次只接一辆车，避免串口混淆。

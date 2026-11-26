@@ -5,7 +5,7 @@
 //
 //	vision/follow              本包。控制律和协议组帧，树莓派和测试都引用它
 //	vision/follow/cmd/follow   树莓派进程。OpenCV 采集，ONNX Runtime 推理，再调用本包
-//	firmware/follow            STM32 差速固件。TinyGo 入口，和 akeman 一样必须是 package main
+//	firmware/app/follow            STM32 差速固件。TinyGo 入口，和 akeman 一样必须是 package main
 //
 // 带 //go:build ort 的文件才碰摄像头和推理，只在树莓派进程编译时进来。
 // host 只放上位机，检测和控制律不进 host。

@@ -31,7 +31,7 @@ import (
 )
 
 // 标定结果写在这里；默认全 false。确认无误后复制到
-// firmware/akeman/config.go 或 firmware/arcade/config.go 的 motorCalib。
+// firmware/app/akeman/config.go 或 firmware/app/arcade/config.go 的 motorCalib。
 var calib = motor.Calib{
 	InvertLeft:  false, // 左轮正转却后退 → true
 	InvertRight: false, // 右轮正转却后退 → true

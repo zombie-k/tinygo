@@ -4,7 +4,7 @@
 `InvertLeft` / `InvertRight` / `SwapLR` / `Deadzone`。
 
 **必须架起车轮。** 改 `main.go` 顶部 `calib` 后重新烧录验证，再复制到
-`firmware/akeman/config.go` 或 `firmware/arcade/config.go` 的 `motorCalib`。
+`firmware/app/akeman/config.go` 或 `firmware/app/arcade/config.go` 的 `motorCalib`。
 
 ## 烧录
 

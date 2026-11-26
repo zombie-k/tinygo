@@ -5,7 +5,7 @@
 - 适用仓库：本仓库（根目录）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
-- 正式入口：`firmware/akeman`、`firmware/arcade`
+- 正式入口：`firmware/app/akeman`、`firmware/app/arcade`
 - 关联：现状见 [`analysis.md`](analysis.md)；设计与过程见 [`superpowers/`](superpowers/)；历史需求见 [`stm32-project/06-requirements-from-code.md`](stm32-project/06-requirements-from-code.md)（历史）
 
 > 本文使用稳定编号。`HR-*` 硬件需求、`IF-*` 接口需求、`FR-*` 功能需求、`NFR-*` 非功能需求、`AC-*` 验收标准、`OI-*` 开放问题。每条需求都给出可验证的判据；当前实现与需求不一致之处标为开放问题，而不是把现状写成“应该”。
@@ -60,7 +60,7 @@
 - 文档索引：[`README.md`](README.md)
 - 历史需求（已归档）：[`stm32-project/06-requirements-from-code.md`](stm32-project/06-requirements-from-code.md)
 - 引脚真相：`firmware/board/board.go`
-- 配置真相：`firmware/akeman/config.go`、`firmware/arcade/config.go`
+- 配置真相：`firmware/app/akeman/config.go`、`firmware/app/arcade/config.go`
 - 协议真相：`pkg/protocol/frame.go`、`commands.go`、`telemetry.go`、`mailbox.go`
 
 ## 2. 产品概述

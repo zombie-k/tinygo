@@ -90,8 +90,8 @@ CSV stage=kp kp=500 ki=0 iae=1200 zc=2 over=40 steady=8 score=1380
 
 把例程结尾打印的块复制到：
 
-- `firmware/akeman/config.go` → `Speed: control.SpeedConfig{...}`
-- `firmware/arcade/config.go` 同理（左右 MaxPulses 可能不同）
+- `firmware/app/akeman/config.go` → `Speed: control.SpeedConfig{...}`
+- `firmware/app/arcade/config.go` 同理（左右 MaxPulses 可能不同）
 
 地面实车再验：换电池、地毯/瓷砖、载重后可能要略收 Kp 或加 MinPWM。  
 未标定前可用主机 `closedloop 0` 开环，勿声称“速度已调好”。

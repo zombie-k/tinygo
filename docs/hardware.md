@@ -23,10 +23,10 @@
 | 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 |
 | 默认模式 | Manual | Line |
 | Auto 避障 | 支持 | 不支持（`AllowAuto=false`） |
-| 固件入口 | `firmware/akeman` | `firmware/arcade` |
+| 固件入口 | `firmware/app/akeman` | `firmware/app/arcade` |
 
 其余引脚、电机、编码器、超声、PS2、OLED、I2C、UART 相同。若 Arcade 实物
-确实安装了 ch0 转向舵机，需要改 `firmware/arcade/config.go` 的
+确实安装了 ch0 转向舵机，需要改 `firmware/app/arcade/config.go` 的
 `HasSteeringServo`/`Chassis` 并在 `io.go` 增加 ch0 写入（开放问题
 OI-01）；当前固件不会驱动它。
 
@@ -91,7 +91,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | 两车都用 |
 
 注意：`board.Arcade` 结构体里仍保留 `IRLeft/IRRight` 字段（同一 PCB
-布局），但 `firmware/arcade/io.go` 不配置也不读取它们，遥测 IR
+布局），但 `firmware/app/arcade/io.go` 不配置也不读取它们，遥测 IR
 掩码恒 0。不要因为看到引脚定义就认为 Arcade 有 IR。
 
 ## 4. I2C1 总线
@@ -379,7 +379,7 @@ goroutine 只解析字节并入 mailbox。
 
 - 引脚：`firmware/board/board.go`
 - 板级初始化：`firmware/board/jtag.go`
-- 外设构造/采样/执行器：`firmware/akeman/io.go`、`firmware/arcade/io.go`
+- 外设构造/采样/执行器：`firmware/app/akeman/io.go`、`firmware/app/arcade/io.go`
 - 驱动：`firmware/driver/*`
 - 协议：[`protocol.md`](protocol.md)
 - 外设示例：[`../firmware/examples/README.md`](../firmware/examples/README.md)
@@ -389,7 +389,7 @@ goroutine 只解析字节并入 mailbox。
 
 ## 17. 跟随车的云台
 
-`firmware/follow` 用同一块 PCB 的电机、超声、红外和 PS2。PCA9685 比阿克曼多占一个通道：
+`firmware/app/follow` 用同一块 PCB 的电机、超声、红外和 PS2。PCA9685 比阿克曼多占一个通道：
 
 | 通道 | 接什么 | 跟随固件 |
 |------|--------|----------|

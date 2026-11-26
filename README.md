@@ -8,14 +8,15 @@
 
 | 入口 | 说明 |
 |------|------|
-| `firmware/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器 |
-| `firmware/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机 |
-| `firmware/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU；IR；无编码器/转向舵机 |
+| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器 |
+| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机 |
+| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU；IR；无编码器/转向舵机 |
+| `firmware/app/follow` | 行人跟随差速；俯仰云台；水平锁中 |
 
 ## 目录
 
 ```
-firmware/{akeman,arcade,tt}  装配 + 主循环（main/config/io/ui/uart）
+firmware/app/{akeman,arcade,follow,tt}  装配 + 主循环（package main）
 firmware/board               引脚 + DisableJTAG
 firmware/control             混控/PID/安全/模式（纯包，可 go test）
 firmware/comm                协议 → Action（纯包）
@@ -31,9 +32,9 @@ legacy/                      旧 app/pkg/sensor 快照
 
 ```bash
 ./scripts/build.sh
-./scripts/flash.sh ./firmware/akeman
-./scripts/flash.sh ./firmware/arcade
-./scripts/flash.sh ./firmware/tt
+./scripts/flash.sh ./firmware/app/akeman
+./scripts/flash.sh ./firmware/app/arcade
+./scripts/flash.sh ./firmware/app/tt
 
 # 冒烟示例（目录路径，不要指到 main.go）
 ./scripts/flash.sh ./firmware/examples/ps2

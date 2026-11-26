@@ -11,6 +11,6 @@ cd "$(dirname "$0")/.."
 TG=(env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH tinygo)
 
 # 三车依次构建；任一步失败由 set -e 立即终止，不会带着半套产物继续。
-"${TG[@]}" build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
-"${TG[@]}" build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/arcade
-"${TG[@]}" build -target=bluepill -size short -o /tmp/tt.elf ./firmware/tt
+"${TG[@]}" build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/app/akeman
+"${TG[@]}" build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/app/arcade
+"${TG[@]}" build -target=bluepill -size short -o /tmp/tt.elf ./firmware/app/tt

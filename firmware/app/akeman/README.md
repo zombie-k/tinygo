@@ -52,8 +52,8 @@ UART RX goroutine 只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART�
 ## 构建 / 烧录
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/akeman
-tinygo flash -target=bluepill ./firmware/akeman
+tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/app/akeman
+tinygo flash -target=bluepill ./firmware/app/akeman
 ```
 
 ## 手柄

@@ -1,7 +1,7 @@
 # 实现说明（AkeMan / Arcade）
 
 - 日期：2026-11-24（扁平重构文档同步）
-- 适用代码：`firmware/akeman`、`firmware/arcade`、`firmware/{board,control,comm,driver,examples}`、`pkg/protocol`、`pkg/textfmt`、`host/*`
+- 适用代码：`firmware/app/akeman`、`firmware/app/arcade`、`firmware/{board,control,comm,driver,examples}`、`pkg/protocol`、`pkg/textfmt`、`host/*`
 - 状态：与当前工作树核对；**未实车验证**（见 [`verification.md`](verification.md)）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
@@ -20,13 +20,13 @@
 
 | 路径 | 职责 | 为什么这样分层 |
 |------|------|----------------|
-| `firmware/akeman/main.go` | 启动、固定 10ms `time.Sleep` 网格、唯一 UART RX goroutine、主循环编排 | 入口只做“装配 + 调度”，不实现算法 |
-| `firmware/akeman/config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 | 参数集中且是纯值；实车调参只改这里 |
-| `firmware/akeman/io.go` | 外设构造、MPU 校准、读传感器、写执行器、遥测/显示调度 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本文件 |
-| `firmware/akeman/ui.go` | 8 行 OLED 画面 | 只写 framebuffer，绝不直接碰 I2C |
-| `firmware/akeman/uart.go` | 收包 mailbox + 少量命令辅助 | 与 `comm` 配合，避免入口膨胀 |
-| `firmware/arcade/{main,config,io,ui,uart}.go` | 同上，Arcade 差异见下 | 两车共享纯控制核心，但不合并底盘算法 |
-| `firmware/follow` | 行人跟随差速固件：10ms 环、Link 前进门控、俯仰云台、水平锁中 | 组装现有驱动；不改三套旧入口，也不改 `control/link.go` |
+| `firmware/app/akeman/main.go` | 启动、固定 10ms `time.Sleep` 网格、唯一 UART RX goroutine、主循环编排 | 入口只做“装配 + 调度”，不实现算法 |
+| `firmware/app/akeman/config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 | 参数集中且是纯值；实车调参只改这里 |
+| `firmware/app/akeman/io.go` | 外设构造、MPU 校准、读传感器、写执行器、遥测/显示调度 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本文件 |
+| `firmware/app/akeman/ui.go` | 8 行 OLED 画面 | 只写 framebuffer，绝不直接碰 I2C |
+| `firmware/app/akeman/uart.go` | 收包 mailbox + 少量命令辅助 | 与 `comm` 配合，避免入口膨胀 |
+| `firmware/app/arcade/{main,config,io,ui,uart}.go` | 同上，Arcade 差异见下 | 两车共享纯控制核心，但不合并底盘算法 |
+| `firmware/app/follow` | 行人跟随差速固件：10ms 环、Link 前进门控、俯仰云台、水平锁中 | 组装现有驱动；不改三套旧入口，也不改 `control/link.go` |
 | `vision/follow` | 跟随库 `package follow`：控制律、YOLO 解码、串口节拍 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
 | `vision/follow/cmd/follow` | 树莓派进程 | 只做装配：OpenCV 采集、ONNX Runtime、调用 `vision/follow` |
 | `firmware/control` | 模式仲裁、安全状态机、Manual/Line/Auto/Link、避障 FSM、PID、混控 | **纯包**：不导入 `machine`、驱动或 `time`；可 `go test` |
@@ -58,7 +58,7 @@
 
 ```
 host/* ───────────────> pkg/protocol, pkg/textfmt
-firmware/akeman, arcade ─> board / control / comm / driver ─> machine
+firmware/app/* ─> board / control / comm / driver ─> machine
                               ├─ control  (纯)
                               ├─ comm  (纯) ─> control, pkg/protocol
                               └─ driver (machine)
@@ -135,8 +135,8 @@ RAM 估算 = 4,312 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.S
 
 ### 3.1 固定 10ms 截止时间网格（两车一致）
 
-两车都用 `time.Sleep` 截止时间网格（`firmware/akeman/main.go`、
-`firmware/arcade/main.go`）：
+两车都用 `time.Sleep` 截止时间网格（`firmware/app/akeman/main.go`、
+`firmware/app/arcade/main.go`）：
 
 ```go
 start := time.Now()
@@ -802,7 +802,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 
 | 路径/函数 | 作用 | 为什么在这里/这样写 |
 |-----------|------|---------------------|
-| `firmware/akeman/main.go:76-95`、`arcade/main.go:73-100` | `time.Sleep` 固定 10ms 网格 | 避免 `time.Ticker` 的 zoneinfo/格式化运行时（约 33KB Flash）；落后超一拍跳网格，不补跑。两车一致，OI-10 关闭 |
+| `firmware/app/akeman/main.go:76-95`、`arcade/main.go:73-100` | `time.Sleep` 固定 10ms 网格 | 避免 `time.Ticker` 的 zoneinfo/格式化运行时（约 33KB Flash）；落后超一拍跳网格，不补跑。两车一致，OI-10 关闭 |
 | `firmware/*/main.go` 主循环 | 输入→命令→控制→执行→应答→遥测→显示 | 固定顺序；控制先于显示；命令先于控制以保证同拍生效 |
 | `control/mode.go:28-57` `Update` | 安全→按键→模式→`ApplySafety` | 唯一控制入口；任何模式都不能绕过最终门 |
 | `control/safety.go:25-75` `UpdateSafety` | PS2 失联/Link 超时/arm 锁存 | 安全状态集中；不在各模式里散落 `if Ready` |
@@ -821,11 +821,11 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `pkg/protocol/mailbox.go:34-56` | SPSC 8 槽 | RX 不阻塞控制；主环不阻塞 RX |
 | `firmware/comm/commander.go` `HandleBatch` | 请求→状态/应答/动作 + 锁存驱动回放 | 权限与命令语义集中；两车共用 |
 | `firmware/comm/commander.go` `chassis` | Drive/Wheel/PID/Level 权限与载荷 | 驱动只在 Link+armed；参数只在可调时 |
-| `firmware/akeman/io.go` `ReadInputs` | 周期采样/有效窗/PA 取反 | 所有硬件读在主循环；PS2/超声/IR/MPU 分频 |
-| `firmware/akeman/io.go` `ApplyDrive` | 唯一电机驱动写入点；同时写安全/控制舵机帧 | 安全门 + 主机覆盖 + 写入缓存；主机动作由 `ApplyAction`、初始化由构造写舵机 |
-| `firmware/akeman/io.go` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
-| `firmware/akeman/io.go` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
-| `firmware/arcade/io.go` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
+| `firmware/app/akeman/io.go` `ReadInputs` | 周期采样/有效窗/PA 取反 | 所有硬件读在主循环；PS2/超声/IR/MPU 分频 |
+| `firmware/app/akeman/io.go` `ApplyDrive` | 唯一电机驱动写入点；同时写安全/控制舵机帧 | 安全门 + 主机覆盖 + 写入缓存；主机动作由 `ApplyAction`、初始化由构造写舵机 |
+| `firmware/app/akeman/io.go` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
+| `firmware/app/akeman/io.go` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
+| `firmware/app/arcade/io.go` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
 | `arcade/io.go` `ApplyDrive`/`ApplyAction` | 电机安全门 + 声呐缓存/主机覆盖 | 无转向舵机；`!Armed 或 Link` 下主机 `SetServoAngle` 持久覆盖；Link 下驱动帧声呐角为 -1 表示保持；disarm/failsafe 安全帧仍写 90°；相同角度跳过 I2C（OI-19 关闭） |
 | `comm/commander.go` `steering`/`imu` | 车型能力检查 | Arcade 的 `Steering.*`/`IMU.ResetYaw` 先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
 | `host/internal/link/link.go:41-48,140-196` | pending 帧队列（上限 32） | 同一次 Read 解出的多余帧供后续 Poll/Request；满时丢最旧，不无限增长 |
@@ -844,7 +844,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 
 ### 11.1 参数位置
 
-- 车型参数：`firmware/akeman/config.go`、`firmware/arcade/config.go` 的
+- 车型参数：`firmware/app/akeman/config.go`、`firmware/app/arcade/config.go` 的
   `var cfg = control.Config{...}`。
 - 周期/通道常量：同文件底部 `const`。
 - 运行时可通过主机改 `PID`、`level`、舵机位置；只在 `!Armed` 或 Link 时
@@ -1005,7 +1005,7 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
    - 权限用 `control.HostAllows(st, PermRead/PermStop/PermTune/PermDrive)`；
    - 只改 `control.State` 或生成 `Action`；应答用 `b.reply(f, result)`。
 4. 若需要硬件动作：在 `comm.Action` 加 `ActionKind`，在
-   `firmware/akeman/io.go` 与 `firmware/arcade/io.go` 的
+   `firmware/app/akeman/io.go` 与 `firmware/app/arcade/io.go` 的
    `ApplyAction` 加 case；注意 action 在驱动帧之后执行，且两车能力不同
    （Arcade 无转向舵机/IMU）。
 5. 上位机：`host/internal/link` 加 builder + `ParseCommand`/`Usage`；

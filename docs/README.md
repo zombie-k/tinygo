@@ -4,7 +4,7 @@
 > 2026-11-24 已同步扁平重构落地：`firmware/driver`（单数）、`sonar`/`line`、
 > 单一 DMA OLED、`ButtonState` 嵌入 PS2，以及 `servo_ps2`/`oled_demo`/
 > `bluetooth` 等示例；实车验证状态以 `verification.md` 为准。
-> 代码路径以 `firmware/akeman`、`firmware/arcade`、`firmware/follow`、`firmware/{board,comm,driver}`、
+> 代码路径以 `firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,comm,driver}`、
 > `firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`、`vision/follow` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/stm32-project/` 是更早历史
 > 快照；两者只用于追溯，**不得作为修改代码的依据**。
@@ -51,8 +51,8 @@
 寄存器/中断方案、`firmware/drivers`（复数）/`ultrasonic`/`tracking`、阻塞轮询
 OLED、5 ticker 调度等均已过时。当前 OLED 使用 `driver/oled`（原 oleddma）
 整帧 DMA（DMA1_Channel6/I2C1_TX；`Flush`/`FlushAsync`/`WaitIdle` +
-`i2cbus.RunControl` 抢占）。阿克曼与街机入口仍是 `firmware/akeman` 与
-`firmware/arcade`。行人跟随使用单独的差速入口 `firmware/follow`，不替换这两套。
+`i2cbus.RunControl` 抢占）。阿克曼与街机入口仍是 `firmware/app/akeman` 与
+`firmware/app/arcade`。行人跟随使用单独的差速入口 `firmware/app/follow`，不替换这两套。
 
 ## 阅读顺序
 

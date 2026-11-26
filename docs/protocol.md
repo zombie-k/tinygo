@@ -1,7 +1,7 @@
 # UART 协议（pkg/protocol v1）
 
 - 日期：2026-11-23（审计修复后同步）
-- 适用：`firmware/akeman`、`firmware/arcade`、`host/ioctl`、`host/pi4b`、
+- 适用：`firmware/app/akeman`、`firmware/app/arcade`、`host/ioctl`、`host/pi4b`、
   `host/gamepad`、`host/gui/protocol.py`
 - 实现：`pkg/protocol`（Go）、`host/gui/protocol.py`（Python 镜像）
 - 物理层：UART1，115200 8N1，TTL；默认端口蓝牙 `/dev/rfcomm0`、
