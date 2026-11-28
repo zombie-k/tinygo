@@ -21,7 +21,7 @@ import (
 const DefaultCamera = "0"
 
 // CaptureLatest 不停读摄像头，把最新一帧原始 BGR 放进 dst。
-// 内部复用 2 块字节缓冲（ping-pong），只在分辨率变化时分配，降低树莓派 GC 压力。
+// 内部复用 3 块字节缓冲（triple-buffer，防止采集快于消费时撕裂），只在分辨率变化时分配，降低树莓派 GC 压力。
 func CaptureLatest(ctx context.Context, camera string, dst *Slot[RawFrame]) error {
 	var src interface{} = camera
 	if n, err := strconv.Atoi(camera); err == nil {
@@ -36,7 +36,7 @@ func CaptureLatest(ctx context.Context, camera string, dst *Slot[RawFrame]) erro
 	frame := gocv.NewMat()
 	defer frame.Close()
 
-	var pool [2][]byte
+	var pool [3][]byte
 	bufIdx := 0
 
 	for ctx.Err() == nil {
@@ -49,7 +49,7 @@ func CaptureLatest(ctx context.Context, camera string, dst *Slot[RawFrame]) erro
 			continue
 		}
 		dst.Store(raw)
-		bufIdx ^= 1
+		bufIdx = (bufIdx + 1) % len(pool)
 	}
 	return ctx.Err()
 }

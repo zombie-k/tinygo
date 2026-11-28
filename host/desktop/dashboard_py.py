@@ -85,7 +85,7 @@ class PythonGroundDashboard:
             ([0.298, 0.075, 0.068, 0.048], "Save CSV", "#1f2937", "#334155", self._on_export_csv),
             ([0.025, 0.018, 0.110, 0.045], "ClosedLoop", "#1f2937", "#334155", self._on_toggle_cl),
             ([0.143, 0.018, 0.105, 0.045], "Reset Yaw", "#1f2937", "#334155", lambda _: self._safe_call(self.gs.reset_yaw, "Yaw Reset")),
-            ([0.256, 0.018, 0.110, 0.045], "Ping", "#1f2937", "#334155", lambda _: self._safe_call(self.gs.ping, "Ping sent")),
+            ([0.256, 0.018, 0.110, 0.045], "Ping/Sync", "#1f2937", "#334155", self._on_ping_sync),
         ]
         self._buttons = []
         for rect, label, col, hcol, cb in btn_specs:
@@ -136,6 +136,13 @@ class PythonGroundDashboard:
                 self.gs.set_sonar_angle(v)
         except Exception as exc:
             self.notice = f"ERR: {exc}"
+
+    def _on_ping_sync(self, _e) -> None:
+        def _do():
+            self.gs.ping()
+            self.gs.set_telemetry(True)
+            self.gs.request_status()
+        self._safe_call(_do, "Ping + Telemetry ON + GetStatus")
 
     def _on_toggle_cl(self, _e) -> None:
         self._safe_call(lambda: self.gs.set_closed_loop(not self.gs.closed_loop), f"ClosedLoop={not self.gs.closed_loop}")
@@ -226,8 +233,11 @@ class PythonGroundDashboard:
 
         # 6. 偏航与转向文字
         ax.text(0.0, -1.22, f"Yaw: {tel['yaw_deg']:+.1f} deg   |   Steer: {steer_ang} deg", color="#e2e8f0", ha="center", fontsize=8.5, family="monospace")
-        conn_tag = f"DEMO" if snap["demo_mode"] else (snap["port"] or "DISCONNECTED")
-        ax.set_title(f"Chassis Live View  [{conn_tag}]", color="#f8fafc", fontsize=10, pad=5)
+        conn_tag = "DEMO" if snap["demo_mode"] else (snap["port"] or "DISCONNECTED")
+        tel_cnt = snap.get("telemetry_rx_count", 0)
+        tel_age = snap.get("telemetry_age_s")
+        tel_tag = f"TEL:{tel_cnt} ({tel_age:.1f}s)" if tel_age is not None else "TEL:WAITING..."
+        ax.set_title(f"Chassis Live View [{conn_tag} | {tel_tag}]", color="#f8fafc", fontsize=9.5, pad=5)
 
     def _draw_status_box(self, snap: dict) -> None:
         ax = self.ax_stat
@@ -241,21 +251,25 @@ class PythonGroundDashboard:
         tel = snap["telemetry"]
         st = snap["stats"]
         at = snap["autotune"]
+        lmask = tel["line_mask"]
+        line_bits = "".join("1" if (lmask & (1 << i)) else "0" for i in range(5))
+        ir = tel["ir_mask"]
+        logs = snap.get("logs") or []
+        last_log = f"[{logs[-1]['tag']}] {logs[-1]['msg']}" if logs else (self.notice or "Waiting for telemetry...")
         lines = [
             f"MODE : {tel['mode_name']:<7s}  ARMED: {'YES' if tel['armed'] else 'NO ':<3s}  FS: {'YES' if tel['failsafe'] else 'NO '}",
-            f"LINK : {'ON ' if snap['uart_drive'] else 'OFF'}      PS2  : {'OK ' if tel['ps2_ok'] else '---'}  IMU: {'OK ' if tel['imu_ok'] else '---'}",
-            f"DRIVE: Thr={tel['throttle']:+4d}%  Turn={tel['turn']:+4d}  Level={snap['level']:2d}  CL={'ON' if snap['closed_loop'] else 'OFF'}",
-            f"PID  : Spd={snap['speed_pid']}  MaxP={snap['max_pulses']}",
-            f"STATS: TX={st['tx']}  RX={st['rx']}  ERR={st['err']}",
+            f"FLAGS: LINK={'ON ' if tel['link_ok'] else 'OFF'} PS2={'OK' if tel['ps2_ok'] else '--'} IMU={'OK' if tel['imu_ok'] else '--'} OBS={int(tel['obstacle'])} AVD={int(tel['avoiding'])}",
+            f"SENS : Line={line_bits}(0x{lmask:02X}) IR=L{ir&1}/R{(ir>>1)&1} Spd={tel['speed_l']}/{tel['speed_r']}",
+            f"DRIVE: Thr={tel['throttle']:+4d}%  Turn={tel['turn']:+4d}  Lv={snap['level']:2d}  CL={'ON' if snap['closed_loop'] else 'OFF'}  UART={'ON' if snap['uart_drive'] else 'OFF'}",
+            f"STATS: TX={st['tx']} RX={st['rx']} TEL={snap.get('telemetry_rx_count',0)} ERR={st['err']}",
             f"TUNE : {at['status'][:48]}",
+            f"LOG  : {last_log[:50]}",
         ]
-        if self.notice:
-            lines.append(f"INFO : {self.notice}")
-        y = 0.88
+        y = 0.90
         for idx, line in enumerate(lines):
-            col = "#f87171" if (idx == 0 and tel["failsafe"]) else ("#34d399" if idx == 0 else "#cbd5e1")
-            ax.text(0.03, y, line, color=col, fontsize=8.0, family="monospace", va="center")
-            y -= 0.135
+            col = "#f87171" if (idx == 0 and tel["failsafe"]) else ("#34d399" if idx == 0 else ("#fbbf24" if idx == 6 else "#cbd5e1"))
+            ax.text(0.025, y, line, color=col, fontsize=7.6, family="monospace", va="center")
+            y -= 0.13
 
     def _draw_charts(self, snap: dict) -> None:
         hist = snap["history"]
@@ -268,7 +282,11 @@ class PythonGroundDashboard:
         if t:
             ax.plot(t, hist["speed_l"], color="#38bdf8", lw=1.4, label="Left (cps)")
             ax.plot(t, hist["speed_r"], color="#34d399", lw=1.4, label="Right (cps)")
+            peak = max([500] + [abs(x) for x in hist["speed_l"]] + [abs(x) for x in hist["speed_r"]])
+            ax.set_ylim(-peak * 1.15, peak * 1.15)
             ax.legend(loc="upper left", fontsize=7.5, facecolor="#111824", edgecolor="#334155", labelcolor="#e2e8f0")
+        else:
+            ax.text(0.5, 0.5, "Waiting for 10Hz telemetry...", color="#64748b", ha="center", va="center", fontsize=8.5, transform=ax.transAxes)
         ax.grid(True, color="#1e293b", lw=0.6)
         ax.tick_params(colors="#94a3b8", labelsize=7.5)
         ax.set_title("Wheel Speed L/R (counts/s)", color="#e2e8f0", fontsize=8.8, pad=3)
@@ -279,8 +297,14 @@ class PythonGroundDashboard:
         ax.set_facecolor("#0b1018")
         if t:
             dvals = [np.nan if v is None else v for v in hist["dist"]]
-            ax.plot(t, dvals, color="#fbbf24", lw=1.4, label="Sonar (mm)")
+            valid_d = [v for v in hist["dist"] if v is not None]
             ax.axhline(350.0, color="#ef4444", ls="--", lw=1.0, label="350mm Stop")
+            if valid_d:
+                ax.plot(t, dvals, color="#fbbf24", lw=1.4, label="Sonar (mm)")
+                ax.set_ylim(0, max(1200.0, max(valid_d) * 1.15))
+            else:
+                ax.set_ylim(0, 2000.0)
+                ax.text(0.5, 0.55, "Sonar N/A (0xFFFF - no echo)", color="#94a3b8", ha="center", va="center", fontsize=8.2, transform=ax.transAxes)
             ax.legend(loc="upper left", fontsize=7.5, facecolor="#111824", edgecolor="#334155", labelcolor="#e2e8f0")
         ax.grid(True, color="#1e293b", lw=0.6)
         ax.tick_params(colors="#94a3b8", labelsize=7.5)
@@ -292,6 +316,8 @@ class PythonGroundDashboard:
         ax.set_facecolor("#0b1018")
         if t:
             ax.plot(t, hist["yaw"], color="#a78bfa", lw=1.3)
+            y_peak = max([30.0] + [abs(v) for v in hist["yaw"]])
+            ax.set_ylim(-y_peak * 1.15, y_peak * 1.15)
         ax.grid(True, color="#1e293b", lw=0.6)
         ax.tick_params(colors="#94a3b8", labelsize=7.5)
         ax.set_title("IMU Yaw (deg)", color="#e2e8f0", fontsize=8.5, pad=3)

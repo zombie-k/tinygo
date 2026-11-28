@@ -26,7 +26,8 @@
 | [`motor-calibration.md`](motor-calibration.md) | ✅ 当前 | TB6612/L298N 极性与死区标定；推荐 `examples/motor_calib` |
 | [`speed-pid-tuning.md`](speed-pid-tuning.md) | ✅ 当前 | 速度环标定、`examples/speed_pid_tune` 与 `host/desktop/autotune.py` 联动自动调参 |
 | [`person-follow.md`](person-follow.md) | ✅ 当前（未实车） | 树莓派行人跟随：差速固件、俯仰云台、OpenCV/ORT 优化管线、IoU 锁与 PC 调试/仿真入口 |
-| [`vision-preview-and-sim.md`](vision-preview-and-sim.md) | ✅ 当前 | Ubuntu PC 实时视频可视化跟踪 Demo（`follow-preview`）、`UpdateDebug` 契约与浏览器 3D 闭环仿真器（`sim3d.html`） |
+| [`vision-preview-and-sim.md`](vision-preview-and-sim.md) | ✅ 当前 | Ubuntu PC 实时视频可视化跟踪 Demo（`follow-preview`）、`UpdateDebug` 契约与双端 3D 闭环仿真器（`sim3d.py`/`sim3d.html`） |
+| [`yolo-optimization-plan.md`](yolo-optimization-plan.md) | ✅ 当前 | YOLOv8n 静态 INT8 量化、256 分辨率瘦身、YOLO11n/NCNN 评估方案与 `scripts/quantize-yolo-int8.py` |
 | [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
 | [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |
 

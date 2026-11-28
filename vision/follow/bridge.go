@@ -33,7 +33,7 @@ type BridgeFrame struct {
 type BridgeCmd struct {
 	Throttle int8  `json:"throttle"`
 	Turn     int8  `json:"turn"`
-	Pitch    uint8 `json:"pitch"`
+	Pitch    int   `json:"pitch"`
 }
 
 type BridgeBox struct {
@@ -41,7 +41,7 @@ type BridgeBox struct {
 	Y     float64 `json:"y"`
 	W     float64 `json:"w"`
 	H     float64 `json:"h"`
-	Score float32 `json:"score"`
+	Score float64 `json:"score"`
 }
 
 type BridgeDecision struct {

@@ -123,7 +123,9 @@ class GroundStation:
 
         # 控制状态
         self.uart_drive: bool = False
+        self._drive_enabled_at: float = 0.0
         self.wheel_mode: bool = False
+        self._cached_ports: List[str] = self.list_ports()
         self.cmd_throttle: int = 0
         self.cmd_turn: int = 0
         self.cmd_wheel_l: int = 0
@@ -140,6 +142,8 @@ class GroundStation:
         # 遥测与历史曲线（60s @ 10Hz = 600 点）
         self.t0: float = time.monotonic()
         self.telemetry = TelemetrySnapshot()
+        self.telemetry_rx_count: int = 0
+        self.last_telemetry_mono: float = 0.0
         self.hist_t: Deque[float] = deque(maxlen=600)
         self.hist_sl: Deque[int] = deque(maxlen=600)
         self.hist_sr: Deque[int] = deque(maxlen=600)
@@ -194,7 +198,17 @@ class GroundStation:
             self.demo_mode = False
             self.port = port
             self.baud = baud
-            self._append_log("SYS", f"已连接串口 {port} @ {baud}")
+            self.telemetry_rx_count = 0
+            self.last_telemetry_mono = 0.0
+            self._cached_ports = self.list_ports()
+            self._append_log("SYS", f"Connected {port} @ {baud}")
+        # 主动确保固件遥测开启并查询一次初始状态（失败不阻断连接）
+        try:
+            self.set_telemetry(True)
+            self.request_status()
+        except Exception as exc:
+            with self._lock:
+                self._append_log("WARN", f"Init handshake skipped: {exc}")
 
     def connect_demo(self) -> None:
         self.disconnect()
@@ -237,8 +251,27 @@ class GroundStation:
             if desc:
                 self._append_log("TX", f"#{seq} {desc}")
 
+    def refresh_ports(self) -> List[str]:
+        ports = self.list_ports()
+        with self._lock:
+            self._cached_ports = ports
+        return ports
+
     def ping(self) -> None:
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, b"", "System.Ping")
+
+    def request_status(self) -> None:
+        self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS, b"", "System.GetStatus")
+
+    def set_telemetry(self, enabled: bool) -> None:
+        with self._lock:
+            self.telemetry_enabled = bool(enabled)
+        if self.connected:
+            self._send_cmd(
+                proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY,
+                struct.pack(">B", 1 if enabled else 0),
+                f"SetTelemetry({1 if enabled else 0})",
+            )
 
     def set_mode(self, mode: int) -> None:
         mode = max(0, min(3, int(mode)))
@@ -269,6 +302,7 @@ class GroundStation:
         self.set_ready(True)
         with self._lock:
             self.uart_drive = True
+            self._drive_enabled_at = time.monotonic()
             self.cmd_throttle = 0
             self.cmd_turn = 0
             self._demo_last_drive = time.monotonic()
@@ -509,6 +543,8 @@ class GroundStation:
     # ------------------------------------------------------------------ 后台循环
     def _record_telemetry(self, snap: TelemetrySnapshot) -> None:
         self.telemetry = snap
+        self.telemetry_rx_count += 1
+        self.last_telemetry_mono = time.monotonic()
         self.hist_t.append(snap.ts)
         self.hist_sl.append(snap.speed_l)
         self.hist_sr.append(snap.speed_r)
@@ -598,29 +634,48 @@ class GroundStation:
                 pkt = ev.packet
                 if pkt.get("type") == proto.TYPE_EVT and pkt.get("cmd") == proto.EVT_TELEMETRY:
                     tel = proto.decode_telemetry(pkt["payload"])
+                    if not tel:
+                        continue
                     snap = TelemetrySnapshot(
                         ts=time.monotonic() - self.t0,
                         mode=tel["mode"],
                         flags=tel["flags"],
                         throttle=tel["throttle"],
                         turn=tel["turn"],
-                        distance_mm=tel["distance_mm"],
-                        ir_mask=tel["ir_mask"],
-                        line_mask=tel["line_mask"],
-                        yaw_deg=tel["yaw_centideg"] / 100.0,
+                        distance_mm=tel["distance"],
+                        ir_mask=tel["ir"],
+                        line_mask=tel["line"],
+                        yaw_deg=tel["yaw"] / 100.0,
                         speed_l=tel["speed_l"],
                         speed_r=tel["speed_r"],
                     )
                     with self._lock:
                         self._record_telemetry(snap)
-                        if self.uart_drive and (snap.mode != 3 or not snap.armed or snap.failsafe):
+                        # 给 Link+Arm 切换留 1.0s 宽限期，防止切换前已在途的旧遥测帧立刻误关 uart_drive
+                        if (
+                            self.uart_drive
+                            and (time.monotonic() - self._drive_enabled_at > 1.0)
+                            and (snap.mode != 3 or not snap.armed or snap.failsafe)
+                        ):
                             self.uart_drive = False
+                            self._append_log("WARN", "Telemetry left Link/Armed -> UART drive OFF")
                 elif pkt.get("type") == proto.TYPE_RSP:
                     payload = pkt.get("payload") or b""
                     res_code = payload[0] if payload else 0
                     rname = RESULT_NAMES.get(res_code, f"R{res_code}")
                     with self._lock:
                         self._append_log("RX", f"#{pkt.get('seq')} dev={pkt.get('dev')} cmd={pkt.get('cmd')} -> {rname}")
+                        # 解析 System.GetStatus 响应: [result, mode, armed, level, flags]
+                        if (
+                            res_code == proto.RESULT_OK
+                            and pkt.get("dev") == proto.DEV_SYSTEM
+                            and pkt.get("cmd") == proto.CMD_SYSTEM_STATUS
+                            and len(payload) >= 5
+                        ):
+                            mode, armed, level, flags = payload[1], payload[2], payload[3], payload[4]
+                            self.level = level
+                            self.telemetry.mode = mode
+                            self.telemetry.flags = (flags & ~0x01) | (0x01 if armed else 0)
                         if res_code == proto.RESULT_NOT_ARMED:
                             self.uart_drive = False
 
@@ -630,7 +685,11 @@ class GroundStation:
         while not self._stop.is_set():
             now = time.monotonic()
             if self.client.connected:
-                self._drain_serial()
+                try:
+                    self._drain_serial()
+                except Exception as exc:
+                    with self._lock:
+                        self._append_log("ERR", f"遥测解析异常: {exc}")
             elif self.demo_mode and (now - last_demo >= 0.1):
                 self._step_demo(now - last_demo)
                 last_demo = now
@@ -663,7 +722,9 @@ class GroundStation:
                 "demo_mode": self.demo_mode,
                 "port": self.port,
                 "baud": self.baud,
-                "ports": self.list_ports(),
+                "ports": list(self._cached_ports),
+                "telemetry_rx_count": self.telemetry_rx_count,
+                "telemetry_age_s": round(time.monotonic() - self.last_telemetry_mono, 2) if self.last_telemetry_mono > 0 else None,
                 "uart_drive": self.uart_drive,
                 "wheel_mode": self.wheel_mode,
                 "cmd_throttle": self.cmd_throttle,

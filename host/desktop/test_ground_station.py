@@ -54,5 +54,47 @@ class GroundStationTest(unittest.TestCase):
             self.assertTrue(out_csv.exists())
 
 
+    def test_drain_real_protocol_telemetry_frame(self):
+        import protocol as proto
+        from client import FrameEvent
+
+        payload = proto.encode_telemetry_payload(
+            mode=3, flags=0x53, throttle=25, turn=-10,
+            dist=420, ir=0x01, line=0x04, yaw=1234, speed_l=1800, speed_r=1750,
+        )
+        pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 1, "payload": payload}
+        self.gs.client.events.put(FrameEvent("rx", pkt, time.time()))
+        self.gs._drain_serial()
+        tel = self.gs.snapshot()["telemetry"]
+        self.assertEqual(tel["mode"], 3)
+        self.assertEqual(tel["distance_mm"], 420)
+        self.assertEqual(tel["ir_mask"], 0x01)
+        self.assertEqual(tel["line_mask"], 0x04)
+        self.assertAlmostEqual(tel["yaw_deg"], 12.34, places=2)
+        self.assertEqual(tel["speed_l"], 1800)
+        self.assertEqual(tel["speed_r"], 1750)
+
+    def test_get_status_rsp_and_link_grace_window(self):
+        import protocol as proto
+        from client import FrameEvent
+
+        # 1. GetStatus 响应同步 level/mode/armed
+        rsp_payload = bytes([proto.RESULT_OK, 1, 1, 65, 0x13])
+        pkt = {"type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS, "seq": 2, "payload": rsp_payload}
+        self.gs.client.events.put(FrameEvent("rx", pkt, time.time()))
+        self.gs._drain_serial()
+        snap = self.gs.snapshot()
+        self.assertEqual(snap["level"], 65)
+        self.assertEqual(snap["telemetry"]["mode"], 1)
+        self.assertTrue(snap["telemetry"]["armed"])
+
+        # 2. Link+Arm 刚开启的 1.0s 宽限期内，在途旧遥测帧（mode=0）不应误关 uart_drive
+        self.gs.enter_link_and_arm()
+        stale_tel = proto.encode_telemetry_payload(0, 0x02, 0, 0, 500, 0, 0, 0, 0, 0)
+        tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 3, "payload": stale_tel}
+        self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
+        self.gs._drain_serial()
+        self.assertTrue(self.gs.snapshot()["uart_drive"])
+
 if __name__ == "__main__":
     unittest.main()
