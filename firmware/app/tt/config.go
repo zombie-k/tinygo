@@ -63,7 +63,7 @@ var cfg = control.Config{
 		Kp:              0,
 		Ki:              0,
 		Kd:              0,
-		SlewLimit:       100,
+		SlewLimit:       30, // 开环斜坡限幅：每 50ms 最多变 30%，抑制起步浪涌
 		StallPWM:        100,
 		StallCycles:     255,
 		ControlPeriodMs: 50,

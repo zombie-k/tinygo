@@ -124,5 +124,6 @@ const (
 	TELEMETRY_INTERVAL_MS    int64 = 100  // 遥测事件周期
 	DRAW_INTERVAL_MS         int64 = 250  // 整屏重绘周期
 	FLUSH_INTERVAL_MS        int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
+	DMA_ABORT_MS             int64 = 100  // DMA 超过 100ms 仍 Busy 视为卡死，强制 Abort
 	MPU_CALIBRATE_DELAY_MS   int64 = 2000 // 校准前的静止提示时间
 )

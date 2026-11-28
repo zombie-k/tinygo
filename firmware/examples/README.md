@@ -29,6 +29,7 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `servo` | PCA9685 舵机 | I2C1 PB6/PB7，0x40；ch0 转向/ch1 云台 | 角度循环 |
 | `servo_ps2` | PS2 + PCA9685 | 同上 + PS2 PA5/PA4/PA3/PA2；OLED 可选 | LX 转向 / RY 云台 ch15 |
 | `encoder` | TIM2/TIM3 编码器 | PA6/PA7、PA1/PA0，4 倍频 | 50ms 增量 + counts/s |
+| `watchdog_dma` | IWDG 看门狗 + OLED DMA + 超声中值滤波 | I2C1 0x3C + PB10/PB11 + IWDG 1s | LED 500ms 心跳、OLED 实时中值距离、可选模拟卡死触发硬件复位 |
 
 `internal/demo` 只是共用 UART 输出，不是示例入口，不要直接烧录。
 `internal/hostlink` 解析上位机帧并写入 `hostlink.State`。`motor`、`manual_ps2`、
@@ -131,3 +132,14 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
   固件或实车清单。
 - 所有示例均未在实车回填结果；`docs/verification.md` 的 A1–A10 仍需执行。
 - 示例不修改生产 `config.go`，参数掉电不保存。
+
+## 分层排障与调参流程
+
+推荐按三层由浅入深验收，避免整车联调时多故障叠加：
+
+1. **L1 单外设电气冒烟**：`oled_demo` → `bluetooth` → `ps2` → `line` → `encoder` → `sonar` → `servo` → `mpu6050`。
+2. **L2 系统可靠性与极性标定**：`watchdog_dma`（验证 IWDG 硬件看门狗 + 100ms OLED DMA 强断 + 超声三点中值滤波）→ `motor_calib`（TB6612 极性与死区）→ `manual_motor_sonar`。
+3. **L3 闭环 PID 自动调参**：
+   - 无上位机时烧录 `speed_pid_tune` 做板端离线扫描；
+   - 烧录正式固件（`akeman`/`arcade`/`follow`）后，优先使用上位机联动自动调参：
+     `python3 host/desktop/autotune.py --port /dev/rfcomm0`（可先用 `--simulate` 离线预演）。

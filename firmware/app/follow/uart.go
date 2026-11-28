@@ -4,32 +4,17 @@ package main
 
 import (
 	"device/stm32"
-	"time"
 
 	"github.com/zombie-k/tinygo/firmware/comm"
+	"github.com/zombie-k/tinygo/firmware/internal/apprun"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// USART1 与 HC-05 共用。协议帧用有界发送（只等 TXE、不等 TC），避免背压挂死主循环。
-
+// USART1 与 HC-05 共用。接收委托 apprun；协议帧发送使用有界 TXE 轮询，避免背压挂死主循环。
 const uartSpinLimit = 8000
 
 func uartReceiverTask(mailbox *protocol.Mailbox) {
-	decoder := protocol.NewDecoder()
-	for {
-		if uart.Buffered() == 0 {
-			time.Sleep(time.Millisecond)
-			continue
-		}
-		b, err := uart.ReadByte()
-		if err != nil {
-			time.Sleep(time.Millisecond)
-			continue
-		}
-		if f, ok := decoder.Feed(b); ok {
-			mailbox.Push(f)
-		}
-	}
+	apprun.UARTReceiverTask(uart, mailbox)
 }
 
 func writeTelemetryFrame(f protocol.Frame) {

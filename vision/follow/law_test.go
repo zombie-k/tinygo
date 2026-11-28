@@ -176,3 +176,51 @@ func TestPitchStepsOneTick(t *testing.T) {
 		t.Fatalf("step %d then %d, forward %d step %d", first.Pitch, second.Pitch, p.ForwardPitch, p.PitchStep)
 	}
 }
+
+// 多人在场时通过 IoU 连续性锁定当前跟随目标，避免被旁侧更大的新目标瞬间抢走。
+func TestTrackerKeepsTargetContinuity(t *testing.T) {
+	p := DefaultParams(640, 480)
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+
+	// 第 1 帧：画面右侧有一个人（cx=420）。
+	personA := Box{X: 390, Y: 100, W: 60, H: 150, Score: 0.9}
+	cmd1 := tr.Update(t0, []Box{personA})
+	if cmd1.Turn <= 0 {
+		t.Fatalf("frame 1 want right turn, got %+v", cmd1)
+	}
+
+	// 第 2 帧：左侧突然出现面积更大的路人 B（cx=150），但 A 仍在原位置附近（高 IoU）。
+	personA2 := Box{X: 395, Y: 100, W: 60, H: 150, Score: 0.9}
+	personB := Box{X: 100, Y: 80, W: 100, H: 200, Score: 0.95}
+	cmd2 := tr.Update(t0.Add(100*time.Millisecond), []Box{personB, personA2})
+	if cmd2.Turn <= 0 {
+		t.Fatalf("frame 2 jumped to passerby B: got %+v", cmd2)
+	}
+}
+
+// 框贴底边（脚部出画）时跳过俯仰距离否决，防止近距离半身框误停车。
+func TestPitchVetoSkippedWhenBottomClipped(t *testing.T) {
+	p := DefaultParams(640, 480)
+	p.ForwardPitch = 77
+	tr := NewTracker(p)
+	clipped := Box{X: 300, Y: 480 - 150, W: 40, H: 150, Score: 0.9}
+	got := tr.Update(time.Unix(0, 0), []Box{clipped})
+	if got.Throttle == 0 {
+		t.Fatalf("bottom-clipped box should not be vetoed to 0: %+v", got)
+	}
+}
+
+func TestUpdateDebugDecision(t *testing.T) {
+	p := DefaultParams(640, 480)
+	tr := NewTracker(p)
+	b1 := Box{X: 100, Y: 100, W: 50, H: 120, Score: 0.8}
+	b2 := Box{X: 350, Y: 80, W: 90, H: 180, Score: 0.92}
+	cmd, dec := tr.UpdateDebug(time.Unix(0, 0), []Box{b1, b2})
+	if !dec.HasSelected || dec.SelectedIndex != 1 || dec.State != "TRACK" || cmd.Turn <= 0 {
+		t.Fatalf("unexpected debug decision: cmd=%+v dec=%+v", cmd, dec)
+	}
+	if dec.BoxDistMM <= 0 || dec.HeightRatio <= 0 {
+		t.Fatalf("missing geometry diagnostics: %+v", dec)
+	}
+}

@@ -101,6 +101,15 @@ func echoISP(pin machine.Pin) {
 	}
 }
 
+// pulseTrig 发送 HC-SR04 触发脉冲（低 2 µs、高 10 µs、再拉低），不触碰中断配置。
+func pulseTrig() {
+	trigger.Low()
+	dwt.DelayNs(2000)
+	trigger.High()
+	dwt.DelayNs(10000)
+	trigger.Low()
+}
+
 // Trigger 发出 HC-SR04 触发脉冲：低 2 µs、高 10 µs、再拉低。
 // 同时清零 startCycle，丢弃可能残留的半程测量。DWT 未启用时直接返回。
 // 非阻塞测距还需先 EnableIRQ，否则 TryRead 永远得不到回波。
@@ -109,18 +118,18 @@ func Trigger() {
 		return
 	}
 
+	// 在关中断临界区内复位状态，避免与残余 Echo 中断竞争。
+	state := interrupt.Disable()
 	startCycle = 0
-	// 每次触发重新计数。上次因噪声关掉的中断在这里打开。
 	echoEdges = 0
-	if !echoIRQ {
+	needIRQ := !echoIRQ
+	interrupt.Restore(state)
+
+	if needIRQ {
 		EnableIRQ()
 	}
 
-	trigger.Low()
-	dwt.DelayNs(2000)
-	trigger.High()
-	dwt.DelayNs(10000)
-	trigger.Low()
+	pulseTrig()
 }
 
 // TryRead 非阻塞：若有未被消费的回波则返回距离（mm），否则返回 -1。
@@ -155,7 +164,8 @@ func Read() int32 {
 		return -1
 	}
 
-	Trigger()
+	// 阻塞轮询不依赖 Echo 中断，直接发触发脉冲，避免静默挂载中断。
+	pulseTrig()
 
 	t0 := dwt.Get()
 
@@ -176,8 +186,10 @@ func Read() int32 {
 	fall := dwt.Get()
 
 	// 清掉 ISR 可能刚写入的同一次脉冲，避免随后 TryRead 重复消费。
+	state := interrupt.Disable()
 	hasNewData = 0
 	startCycle = 0
+	interrupt.Restore(state)
 
 	diff := fall - rise
 	if diff <= 500 {

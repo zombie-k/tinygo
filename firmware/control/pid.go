@@ -45,14 +45,26 @@ func (p *PID) Reset() {
 // 正误差对应正修正）。返回值为 Kp·e + Ki·Σe + Kd·(e-e_prev)，整体 ×1000。
 // 每步先把误差累加进积分，再夹到 ±maxIntegral，防止积分饱和。
 func (p *PID) ComputeError(err int32) int32 {
-	p.integral += err
+	return p.ComputeErrorDt(err, 10)
+}
+
+// ComputeErrorDt 按实际时间步长 dtMs（标称 10ms）执行一步 PID，避免主循环偶发
+// 超拍（例如 I2C 阻塞回退）导致积分/微分等效增益漂移。dtMs 夹紧在 [5, 100] ms。
+func (p *PID) ComputeErrorDt(err, dtMs int32) int32 {
+	if dtMs < 5 {
+		dtMs = 5
+	} else if dtMs > 100 {
+		dtMs = 100
+	}
+
+	p.integral += err * dtMs / 10
 	if p.integral > p.maxIntegral {
 		p.integral = p.maxIntegral
 	} else if p.integral < -p.maxIntegral {
 		p.integral = -p.maxIntegral
 	}
 
-	derivative := err - p.prevError
+	derivative := (err - p.prevError) * 10 / dtMs
 	p.prevError = err
 
 	return p.Kp*err + p.Ki*p.integral + p.Kd*derivative

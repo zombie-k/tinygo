@@ -14,3 +14,4 @@ TG=(env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH
 "${TG[@]}" build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/app/akeman
 "${TG[@]}" build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/app/arcade
 "${TG[@]}" build -target=bluepill -size short -o /tmp/tt.elf ./firmware/app/tt
+"${TG[@]}" build -target=./targets/bluepill-follow.json -size short -o /tmp/follow.elf ./firmware/app/follow

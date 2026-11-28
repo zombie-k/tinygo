@@ -1,7 +1,7 @@
 # 实现说明（AkeMan / Arcade）
 
-- 日期：2026-11-24（扁平重构文档同步）
-- 适用代码：`firmware/app/akeman`、`firmware/app/arcade`、`firmware/{board,control,comm,driver,examples}`、`pkg/protocol`、`pkg/textfmt`、`host/*`
+- 日期：2026-11-28（同步 `apprun` 共享运行时、IWDG、速度环累计修正、视觉 PC 调试与 3D 仿真）
+- 适用代码：`firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,control,comm,driver,internal/apprun,examples}`、`pkg/protocol`、`pkg/textfmt`、`host/*`、`vision/{follow,sim}`
 - 状态：与当前工作树核对；**未实车验证**（见 [`verification.md`](verification.md)）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
@@ -29,9 +29,12 @@
 | `firmware/app/follow` | 行人跟随差速固件：10ms 环、Link 前进门控、俯仰云台、水平锁中 | 组装现有驱动；不改三套旧入口，也不改 `control/link.go` |
 | `vision/follow` | 跟随库 `package follow`：控制律、YOLO 解码、串口节拍 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
 | `vision/follow/cmd/follow` | 树莓派进程 | 只做装配：OpenCV 采集、ONNX Runtime、调用 `vision/follow` |
+| `vision/follow/cmd/follow-preview` | Ubuntu PC 调试入口 | 无串口：摄像头/视频回放 + 检测框/死区/控制决策实时叠加渲染 |
+| `vision/sim/sim3d.html` | 浏览器 3D 闭环仿真 | 零依赖离线仿真：3D 小车/云台/行人/声呐 + 模拟相机 PiP |
+| `firmware/internal/apprun` | 四车共享运行时 | 启动序列、10ms `TickGrid`、UART 邮箱、OLED DMA 调度、`SonarFilter` 3 样本中值滤波 |
 | `firmware/control` | 模式仲裁、安全状态机、Manual/Line/Auto/Link、避障 FSM、PID、混控 | **纯包**：不导入 `machine`、驱动或 `time`；可 `go test` |
 | `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 纯包，只依赖 `control` 与 `pkg/protocol` |
-| `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG` | 引脚真相只有一份 |
+| `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`，均 `Tracking5=PC14`）、`DisableJTAG`、IWDG 硬件看门狗 | 引脚与看门狗真相只有一份 |
 | `firmware/driver/motor` | TB6612FNG 双 H 桥，20kHz、STBY 可选、Stop/Brake | 纯 `Direction/Duty` 可 host 测试 |
 | `firmware/driver/line` | 5 路循迹原始电平 | 驱动只读 GPIO；误差在 `control` |
 | `firmware/driver/sonar` | HC-SR04 触发、DWT 中断测宽、`TryRead()` 单次消费 | 中断只记录脉宽；主环消费一次 |
@@ -42,12 +45,12 @@
 | `firmware/driver/i2cbus` | I2C 总线控制优先锁 | 显示 DMA 与舵机/MPU 互斥 |
 | `firmware/driver/servo` | PCA9685 通道校验、脉宽→tick | 通道越界直接忽略 |
 | `firmware/driver/dwt` | Cortex-M DWT 周期计数 | PS2/超声依赖 µs 级延时 |
-| `pkg/protocol` | 帧编解码、CRC-8、命令常量、16B 遥测、SPSC mailbox | 固件与上位机唯一共享协议 |
+| `pkg/protocol` | 帧编解码、CRC-8、命令常量、16B 遥测、SPSC mailbox、`schema.json` 单一真相源 | 固件与上位机唯一共享协议（`scripts/gen-protocol.py --check` 校验） |
 | `pkg/textfmt` | `Itoa`（支持负数）、`HexString`、`Clamp16` | 避免 `strconv`/`fmt` 进固件 Flash |
 | `host/ioctl` | 单条命令 CLI | 只用 `pkg/protocol`；默认 `/dev/rfcomm0` |
 | `host/pi4b` | 树莓派交互控制台 | 同一帧格式；默认 `/dev/serial0` |
-| `host/internal/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用传输层 |
-| `host/desktop` | canonical Tkinter 上位机 | 显式 Link+Armed、150ms 续期 |
+| `host/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用传输层 |
+| `host/desktop` | canonical Tkinter 上位机 + `autotune.py`（FOPDT+IMC+闭环寻优自动 PID 调参） | 显式 Link+Armed、150ms 续期、上位机自动调参 |
 | `host/bluetooth` | `btctl.py`：扫描/配置/rfcomm/`link-test` | 配置默认 dry-run，`--apply` 才写 |
 | `firmware/examples` | 单外设实机示例（含 `oled`/`oled_demo`/`bluetooth`/`servo_ps2` 等） | 不是生产入口；`scripts/build-examples.sh` |
 | `host/gui` | legacy Tk 调参界面 | 保留参考，不再新增功能 |
@@ -79,7 +82,7 @@ firmware/app/* ─> board / control / comm / driver ─> machine
 | 转向舵机 | PCA9685 ch0，带 trim 与写入缓存 | 不使用 ch0 |
 | 声呐舵机 | PCA9685 ch1，带写入缓存与主机覆盖 | PCA9685 ch1，带写入缓存；`!Armed 或 Link` 下主机角度为持久覆盖；Link 下 `updateLink` 返回 `SonarAngle=-1` 表示保持不动（disarm/failsafe 时安全帧仍写 90°） |
 | 循环实现 | `time.Sleep` 固定网格 | 同左（`time.Sleep` 固定网格） |
-| Tracking5 | PC1 | PC14 |
+| Tracking5 | PC14 | PC14 |
 
 ### 1.3 资源基线（2026-11-23 TB6612/速度环/DMA 后复测）
 
@@ -117,7 +120,7 @@ RAM 估算 = 4,312 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.S
 | 10 | `main()`（AkeMan） | `calibrateMPU()`：先 `Update()` 探测，健康则提示并**阻塞 2s**，再 `Calibrate()` | 零偏必须在静止时标定；只有校准成功才锁存 `mpuCalibrated`，之后 `IMUOK = 存在 && 已校准 && Healthy` |
 | 11 | `main()` | `control.NewState(cfg)` | 状态：`DefaultMode`、level 0、disarmed、遥测开启、循迹 PID 与速度环标定载入 |
 | 12 | `main()` | 创建 `protocol.Mailbox`、`comm.NewHandler()`，启动唯一 UART RX goroutine | 硬件已构造完成，RX 线程只解析字节；不会 nil panic，也不碰 I2C |
-| 13 | `main()` | 进入 10ms 主循环 | 所有控制/执行/通信/显示都在这里 |
+| 13 | `main()` | 启用 `board.EnableWatchdog(1000)`（1s IWDG）并进入 10ms 主循环，每拍调用 `board.FeedWatchdog()` | 启动校准完成后开启硬件看门狗，主循环卡死自动复位 |
 
 启动失败策略：
 
@@ -458,7 +461,7 @@ sonar    = (LY + 100) * 180 / 200       // 钳位 0..180
 **PID 与转向**（`line.go`、`pid.go`）：
 
 ```
-raw     = pid.ComputeError(err) / 1000
+raw     = pid.ComputeErrorDt(err, dtMs) / 1000
 maxTurn = clamp(level*2, 30, 100)
 turn    = clamp(raw, ±maxTurn)
 throttle = level
@@ -512,9 +515,7 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
     `delta=(yaw-start)*YawSign` 判断；否则只用超时。`YawSign=0` 等价于
     禁用 yaw 判断。无 IMU 或未校准（`IMUOK=false`）不会无限旋转。
 - **冷却**：300ms 内不动轮，防止障碍仍在阈值内时立刻重复触发。
-- **超时边界**：当前没有设计中的“单角 >1s / 整体 >10s”硬超时；每角固定
-  250ms，4 角扫描约 1.1–1.2s，转向有 2.5–4s 兜底，因此不会无限扫描
-  （开放问题 OI-11）。
+- **超时边界**：已实现整次避障硬上限 `AvoidMaxTotalMs=10000`（10s，OI-11 已关闭），超时自动退出回 `Idle`；45° 滞后优先仅在相邻 45° 扇区本身未阻塞（≥ 350mm）时生效。
 
 ### 6.5 Link（UART 控制）
 
@@ -563,8 +564,9 @@ setpoint = target × MaxPulses / 100         每 50ms 期望脉冲
 actual   = rawDelta × EncoderSign
 e        = setpoint - actual
 Δu       = Kp(e-e₁) + Ki e + Kd(e-2e₁+e₂)   （×1000）
-u        = target + Δu/1000
-         → Clamp ±100 → SlewLimit → MinPWM 死区 → 堵转判定
+corr    += Δu/1000                          （累计闭环修正量并抗饱和钳位）
+u        = target + corr
+         → Clamp ±100 → SlewLimit → MinPWM 死区 → 堵转判定（开环模式同样经过 SlewLimit）
 ```
 
 - 50ms 周期：低速时脉冲窗口太短会量化抖动；20Hz 仍远快于机械响应。

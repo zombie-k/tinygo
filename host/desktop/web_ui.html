@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>TinyGo STM32 上位机 Web 仪表盘</title>
+<style>
+  :root { --bg:#0d1117; --card:#141b26; --border:#243043; --text:#e6edf3; --muted:#8b949e; --cyan:#38bdf8; --green:#34d399; --gold:#fbbf24; --red:#ef4444; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,sans-serif; padding:12px; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 14px; margin-bottom:12px; }
+  h1 { font-size:16px; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  button, select, input { background:#1d2635; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer; }
+  button:hover { border-color:var(--cyan); }
+  .btn-stop { background:#b91c1c; border-color:#ef4444; font-weight:700; }
+  .btn-primary { background:#1d4ed8; border-color:#3b82f6; }
+  .grid { display:grid; grid-template-columns: 360px 1fr; gap:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:12px; }
+  .card h2 { font-size:13px; color:var(--cyan); margin-bottom:8px; display:flex; justify-content:space-between; }
+  canvas { width:100%; background:#0b1018; border:1px solid var(--border); border-radius:8px; display:block; }
+  .kv { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:8px; }
+  .kv div { background:#0d131d; border:1px solid #202b3d; border-radius:6px; padding:6px; font-size:12px; }
+  .kv span { display:block; color:var(--muted); font-size:10px; }
+  .row { display:grid; grid-template-columns:90px 1fr 44px; gap:8px; align-items:center; margin:6px 0; font-size:12px; }
+  .log { height:110px; overflow:auto; font-family:monospace; font-size:11px; background:#090d14; border:1px solid var(--border); border-radius:6px; padding:6px; color:#cbd5e1; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>TinyGo STM32 智能小车上位机仪表盘</h1>
+    <div style="font-size:11px;color:var(--muted)">复用 protocol.py + client.py + autotune.py（与 Python 原生版 dashboard_py.py 同源）</div>
+  </div>
+  <div class="bar">
+    <select id="portSel"></select>
+    <button onclick="cmd({action:'connect_serial',port:portSel.value,baud:115200})">连接串口</button>
+    <button onclick="cmd({action:'connect_demo'})">Demo 仿真</button>
+    <button class="btn-primary" onclick="cmd({action:'link_arm'})">Link + Arm</button>
+    <button class="btn-stop" onclick="cmd({action:'stop'})">急停 STOP (Space)</button>
+  </div>
+</header>
+
+<div class="grid">
+  <div>
+    <div class="card">
+      <h2>底盘实时态势 <span id="connLbl">未连接</span></h2>
+      <canvas id="carCanvas" width="330" height="270"></canvas>
+      <div class="kv">
+        <div><span>模式 / 武装</span><b id="kMode">--</b></div>
+        <div><span>左 / 右轮速</span><b id="kSpd">0 / 0</b></div>
+        <div><span>声呐 / 偏航</span><b id="kDist">--</b></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>驾驶与云台控制（WASD / 滑条）</h2>
+      <div class="row"><span>油门 (%)</span><input id="sThr" type="range" min="-100" max="100" value="0" oninput="sendDrive()"><span id="vThr">0</span></div>
+      <div class="row"><span>转向</span><input id="sTrn" type="range" min="-100" max="100" value="0" oninput="sendDrive()"><span id="vTrn">0</span></div>
+      <div class="row"><span>转向舵机°</span><input id="sStr" type="range" min="0" max="180" value="90" oninput="vStr.textContent=this.value;cmd({action:'steer',angle:+this.value})"><span id="vStr">90</span></div>
+      <div class="row"><span>声呐云台°</span><input id="sSon" type="range" min="0" max="180" value="90" oninput="vSon.textContent=this.value;cmd({action:'sonar',angle:+this.value})"><span id="vSon">90</span></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>实时波形（轮速 L/R · 声呐距离 · 偏航） <span id="statsLbl">TX 0 / RX 0</span></h2>
+      <canvas id="chartCanvas" width="760" height="250"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>速度环一键自动 PID 整定（FOPDT + IMC）</h2>
+      <div class="bar" style="margin-bottom:8px">
+        <button class="btn-primary" onclick="cmd({action:'autotune'})">一键 Auto-Tune</button>
+        <button onclick="cmd({action:'apply_autotune'})">下发最优 PID 到固件</button>
+        <button onclick="exportGo()">导出 config.go 片段</button>
+        <span id="tuneLbl" style="font-size:12px;color:var(--green)">就绪</span>
+      </div>
+      <canvas id="tuneCanvas" width="760" height="140"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>协议帧日志</h2>
+      <div class="log" id="logBox"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const portSel = document.getElementById("portSel");
+const sThr = document.getElementById("sThr"), sTrn = document.getElementById("sTrn");
+const vThr = document.getElementById("vThr"), vTrn = document.getElementById("vTrn");
+const vStr = document.getElementById("vStr"), vSon = document.getElementById("vSon");
+
+async function cmd(body) {
+  try {
+    await fetch("/api/cmd", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+  } catch (_) {}
+}
+function sendDrive() {
+  vThr.textContent = sThr.value; vTrn.textContent = sTrn.value;
+  cmd({ action:"drive", throttle:+sThr.value, turn:+sTrn.value });
+}
+async function exportGo() {
+  const r = await fetch("/api/export/go"); const d = await r.json();
+  if (d.code) window.prompt("复制 SpeedConfig 到 config.go：", d.code);
+}
+window.addEventListener("keydown", e => {
+  if (e.code === "Space") { e.preventDefault(); sThr.value = 0; sTrn.value = 0; sendDrive(); cmd({action:"stop"}); }
+});
+
+function drawCar(snap) {
+  const c = document.getElementById("carCanvas"), ctx = c.getContext("2d");
+  ctx.clearRect(0,0,c.width,c.height);
+  const tel = snap.telemetry, cx = c.width/2, cy = c.height/2 + 15;
+  const dist = tel.distance_mm;
+  const rad = dist === 0xFFFF ? 95 : Math.max(25, Math.min(95, dist / 15));
+  const ang = -Math.PI/2 - (snap.sonar_angle - 90) * Math.PI/180;
+  ctx.fillStyle = (dist !== 0xFFFF && dist < 350) ? "rgba(239,68,68,0.28)" : "rgba(52,211,153,0.22)";
+  ctx.beginPath(); ctx.moveTo(cx, cy - 35); ctx.arc(cx, cy - 35, rad, ang - 0.28, ang + 0.28); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 2; ctx.strokeRect(cx - 34, cy - 42, 68, 86);
+  for (let i = 0; i < 5; i++) {
+    const on = (tel.line_mask & (1 << i)) !== 0;
+    ctx.fillStyle = on ? "#fbbf24" : "#1e293b";
+    ctx.beginPath(); ctx.arc(cx - 28 + i * 14, cy - 50, 5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawCharts(snap) {
+  const c = document.getElementById("chartCanvas"), ctx = c.getContext("2d");
+  ctx.clearRect(0,0,c.width,c.height);
+  const h = snap.history; if (!h.t || h.t.length < 2) return;
+  const plot = (arr, col, y0, y1, lo, hi) => {
+    ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.beginPath();
+    arr.forEach((v, i) => {
+      if (v === null) return;
+      const x = 10 + (i / (arr.length - 1)) * (c.width - 20);
+      const y = y1 - ((v - lo) / (hi - lo)) * (y1 - y0);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  };
+  plot(h.speed_l, "#38bdf8", 12, 115, -8000, 8000);
+  plot(h.speed_r, "#34d399", 12, 115, -8000, 8000);
+  plot(h.dist, "#fbbf24", 130, 238, 0, 2500);
+}
+
+function drawTune(snap) {
+  const c = document.getElementById("tuneCanvas"), ctx = c.getContext("2d");
+  ctx.clearRect(0,0,c.width,c.height);
+  const at = snap.autotune;
+  document.getElementById("tuneLbl").textContent = at.status;
+  if (!at.curve_t || at.curve_t.length < 2) return;
+  const maxY = Math.max(at.curve_sp * 1.4, ...at.curve_y, 10);
+  const sy = c.height - 14 - (at.curve_sp / maxY) * (c.height - 28);
+  ctx.strokeStyle = "#f472b6"; ctx.setLineDash([4,4]); ctx.beginPath(); ctx.moveTo(10, sy); ctx.lineTo(c.width - 10, sy); ctx.stroke(); ctx.setLineDash([]);
+  ctx.strokeStyle = "#14b8a6"; ctx.lineWidth = 2; ctx.beginPath();
+  at.curve_y.forEach((v, i) => {
+    const x = 10 + (i / (at.curve_y.length - 1)) * (c.width - 20);
+    const y = c.height - 14 - (v / maxY) * (c.height - 28);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+}
+
+function render(snap) {
+  if (portSel.options.length === 0 && snap.ports) {
+    snap.ports.forEach(p => { const o = document.createElement("option"); o.value = o.textContent = p; portSel.appendChild(o); });
+  }
+  const tel = snap.telemetry;
+  document.getElementById("connLbl").textContent = snap.connected ? (snap.demo_mode ? "DEMO" : snap.port) : "未连接";
+  document.getElementById("kMode").textContent = `${tel.mode_name} / ${tel.armed ? "ARM" : "DIS"}`;
+  document.getElementById("kSpd").textContent = `${tel.speed_l} / ${tel.speed_r}`;
+  document.getElementById("kDist").textContent = `${tel.distance_mm === 0xFFFF ? "--" : tel.distance_mm + "mm"} / ${tel.yaw_deg}°`;
+  document.getElementById("statsLbl").textContent = `TX ${snap.stats.tx} / RX ${snap.stats.rx} / ERR ${snap.stats.err}`;
+  document.getElementById("logBox").innerHTML = snap.logs.slice().reverse().map(l => `[${l.ts}s][${l.tag}] ${l.msg}`).join("<br>");
+  drawCar(snap); drawCharts(snap); drawTune(snap);
+}
+
+const es = new EventSource("/api/events");
+es.onmessage = ev => { try { render(JSON.parse(ev.data)); } catch (_) {} };
+</script>
+</body>
+</html>

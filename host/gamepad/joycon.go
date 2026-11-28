@@ -13,6 +13,9 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/simulatedsimian/joystick"
@@ -66,10 +69,20 @@ func main() {
 	// 每 tick 都发的，这两个变量只影响日志是否刷新，不影响控制。
 	var lastThrottle, lastTurn int16
 	lastThrottle, lastTurn = 1, 1
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 
-	for range ticker.C {
+loop:
+	for {
+		select {
+		case <-sigCh:
+			break loop
+		case <-ticker.C:
+		}
 		state, err := js.Read()
 		if err != nil {
 			log.Printf("手柄读取错误: %v", err)

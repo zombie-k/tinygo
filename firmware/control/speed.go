@@ -62,7 +62,9 @@ type SpeedState struct {
 	speedL  int32 // 左轮方向修正后的实测脉冲数
 	speedR  int32
 
-	// 增量式 PID 的两级误差历史：e1=上一周期误差，e2=上上周期误差。
+	// 增量式 PID 的反馈修正累加器与两级误差历史：corr 逐周期累加 Δu 并做抗饱和限幅，
+	// e1=上一周期误差，e2=上上周期误差。
+	corrL, corrR int32
 	err1L, err2L int32
 	err1R, err2R int32
 
@@ -116,8 +118,11 @@ func NewSpeedState(cfg SpeedConfig) SpeedState {
 	return SpeedState{cfg: cfg}
 }
 
-// Enabled 返回闭环是否启用；false 时 Update 退化为开环直通。
+// Enabled 返回闭环是否启用；false 时 Update 退化为开环（支持死区与斜坡限幅）。
 func (s *SpeedState) Enabled() bool { return s.cfg.Enabled }
+
+// HasOpenLoopSlew 报告开环模式下是否配置了小于满幅的斜坡限制（SlewLimit < 100）。
+func (s *SpeedState) HasOpenLoopSlew() bool { return s.cfg.SlewLimit > 0 && s.cfg.SlewLimit < 100 }
 
 // SetEnabled 启停闭环，并清空 PID 历史、堵转计数、锁存与输出。切换控制律时
 // 旧状态没有意义；输出清零让下一次闭环更新从静止 PWM 开始，避免带着开环
@@ -131,6 +136,7 @@ func (s *SpeedState) SetEnabled(enabled bool) {
 // 改变系数后旧误差历史不再适用，复位可避免下一周期出现异常大增量。
 func (s *SpeedState) SetPID(kp, ki, kd int32) {
 	s.cfg.Kp, s.cfg.Ki, s.cfg.Kd = kp, ki, kd
+	s.corrL, s.corrR = 0, 0
 	s.err1L, s.err2L = 0, 0
 	s.err1R, s.err2R = 0, 0
 	s.stallL, s.stallR = 0, 0
@@ -146,6 +152,7 @@ func (s *SpeedState) SetMaxPulses(left, right int32) {
 	if right > 0 {
 		s.cfg.MaxPulsesR = right
 	}
+	s.corrL, s.corrR = 0, 0
 	s.err1L, s.err2L = 0, 0
 	s.err1R, s.err2R = 0, 0
 	s.stallL, s.stallR = 0, 0
@@ -163,10 +170,12 @@ func (s *SpeedState) SetTarget(left, right int16) {
 	right = Clamp100(int32(right))
 
 	if s.targetL != 0 && left != 0 && (s.targetL > 0) != (left > 0) {
+		s.corrL = 0
 		s.err1L, s.err2L = 0, 0
 		s.stallL = 0
 	}
 	if s.targetR != 0 && right != 0 && (s.targetR > 0) != (right > 0) {
+		s.corrR = 0
 		s.err1R, s.err2R = 0, 0
 		s.stallR = 0
 	}
@@ -208,6 +217,7 @@ func (s *SpeedState) Reset() {
 func (s *SpeedState) resetRuntime() {
 	s.pwmL, s.pwmR = 0, 0
 	s.speedL, s.speedR = 0, 0
+	s.corrL, s.corrR = 0, 0
 	s.err1L, s.err2L = 0, 0
 	s.err1R, s.err2R = 0, 0
 	s.stallL, s.stallR = 0, 0
@@ -226,8 +236,8 @@ func (s *SpeedState) Update(rawL, rawR int32) (int16, int16) {
 	s.speedR = rawR * int32(s.cfg.EncoderSignR)
 
 	if !s.cfg.Enabled {
-		s.pwmL = s.openLoop(s.targetL)
-		s.pwmR = s.openLoop(s.targetR)
+		s.pwmL = s.openLoop(s.targetL, s.pwmL)
+		s.pwmR = s.openLoop(s.targetR, s.pwmR)
 		return s.pwmL, s.pwmR
 	}
 
@@ -236,8 +246,8 @@ func (s *SpeedState) Update(rawL, rawR int32) (int16, int16) {
 		return 0, 0
 	}
 
-	s.pwmL = s.step(s.targetL, s.speedL, &s.err1L, &s.err2L, &s.stallL, s.pwmL, s.cfg.MaxPulsesL)
-	s.pwmR = s.step(s.targetR, s.speedR, &s.err1R, &s.err2R, &s.stallR, s.pwmR, s.cfg.MaxPulsesR)
+	s.pwmL = s.step(s.targetL, s.speedL, &s.corrL, &s.err1L, &s.err2L, &s.stallL, s.pwmL, s.cfg.MaxPulsesL)
+	s.pwmR = s.step(s.targetR, s.speedR, &s.corrR, &s.err1R, &s.err2R, &s.stallR, s.pwmR, s.cfg.MaxPulsesR)
 
 	if s.stallL > s.cfg.StallCycles || s.stallR > s.cfg.StallCycles {
 		s.locked = true
@@ -246,10 +256,21 @@ func (s *SpeedState) Update(rawL, rawR int32) (int16, int16) {
 	return s.pwmL, s.pwmR
 }
 
-// openLoop 把目标百分比直接当作 PWM，并做死区补偿。没有编码器反馈时只能
-// 依赖标定好的“PWM 百分比 ≈ 速度百分比”关系驱动。
-func (s *SpeedState) openLoop(target int16) int16 {
-	return s.applyDeadzone(int32(Clamp100(int32(target))))
+// openLoop 把目标百分比作为 PWM，施加斜坡限制与死区补偿（target=0 时立即停机）。
+// 开环车型（如 TT）同样受 SlewLimit 保护，抑制起步电流浪涌拉跌 3.3V 电源。
+func (s *SpeedState) openLoop(target, prev int16) int16 {
+	if target == 0 {
+		return 0
+	}
+	out := int32(Clamp100(int32(target)))
+	limit := int32(s.cfg.SlewLimit)
+	if out > int32(prev)+limit {
+		out = int32(prev) + limit
+	}
+	if out < int32(prev)-limit {
+		out = int32(prev) - limit
+	}
+	return s.applyDeadzone(out)
 }
 
 // step 执行单轮一个控制周期的闭环计算，返回该轮 PWM。
@@ -266,8 +287,9 @@ func (s *SpeedState) openLoop(target int16) int16 {
 //  6. 死区补偿：小幅非零输出抬到 MinPWM。
 //  7. 堵转：|out|≥StallPWM 且 |actual|<maxPulses/10，连续计数；超过阈值
 //     返回 0，由 Update 锁存双轮。
-func (s *SpeedState) step(target int16, actual int32, err1, err2 *int32, stall *int, prev int16, maxPulses int32) int16 {
+func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, stall *int, prev int16, maxPulses int32) int16 {
 	if target == 0 {
+		*corr = 0
 		*err1, *err2 = 0, 0
 		*stall = 0
 		return 0
@@ -281,8 +303,20 @@ func (s *SpeedState) step(target int16, actual int32, err1, err2 *int32, stall *
 	*err1 = e
 
 	// 用 int64 计算：Kd=10000、误差二阶差分可达数十万时 int32 会溢出。
+	// 增量式 PID 必须把 Δu 累加到反馈修正量 corr 上（并在 [-100-target, 100-target]
+	// 内抗饱和限幅），否则 Ki 退化为纯比例项、Kp 退化为微分项，无法消除稳态误差且到达
+	// 目标时会反向冲击。
 	inc := (int64(s.cfg.Kp)*int64(d) + int64(s.cfg.Ki)*int64(e) + int64(s.cfg.Kd)*int64(d2)) / 1000
-	out := int32(target) + int32(inc)
+	nextCorr := int64(*corr) + inc
+	minCorr := int64(-100 - int32(target))
+	maxCorr := int64(100 - int32(target))
+	if nextCorr > maxCorr {
+		nextCorr = maxCorr
+	} else if nextCorr < minCorr {
+		nextCorr = minCorr
+	}
+	*corr = int32(nextCorr)
+	out := int32(target) + *corr
 	out = int32(Clamp100(out))
 
 	limit := int32(s.cfg.SlewLimit)

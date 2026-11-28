@@ -1,72 +1,51 @@
-# host/desktop — TinyGo STM32 双车 Tkinter 上位机
+# host/desktop — TinyGo STM32 智能小车上位机（Python 原生仪表盘 + 可选 Web + 传统 Tkinter）
 
-本目录是 canonical 上位机（替代 `host/gui` 的历史分散脚本），按
-`firmware/comm` 与 `pkg/protocol` 的**当前 v1 协议**实现。依赖：
-`tkinter`（Python 系统包）、`pyserial`、`matplotlib`。
+本目录是 canonical 上位机，所有模式均复用同一套已验证底层：
+- `protocol.py`：v1 串口帧编解码、CRC-8、16B 遥测解析（经 `scripts/gen-protocol.py --check` 校验）
+- `client.py`：`SerialClient` 独立串口读线程与事件队列
+- `autotune.py`：FOPDT 辨识 + IMC + 闭环坐标下降自动 PID 整定
+- `ground_station.py`：统一上位机核心引擎（连接管理、150ms Link 保活续期、急停状态机、60s 遥测缓存、后台自动调参与 Demo 离线仿真）
 
-## 重要：Ubuntu / conda 中文字体
+## 1. 推荐：Python 原生可视化上位机（`dashboard_py.py`）
 
-**conda 自带的 `libtk` 通常未链接 `libXft`/`libfontconfig`**，所以：
-
-```bash
-# 即使用 FONTCONFIG_FILE，也仍然是：
-[]   # font.families() 里没有 Noto
-# 请求 Noto Sans CJK SC 会静默回退到 fixed → 又小又糊
-```
-
-`app.py` 只钉 `Noto Sans CJK SC` + 字号，不再做 fontconfig 探测。请用
-**系统 Python**，并把依赖装到本目录 `_pydeps/`（已 gitignore）：
+采用 `matplotlib + numpy` 深色仪表盘，**彻底规避 Conda/Ubuntu Tkinter 中文字体发糊问题**，包含 2D 底盘态势图（5 路循迹灯、350mm 声呐雷达扇区、转向角与轮速柱）、3 通道 60s 实时波形、一键 `Auto-Tune` 阶跃响应图、急停与一键导出 `config.go`：
 
 ```bash
-sudo apt install python3-tk fonts-noto-cjk
-/usr/bin/python3 -m pip install -t host/desktop/_pydeps -r host/desktop/requirements.txt
+# 离线 Demo 仿真体验（无需接 STM32）
+python3 host/desktop/dashboard_py.py --demo
 
-# 推荐启动方式
-./host/desktop/run.sh
-# 或（conda 的 python3 也会自动 re-exec 到 /usr/bin/python3）
-python3 host/desktop/main.py
-
-# 验证字体（应看到 family=Noto Sans CJK SC）
-./host/desktop/run.sh --font-check
+# 连接真实 STM32 / HC-05 蓝牙串口
+python3 host/desktop/dashboard_py.py --port /dev/rfcomm0 --baud 115200
 ```
 
-字号默认 14；可调：
+快捷键：`WASD` / 方向键控制油门与转向，`Space` 立即急停。
+
+## 2. 可选：本地 Web 仪表盘（`web_server.py` + `web_ui.html`）
+
+零额外 Python 依赖（纯标准库 `http.server` + SSE），共享同一套 `ground_station.py`：
 
 ```bash
-TINYGO_UI_FONT_SIZE=16 ./host/desktop/run.sh
+python3 host/desktop/web_server.py --demo --port 8088
+# 或连接真机
+python3 host/desktop/web_server.py --serial /dev/rfcomm0 --baud 115200 --port 8088
+# 浏览器打开 http://127.0.0.1:8088/
 ```
 
-## 运行
+## 3. 命令行自动 PID 调参（`autotune.py`）
+
+```bash
+# 离线电机仿真验证
+python3 host/desktop/autotune.py --simulate
+# 实车自动辨识与整定
+python3 host/desktop/autotune.py --port /dev/rfcomm0 --baud 115200
+```
+
+## 4. 传统 Tkinter 界面（保留兼容）
 
 ```bash
 ./host/desktop/run.sh
 ./host/desktop/run.sh --port /dev/rfcomm0 --baud 115200
-./host/desktop/run.sh --list-ports
 ./host/desktop/run.sh --self-test
-./host/desktop/run.sh --font-check
 ```
 
-Linux 蓝牙串口通常为 `/dev/rfcomm0`。推荐用统一蓝牙工具扫描/配置/绑定：
-
-```bash
-python3 host/bluetooth/btctl.py --help
-python3 host/bluetooth/btctl.py ports
-```
-
-Windows 串口为 `COMx`，在界面中刷新选择即可。
-
-## 界面
-
-- **连接**：串口选择/刷新、115200、连接状态、TX/RX/ERR 统计。
-- **状态**：模式、Armed、PS2、Link、距离、实际轮速（counts/s）、偏航、
-  五路循迹掩码。
-- **驾驶**：油门/转向、UART Link、模式/Armed、急停。
-- **调参**：循迹 PID、速度环 PID、闭环、最大脉冲、遥测。
-- **舵机/传感器**：转向/声呐云台、读传感器。
-- **监视/日志**：帧日志、CSV。
-- **曲线**：速度 L/R、距离、偏航。
-
-## 与固件的协议对应
-
-见仓库 `docs/protocol.md`；本程序只影响当前开机周期参数，是否掉电保存
-取决于各车 `config.go`。
+蓝牙配对与 `/dev/rfcomm0` 绑定见 `host/bluetooth/btctl.py` 与 `host/bluetooth/Configuration.md`。

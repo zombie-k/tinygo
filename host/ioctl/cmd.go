@@ -38,7 +38,7 @@ func run(argv []string) int {
 	fs.StringVar(&opts.port, "port", "/dev/rfcomm0", "serial port")
 	fs.IntVar(&opts.baud, "baud", 115200, "baud rate")
 	fs.DurationVar(&opts.timeout, "timeout", 1500*time.Millisecond, "response timeout")
-	fs.USAGE = func() {
+	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: ioctl [-port /dev/rfcomm0] [-baud 115200] <command> [args]")
 		fmt.Fprintln(os.Stderr, link.USAGE)
 	}
@@ -46,7 +46,7 @@ func run(argv []string) int {
 		return 2
 	}
 	if fs.NArg() == 0 {
-		fs.USAGE()
+		fs.Usage()
 		return 2
 	}
 

@@ -28,7 +28,7 @@ func run() int {
 	port := flag.String("port", "/dev/serial0", "serial port")
 	baud := flag.Int("baud", 115200, "baud rate")
 	timeout := flag.Duration("timeout", 1500*time.Millisecond, "response timeout")
-	flag.USAGE = func() {
+	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: pi4b [-port /dev/serial0] [-baud 115200]")
 		fmt.Fprintln(os.Stderr, link.USAGE)
 		fmt.Fprintln(os.Stderr, "  help, q|quit|exit")

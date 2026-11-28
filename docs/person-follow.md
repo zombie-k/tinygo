@@ -1,9 +1,11 @@
 # 行人跟随
 
-- 日期：2026-11-26
+- 日期：2026-11-28（已同步零拷贝 BGR 管线、IoU 目标锁、半身裁切处理、PC 调试入口与 3D 仿真）
 - 状态：桌上的纯 Go 测试已通过，差速固件能编过 Blue Pill；**还没有架空，也没有上地**
-- 库：`vision/follow`（`package follow`。控制律、解码、串口节拍。笔记本 `go test` 测这里）
+- 库：`vision/follow`（`package follow`。控制律、`UpdateDebug`、双线性预处理/解码、串口节拍。笔记本 `go test` 测这里）
 - 树莓派进程：`vision/follow/cmd/follow`（`package main`。OpenCV 采集 + ONNX Runtime，调用上面的库）
+- PC 可视化调试：`vision/follow/cmd/follow-preview`（`package main`。Ubuntu PC 摄像头/视频流实时叠加检测框与控制决策，不连串口）
+- 3D 闭环仿真：`vision/sim/sim3d.html`（浏览器离线运行，含小车/云台/行人/模拟相机 PiP，详见 [`vision-preview-and-sim.md`](vision-preview-and-sim.md)）
 - 固件：`firmware/app/follow`（STM32 的 TinyGo 入口，和 `akeman` 一样必须是 `package main`。不烧 `akeman` / `arcade` / `tt`）
 - 过程稿：`docs/superpowers/plans/2026-11-26-person-follow.md`。和本文或代码不一致时，以代码和本文为准；过程稿文首「最终决策」仍然约束实现，后文与它冲突的地方已经按文首改过
 
@@ -11,23 +13,24 @@
 
 ## 三块机器
 
-树莓派 4B 用已经编好的 OpenCV 从 CSI 取 BGR，再用 ONNX Runtime 跑 YOLOv8n（输入 320）。控制律是纯 Go，算出油门、转向和俯仰角。底盘每 100ms 发一帧已有的 `CMD_CHASSIS_DRIVE`。检测慢的时候，发送循环继续用槽里的最新指令，不等推理返回。
+树莓派 4B 用已经编好的 OpenCV 从 CSI 取 BGR（2 缓冲乒乓池 `RawFrame`，避免逐帧 RGBA 堆拷贝），经双线性 letterbox（`FillInputBGR`）送入 ONNX Runtime 跑 YOLOv8n（输入 320，3 线程留出 1 核给采集与串口）。控制律是纯 Go，算出油门、转向和俯仰角。底盘每 100ms 发一帧已有的 `CMD_CHASSIS_DRIVE`。检测慢的时候，发送循环继续用槽里的最新指令，不等推理返回；若采集帧序号（`Slot.LoadSeq`）超过 **300ms** 未刷新（相机卡死/断线），自动强制输出零油门零转向。
 
-STM32F103 跑 `firmware/app/follow`。它把现有的 TB6612、编码器、超声、红外、PS2 和 PCA9685 装进一条 10ms 循环。驾驶帧经 `ArcadeMix` 变成左右轮速。超声和红外的前进门控写在这套固件自己的 Link 路径里，不改 `firmware/control/link.go`。
+STM32F103 跑 `firmware/app/follow`。它通过共享运行时 `firmware/internal/apprun` 把 TB6612、编码器、超声（带 3 样本中值滤波 `SonarFilter`）、红外、PS2、PCA9685 与 1s IWDG 硬件看门狗装进一条 10ms 循环。驾驶帧经 `ArcadeMix` 变成左右轮速。超声和红外的前进门控写在这套固件自己的 Link 路径里，不改 `firmware/control/link.go`。
 
-笔记本只跑 `go test`，以及用 `-image` 对一张照片打框。上车推理只在树莓派上做。
+笔记本/Ubuntu PC 可跑 `go test`、用 `-image` 对静态照片打框、用 `vision/follow/cmd/follow-preview` 实时可视化查看视频流决策，或在浏览器打开 `vision/sim/sim3d.html` 做 3D 闭环仿真。上车推理只在树莓派上做。
 
 ESP32-S3 本期不参与。图像不进 STM32。不做 SLAM，不做身份识别。
 
 ## 控制律
 
-画面用采集分辨率（管道默认 640×480），不是模型的 320。框先映回原图，跟踪器才看。
+画面用采集分辨率（管道默认 640×480），不是模型的 320。框经 `MapBox` 与 `ClipBox` 映回并裁切到原图范围，跟踪器才看。
 
 选框的顺序：
 
 1. 丢掉分数低于 0.45 的框。
 2. 丢掉高度不到画面 8% 的框。太小的框若当成“很远”，会把油门打满。
-3. 剩下的里面跟面积最大的。面积相同，跟水平中心更靠近画面中心的。再相同，跟分数更高的。还相同，留切片里更靠前的。
+3. **目标连续性锁（IoU ≥ 0.20）**：若上一拍已有跟踪目标，优先保留与上一拍选中框 IoU 最高且 $\ge 0.20$ 的候选框，避免多人交错时目标来回跳变。
+4. 若未命中连续性锁，剩下的里面跟面积最大的。面积相同，跟水平中心更靠近画面中心的。再相同，跟分数更高的。还相同，留切片里更靠前的。
 
 转向只来自人框中心相对画面中心的水平误差，右为正。死区 0.06。误差乘 70 再夹到 −55..55。`turn > 0` 时 `ArcadeMix` 让左轮更快，车向右转。不要把增益改成负数。
 
@@ -39,7 +42,7 @@ ESP32-S3 本期不参与。图像不进 STM32。不做 SLAM，不做身份识别
 
 俯仰是辅助，不是第二套方向盘。人在画面上方就抬头，在下方就低头，但测到树莓派检测帧率的中位数之前，每帧最多走 2°。云台还在动的时候，不用这个角度开车，也不用舵机角速度开车。
 
-只有两件事同时成立，才用俯仰核对距离：人已经在水平死区里（这一拍转向是 0），并且这一拍俯仰没有再动。这时
+只有两件事同时成立，且目标**未被画面底边截断**时，才用俯仰核对距离：人已经在水平死区里（这一拍转向是 0），并且这一拍俯仰没有再动。若框底边 $\ge 0.96 \times \text{FrameH}$（近距半身入画，脚被画面裁掉，躯干中心不再是身高一半），自动跳过俯仰距离否决，避免近距离误停车。正常全身入画时：
 
 ```text
 距离 = (摄像头高度 − 躯干中心高度) / tan(俯角)
@@ -58,7 +61,7 @@ YOLOv8n 的 person 框是全身。人完整入画、脚在地面上时，框中�
 - 俯仰再保持 500ms，然后每拍 2° 回到前视 90°。
 - 水平保持中位，不做搜索。
 
-从未见到人时，油门和转向是 0，俯仰发前视角。画面宽或高为 0 时整条命令是零，避免除零。
+从未见到人时，油门和转向是 0，俯仰发前视角。画面宽或高为 0 时整条命令是零，避免除零。调试时可调用 `Tracker.UpdateDebug(now, boxes)` 获取完整 `Decision` 快照（状态、IoU 锁、两路测距、裁切/否决标志）。
 
 ## 串口
 
@@ -76,7 +79,7 @@ PING 每 200ms 一次，只说明线还通。它不刷新驾驶计时。只留 P
 
 ## 固件
 
-`firmware/app/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Link 超时 500ms，和另外三套一样。PS2 的 SELECT 仍然退出 Link 并解除武装。
+`firmware/app/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Link 超时 500ms，IWDG 硬件看门狗 1s，和另外三套一样。PS2 的 SELECT 仍然退出 Link 并解除武装。
 
 前进门控在调用 `control.Update` 之前改写这一拍的油门，速度环因此看到的是已经收过的目标。`control/link.go` 没有改。
 
@@ -92,11 +95,9 @@ PING 每 200ms 一次，只说明线还通。它不刷新驾驶计时。只留 P
 | 1 | 超声舵机 | 锁在 90°，正前方。扫描命令被丢掉，门控才打得到车头 |
 | 2 | 水平 | 只发 1.5ms 中位脉宽。通道留着，不搜索 |
 
-OLED 是 0x3C 的 8 行状态：模式、武装、声呐、红外、油门、转向、俯仰、障碍、编码器、PS2、故障原因。刷屏和舵机共用 I2C1，显示让路给舵机。电机、编码器和速度环标定沿用 Arcade 那一组初值（满速 370 脉冲/50ms）。没标定之前，轮子不转先用已有的 `host/pi4b` 发 `closedloop 0`，不要把跟随油门调到 60 以上。`StallPWM` 是 60，堵转约 1 秒会锁存并解除武装。
+OLED 是 0x3C 的 8 行状态：模式、武装、声呐、红外、油门、转向、俯仰、障碍、编码器、PS2、故障原因。刷屏和舵机共用 I2C1，显示让路给舵机（带 100ms DMA 超时 abort 回退）。电机、编码器和速度环标定沿用 Arcade 那一组初值（满速 370 脉冲/50ms）。没标定之前，轮子不转先用已有的 `host/pi4b` 发 `closedloop 0`，不要把跟随油门调到 60 以上。`StallPWM` 是 60，堵转约 1 秒会锁存并解除武装。
 
-编译体积：flash 35824 字节，RAM 4552 字节。
-
-## 在笔记本上
+## 在笔记本 / Ubuntu PC 上
 
 ```bash
 go test ./vision/follow/ ./firmware/app/follow/ -count=1
@@ -104,14 +105,22 @@ go test ./vision/follow/ ./firmware/app/follow/ -count=1
 
 这两条都不链接 OpenCV，也不链接 ONNX Runtime。带 `//go:build ort` 的采集、推理和 `main` 不参与这条测试。
 
-静态照片用仓库里的 `lib/onnxruntime/`（1.22.0，不传 `-ort` 时按架构自选）和本机已经编好的 OpenCV。`-tags ort` 会把 gocv v0.35.0 编进来，它对着 OpenCV 4.8。树莓派上的 OpenCV 若比 4.8 新，把 gocv 升到对应版本，不要为了 DNN 重编 OpenCV。
+静态照片打框用仓库里的 `lib/onnxruntime/`（1.22.0，不传 `-ort` 时按架构自选）和本机已经编好的 OpenCV。`-tags ort` 会把 gocv v0.35.0 编进来，它对着 OpenCV 4.8。树莓派上的 OpenCV 若比 4.8 新，把 gocv 升到对应版本，不要为了 DNN 重编 OpenCV。
 
 ```bash
+# 静态图测试
 go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
   -model vision/follow/models/yolov8n-320.onnx
+
+# Ubuntu PC 实时视频流可视化跟踪调试（无串口、无 STM32 命令）
+go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
+  -model vision/follow/models/yolov8n-320.onnx
+
+# 浏览器 3D 闭环仿真
+xdg-open vision/sim/sim3d.html
 ```
 
-有人时退出码 0，先打 `person x=… y=… w=… h=… score=…`，再打 `cmd throttle=… turn=… pitch=…`。没有人时退出码 2，打印 `no person`。人在画面右半边时 `turn` 必须大于 0。权重不进 git。
+`-image` 有人时退出码 0，先打 `person x=… y=… w=… h=… score=…`，再打 `cmd throttle=… turn=… pitch=…`。没有人时退出码 2，打印 `no person`。人在画面右半边时 `turn` 必须大于 0。权重不进 git。
 
 导出模型的命令、每个参数的原因，以及本机已经导出的那份文件，写在 [`../vision/README.md`](../vision/README.md) 的「导出模型」。输入应是 `[1,3,320,320]`，名字 `images`。输出是 `[1,84,2100]` 或 `[1,2100,84]`，名字 `output0`。后者会在检测里转成通道优先再解码。换一个锚点数量必须改测试，不能只换文件。
 

@@ -231,6 +231,13 @@ func TestAvoidChoosePrefers45(t *testing.T) {
 	if right.Phase != AVOID_TURN || right.TurnLeft || right.TargetCentiDeg != 4500 {
 		t.Fatalf("right45: %+v", right)
 	}
+
+	// 45° 扇区本身已低于障碍阈值（300 < 350）：即使在 100mm 滞回内也不得优先 45°。
+	blocked45 := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{400, 300, 100, 100}}
+	UpdateAvoid(&blocked45, AvoidInput{NowMs: 0, Armed: true, Config: cfg})
+	if blocked45.Phase != AVOID_TURN || !blocked45.TurnLeft || blocked45.TargetCentiDeg != 9000 {
+		t.Fatalf("blocked45 should stay 90: %+v", blocked45)
+	}
 }
 
 // 验证全阻塞时转 180°：默认向左，仅右 IR 参与时改为向右。

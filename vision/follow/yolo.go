@@ -173,6 +173,101 @@ func ToChannelsFirst(src []float32, channels, anchors int) []float32 {
 	return dst
 }
 
+// RawFrame 是连续内存的原始 BGR/BGRA 帧（通常直接来自 OpenCV Mat），
+// 供 FillInputBGR 零分配、无接口派发地完成双线性 letterbox 预处理。
+type RawFrame struct {
+	W, H   int
+	Stride int
+	Ch     int // 3 (BGR) 或 4 (BGRA)
+	Pix    []byte
+}
+
+// FillInputBGR 将原始 BGR/BGRA 帧按双线性插值 letterbox 进 NCHW 的 dst（RGB，0..1），
+// 灰边填充 114/255。直接索引字节切片，避免 image.Image.At().RGBA() 接口装箱开销。
+func FillInputBGR(frame RawFrame, dst []float32, dstSize int) (scale, padX, padY float64) {
+	n := dstSize * dstSize
+	pad := float32(114) / 255
+	for i := range dst {
+		dst[i] = pad
+	}
+	if frame.W <= 0 || frame.H <= 0 || frame.Ch < 3 || frame.Stride < frame.W*frame.Ch || len(frame.Pix) < frame.H*frame.Stride {
+		return 0, 0, 0
+	}
+	scale, padX, padY = LetterboxParams(frame.W, frame.H, dstSize)
+	if scale == 0 {
+		return scale, padX, padY
+	}
+	invScale := 1.0 / scale
+	const inv255 = float32(1.0 / 255.0)
+	pix := frame.Pix
+	ch := frame.Ch
+	stride := frame.Stride
+	maxX := frame.W - 1
+	maxY := frame.H - 1
+
+	for y := 0; y < dstSize; y++ {
+		sy := (float64(y)+0.5-padY)*invScale - 0.5
+		if sy < -0.5 || sy > float64(frame.H)-0.5 {
+			continue
+		}
+		if sy < 0 {
+			sy = 0
+		} else if sy > float64(maxY) {
+			sy = float64(maxY)
+		}
+		y0 := int(sy)
+		y1 := y0 + 1
+		if y1 > maxY {
+			y1 = maxY
+		}
+		wy := float32(sy - float64(y0))
+		wy0 := 1 - wy
+		row0 := y0 * stride
+		row1 := y1 * stride
+		rowBase := y * dstSize
+
+		for x := 0; x < dstSize; x++ {
+			sx := (float64(x)+0.5-padX)*invScale - 0.5
+			if sx < -0.5 || sx > float64(frame.W)-0.5 {
+				continue
+			}
+			if sx < 0 {
+				sx = 0
+			} else if sx > float64(maxX) {
+				sx = float64(maxX)
+			}
+			x0 := int(sx)
+			x1 := x0 + 1
+			if x1 > maxX {
+				x1 = maxX
+			}
+			wx := float32(sx - float64(x0))
+			wx0 := 1 - wx
+
+			w00 := wy0 * wx0
+			w01 := wy0 * wx
+			w10 := wy * wx0
+			w11 := wy * wx
+
+			i00 := row0 + x0*ch
+			i01 := row0 + x1*ch
+			i10 := row1 + x0*ch
+			i11 := row1 + x1*ch
+
+			// OpenCV 通道序为 B(0), G(1), R(2)；模型输入为 NCHW 的 R(0), G(1), B(2)。
+			r := (w00*float32(pix[i00+2]) + w01*float32(pix[i01+2]) + w10*float32(pix[i10+2]) + w11*float32(pix[i11+2])) * inv255
+			g := (w00*float32(pix[i00+1]) + w01*float32(pix[i01+1]) + w10*float32(pix[i10+1]) + w11*float32(pix[i11+1])) * inv255
+			b := (w00*float32(pix[i00+0]) + w01*float32(pix[i01+0]) + w10*float32(pix[i10+0]) + w11*float32(pix[i11+0])) * inv255
+
+			base := rowBase + x
+			dst[base] = r
+			dst[n+base] = g
+			dst[2*n+base] = b
+		}
+	}
+	return scale, padX, padY
+}
+
 // MapBox 把模型输入坐标系的框映回原图：先去掉灰边，再除以缩放。
 func MapBox(b Box, scale, padX, padY float64) Box {
 	if scale == 0 {
@@ -182,5 +277,42 @@ func MapBox(b Box, scale, padX, padY float64) Box {
 	b.Y = (b.Y - padY) / scale
 	b.W = b.W / scale
 	b.H = b.H / scale
+	return b
+}
+
+// ClipBox 把映回原图的框裁剪到 [0, frameW] × [0, frameH]，避免贴边负坐标或越界
+// 扭曲面积比较与框高油门。
+func ClipBox(b Box, frameW, frameH float64) Box {
+	if frameW <= 0 || frameH <= 0 {
+		return b
+	}
+	x1 := b.X
+	y1 := b.Y
+	x2 := b.X + b.W
+	y2 := b.Y + b.H
+	if x1 < 0 {
+		x1 = 0
+	}
+	if y1 < 0 {
+		y1 = 0
+	}
+	if x2 > frameW {
+		x2 = frameW
+	}
+	if y2 > frameH {
+		y2 = frameH
+	}
+	b.X = x1
+	b.Y = y1
+	if x2 > x1 {
+		b.W = x2 - x1
+	} else {
+		b.W = 0
+	}
+	if y2 > y1 {
+		b.H = y2 - y1
+	} else {
+		b.H = 0
+	}
 	return b
 }

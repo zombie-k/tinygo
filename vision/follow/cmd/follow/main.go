@@ -23,8 +23,6 @@ import (
 	"github.com/zombie-k/tinygo/vision/follow"
 )
 
-// defaultORT 按当前进程的系统选仓库里的 ONNX Runtime 1.22.0。
-// 从仓库根运行时这三条相对路径都能找到。树莓派是 aarch64，笔记本是 x64。
 func defaultORT() string {
 	switch runtime.GOOS {
 	case "windows":
@@ -129,7 +127,8 @@ func runBench(port string, baud int) error {
 }
 
 // runFollow 先打开串口并让 RunLink 开始发 DRIVE 0，再加载模型和摄像头。
-// 模型或摄像头若花掉超过 500ms，驾驶帧已经在刷新 Link，车不会中途解除武装。
+// 推理循环通过帧序号 seq 严格去重：摄像头卡死时不重复推理旧帧，超过 300ms
+// 无新帧即喂空框让 Tracker 归零油门停车。
 func runFollow(port string, baud int, model, ortLib, camera string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -157,13 +156,16 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 	}
 	defer det.Close()
 
-	var frames follow.Slot[image.Image]
+	var frames follow.Slot[follow.RawFrame]
 	camErr := make(chan error, 1)
 	go func() { camErr <- follow.CaptureLatest(ctx, camera, &frames) }()
 
 	var tr *follow.Tracker
 	var frameW, frameH int
 	var printed follow.Command
+	var lastSeq uint64
+	var lastFrameAt time.Time
+
 	for {
 		select {
 		case err := <-linkErr:
@@ -181,21 +183,32 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 			return err
 		default:
 		}
-		img, ok := frames.Load()
-		if !ok {
+
+		frame, seq, ok := frames.LoadSeq()
+		if !ok || seq == lastSeq {
+			// 摄像头卡死或帧率低于推理时，不重复推理同一旧帧；超时主动喂 nil 停车。
+			if tr != nil && !lastFrameAt.IsZero() && time.Since(lastFrameAt) >= 300*time.Millisecond {
+				cmd := tr.Update(time.Now(), nil)
+				latest.Store(cmd)
+				if cmd.Throttle != printed.Throttle || cmd.Turn != printed.Turn || cmd.Pitch != printed.Pitch || cmd.Seen != printed.Seen {
+					fmt.Printf("cmd throttle=%d turn=%d pitch=%d seen=%v (camera stale)\n", cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Seen)
+					printed = cmd
+				}
+			}
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
-		boxes, err := det.Detect(img)
+		lastSeq = seq
+		lastFrameAt = time.Now()
+
+		boxes, err := det.DetectBGR(frame)
 		if err != nil {
 			stop()
 			<-linkErr
 			return err
 		}
-		b := img.Bounds()
-		// 控制律用采集分辨率，不用模型的 320。分辨率变了就新建跟踪器。
-		if tr == nil || frameW != b.Dx() || frameH != b.Dy() {
-			frameW, frameH = b.Dx(), b.Dy()
+		if tr == nil || frameW != frame.W || frameH != frame.H {
+			frameW, frameH = frame.W, frame.H
 			tr = follow.NewTracker(follow.DefaultParams(float64(frameW), float64(frameH)))
 		}
 		cmd := tr.Update(time.Now(), boxes)

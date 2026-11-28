@@ -20,7 +20,7 @@ examples=(
   mpu6050
   servo
   servo_ps2
-  encoder
+  encoder watchdog_dma
 )
 
 TG=(env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH tinygo)

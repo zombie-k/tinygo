@@ -87,14 +87,34 @@ func (m *L298N) SetSpeed(left, right int16) {
 	m.set(m.in3, m.in4, m.chB, right)
 }
 
-// SetSpeedLeft 只设置左轮速度，单位百分比。
+// SetSpeedLeft 只设置左轮速度，单位百分比，遵守 Calib 极性/对调/死区标定。
 func (m *L298N) SetSpeedLeft(left int16) {
-	m.set(m.in1, m.in2, m.chA, left)
+	if m.calib.SwapLR {
+		if m.calib.InvertRight {
+			left = -left
+		}
+		m.set(m.in3, m.in4, m.chB, applyDeadzone(left, m.calib.Deadzone))
+		return
+	}
+	if m.calib.InvertLeft {
+		left = -left
+	}
+	m.set(m.in1, m.in2, m.chA, applyDeadzone(left, m.calib.Deadzone))
 }
 
-// SetSpeedRight 只设置右轮速度，单位百分比。
+// SetSpeedRight 只设置右轮速度，单位百分比，遵守 Calib 极性/对调/死区标定。
 func (m *L298N) SetSpeedRight(right int16) {
-	m.set(m.in3, m.in4, m.chB, right)
+	if m.calib.SwapLR {
+		if m.calib.InvertLeft {
+			right = -right
+		}
+		m.set(m.in1, m.in2, m.chA, applyDeadzone(right, m.calib.Deadzone))
+		return
+	}
+	if m.calib.InvertRight {
+		right = -right
+	}
+	m.set(m.in3, m.in4, m.chB, applyDeadzone(right, m.calib.Deadzone))
 }
 
 // Stop 让两个电机滑行：方向脚全低、使能占空比为 0。

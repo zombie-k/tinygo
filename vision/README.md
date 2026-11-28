@@ -1,17 +1,19 @@
 # 视觉跟随
 
-树莓派看见人，算出油门、转向和俯仰角，按已有串口协议发给 `firmware/app/follow`。这个目录只讲视觉这一侧：怎么设计、代码怎么接、几何原理，以及模型怎么导出。底盘门控、烧录和实车步骤在 [`docs/person-follow.md`](../docs/person-follow.md)。
+树莓派看见人，算出油门、转向和俯仰角，按已有串口协议发给 `firmware/app/follow`。这个目录只讲视觉这一侧：怎么设计、代码怎么接、几何原理、模型怎么导出，以及 PC 可视化调试与 3D 仿真入口。底盘门控、烧录和实车步骤在 [`docs/person-follow.md`](../docs/person-follow.md)，PC 调试与 3D 仿真详解见 [`docs/vision-preview-and-sim.md`](../docs/vision-preview-and-sim.md)。
 
-包在 `vision/follow`（`package follow`）。树莓派进程在 `vision/follow/cmd/follow`。权重放在 `vision/follow/models/`，`*.onnx` 不进 git。
+包在 `vision/follow`（`package follow`）。树莓派进程在 `vision/follow/cmd/follow`，Ubuntu PC 无串口可视化调试入口在 `vision/follow/cmd/follow-preview`，浏览器 3D 闭环仿真器在 `vision/sim/sim3d.html`。权重放在 `vision/follow/models/`，`*.onnx` 不进 git。
 
 ## 设计
 
-三条线分开，不要合成一个 `package main`：
+四条线分开，不要合成一个 `package main`：
 
 | 路径 | 跑在哪 | 包 |
 |------|--------|----|
-| `vision/follow` | 笔记本 `go test`，也被树莓派进程 import | `follow` |
-| `vision/follow/cmd/follow` | 树莓派。OpenCV 采集，ONNX Runtime 推理 | `main`，构建标签 `ort` |
+| `vision/follow` | 笔记本 `go test`，也被树莓派和 PC 调试进程 import | `follow` |
+| `vision/follow/cmd/follow` | 树莓派。OpenCV 采集，ONNX Runtime 推理，连串口 | `main`，构建标签 `ort` |
+| `vision/follow/cmd/follow-preview` | Ubuntu PC。OpenCV 采集/录像回放 + 叠加渲染，**无串口** | `main`，构建标签 `ort` |
+| `vision/sim/sim3d.html` | 任意浏览器。3D 坐标系小车/云台/行人闭环仿真 + 模拟相机 PiP | 单文件 HTML5 |
 | `firmware/app/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口） |
 
 图像不进 STM32。视觉侧不新造命令号，不改 `akeman` / `arcade` / `tt`。水平舵机由固件锁在中位，这里不发水平角。
@@ -19,18 +21,18 @@
 库是一条单向管道。检测、控制律、串口互不知道对方的设备：
 
 ```text
-采集分辨率的图
+采集分辨率的图（2-buffer 乒乓池，零每帧 RGBA 堆拷贝）
     │  camera_cv.go   CaptureLatest          只在 ort
     ▼
-Slot[image.Image]          容量 1，新帧盖掉旧帧
-    │  infer_ort.go   Detector.Detect        只在 ort
-    │  yolo.go        FillInput / 解码 / NMS / MapBox
+Slot[*RawFrame]            容量 1 + 单调序号 LoadSeq（300ms 未刷新则停车）
+    │  infer_ort.go   Detector.DetectBGR     只在 ort（IntraOpNumThreads=3）
+    │  yolo.go        FillInputBGR（双线性）/ 解码 / NMS / MapBox / ClipBox
     ▼
-[]Box                      原图像素，左上角 + 宽高
-    │  law.go         Tracker.Update
+[]Box                      原图像素，左上角 + 宽高（已裁切到画面内）
+    │  law.go         Tracker.Update / UpdateDebug（IoU 锁 + 半身裁切保护）
     ▼
-Command                    油门、转向、俯仰角
-    │  Slot[Command]
+Command (+ Decision)       油门、转向、俯仰角（及调试诊断快照）
+    │  Slot[Command]       （cmd/follow-preview 在此直接渲染窗口，不连串口）
     ▼
 linkrun.go  RunLink
     │  sched.go       100ms 驾驶、俯仰变化立刻发、200ms PING
@@ -39,7 +41,7 @@ linkrun.go  RunLink
 host/link → UART → firmware/app/follow
 ```
 
-`Slot` 只有一份最新值。检测比 100ms 慢时，串口继续发上一份指令，不把旧指令排成队。采集比检测快时，旧图像直接被盖掉。
+`Slot` 只有一份最新值并带原子写入序号 `seq`。检测比 100ms 慢时，串口继续发上一份指令，不把旧指令排成队。采集比检测快时，旧图像直接被盖掉；若采集线程卡死导致 `LoadSeq` 超过 **300ms** 无新帧，视觉循环立即向 `Slot[Command]` 写入零油门/零转向。
 
 上车时三条线同时跑。固件超过 500ms 没有新的驾驶帧会解除武装，打开模型和摄像头可能超过这个时间，所以串口先启动：
 
@@ -49,8 +51,8 @@ runFollow                         CaptureLatest                RunLink
   link.Open                                                    enterLink
   go RunLink ───────────────────────────────────────────────►  Mode(3) → Arm(1) → Drive(0,0)
   NewDetector                                                  之后每圈 Send 槽里的最新 Command
-  go CaptureLatest ────────────────► 读到一帧就 Store
-  循环：Load 图 → Detect → Update → Store Command ───────────► Load
+  go CaptureLatest ────────────────► 写入乒乓 RawFrame 并 Store
+  循环：LoadSeq 检活 → DetectBGR → Update → Store Command ──► Load
 ```
 
 视觉循环只 `Store`，不调用 `Send`。串口的读和写只在 `RunLink` 里。Ctrl+C 取消 `context`，退出时 `sendStop`：驾驶 0,0，急停，解除武装，回到手动。
@@ -69,26 +71,28 @@ runFollow                         CaptureLatest                RunLink
 
 | 文件 | 构建标签 | 职责 |
 |------|----------|------|
-| `law.go` | 无 | `Box`、`Command`、`Params`、`Tracker` |
-| `yolo.go` | 无 | letterbox、解码、NMS、映回原图。测试喂张量，不加载模型 |
-| `slot.go` | 无 | 容量为 1 的最新值 |
+| `law.go` | 无 | `Box`、`Command`、`Decision`、`Params`、`Tracker`（含 `UpdateDebug`、IoU 锁、底边裁切保护） |
+| `yolo.go` | 无 | 双线性 letterbox（`FillInput`/`FillInputBGR`）、解码、NMS、`MapBox`、`ClipBox` |
+| `slot.go` | 无 | 容量为 1 的最新值 + 原子帧序号 `LoadSeq` |
 | `sched.go` | 无 | 驾驶 / 俯仰 / PING 该不该发 |
 | `linkframes.go` | 无 | 启动三帧、停止四帧、俯仰帧 |
-| `linkrun.go` | 无 | `RunLink`、`RunBench`、读遥测、停机 |
-| `infer_ort.go` | `ort` | 加载 `libonnxruntime.so`，调用 `yolo.go` |
-| `camera_cv.go` | `ort` | GStreamer 或设备号。BGR 拷成 RGBA，因为下一拍 `Read` 会覆写同一块 Mat |
-| `cmd/follow/main.go` | `ort` | 三个命令行入口 |
+| `linkrun.go` | 无 | `RunLink`、`RunBench`、读遥测、停机（基于 `time.NewTicker` 10ms 调度） |
+| `infer_ort.go` | `ort` | 加载 `libonnxruntime.so`，提供 `Detect` 与零拷贝 `DetectBGR` |
+| `camera_cv.go` | `ort` | GStreamer 或设备号。2 缓冲乒乓 `RawFrame` BGR 池，避免每帧分配 RGBA |
+| `cmd/follow/main.go` | `ort` | 树莓派生产入口（`-image` / `-bench` / 跟随） |
+| `cmd/follow-preview/{main,overlay}.go` | `ort` | Ubuntu PC 无串口可视化调试入口（实时绘制框、中心点、死区、误差向量与控制 HUD） |
+| `../sim/sim3d.html` | 无 | 浏览器 3D 闭环仿真器 |
 
-`Detect` 的顺序：
+`DetectBGR` 的顺序：
 
-1. `FillInput`：短边等比放进 320×320，多出来的边填 114/255，排成 NCHW、RGB、0..1。
-2. `sess.Run`。线程数 4。输入名缺省 `images`，输出名缺省 `output0`。
+1. `FillInputBGR`：短边等比放进 320×320，采用**双线性插值**（消除最近邻混叠），多出来的边填 114/255，直接从 BGR 转排成 NCHW、RGB、0..1。
+2. `sess.Run`。线程数 **3**（树莓派 4 核留出 1 核给摄像头采集、串口发送与内核中断）。输入名缺省 `images`，输出名缺省 `output0`。
 3. 输出是 `[1,2100,84]` 时先 `ToChannelsFirst`。只接受 84 通道、2100 个锚点。
 4. `DecodeYOLOv8`：前 4 通道 cx,cy,w,h，通道 4 是 COCO person。分数低于 0.45 丢掉。
 5. `NMS`：IoU 大于 0.45 的较低分框丢掉。NMS 在 Go 里做，不编进 ONNX。
-6. `MapBox`：去掉灰边、除掉缩放，框回到采集分辨率。控制律只用这套坐标，不用模型的 320。
+6. `MapBox` + `ClipBox`：去掉灰边、除掉缩放，框回到采集分辨率并裁切到 `[0, W] × [0, H]`。控制律只用这套坐标，不用模型的 320。
 
-分辨率变了就新建 `Tracker`。它记着上一拍指令和当前俯仰角，目标角不能只从当前这一帧重算，因为每拍最多转 2°。
+分辨率变了就新建 `Tracker`。它记着上一拍指令、上一拍目标框（用于 IoU 锁）和当前俯仰角，目标角不能只从当前这一帧重算，因为每拍最多转 2°。
 
 串口：
 
@@ -115,7 +119,7 @@ runFollow                         CaptureLatest                RunLink
 
 垂直误差用同一套 −1..1。`PitchGain` 40 表示满幅想转 40°，再被 `PitchStep` 截成每拍最多 2°。
 
-### 油门看框高
+### 油门看框高与 IoU 连续性锁
 
 框高除以画面高，没有单位：
 
@@ -124,7 +128,7 @@ runFollow                         CaptureLatest                RunLink
 - 介于两者：线性插值。
 - 框高不到画面的 8%，或分数低于 0.45：这个框丢掉，不当成很远的人打满油门。
 
-多人时先比面积，再比谁更靠近水平中心，再比分数。
+多人时先检查上一拍目标的 **IoU 连续性锁**（优先选与上一拍目标 IoU 最大且 ≥ 0.20 的候选框），未命中时再依次比面积、水平居中度、置信度。
 
 ### 俯仰距离
 
@@ -151,7 +155,7 @@ YOLOv8n 的 COCO 第 0 类 `person` 是全身矩形，不是躯干检测器。�
 TorsoCenterMM = PersonHeightMM / 2
 ```
 
-`PersonHeightMM` 是框的真实高度，给框高距离用。`TorsoCenterMM` 是这个框的中心离地高度，给俯仰距离用。`DefaultParams` 里身高 1700 mm，框中心是它的一半，850 mm。人被画面裁掉或腿被挡住时，框只包住看得见的一段，中心不再等于人身高的一半，这时两个数要按实际的框改。
+`PersonHeightMM` 是框的真实高度，给框高距离用。`TorsoCenterMM` 是这个框的中心离地高度，给俯仰距离用。`DefaultParams` 里身高 1700 mm，框中心是它的一半，850 mm。当人走近导致框底边贴近画面下沿（`b.Y + b.H >= 0.96 * FrameH`，即 `BottomClipped = true`）时，腿部已被画面裁掉，中心不再等于身高一半，控制律自动跳过本拍俯仰距离否决。
 
 框高距离不看云台。垂直视场默认 67°（Camera Module 3 Wide 的初值），画面高 480 时焦距约 363 px：
 
@@ -161,13 +165,13 @@ TorsoCenterMM = PersonHeightMM / 2
 
 ### 两种距离不一致就停
 
-`distancesDisagree` 只在两件事同时成立时参与：这一拍转向已经是 0，并且俯仰没有再动。云台还在转时，舵机角是中间读数，不能当距离。
+`distancesDisagree` 只在三件事同时成立时参与：这一拍转向已经是 0、俯仰没有再动，且目标未被画面底边裁切（`!BottomClipped`）。云台还在转时，舵机角是中间读数，不能当距离。
 
 ```text
 相对差 = |俯仰距离 − 框高距离| / 框高距离
 ```
 
-相对差大于 0.40 时，这一拍油门收成 0。任一路距离不能用时不否决，油门仍按框高算。同一抬头 13°、俯仰距离 2815 mm 时：框高 219 px 的框高距离也约 2815 mm，油门保留；框高 86 px 时框高距离约 7134 mm，相对差 61%，油门归零。
+相对差大于 0.40 时，这一拍油门收成 0。任一路距离不能用时不否决，油门仍按框高算。
 
 ### 人消失
 
@@ -219,7 +223,7 @@ output0  [1, 84, 2100]
 
 `[1,2100,84]` 也能用，检测时会转成通道优先。84 的前 4 个通道是框，第 5 个是 person。文件约 13 MB，落在 `vision/follow/models/yolov8n-320.onnx`。
 
-### 测试和静态图
+### 测试、静态图与 PC 可视化调试
 
 ```bash
 go test ./vision/follow/ ./firmware/app/follow/ -count=1
@@ -238,11 +242,19 @@ go test ./vision/follow/ ./firmware/app/follow/ -count=1
 从仓库根运行。`-tags ort` 会编进 gocv v0.35.0，它对着本机 OpenCV 4.8。树莓派上的 OpenCV 若比 4.8 新，升 gocv，不要为了 DNN 重编 OpenCV。
 
 ```bash
+# 静态图测试
 go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
   -model vision/follow/models/yolov8n-320.onnx
-```
 
-有人时先打 `person x=… y=… w=… h=… score=…`，再打 `cmd throttle=… turn=… pitch=…`，并在照片旁边写出 `1.boxes.jpg` 这种带检测框和分数的图。人在画面右半边时 `turn` 必须大于 0。
+# Ubuntu PC 实时可视化调试（摄像头或录像，不连串口）
+go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
+  -model vision/follow/models/yolov8n-320.onnx
+go run -tags ort ./vision/follow/cmd/follow-preview -video walk.mp4 \
+  -model vision/follow/models/yolov8n-320.onnx
+
+# 浏览器 3D 闭环仿真
+xdg-open vision/sim/sim3d.html
+```
 
 换别的 `.so` 时用 `-ort` 盖掉默认路径。不要用 Python 自带的 1.26，也不要用 GPU 包。
 

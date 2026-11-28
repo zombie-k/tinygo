@@ -12,6 +12,7 @@ package encoder
 
 import (
 	"machine"
+	"runtime/volatile"
 	"unsafe"
 )
 
@@ -89,23 +90,24 @@ func NewHardwareEncoder(timer int, pinA, pinB machine.Pin) *HardwareEncoder {
 	enableClock(rccReg, clockBit)
 
 	// 先把定时器停掉并复位计数，ARR 设为满量程，让回绕间隔尽可能长。
-	*reg16(base, TIM_CR1) = 0
-	*reg16(base, TIM_ARR) = 0xFFFF
+	reg16(base, TIM_CR1).Set(0)
+	reg16(base, TIM_ARR).Set(0xFFFF)
 
 	// 将 TI1 映射到 IC1、TI2 映射到 IC2，并开启最大输入滤波。
 	// 0xF1F1：CC1S=01（IC1←TI1），IC1F=1111（f_DTS/32 采样、连续 8 次一致），
 	// 高字节对通道 2 同理。滤波抑制电机换向和长线引入的毛刺。
-	*reg16(base, TIM_CCMR1) = 0xF1F1
+	reg16(base, TIM_CCMR1).Set(0xF1F1)
 	// 两通道均为非反相捕获（上升沿有效）；编码器模式下由模式 3 决定双边沿。
-	*reg16(base, TIM_CCER) = 0x0000
+	reg16(base, TIM_CCER).Set(0x0000)
 	// SMS=011（编码器模式 3）：根据两相电平在 A、B 的每个边沿计数，4 倍频。
-	*reg16(base, TIM_SMCR) = 0x0003
+	reg16(base, TIM_SMCR).Set(0x0003)
 	// CEN=1，启动计数器。
-	*reg16(base, TIM_CR1) |= 0x0001
+	cr1 := reg16(base, TIM_CR1)
+	cr1.Set(cr1.Get() | 0x0001)
 
 	return &HardwareEncoder{
 		timBase:   base,
-		lastCount: int16(*reg16(base, TIM_CNT)),
+		lastCount: int16(reg16(base, TIM_CNT).Get()),
 	}
 }
 
@@ -113,7 +115,7 @@ func NewHardwareEncoder(timer int, pinA, pinB machine.Pin) *HardwareEncoder {
 // 两个 int16 相减再转 int32，利用二进制补码让 0xFFFF→0 这样的回绕也得到
 // 正确的小增量（例如 -1），不会出现 ±65535 的跳变。
 func (e *HardwareEncoder) Get() int32 {
-	current := int16(*reg16(e.timBase, TIM_CNT))
+	current := int16(reg16(e.timBase, TIM_CNT).Get())
 	delta := int32(current - e.lastCount) // int16 环绕差，符号正确
 	e.lastCount = current
 	e.total += delta
@@ -128,14 +130,14 @@ func (e *HardwareEncoder) GetTotal() int32 {
 }
 
 // enableClock 在指定的 RCC 使能寄存器里置位 mask，打开外设时钟。
-// 读-改-写避免影响同寄存器里的其他外设时钟位。
+// 使用 volatile 读-改-写避免被编译器优化或影响同寄存器里的其他外设时钟位。
 func enableClock(reg uintptr, mask uint32) {
-	p := (*uint32)(unsafe.Pointer(reg))
-	*p |= mask
+	p := (*volatile.Register32)(unsafe.Pointer(reg))
+	p.Set(p.Get() | mask)
 }
 
-// reg16 返回 base+offset 处的 16 位定时器寄存器指针。
-// 定时器寄存器是 16 位宽，用 uint16 访问可避免高位保留位被误写。
-func reg16(base uintptr, offset uintptr) *uint16 {
-	return (*uint16)(unsafe.Pointer(base + offset))
+// reg16 返回 base+offset 处的 16 位定时器 volatile 寄存器指针。
+// 定时器寄存器是 16 位宽，使用 volatile.Register16 防止 LLVM 缓存或重排 MMIO 访问。
+func reg16(base uintptr, offset uintptr) *volatile.Register16 {
+	return (*volatile.Register16)(unsafe.Pointer(base + offset))
 }

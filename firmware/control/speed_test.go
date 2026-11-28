@@ -57,9 +57,8 @@ func TestSpeedSlewLimit(t *testing.T) {
 	}
 }
 
-// TestSpeedPIDConverges 钉住“前馈 + 增量 P”的数学：无反馈时首拍修正 +50，
-// 输出饱和到 100；误差首次归零的那一拍会产生反向增量（输出跌落），下一拍
-// 误差历史归零后回到前馈目标 50。
+// TestSpeedPIDConverges 验证前馈 + 增量式 PID：无反馈时首拍修正 +50 达到 100；
+// 速度到达 setpoint（e=0）时 Δu=-50 抵消累加修正量，平滑落回前馈 50 而不反冲。
 func TestSpeedPIDConverges(t *testing.T) {
 	cfg := speedTestConfig()
 	s := NewSpeedState(cfg)
@@ -67,13 +66,34 @@ func TestSpeedPIDConverges(t *testing.T) {
 	if l, _ := s.Update(0, 0); l != 100 {
 		t.Fatalf("no feedback: got %d, want 100", l)
 	}
-	// 第一次读到 setpoint：Δu = Kp·(0-50) = -50 → 输出 0。
-	if l, _ := s.Update(50, 50); l != 0 {
-		t.Fatalf("error step: got %d, want 0", l)
+	// 到达 setpoint：Δu = Kp·(0-50) = -50，corr 由 +50 回到 0 → 输出平滑回到 50。
+	if l, _ := s.Update(50, 50); l != 50 {
+		t.Fatalf("error step: got %d, want 50", l)
 	}
-	// 误差历史归零：Δu=0 → 回到前馈 50。
+	// 误差持续为 0：Δu=0 → 保持前馈 50。
 	if l, _ := s.Update(50, 50); l != 50 {
 		t.Fatalf("at setpoint: got %d, want 50", l)
+	}
+}
+
+// TestSpeedIntegralEliminatesSteadyStateError 验证增量式 PID 的 Ki 真正逐周期积分，
+// 在恒定负载欠速时持续抬高 PWM 以消除稳态误差。
+func TestSpeedIntegralEliminatesSteadyStateError(t *testing.T) {
+	cfg := speedTestConfig()
+	cfg.Kp = 0
+	cfg.Ki = 500
+	cfg.StallCycles = 100
+	s := NewSpeedState(cfg)
+	s.SetTarget(50, 50)
+	// 持续欠速 10 脉冲：每周期积分增加 500*10/1000 = +5。
+	if l, _ := s.Update(40, 40); l != 55 {
+		t.Fatalf("step 1: got %d, want 55", l)
+	}
+	if l, _ := s.Update(40, 40); l != 60 {
+		t.Fatalf("step 2: got %d, want 60", l)
+	}
+	if l, _ := s.Update(40, 40); l != 65 {
+		t.Fatalf("step 3: got %d, want 65", l)
 	}
 }
 
@@ -176,10 +196,10 @@ func TestSpeedTargetReversalResetsHistory(t *testing.T) {
 	if l, _ := s.Update(0, 0); l != 0 {
 		t.Fatalf("reverse slew: got %d, want 0", l)
 	}
-	// 第二拍：误差不再变化，P 项修正为 0，稳定在前馈 -50；关键是方向
-	// 已经反转为负，而不是带着正向历史继续给正输出。
-	if l, _ := s.Update(0, 0); l != -50 {
-		t.Fatalf("reverse steady: got %d, want -50", l)
+	// 第二拍：仍无反向反馈（e=-50），增量 P 保持 corr=-50，输出到达 -100；
+	// 关键是方向已反转为负，不再受换向前正向历史影响。
+	if l, _ := s.Update(0, 0); l != -100 {
+		t.Fatalf("reverse steady: got %d, want -100", l)
 	}
 }
 

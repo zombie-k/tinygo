@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 # 1) 格式门禁：任何未 gofmt 的文件都会打印并以 1 退出。
 echo "== gofmt (expect no output) =="
-unformatted="$(gofmt -l firmware pkg host)"
+unformatted="$(gofmt -l firmware pkg host vision)"
 if [ -n "$unformatted" ]; then
   echo "$unformatted"
   exit 1
@@ -20,7 +20,10 @@ go test -count=1 \
   ./firmware/control \
   ./firmware/comm \
   ./pkg/protocol \
-  ./pkg/textfmt
+  ./pkg/textfmt \
+  ./firmware/internal/apprun \
+  ./firmware/app/follow \
+  ./vision/follow
 
 # 3) 驱动中可主机测试的部分（纯算法/编解码，不碰硬件寄存器）。
 echo "== go test: host-testable drivers =="
@@ -43,6 +46,9 @@ go build ./host/ioctl ./host/pi4b ./host/gamepad
 
 # 5) Python 语法/协议自检与单元测试；不需要 pyserial/matplotlib/显示器。
 #    desktop 是 canonical 上位机；host/gui 为 legacy，只做协议/语法检查。
+echo "== protocol: schema check =="
+python3 scripts/gen-protocol.py --check
+
 echo "== python: syntax =="
 python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py
 

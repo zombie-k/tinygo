@@ -271,6 +271,7 @@ type AvoidState struct {
 	TurnLeft        bool       // 本次转向方向
 	TargetCentiDeg  int32      // 转向目标角（0.01°）
 	TurnTimeoutMs   int64      // 本次转向的时间兜底（ms）
+	AvoidStartMs    int64      // 本次避障总启动时间（ms），用于 10s 硬超时兜底
 	PhaseStartMs    int64      // 当前相位开始时间（ms）
 	StartYaw        int32      // 转向起始 yaw（0.01°）
 	CooldownStartMs int64      // 冷却开始时间（ms）

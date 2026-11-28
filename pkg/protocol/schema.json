@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "framing": {
+    "SYNC0": 170,
+    "SYNC1": 85,
+    "VERSION": 1,
+    "TAIL": 237,
+    "MAX_PAYLOAD": 32,
+    "HEADER_LEN": 8,
+    "CRC_POLY": 7
+  },
+  "types": {
+    "TYPE_REQ": 1,
+    "TYPE_RSP": 2,
+    "TYPE_EVT": 3
+  },
+  "devices": {
+    "DEV_SYSTEM": 0,
+    "DEV_CHASSIS": 1,
+    "DEV_STEERING": 2,
+    "DEV_SONAR": 3,
+    "DEV_LINE": 4,
+    "DEV_IMU": 5
+  },
+  "commands": {
+    "system": {
+      "CMD_SYSTEM_STOP": 0,
+      "CMD_SYSTEM_PING": 1,
+      "CMD_SYSTEM_STATUS": 2,
+      "CMD_SYSTEM_SET_MODE": 16,
+      "CMD_SYSTEM_SET_READY": 17,
+      "CMD_SYSTEM_SET_TELEMETRY": 18,
+      "CMD_SYSTEM_RESET": 255
+    },
+    "chassis": {
+      "CMD_CHASSIS_STOP": 0,
+      "CMD_CHASSIS_DRIVE": 1,
+      "CMD_CHASSIS_WHEEL": 2,
+      "CMD_CHASSIS_SET_PID": 3,
+      "CMD_CHASSIS_SET_LEVEL": 4,
+      "CMD_CHASSIS_SET_SPEED_PID": 5,
+      "CMD_CHASSIS_SET_CLOSED_LOOP": 6,
+      "CMD_CHASSIS_SET_MAX_PULSES": 7
+    },
+    "steering": {
+      "CMD_STEERING_ANGLE": 1,
+      "CMD_STEERING_PULSE": 2,
+      "CMD_STEERING_CENTER": 3
+    },
+    "sonar": {
+      "CMD_SONAR_READ": 1,
+      "CMD_SONAR_SET_SERVO": 2
+    },
+    "line": {
+      "CMD_LINE_READ": 1
+    },
+    "imu": {
+      "CMD_IMU_READ_YAW": 1,
+      "CMD_IMU_RESET_YAW": 2
+    },
+    "events": {
+      "CMD_EVT_TELEMETRY": 32,
+      "CMD_EVT_OBSTACLE": 33,
+      "CMD_EVT_MODE_CHANGED": 34,
+      "CMD_EVT_ERROR": 35
+    }
+  },
+  "results": {
+    "RESULT_OK": 0,
+    "RESULT_BAD_FRAME": 1,
+    "RESULT_UNKNOWN_CMD": 2,
+    "RESULT_BAD_PARAM": 3,
+    "RESULT_BUSY": 4,
+    "RESULT_NOT_ARMED": 5,
+    "RESULT_UNSUPPORTED": 6
+  },
+  "python_desktop_aliases": {
+    "CMD_CHASSIS_DRIVE": "CMD_CHASSIS_SET_DRIVE",
+    "CMD_CHASSIS_WHEEL": "CMD_CHASSIS_SET_WHEEL",
+    "CMD_STEERING_ANGLE": "CMD_STEERING_SET_ANGLE",
+    "CMD_STEERING_PULSE": "CMD_STEERING_SET_PULSE",
+    "CMD_SONAR_SET_SERVO": "CMD_SONAR_SET_SERVO_ANGLE",
+    "CMD_EVT_TELEMETRY": "EVT_TELEMETRY",
+    "CMD_EVT_OBSTACLE": "EVT_OBSTACLE",
+    "CMD_EVT_MODE_CHANGED": "EVT_MODE_CHANGED",
+    "CMD_EVT_ERROR": "EVT_ERROR"
+  }
+}

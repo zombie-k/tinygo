@@ -88,3 +88,26 @@ func TestMapBox(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestFillInputBGRAndClipBox(t *testing.T) {
+	// 2x2 BGR 图像：全红 (B=0, G=0, R=255)
+	pix := []byte{
+		0, 0, 255, 0, 0, 255,
+		0, 0, 255, 0, 0, 255,
+	}
+	raw := RawFrame{W: 2, H: 2, Stride: 6, Ch: 3, Pix: pix}
+	dst := make([]float32, 3*4*4)
+	scale, padX, padY := FillInputBGR(raw, dst, 4)
+	if scale != 2 || padX != 0 || padY != 0 {
+		t.Fatalf("letterbox got (%v,%v,%v), want (2,0,0)", scale, padX, padY)
+	}
+	// R 通道应接近 1.0，G/B 通道应接近 0.0
+	if dst[0] < 0.99 || dst[16] > 0.01 || dst[32] > 0.01 {
+		t.Fatalf("RGB mismatch: R=%v G=%v B=%v", dst[0], dst[16], dst[32])
+	}
+
+	clipped := ClipBox(Box{X: -10, Y: 450, W: 50, H: 60, Score: 0.9}, 640, 480)
+	if clipped.X != 0 || clipped.Y != 450 || clipped.W != 40 || clipped.H != 30 {
+		t.Fatalf("ClipBox got %+v", clipped)
+	}
+}

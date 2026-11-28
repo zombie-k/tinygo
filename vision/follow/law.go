@@ -23,6 +23,24 @@ type Command struct {
 	Pitch    int
 }
 
+// Decision 记录单拍 UpdateDebug 的内部决策快照，供 PC 可视化调试窗口
+// （cmd/follow-preview）与日志回放直接渲染真实计算过程，不改变控制律语义。
+type Decision struct {
+	State         string  // "TRACK" / "VETO" / "HOLD" / "RETURN" / "IDLE"
+	HasSelected   bool    // 本拍是否选中有效目标框
+	SelectedIndex int     // 选中框在 boxes 中的下标；-1 表示无
+	Selected      Box     // 选中的目标框
+	TrackLocked   bool    // 是否命中上一目标框的 IoU 连续性锁存
+	HorizErr      float64 // 归一化水平误差 [-1, 1]（已过死区）
+	VertErr       float64 // 归一化垂直误差 [-1, 1]（已过死区）
+	HeightRatio   float64 // 框高占画幅高比例 h/H
+	BoxDistMM     float64 // 针孔框高估距（mm）；<=0 表示不可用
+	PitchDistMM   float64 // 俯仰角三角估距（mm）；<=0 表示不可用
+	DistDisagree  bool    // 双估距相对误差是否超 DisagreeRatio
+	BottomClipped bool    // 框底边是否贴近画幅底（脚部出画）
+	PitchMoved    bool    // 本拍俯仰舵机是否移动
+}
+
 // Params 是跟随控制律的常数。框高决定油门，水平误差决定转向。
 // 俯仰只在人已经位于水平中央、且这一拍云台不再转动时，用
 // (摄像头高度 − 躯干中心高度) / tan(俯角) 估一个距离；它和框高距离差得
@@ -110,6 +128,8 @@ func DefaultParams(frameW, frameH float64) Params {
 type Tracker struct {
 	p        Params
 	last     Command
+	lastBox  Box
+	hasBox   bool
 	lastSeen time.Time
 	seen     bool
 	pitch    int
@@ -123,57 +143,97 @@ func NewTracker(p Params) *Tracker {
 // 没有合格的人时：未满 LostAfter 沿用上一拍油门和转向；满了就归零。
 // 俯仰在归零之后再保持 PitchHold，然后每拍朝前视角走一步。不做水平搜索。
 func (tr *Tracker) Update(now time.Time, boxes []Box) Command {
-	p := tr.p
-	if p.FrameW == 0 || p.FrameH == 0 {
-		return Command{}
-	}
-	b, ok := pick(p, boxes)
-	if !ok {
-		return tr.lost(now)
-	}
-	cmd := tr.commandFor(b)
-	cmd.Seen = true
-	tr.last = cmd
-	tr.lastSeen = now
-	tr.seen = true
+	cmd, _ := tr.UpdateDebug(now, boxes)
 	return cmd
 }
 
-// lost 处理这一拍没有合格的人。从未见到人时只把云台放在前视角。
-func (tr *Tracker) lost(now time.Time) Command {
+// UpdateDebug 与 Update 计算完全相同的控制指令，同时返回本拍内部决策快照，
+// 供 PC 可视化工具绘制选中框、误差向量、估距与否决原因。
+func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	p := tr.p
+	dec := Decision{State: "IDLE", SelectedIndex: -1}
+	if p.FrameW == 0 || p.FrameH == 0 {
+		return Command{}, dec
+	}
+	// 仅在未超过 LostAfter 时启用上一目标框的 IoU 连续性锁存，防止多人交叉时横跳。
+	usePrev := tr.hasBox && tr.seen && now.Sub(tr.lastSeen) < p.LostAfter
+	idx, b, locked, ok := pickIndex(p, boxes, tr.lastBox, usePrev)
+	if !ok {
+		return tr.lost(now)
+	}
+	cmd, dec := tr.commandFor(b, idx, locked)
+	cmd.Seen = true
+	tr.last = cmd
+	tr.lastBox = b
+	tr.hasBox = true
+	tr.lastSeen = now
+	tr.seen = true
+	return cmd, dec
+}
+
+// lost 处理这一拍没有合格的人。从未见到人时只把云台放在前视角。
+func (tr *Tracker) lost(now time.Time) (Command, Decision) {
+	p := tr.p
+	dec := Decision{State: "IDLE", SelectedIndex: -1}
 	if !tr.seen {
-		return Command{PitchSet: true, Pitch: tr.pitch}
+		return Command{PitchSet: true, Pitch: tr.pitch}, dec
 	}
 	since := now.Sub(tr.lastSeen)
 	if since < p.LostAfter {
 		prev := tr.last
 		prev.Seen = false
-		return prev
+		dec.State = "HOLD"
+		return prev, dec
 	}
+	// 超过 LostAfter 解除旧目标框绑定，避免重新入画时被陈旧位置误吸引。
+	tr.hasBox = false
 	// 油门和转向到点就停。俯仰先停在最后的角度，避免人只是眨眼就被云台甩回。
 	if since < p.LostAfter+p.PitchHold {
-		return Command{PitchSet: true, Pitch: tr.pitch}
+		dec.State = "HOLD"
+		return Command{PitchSet: true, Pitch: tr.pitch}, dec
 	}
 	tr.stepToward(p.ForwardPitch)
-	return Command{PitchSet: true, Pitch: tr.pitch}
+	dec.State = "RETURN"
+	return Command{PitchSet: true, Pitch: tr.pitch}, dec
 }
 
 // commandFor 先算转向和框高油门，再让俯仰朝躯干迈一步。
 // 只有水平误差已在死区里、并且这一步没有真的转动，才允许俯仰距离否决油门。
-func (tr *Tracker) commandFor(b Box) Command {
+func (tr *Tracker) commandFor(b Box, idx int, locked bool) (Command, Decision) {
 	p := tr.p
 	err := horizontalErr(p, b)
+	verr := verticalErr(p, b)
 	turn := int8(clamp(math.Round(err*p.TurnGain), float64(-p.MaxTurn), float64(p.MaxTurn)))
-	th := throttleFromHeight(p, b.H/p.FrameH)
+	hRatio := b.H / p.FrameH
+	th := throttleFromHeight(p, hRatio)
 
 	pitch, moved := tr.trackPitch(b)
-	// err==0 表示人在水平中央；moved 表示云台这一拍还在动。两者都安静时，
-	// 俯仰角才是距离，而不是舵机正在扫过的一个中间读数。
-	if err == 0 && !moved && distancesDisagree(p, pitch, b.H) {
+	dp, okP := pitchDistanceMM(p, pitch)
+	db, okB := boxDistanceMM(p, b.H)
+	disagree := okP && okB && db > 0 && math.Abs(dp-db)/db > p.DisagreeRatio
+	bottomClipped := b.Y+b.H >= p.FrameH*0.96
+
+	state := "TRACK"
+	if err == 0 && !moved && !bottomClipped && disagree {
 		th = 0
+		state = "VETO"
 	}
-	return Command{Throttle: th, Turn: turn, PitchSet: true, Pitch: pitch}
+	dec := Decision{
+		State:         state,
+		HasSelected:   true,
+		SelectedIndex: idx,
+		Selected:      b,
+		TrackLocked:   locked,
+		HorizErr:      err,
+		VertErr:       verr,
+		HeightRatio:   hRatio,
+		BoxDistMM:     db,
+		PitchDistMM:   dp,
+		DistDisagree:  disagree,
+		BottomClipped: bottomClipped,
+		PitchMoved:    moved,
+	}
+	return Command{Throttle: th, Turn: turn, PitchSet: true, Pitch: pitch}, dec
 }
 
 // horizontalErr 把人框中心相对画面中心的像素差，收成半幅画面的比例。
@@ -211,14 +271,19 @@ func throttleFromHeight(p Params, h float64) int8 {
 
 // trackPitch 把躯干往画面垂直中央带。正的垂直误差表示人在中线下方，
 // PitchSign 为 +1 时增大舵机角（低头）。变化量先按增益算出，再夹到每拍一步。
-func (tr *Tracker) trackPitch(b Box) (pitch int, moved bool) {
-	p := tr.p
+func verticalErr(p Params, b Box) float64 {
 	cy := b.Y + b.H/2
 	verr := (cy - p.FrameH/2) / (p.FrameH / 2)
 	verr = clamp(verr, -1, 1)
 	if math.Abs(verr) < p.VertDeadzone {
-		verr = 0
+		return 0
 	}
+	return verr
+}
+
+func (tr *Tracker) trackPitch(b Box) (pitch int, moved bool) {
+	p := tr.p
+	verr := verticalErr(p, b)
 	step := float64(p.PitchStep)
 	if step < 1 {
 		step = 1
@@ -303,19 +368,40 @@ func boxDistanceMM(p Params, boxH float64) (float64, bool) {
 	return d, true
 }
 
-func pick(p Params, boxes []Box) (Box, bool) {
+// pick 选择本拍跟随目标：先过滤低分/过矮框；若存在正在跟踪的上一目标框且有候选框
+// 与其 IoU >= 0.20，则优先锁定 IoU 最高的连续目标，避免多人在场时目标横跳；
+// 否则按面积→水平居中→分数回退。
+func pickIndex(p Params, boxes []Box, prev Box, hasPrev bool) (idx int, chosen Box, locked bool, ok bool) {
+	bestIdx := -1
 	var best Box
-	found := false
-	for _, b := range boxes {
+	trackIdx := -1
+	var bestTrack Box
+	bestIoU := 0.0
+	const minTrackIoU = 0.20
+
+	for i, b := range boxes {
 		if b.Score < p.MinScore || p.FrameH == 0 || b.H/p.FrameH < p.MinHeight {
 			continue
 		}
-		if !found || better(p, b, best) {
+		if hasPrev {
+			if ov := iou(b, prev); ov >= minTrackIoU && (ov > bestIoU || (ov == bestIoU && better(p, b, bestTrack))) {
+				bestIoU = ov
+				bestTrack = b
+				trackIdx = i
+			}
+		}
+		if bestIdx < 0 || better(p, b, best) {
 			best = b
-			found = true
+			bestIdx = i
 		}
 	}
-	return best, found
+	if trackIdx >= 0 {
+		return trackIdx, bestTrack, true, true
+	}
+	if bestIdx >= 0 {
+		return bestIdx, best, false, true
+	}
+	return -1, Box{}, false, false
 }
 
 // better 为真表示 a 比 b 更该跟。先比面积，再比谁的水平中心更靠近画面中心，

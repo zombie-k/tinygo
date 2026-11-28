@@ -1,30 +1,31 @@
 # TinyGo STM32 车队（`cursor/tinygo_refactor`）
 
-自研 PCB + STM32F103C8T6。扁平共享驱动 + 薄车入口；PS2 / OLED（DMA）/ DWT
-等已板测路径保留在 `firmware/driver/*`。`board.Akeman` 与 `board.Arcade`
-引脚相同（Tracking5=PC14）。
+自研 PCB + STM32F103C8T6。扁平共享驱动 + 共享运行时（`firmware/internal/apprun`）+ 薄车入口；PS2 / OLED（DMA）/ DWT 等已板测路径保留在 `firmware/driver/*`。`board.Akeman` 与 `board.Arcade` 引脚相同（`Tracking5 = PC14`）。
 
 ## 正式入口
 
 | 入口 | 说明 |
 |------|------|
-| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器 |
-| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机 |
-| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU；IR；无编码器/转向舵机 |
-| `firmware/app/follow` | 行人跟随差速；俯仰云台；水平锁中 |
+| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器；IWDG 1s |
+| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机；IWDG 1s |
+| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU；IR；无编码器/转向舵机；IWDG 1s |
+| `firmware/app/follow` | 行人跟随差速；俯仰云台；水平锁中；350mm 超声门控；IWDG 1s |
 
 ## 目录
 
-```
+```text
 firmware/app/{akeman,arcade,follow,tt}  装配 + 主循环（package main）
-firmware/board               引脚 + DisableJTAG
-firmware/control             混控/PID/安全/模式（纯包，可 go test）
+firmware/internal/apprun     四车共享启动序列、10ms 网格、UART 邮箱、OLED DMA 调度与超声中值滤波
+firmware/board               引脚 + DisableJTAG + STM32 IWDG 硬件看门狗
+firmware/control             混控/PID/速度环/安全/模式/避障（纯包，可 go test）
 firmware/comm                协议 → Action（纯包）
-firmware/driver/*            motor ps2 oled dwt servo sonar line …
-                             encoder mpu6050 i2cbus
-firmware/examples/*          单外设实机冒烟（非生产入口）
-pkg/protocol                 帧/CRC/遥测（固件+主机共用）
-host/desktop                 canonical 上位机；host/ioctl 等 CLI
+firmware/driver/*            motor ps2 oled dwt servo sonar line encoder mpu6050 i2cbus
+firmware/examples/*          单外设实机冒烟（含 watchdog_dma / motor_calib / speed_pid_tune）
+pkg/protocol                 帧/CRC/遥测 + schema.json 单一真相源（scripts/gen-protocol.py 校验）
+host/desktop                 Python 原生仪表盘(dashboard_py.py) + 可选 Web(web_server.py) + autotune.py + 传统 Tk
+host/link                    host 工具共用 Go 串口链路层（ioctl / pi4b / gamepad / follow）
+vision/follow                树莓派行人跟随库 + cmd/follow（实车）+ cmd/follow-preview（PC 可视化调试）
+vision/sim/{sim3d.py,sim3d.html}  Python 版 + 浏览器版 3D 闭环仿真器（均支持 -ws 实时桥接）
 legacy/                      旧 app/pkg/sensor 快照
 ```
 
@@ -35,18 +36,35 @@ legacy/                      旧 app/pkg/sensor 快照
 ./scripts/flash.sh ./firmware/app/akeman
 ./scripts/flash.sh ./firmware/app/arcade
 ./scripts/flash.sh ./firmware/app/tt
+./scripts/flash.sh ./firmware/app/follow
 
 # 冒烟示例（目录路径，不要指到 main.go）
+./scripts/build-examples.sh
 ./scripts/flash.sh ./firmware/examples/ps2
 ./scripts/flash.sh ./firmware/examples/oled
-./scripts/flash.sh ./firmware/examples/servo_ps2
+./scripts/flash.sh ./firmware/examples/watchdog_dma
 ```
 
+## 主机测试、PC 视觉调试与仿真
+
 ```bash
-go test ./pkg/protocol ./pkg/textfmt ./firmware/control ./firmware/comm \
-  ./firmware/driver/motor ./firmware/driver/ps2 ./firmware/driver/servo \
-  ./firmware/driver/sonar ./firmware/driver/line ./firmware/driver/i2cbus
-go run ./host/ioctl -port /dev/ttyUSB0 -ping -listen 3s
+# 全量纯 Go + Python 单测与协议一致性检查
+./scripts/test.sh
+python3 scripts/gen-protocol.py --check
+
+# 上位机自动 PID 调参（支持离线仿真验证或实机串口联动）
+python3 host/desktop/autotune.py --simulate
+
+# Ubuntu PC 视觉跟踪可视化调试（不连串口；加 -ws :8765 可实时桥接到 3D 仿真）
+go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
+  -model vision/follow/models/yolov8n-320.onnx -ws :8765
+
+# Python 版 3D 闭环仿真（离线或 --bridge 实时联动）
+python3 vision/sim/sim3d.py
+python3 vision/sim/sim3d.py --bridge http://127.0.0.1:8765
+
+# 浏览器 3D 闭环仿真（离线直接打开或访问 http://127.0.0.1:8765/）
+xdg-open vision/sim/sim3d.html
 ```
 
 文档索引见 [`docs/README.md`](docs/README.md)。
@@ -60,5 +78,5 @@ go run ./host/ioctl -port /dev/ttyUSB0 -ping -listen 3s
 | `driver/dwt` + `driver/sonar` DWT 测距 | — |
 | AkeMan 避障状态机思路 | **未**照搬旧 `firmware/examples/*` 为生产入口 |
 
-电机统一 **TB6612FNG**（默认 **1kHz** PWM，STBY 硬件上拉；板测 20kHz 会挂）。
-OLED 仅 DMA 路径（`driver/oled`）；已删除会卡死的阻塞轮询实现。
+电机统一 **TB6612FNG**（默认 **20kHz** PWM，STBY 硬件上拉；需先执行 `scripts/patch-tinygo-f103-tick.sh` 将 TinyGo 系统节拍从 TIM4 迁至 TIM1）。
+OLED 仅 DMA 路径（`driver/oled`，带 100ms 墙钟卡死 abort 回退）；已删除会卡死的阻塞轮询实现。

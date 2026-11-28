@@ -5,6 +5,7 @@ package oled
 import (
 	"device/stm32"
 	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
+	"runtime/interrupt"
 )
 
 // AbortDMA —— 控制路径（舵机/MPU）抢占显示时调用。
@@ -21,8 +22,11 @@ func AbortDMA() {
 }
 
 func abortActiveDMA() {
+	// 关中断防止与 dma1Channel6ISR 并发操作 DMA/I2C 寄存器或二次 Unlock i2cbus。
+	state := interrupt.Disable()
 	d := dmaActive
 	if d == nil || d.busy.Get() == 0 {
+		interrupt.Restore(state)
 		return
 	}
 
@@ -42,4 +46,5 @@ func abortActiveDMA() {
 
 	d.busy.Set(0)
 	i2cbus.Unlock()
+	interrupt.Restore(state)
 }

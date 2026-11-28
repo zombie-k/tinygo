@@ -16,7 +16,8 @@ const (
 )
 
 // Detector 用 ONNX Runtime 跑 YOLOv8n。OpenCV 只负责采集，推理不走 OpenCV DNN。
-// 线程数固定为 4：树莓派 4B 有四核，再高也不会更快，还会和采集抢时间。
+// 线程数设为 3：树莓派 4B 共 4 核，预留 1 核给摄像头采集、Go GC 与串口保活，
+// 减少线程争抢带来的尾延迟抖动。
 type Detector struct {
 	sess         *ort.AdvancedSession
 	opts         *ort.SessionOptions
@@ -74,7 +75,7 @@ func NewDetector(modelPath, sharedLib string) (*Detector, error) {
 		outTensor.Destroy()
 		return nil, err
 	}
-	if err := opts.SetIntraOpNumThreads(4); err != nil {
+	if err := opts.SetIntraOpNumThreads(3); err != nil {
 		opts.Destroy()
 		inTensor.Destroy()
 		outTensor.Destroy()
@@ -110,10 +111,20 @@ func yoloLayout(shape ort.Shape) (anchors int, channelMajor bool, err error) {
 	}
 }
 
-// Detect 的顺序是 FillInput → Run → 必要时转置 → 解码 → NMS → 映回原图。
-// 返回的框已经是原图像素。分数阈值和 NMS 的 IoU 都是 0.45，不因单张照片放宽。
+// Detect 对标准 image.Image 执行推理（用于 -image 静态照片模式）。
 func (d *Detector) Detect(img image.Image) ([]Box, error) {
+	b := img.Bounds()
 	scale, padX, padY := FillInput(img, d.input.GetData(), inputSize)
+	return d.runAndDecode(scale, padX, padY, float64(b.Dx()), float64(b.Dy()))
+}
+
+// DetectBGR 直接对 OpenCV 原始 BGR 帧执行双线性 letterbox 预处理与推理，零 RGBA 分配。
+func (d *Detector) DetectBGR(frame RawFrame) ([]Box, error) {
+	scale, padX, padY := FillInputBGR(frame, d.input.GetData(), inputSize)
+	return d.runAndDecode(scale, padX, padY, float64(frame.W), float64(frame.H))
+}
+
+func (d *Detector) runAndDecode(scale, padX, padY, frameW, frameH float64) ([]Box, error) {
 	if err := d.sess.Run(); err != nil {
 		return nil, err
 	}
@@ -125,7 +136,7 @@ func (d *Detector) Detect(img image.Image) ([]Box, error) {
 	boxes := DecodeYOLOv8(data, d.anchors, 0.45)
 	boxes = NMS(boxes, 0.45)
 	for i := range boxes {
-		boxes[i] = MapBox(boxes[i], scale, padX, padY)
+		boxes[i] = ClipBox(MapBox(boxes[i], scale, padX, padY), frameW, frameH)
 	}
 	return boxes, nil
 }

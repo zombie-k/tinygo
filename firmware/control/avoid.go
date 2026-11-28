@@ -17,6 +17,8 @@ const (
 	AVOID_INVALID_DISTANCE_MM int32 = 0
 	// AVOID_MIN_ECHO_WAIT_MS 是舵机到位后再等一帧超声的下限（板上 50ms 触发）。
 	AVOID_MIN_ECHO_WAIT_MS int64 = 50
+	// AVOID_MAX_TOTAL_MS 是单次避障全流程硬超时（10s），超时强制复位回 Idle。
+	AVOID_MAX_TOTAL_MS int64 = 10_000
 
 	// 转向目标角，单位 0.01°。
 	AVOID_TARGET_45_CENTI_DEG  int32 = 4500
@@ -81,10 +83,17 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 
 	out := AvoidOutput{SonarAngle: SONAR_CENTER_DEG}
 
+	// 单次避障整体硬超时兜底（OI-11）：防止任意异常导致 FSM 长期滞留非 Idle。
+	if st.Phase != AVOID_IDLE && st.AvoidStartMs > 0 && in.NowMs-st.AvoidStartMs >= AVOID_MAX_TOTAL_MS {
+		ResetAvoid(st)
+		return out
+	}
+
 	switch st.Phase {
 	case AVOID_IDLE:
 		if avoidTriggered(in, cfg) {
 			st.Phase = AVOID_STOPPING
+			st.AvoidStartMs = in.NowMs
 			st.PhaseStartMs = in.NowMs
 			st.AngleIndex = 0
 			st.Dists = [4]int32{}
@@ -257,11 +266,11 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	// 回正更快。
 	switch best {
 	case 0:
-		if dists[1] >= dists[0]-cfg.AvoidPrefer45HysteresisMM {
+		if dists[1] >= cfg.ObstacleDistThresholdMM && dists[1] >= dists[0]-cfg.AvoidPrefer45HysteresisMM {
 			best = 1
 		}
 	case 3:
-		if dists[2] >= dists[3]-cfg.AvoidPrefer45HysteresisMM {
+		if dists[2] >= cfg.ObstacleDistThresholdMM && dists[2] >= dists[3]-cfg.AvoidPrefer45HysteresisMM {
 			best = 2
 		}
 	}

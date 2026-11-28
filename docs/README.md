@@ -1,11 +1,12 @@
 # 文档索引（唯一真相）
 
 > **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。**
-> 2026-11-24 已同步扁平重构落地：`firmware/driver`（单数）、`sonar`/`line`、
-> 单一 DMA OLED、`ButtonState` 嵌入 PS2，以及 `servo_ps2`/`oled_demo`/
-> `bluetooth` 等示例；实车验证状态以 `verification.md` 为准。
-> 代码路径以 `firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,comm,driver}`、
-> `firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`、`vision/follow` 为准。
+> 2026-11-28 已同步架构重构与桌面工具落地：`firmware/internal/apprun` 共享运行时、
+> `firmware/board/iwdg` 硬件看门狗、`pkg/protocol/schema.json` 协议单一真相源、
+> `host/desktop/autotune.py` 自动 PID 调参、`vision/follow/cmd/follow-preview` PC 可视化调试，
+> 以及 `vision/sim/sim3d.html` 3D 闭环仿真器；实车验证状态以 `verification.md` 为准。
+> 代码路径以 `firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,comm,control,driver,internal/apprun}`、
+> `firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`、`vision/{follow,sim}` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/stm32-project/` 是更早历史
 > 快照；两者只用于追溯，**不得作为修改代码的依据**。
 
@@ -15,14 +16,17 @@
 |------|------|------|
 | [`analysis.md`](analysis.md) | ✅ 当前 | 架构、包职责、P0/P1/P2 发现、资源基线、风险与验证边界（TB6612/速度环/DMA 后复核） |
 | [`requirements.md`](requirements.md) | ✅ 当前 | 可作为重新设计唯一输入的需求基线：HR/FR/NFR/IF 编号、用例、状态机、配置默认值、验收标准、追溯矩阵、开放问题 |
-| [`implementation.md`](implementation.md) | ✅ 当前 | 目录职责、启动顺序、10ms `Sleep` 网格、模式/避障/速度环算法、协议调用链、OLED 整帧 DMA、驱动加固、调参、故障排查、扩展方法 |
-| [`protocol.md`](protocol.md) | ✅ 当前 | 帧格式、CRC-8、命令/结果码、速度环 0x05–0x07、遥测布局、golden 帧、时序、权限矩阵、上位机映射、错误重同步 |
+| [`algorithms-and-theory.md`](algorithms-and-theory.md) | ✅ 当前 | 速度环前馈+增量 PID、FOPDT+IMC 自动调参、变步长循迹、混控几何、中值滤波、YOLO 双线性/单目测距、IWDG/DMA 数学推导 |
+| [`implementation.md`](implementation.md) | ✅ 当前 | 目录职责、共享运行时 `apprun`、启动顺序、10ms 网格、模式/避障/速度环算法、协议调用链、OLED DMA、驱动加固、调参、故障排查 |
+| [`protocol.md`](protocol.md) | ✅ 当前 | 帧格式、CRC-8、命令/结果码、速度环 0x05–0x07、遥测布局、golden 帧、时序、权限矩阵、上位机映射、`schema.json` 一致性校验 |
 | [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/DMA 互斥、TB6612/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
 | [`verification.md`](verification.md) | ✅ 当前（未实车验证） | 编译/测试命令、资源表（含堆估算）、单元测试摘要、实车清单 + TB6612/速度环/DMA 检查（待填）、回归模板 |
-| [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环风险与关闭条件 |
-| [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | OLED/oled_demo/PS2/蓝牙/TB6612/`motor_calib`/超声/循迹/MPU/舵机/servo_ps2/编码器实机示例 |
+| [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环/IWDG/视觉跟随风险与关闭条件 |
+| [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | 分层硬件带电验证指南（含 `watchdog_dma`、`motor_calib`、`speed_pid_tune`、`oled_demo`、`servo_ps2` 等） |
 | [`motor-calibration.md`](motor-calibration.md) | ✅ 当前 | TB6612/L298N 极性与死区标定；推荐 `examples/motor_calib` |
-| [`person-follow.md`](person-follow.md) | ✅ 当前（未实车） | 树莓派行人跟随：差速新固件、只动俯仰的云台、OpenCV 采集 + ONNX Runtime |
+| [`speed-pid-tuning.md`](speed-pid-tuning.md) | ✅ 当前 | 速度环标定、`examples/speed_pid_tune` 与 `host/desktop/autotune.py` 联动自动调参 |
+| [`person-follow.md`](person-follow.md) | ✅ 当前（未实车） | 树莓派行人跟随：差速固件、俯仰云台、OpenCV/ORT 优化管线、IoU 锁与 PC 调试/仿真入口 |
+| [`vision-preview-and-sim.md`](vision-preview-and-sim.md) | ✅ 当前 | Ubuntu PC 实时视频可视化跟踪 Demo（`follow-preview`）、`UpdateDebug` 契约与浏览器 3D 闭环仿真器（`sim3d.html`） |
 | [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
 | [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |
 
@@ -57,13 +61,13 @@ OLED、5 ticker 调度等均已过时。当前 OLED 使用 `driver/oled`（原 o
 ## 阅读顺序
 
 1. 新读者：`analysis.md`（现状）→ `requirements.md`（需求与验收）→ `implementation.md`（怎么实现/调参）。
-2. 改协议：`protocol.md` + `pkg/protocol` + `firmware/comm`。
-3. 接线/烧录：`hardware.md` + `firmware/board`。
-4. 验证/回归：`verification.md` + `requirements.md` 的验收标准与追溯矩阵。
-5. 未标定/风险：`known-limitations.md`。
-6. 行人跟随：`person-follow.md`（整车）。视觉侧的设计、原理和模型导出：[`../vision/README.md`](../vision/README.md)。
-7. 追溯设计动机：`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`
-   （含 As-built）；更早分层稿见同目录 2026-11-22 文档。
+2. 算法与数学推导：`algorithms-and-theory.md` → `speed-pid-tuning.md`。
+3. 改协议：`protocol.md` + `pkg/protocol/schema.json` + `scripts/gen-protocol.py` + `firmware/comm`。
+4. 接线/烧录：`hardware.md` + `firmware/board` + `firmware/examples/README.md`。
+5. 验证/回归：`verification.md` + `requirements.md` 的验收标准与追溯矩阵。
+6. 未标定/风险：`known-limitations.md`。
+7. 行人跟随与仿真：`person-follow.md`（整车）→ `../vision/README.md`（视觉原理与导出）→ `vision-preview-and-sim.md`（PC 可视化调试与 3D 仿真）。
+8. 追溯设计动机：`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`（含 As-built）。
 
 ## 文档维护规则
 

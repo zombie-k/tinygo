@@ -156,7 +156,7 @@ func hold(ctx context.Context, conn *link.Conn, latest *Slot[Command], phases []
 
 func drain(conn *link.Conn, grace time.Time) error {
 	for i := 0; i < 8; i++ {
-		f, ok, err := conn.Poll(time.Millisecond)
+		f, ok, err := conn.Poll(5 * time.Millisecond)
 		if err != nil {
 			return err
 		}

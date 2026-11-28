@@ -1,0 +1,1118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TinyGo 智能小车 — 3D 行人跟随与控制律仿真器</title>
+<style>
+  :root {
+    --bg: #0c1118;
+    --panel: #131a24;
+    --panel2: #192230;
+    --border: #263245;
+    --text: #e4ebf5;
+    --muted: #8ea0b8;
+    --accent: #38bdf8;
+    --green: #34d399;
+    --gold: #fbbf24;
+    --red: #f87171;
+    --magenta: #f472b6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    font-size: 13px;
+    height: 100vh;
+    overflow: hidden;
+    display: grid;
+    grid-template-rows: 46px 1fr;
+  }
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px;
+    gap: 12px;
+  }
+  header h1 { font-size: 15px; font-weight: 600; letter-spacing: 0.3px; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  button, select {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  button:hover, select:hover { border-color: var(--accent); }
+  button.active { background: #1d3a53; border-color: var(--accent); color: #fff; }
+  button.danger.active { background: #5a1e24; border-color: var(--red); }
+
+  main {
+    display: grid;
+    grid-template-columns: 1fr 370px;
+    min-height: 0;
+  }
+  .viewport-wrap {
+    position: relative;
+    background: radial-gradient(circle at 50% 35%, #162030 0%, #0b1017 100%);
+    overflow: hidden;
+  }
+  #world3d { width: 100%; height: 100%; display: block; cursor: grab; }
+  #world3d:active { cursor: grabbing; }
+  .view-overlay {
+    position: absolute;
+    left: 12px;
+    top: 12px;
+    background: rgba(12, 17, 24, 0.78);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.55;
+    pointer-events: none;
+  }
+  .view-controls {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    display: flex;
+    gap: 6px;
+  }
+  .badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-weight: 600;
+    font-size: 11px;
+  }
+  .b-track { background: rgba(52, 211, 153, 0.2); color: var(--green); border: 1px solid var(--green); }
+  .b-lock  { background: rgba(251, 191, 36, 0.2); color: var(--gold); border: 1px solid var(--gold); }
+  .b-veto  { background: rgba(248, 113, 113, 0.2); color: var(--red); border: 1px solid var(--red); }
+  .b-hold  { background: rgba(56, 189, 248, 0.2); color: var(--accent); border: 1px solid var(--accent); }
+
+  aside {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: 10px;
+    gap: 10px;
+  }
+  .card {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 10px;
+  }
+  .card h2 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--accent);
+    margin-bottom: 7px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  #cam2d {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #080c12;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: block;
+  }
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+  .metric {
+    background: rgba(12, 17, 24, 0.65);
+    border: 1px solid #222d3e;
+    border-radius: 6px;
+    padding: 5px 7px;
+  }
+  .metric .k { color: var(--muted); font-size: 11px; }
+  .metric .v { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 1px; }
+  .bar-row { margin-top: 6px; }
+  .bar-lbl { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .bar-track {
+    height: 8px;
+    background: #0b1017;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    position: relative;
+    overflow: hidden;
+  }
+  .bar-fill { position: absolute; top: 0; bottom: 0; background: var(--green); }
+  .slider-row {
+    display: grid;
+    grid-template-columns: 118px 1fr 48px;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+    font-size: 12px;
+  }
+  .slider-row input[type=range] { width: 100%; accent-color: var(--accent); }
+  .slider-row .val { text-align: right; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .hint { color: var(--muted); font-size: 11px; line-height: 1.45; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>TinyGo 智能小车 · 3D 行人跟随与控制律仿真器</h1>
+    <div class="sub">1:1 镜像 vision/follow/law.go + firmware/app/follow/gate.go + ArcadeMix</div>
+  </div>
+  <div class="toolbar">
+    <select id="scenarioSel" title="选择仿真场景">
+      <option value="circle">场景 1：绕圈行走</option>
+      <option value="zigzag">场景 2：折线穿行</option>
+      <option value="approach">场景 3：逼近测试 (350mm 声呐门控)</option>
+      <option value="cross">场景 4：双人交叉 (IoU 目标锁存)</option>
+      <option value="manual">场景 5：WASD / 方向键手动控人</option>
+      <option value="live">场景 6：实时桥接 (follow-preview -ws)</option>
+    </select>
+    <input id="wsUrl" type="text" value="ws://127.0.0.1:8765/ws" style="width:175px;background:#1c2432;color:#e6edf3;border:1px solid #263143;border-radius:6px;padding:5px 8px;font-size:12px;" title="follow-preview 实时桥接 WebSocket 地址">
+    <button id="btnBridge">连接桥接</button>
+    <button id="btnPause">暂停</button>
+    <button id="btnFreeze" class="danger">模拟镜头卡死</button>
+    <button id="btnExportGo" title="导出 Go DefaultParams 代码片段">导出 Go 参数</button>
+    <button id="btnReset">重置</button>
+  </div>
+</header>
+
+<main>
+  <div class="viewport-wrap">
+    <canvas id="world3d"></canvas>
+    <div class="view-overlay" id="worldHud"></div>
+    <div class="view-controls">
+      <button data-cam="persp" class="active">3D 透视</button>
+      <button data-cam="top">俯视 Top</button>
+      <button data-cam="side">侧视 Side</button>
+      <button data-cam="chase">车尾 Chase</button>
+    </div>
+  </div>
+
+  <aside>
+    <div class="card">
+      <h2>模拟摄像头画面 (640×480) <span id="stateBadge" class="badge b-track">TRACK</span></h2>
+      <canvas id="cam2d" width="320" height="240"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>实时控制与几何遥测</h2>
+      <div class="metrics-grid">
+        <div class="metric"><div class="k">油门 / 转向</div><div class="v" id="mDrive">0% / 0</div></div>
+        <div class="metric"><div class="k">左轮 / 右轮 (Arcade)</div><div class="v" id="mWheels">0 / 0</div></div>
+        <div class="metric"><div class="k">云台俯仰角 Pitch</div><div class="v" id="mPitch">90° (0°)</div></div>
+        <div class="metric"><div class="k">超声距离 / 门控</div><div class="v" id="mSonar">--</div></div>
+        <div class="metric"><div class="k">真实距离 d_true</div><div class="v" id="mDTrue">--</div></div>
+        <div class="metric"><div class="k">d_box / d_pitch</div><div class="v" id="mDEst">--</div></div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-lbl"><span>Throttle (0..Max)</span><span id="lblThr">0%</span></div>
+        <div class="bar-track"><div id="barThr" class="bar-fill" style="left:0;width:0%"></div></div>
+      </div>
+      <div class="bar-row">
+        <div class="bar-lbl"><span>Turn (-55..+55)</span><span id="lblTrn">0</span></div>
+        <div class="bar-track"><div id="barTrn" class="bar-fill" style="left:50%;width:0%;background:var(--gold)"></div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>物理与控制律参数（实时生效）</h2>
+      <div class="slider-row"><span>CamHeight (mm)</span><input id="pCamH" type="range" min="100" max="600" step="10" value="200"><span class="val" id="vCamH">200</span></div>
+      <div class="slider-row"><span>PersonH (mm)</span><input id="pPerH" type="range" min="1200" max="2000" step="20" value="1700"><span class="val" id="vPerH">1700</span></div>
+      <div class="slider-row"><span>VFOV (deg)</span><input id="pVfov" type="range" min="45" max="90" step="1" value="67"><span class="val" id="vVfov">67</span></div>
+      <div class="slider-row"><span>MaxThrottle (%)</span><input id="pMaxT" type="range" min="10" max="45" step="1" value="25"><span class="val" id="vMaxT">25</span></div>
+      <div class="slider-row"><span>TurnGain</span><input id="pTurnG" type="range" min="30" max="100" step="2" value="70"><span class="val" id="vTurnG">70</span></div>
+      <div class="slider-row"><span>PitchStep (deg)</span><input id="pPStep" type="range" min="1" max="5" step="1" value="2"><span class="val" id="vPStep">2</span></div>
+      <div class="slider-row"><span>Disagree (%)</span><input id="pDis" type="range" min="20" max="80" step="5" value="40"><span class="val" id="vDis">40</span></div>
+      <div class="hint">左键拖动旋转 3D 视角，滚轮缩放；选「场景 5」可用 WASD / 方向键自由移动行人。</div>
+    </div>
+  </aside>
+</main>
+
+<script>
+(() => {
+  // =========================================================================
+  // 1. 控制律与固件门控（与 vision/follow/law.go、gate.go、actuator.go 1:1 对齐）
+  // =========================================================================
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  function iou(a, b) {
+    const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+    const x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+    const iw = x2 - x1, ih = y2 - y1;
+    if (iw <= 0 || ih <= 0) return 0;
+    const inter = iw * ih;
+    const uni = a.w * a.h + b.w * b.h - inter;
+    return uni > 0 ? inter / uni : 0;
+  }
+
+  function arcadeMix(throttle, turn) {
+    const t = clamp(Math.round(throttle), -100, 100);
+    const u = clamp(Math.round(turn), -100, 100);
+    let l = t + u, r = t - u;
+    const m = Math.max(Math.abs(l), Math.abs(r));
+    if (m > 100) { l = Math.trunc(l * 100 / m); r = Math.trunc(r * 100 / m); }
+    return [clamp(l, -100, 100), clamp(r, -100, 100)];
+  }
+
+  function gateDrive(throttle, turn, sonarMM, sonarValid, obstacleMM = 350) {
+    if (throttle <= 0) return { throttle, turn, hit: false };
+    if (sonarValid && sonarMM >= 0 && sonarMM < obstacleMM) {
+      return { throttle: 0, turn: 0, hit: true };
+    }
+    return { throttle, turn, hit: false };
+  }
+
+  class Tracker {
+    constructor(p) { this.reset(p); }
+    reset(p) {
+      this.p = p;
+      this.pitch = p.forwardPitch;
+      this.lastCmd = { throttle: 0, turn: 0, seen: false, pitch: p.forwardPitch };
+      this.lastBox = null;
+      this.hasBox = false;
+      this.lastSeenMs = -1e9;
+      this.seen = false;
+    }
+    update(nowMs, boxes) {
+      const p = this.p;
+      const usePrev = this.hasBox && this.seen && (nowMs - this.lastSeenMs < p.lostAfterMs);
+      let bestIdx = -1, best = null, trackIdx = -1, bestTrack = null, bestIoU = 0;
+      const better = (a, b) => {
+        const aa = a.w * a.h, ba = b.w * b.h;
+        if (aa !== ba) return aa > ba;
+        const ac = Math.abs(a.x + a.w / 2 - p.frameW / 2);
+        const bc = Math.abs(b.x + b.w / 2 - p.frameW / 2);
+        if (ac !== bc) return ac < bc;
+        return a.score > b.score;
+      };
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i];
+        if (b.score < p.minScore || b.h / p.frameH < p.minHeight) continue;
+        if (usePrev) {
+          const ov = iou(b, this.lastBox);
+          if (ov >= 0.20 && (ov > bestIoU || (ov === bestIoU && better(b, bestTrack)))) {
+            bestIoU = ov; bestTrack = b; trackIdx = i;
+          }
+        }
+        if (bestIdx < 0 || better(b, best)) { best = b; bestIdx = i; }
+      }
+      const hasSel = trackIdx >= 0 || bestIdx >= 0;
+      if (!hasSel) {
+        if (!this.seen) {
+          return {
+            cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch },
+            dec: { state: "IDLE", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
+          };
+        }
+        const since = nowMs - this.lastSeenMs;
+        if (since < p.lostAfterMs) {
+          return {
+            cmd: { ...this.lastCmd, seen: false },
+            dec: { state: "HOLD", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
+          };
+        }
+        this.hasBox = false;
+        if (since < p.lostAfterMs + p.pitchHoldMs) {
+          return {
+            cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch },
+            dec: { state: "HOLD", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
+          };
+        }
+        const delta = clamp(p.forwardPitch - this.pitch, -p.pitchStep, p.pitchStep);
+        this.pitch = clamp(this.pitch + delta, 30, 150);
+        return {
+          cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch },
+          dec: { state: "RETURN", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
+        };
+      }
+
+      const selIdx = trackIdx >= 0 ? trackIdx : bestIdx;
+      const sel = trackIdx >= 0 ? bestTrack : best;
+      const locked = trackIdx >= 0;
+
+      let hErr = clamp(((sel.x + sel.w / 2) - p.frameW / 2) / (p.frameW / 2), -1, 1);
+      if (Math.abs(hErr) < p.deadzone) hErr = 0;
+      let vErr = clamp(((sel.y + sel.h / 2) - p.frameH / 2) / (p.frameH / 2), -1, 1);
+      if (Math.abs(vErr) < p.vertDeadzone) vErr = 0;
+
+      const turn = Math.round(clamp(hErr * p.turnGain, -p.maxTurn, p.maxTurn));
+      const hRatio = sel.h / p.frameH;
+      let th = 0;
+      if (hRatio >= p.nearHeight) th = 0;
+      else if (hRatio <= p.farHeight) th = p.maxThrottle;
+      else th = Math.round(clamp(p.maxThrottle * (p.nearHeight - hRatio) / (p.nearHeight - p.farHeight), 0, p.maxThrottle));
+
+      const pDelta = clamp(Math.round(vErr * p.pitchGain * p.pitchSign), -p.pitchStep, p.pitchStep);
+      const nextPitch = clamp(this.pitch + pDelta, 35, 145);
+      const moved = nextPitch !== this.pitch;
+      this.pitch = nextPitch;
+
+      const focal = (p.frameH / 2) / Math.tan((p.vfovDeg * Math.PI / 180) / 2);
+      const dBox = sel.h > 1 ? (p.personHeightMM * focal / sel.h) : 0;
+      const depDeg = (this.pitch - p.levelPitch) * p.pitchSign;
+      let dPitch = 0;
+      if (Math.abs(depDeg) >= p.minPitchDeg) {
+        const dp = (p.camHeightMM - p.personHeightMM / 2) / Math.tan(depDeg * Math.PI / 180);
+        if (dp > 0 && Number.isFinite(dp)) dPitch = dp;
+      }
+      const disagree = dBox > 0 && dPitch > 0 && Math.abs(dPitch - dBox) / dBox > p.disagreeRatio;
+      const clipped = (sel.y + sel.h) >= p.frameH * 0.96;
+
+      let state = "TRACK";
+      if (hErr === 0 && !moved && !clipped && disagree) {
+        th = 0;
+        state = "VETO";
+      }
+
+      const cmd = { throttle: th, turn, seen: true, pitch: this.pitch };
+      this.lastCmd = cmd;
+      this.lastBox = sel;
+      this.hasBox = true;
+      this.lastSeenMs = nowMs;
+      this.seen = true;
+      return {
+        cmd,
+        dec: { state, selectedIndex: selIdx, locked, hErr, vErr, dBox, dPitch, disagree, clipped }
+      };
+    }
+  }
+
+  // =========================================================================
+  // 2. 仿真状态与 3D 物理世界（右手坐标系：+X 前、+Y 左、+Z 上，单位米）
+  // =========================================================================
+  const params = {
+    frameW: 640, frameH: 480,
+    maxThrottle: 25, maxTurn: 55, turnGain: 70,
+    deadzone: 0.06, vertDeadzone: 0.06,
+    nearHeight: 0.55, farHeight: 0.18, minHeight: 0.08, minScore: 0.45,
+    lostAfterMs: 300, pitchHoldMs: 500,
+    forwardPitch: 90, levelPitch: 90, pitchStep: 2, pitchGain: 40, pitchSign: 1,
+    camHeightMM: 200, personHeightMM: 1700, vfovDeg: 67,
+    disagreeRatio: 0.40, minPitchDeg: 5,
+  };
+
+  const car = { x: 0, y: 0, yaw: 0, wheelL: 0, wheelR: 0, wheelAngleL: 0, wheelAngleR: 0, trail: [] };
+  let people = [];
+  let simMs = 0;
+  let paused = false;
+  let cameraFrozen = false;
+  let lastCamBoxes = [];
+  let lastCamUpdateMs = 0;
+  let scenario = "circle";
+  const keys = {};
+  const tracker = new Tracker(params);
+
+  let latestOut = {
+    cmd: { throttle: 0, turn: 0, seen: false, pitch: 90 },
+    dec: { state: "IDLE", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false },
+    gated: { throttle: 0, turn: 0, hit: false },
+    sonarMM: 9999,
+    boxes: [],
+  };
+
+  function resetSim() {
+    simMs = 0;
+    car.x = 0; car.y = 0; car.yaw = 0; car.wheelL = 0; car.wheelR = 0; car.trail = [];
+    tracker.reset(params);
+    cameraFrozen = false;
+    document.getElementById("btnFreeze").classList.remove("active");
+    if (scenario === "cross") {
+      people = [
+        { id: "A", x: 2.3, y: 0.2, hMM: params.personHeightMM, wM: 0.46, color: "#34d399", trail: [] },
+        { id: "B", x: 2.0, y: -1.8, hMM: params.personHeightMM * 1.05, wM: 0.50, color: "#38bdf8", trail: [] },
+      ];
+    } else if (scenario === "approach") {
+      people = [{ id: "A", x: 2.2, y: 0.0, hMM: params.personHeightMM, wM: 0.46, color: "#34d399", trail: [] }];
+    } else {
+      people = [{ id: "A", x: 2.4, y: 0.3, hMM: params.personHeightMM, wM: 0.46, color: "#34d399", trail: [] }];
+    }
+  }
+
+  // 将 3D 人物通过真实针孔相机模型投影为 640x480 2D 检测框
+  function projectPersonToCamera(person) {
+    const camZ = params.camHeightMM / 1000;
+    const dx = person.x - car.x;
+    const dy = person.y - car.y;
+    const cosY = Math.cos(car.yaw), sinY = Math.sin(car.yaw);
+    // 车体局部坐标：+X 前方，+Y 左侧，+Z 上方
+    const lx = dx * cosY + dy * sinY;
+    const ly = -dx * sinY + dy * cosY;
+    const depRad = (tracker.pitch - params.levelPitch) * params.pitchSign * Math.PI / 180;
+    // 俯角 depRad > 0 表示低头看地，绕 +Y 轴顺时针旋转
+    const cosP = Math.cos(depRad), sinP = Math.sin(depRad);
+
+    const fy = (params.frameH / 2) / Math.tan((params.vfovDeg * Math.PI / 180) / 2);
+    const fx = fy; // 方形像素
+
+    const hM = params.personHeightMM / 1000;
+    const halfW = person.wM / 2;
+    const corners = [
+      [lx, ly - halfW, 0], [lx, ly + halfW, 0],
+      [lx, ly - halfW, hM], [lx, ly + halfW, hM],
+    ];
+    let minU = 1e9, maxU = -1e9, minV = 1e9, maxV = -1e9, inFront = 0;
+    for (const [px, py, pz] of corners) {
+      const dz = pz - camZ;
+      // 相机光轴 z_cam（前）、x_cam（右 = -ly）、y_cam（下）
+      const zCam = px * cosP - dz * sinP;
+      const yCam = -(px * sinP + dz * cosP);
+      const xCam = -py;
+      if (zCam <= 0.12) continue;
+      inFront++;
+      const u = params.frameW / 2 + fx * (xCam / zCam);
+      const v = params.frameH / 2 + fy * (yCam / zCam);
+      minU = Math.min(minU, u); maxU = Math.max(maxU, u);
+      minV = Math.min(minV, v); maxV = Math.max(maxV, v);
+    }
+    if (inFront < 2) return null;
+    const x1 = clamp(minU, 0, params.frameW), y1 = clamp(minV, 0, params.frameH);
+    const x2 = clamp(maxU, 0, params.frameW), y2 = clamp(maxV, 0, params.frameH);
+    if (x2 - x1 < 8 || y2 - y1 < 8) return null;
+    return { x: x1, y: y1, w: x2 - x1, h: y2 - y1, score: 0.91, id: person.id };
+  }
+
+  function computeSonarMM() {
+    // 模拟车头 ±18° 锥角内的 HC-SR04 测距
+    let minMM = 4000;
+    for (const p of people) {
+      const dx = p.x - car.x, dy = p.y - car.y;
+      const dist = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx) - car.yaw;
+      const normAng = Math.atan2(Math.sin(ang), Math.cos(ang));
+      if (Math.abs(normAng) <= 0.32) {
+        minMM = Math.min(minMM, Math.max(50, (dist - 0.18) * 1000));
+      }
+    }
+    return minMM < 3900 ? Math.round(minMM) : -1;
+  }
+
+  function stepSim(dtS) {
+    simMs += dtS * 1000;
+    const t = simMs / 1000;
+
+    // 1. 更新行人运动
+    if (scenario === "circle") {
+      const p = people[0];
+      p.x = 2.0 + 1.15 * Math.cos(t * 0.45);
+      p.y = 1.15 * Math.sin(t * 0.45);
+    } else if (scenario === "zigzag") {
+      const p = people[0];
+      p.x = 1.6 + 0.18 * t;
+      p.y = 1.2 * Math.sin(t * 0.8);
+      if (p.x > 6.5) resetSim();
+    } else if (scenario === "approach") {
+      const p = people[0];
+      p.x = Math.max(car.x + 0.28, 2.2 - 0.35 * t);
+      p.y = 0.0;
+    } else if (scenario === "cross") {
+      const a = people[0], b = people[1];
+      a.x = 2.2 + 0.22 * t;
+      a.y = 0.25 * Math.sin(t * 0.6);
+      b.x = 2.0 + 0.22 * t;
+      b.y = -1.8 + 0.75 * t;
+      if (b.y > 2.2) b.y = -1.8;
+    } else if (scenario === "manual") {
+      const p = people[0];
+      const sp = 1.0 * dtS;
+      if (keys["KeyW"] || keys["ArrowUp"]) p.x += sp;
+      if (keys["KeyS"] || keys["ArrowDown"]) p.x -= sp;
+      if (keys["KeyA"] || keys["ArrowLeft"]) p.y += sp;
+      if (keys["KeyD"] || keys["ArrowRight"]) p.y -= sp;
+    }
+    for (const p of people) {
+      p.hMM = params.personHeightMM;
+      if (p.trail.length === 0 || Math.hypot(p.x - p.trail[p.trail.length - 1][0], p.y - p.trail[p.trail.length - 1][1]) > 0.08) {
+        p.trail.push([p.x, p.y]);
+        if (p.trail.length > 140) p.trail.shift();
+      }
+    }
+
+    // 2. 10Hz 视觉检测 + 帧卡死保护（与 cmd/follow/main.go 一致）
+    if (simMs - lastCamUpdateMs >= 100) {
+      if (!cameraFrozen) {
+        lastCamUpdateMs = simMs;
+        lastCamBoxes = people.map(projectPersonToCamera).filter(Boolean);
+        const { cmd, dec } = tracker.update(simMs, lastCamBoxes);
+        latestOut.cmd = cmd;
+        latestOut.dec = dec;
+        latestOut.boxes = lastCamBoxes;
+      } else if (simMs - lastCamUpdateMs >= 300) {
+        // 模拟摄像头卡死超过 300ms -> 喂空框触发安全停车
+        const { cmd, dec } = tracker.update(simMs, []);
+        latestOut.cmd = cmd;
+        latestOut.dec = dec;
+      }
+    }
+
+    // 3. 固件前进门控 + ArcadeMix + 差速小车运动学积分
+    const sonarMM = computeSonarMM();
+    latestOut.sonarMM = sonarMM;
+    const gated = gateDrive(latestOut.cmd.throttle, latestOut.cmd.turn, sonarMM, sonarMM >= 0, 350);
+    latestOut.gated = gated;
+    const [wl, wr] = arcadeMix(gated.throttle, gated.turn);
+    car.wheelL = wl; car.wheelR = wr;
+
+    // 差速运动学：满速 1.2 m/s，轮距 0.22m；注意 turn > 0 => wl > wr => 右转（yaw 减小）
+    const vMax = 1.1;
+    const trackW = 0.22;
+    const vL = (wl / 100) * vMax;
+    const vR = (wr / 100) * vMax;
+    const v = 0.5 * (vL + vR);
+    const omega = (vR - vL) / trackW;
+    car.yaw += omega * dtS;
+    car.x += v * Math.cos(car.yaw) * dtS;
+    car.y += v * Math.sin(car.yaw) * dtS;
+    car.wheelAngleL += vL * dtS * 12;
+    car.wheelAngleR += vR * dtS * 12;
+
+    if (car.trail.length === 0 || Math.hypot(car.x - car.trail[car.trail.length - 1][0], car.y - car.trail[car.trail.length - 1][1]) > 0.05) {
+      car.trail.push([car.x, car.y]);
+      if (car.trail.length > 200) car.trail.shift();
+    }
+  }
+
+  // =========================================================================
+  // 3. 纯零依赖 3D 透视投影引擎（Canvas 2D）
+  // =========================================================================
+  const worldCanvas = document.getElementById("world3d");
+  const ctx3 = worldCanvas.getContext("2d");
+  const camCanvas = document.getElementById("cam2d");
+  const ctx2 = camCanvas.getContext("2d");
+
+  const view = { mode: "persp", az: -0.78, el: 0.48, dist: 5.4, targetX: 1.2, targetY: 0, targetZ: 0.45 };
+  let dragging = false, lastMX = 0, lastMY = 0;
+
+  worldCanvas.addEventListener("mousedown", e => { dragging = true; lastMX = e.clientX; lastMY = e.clientY; });
+  window.addEventListener("mouseup", () => dragging = false);
+  window.addEventListener("mousemove", e => {
+    if (!dragging) return;
+    view.az -= (e.clientX - lastMX) * 0.008;
+    view.el = clamp(view.el + (e.clientY - lastMY) * 0.008, 0.08, 1.48);
+    lastMX = e.clientX; lastMY = e.clientY;
+  });
+  worldCanvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    view.dist = clamp(view.dist * (1 + e.deltaY * 0.001), 2.0, 14.0);
+  }, { passive: false });
+
+  function makeProjector(W, H) {
+    let tx = car.x + 1.0 * Math.cos(car.yaw);
+    let ty = car.y + 1.0 * Math.sin(car.yaw);
+    let tz = 0.45;
+    let az = view.az, el = view.el, dist = view.dist;
+    if (view.mode === "top") { az = -Math.PI / 2; el = 1.48; }
+    else if (view.mode === "side") { az = car.yaw - Math.PI / 2; el = 0.14; }
+    else if (view.mode === "chase") { az = car.yaw + Math.PI; el = 0.34; dist = 3.2; }
+
+    const cx = tx + dist * Math.cos(el) * Math.cos(az);
+    const cy = ty + dist * Math.cos(el) * Math.sin(az);
+    const cz = tz + dist * Math.sin(el);
+
+    const fx = tx - cx, fy = ty - cy, fz = tz - cz;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    const fwd = [fx / fl, fy / fl, fz / fl];
+    // right = fwd × up(0,0,1)
+    let rx = fwd[1], ry = -fwd[0], rz = 0;
+    const rl = Math.hypot(rx, ry) || 1;
+    const right = [rx / rl, ry / rl, 0];
+    // up = right × fwd
+    const up = [
+      right[1] * fwd[2] - right[2] * fwd[1],
+      right[2] * fwd[0] - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    const f = Math.min(W, H) * 0.92;
+    return (x, y, z) => {
+      const dx = x - cx, dy = y - cy, dz = z - cz;
+      const depth = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+      if (depth <= 0.1) return null;
+      const sx = W / 2 + (dx * right[0] + dy * right[1] + dz * right[2]) * f / depth;
+      const sy = H / 2 - (dx * up[0] + dy * up[1] + dz * up[2]) * f / depth;
+      return { x: sx, y: sy, d: depth };
+    };
+  }
+
+  function drawLine3D(proj, a, b, color, width = 1.5, dash = []) {
+    const p1 = proj(a[0], a[1], a[2]), p2 = proj(b[0], b[1], b[2]);
+    if (!p1 || !p2) return;
+    ctx3.save();
+    ctx3.strokeStyle = color;
+    ctx3.lineWidth = width;
+    if (dash.length) ctx3.setLineDash(dash);
+    ctx3.beginPath();
+    ctx3.moveTo(p1.x, p1.y);
+    ctx3.lineTo(p2.x, p2.y);
+    ctx3.stroke();
+    ctx3.restore();
+  }
+
+  function drawLabel3D(proj, pt, text, color = "#e4ebf5") {
+    const p = proj(pt[0], pt[1], pt[2]);
+    if (!p) return;
+    ctx3.save();
+    ctx3.font = "11px monospace";
+    const w = ctx3.measureText(text).width + 8;
+    ctx3.fillStyle = "rgba(12,17,24,0.78)";
+    ctx3.fillRect(p.x - w / 2, p.y - 16, w, 16);
+    ctx3.fillStyle = color;
+    ctx3.textAlign = "center";
+    ctx3.fillText(text, p.x, p.y - 4);
+    ctx3.restore();
+  }
+
+  function carToWorld(lx, ly, lz) {
+    const c = Math.cos(car.yaw), s = Math.sin(car.yaw);
+    return [car.x + lx * c - ly * s, car.y + lx * s + ly * c, lz];
+  }
+
+  function drawWorld3D() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = worldCanvas.getBoundingClientRect();
+    if (worldCanvas.width !== Math.round(rect.width * dpr) || worldCanvas.height !== Math.round(rect.height * dpr)) {
+      worldCanvas.width = Math.round(rect.width * dpr);
+      worldCanvas.height = Math.round(rect.height * dpr);
+    }
+    const W = worldCanvas.width, H = worldCanvas.height;
+    ctx3.save();
+    ctx3.scale(dpr, dpr);
+    const vw = rect.width, vh = rect.height;
+    ctx3.clearRect(0, 0, vw, vh);
+    const proj = makeProjector(vw, vh);
+
+    // 1. 地面 0.5m 网格
+    const gMin = -2, gMax = 7;
+    for (let x = gMin; x <= gMax; x += 0.5) {
+      drawLine3D(proj, [x, -4, 0], [x, 4, 0], x % 1 === 0 ? "rgba(148,163,184,0.18)" : "rgba(148,163,184,0.08)", 1);
+    }
+    for (let y = -4; y <= 4; y += 0.5) {
+      drawLine3D(proj, [gMin, y, 0], [gMax, y, 0], y % 1 === 0 ? "rgba(148,163,184,0.18)" : "rgba(148,163,184,0.08)", 1);
+    }
+
+    // 2. 世界坐标轴 (+X 红, +Y 绿, +Z 蓝)
+    drawLine3D(proj, [0, 0, 0], [1.0, 0, 0], "#f87171", 2.2);
+    drawLine3D(proj, [0, 0, 0], [0, 1.0, 0], "#34d399", 2.2);
+    drawLine3D(proj, [0, 0, 0], [0, 0, 1.0], "#38bdf8", 2.2);
+    drawLabel3D(proj, [1.05, 0, 0], "+X (1m)", "#f87171");
+    drawLabel3D(proj, [0, 1.05, 0], "+Y (1m)", "#34d399");
+    drawLabel3D(proj, [0, 0, 1.05], "+Z (1m)", "#38bdf8");
+
+    // 3. 轨迹线
+    for (let i = 1; i < car.trail.length; i++) {
+      drawLine3D(proj, [car.trail[i - 1][0], car.trail[i - 1][1], 0.01], [car.trail[i][0], car.trail[i][1], 0.01], "rgba(56,189,248,0.5)", 2);
+    }
+    for (const p of people) {
+      for (let i = 1; i < p.trail.length; i++) {
+        drawLine3D(proj, [p.trail[i - 1][0], p.trail[i - 1][1], 0.01], [p.trail[i][0], p.trail[i][1], 0.01], "rgba(52,211,153,0.35)", 1.5);
+      }
+    }
+
+    // 4. 绘制 3D 智能小车（底盘 + 左右轮 + 超声 350mm 安全扇区 + 俯仰云台 + FOV 视锥）
+    const L = 0.14, B = 0.10, Z0 = 0.04, Z1 = 0.12;
+    const verts = [
+      carToWorld(-L, -B, Z0), carToWorld(L, -B, Z0), carToWorld(L, B, Z0), carToWorld(-L, B, Z0),
+      carToWorld(-L, -B, Z1), carToWorld(L, -B, Z1), carToWorld(L, B, Z1), carToWorld(-L, B, Z1),
+    ];
+    const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+    for (const [i, j] of edges) drawLine3D(proj, verts[i], verts[j], "#38bdf8", 2);
+    // 车头朝向箭头
+    drawLine3D(proj, carToWorld(L, 0, Z1), carToWorld(L + 0.14, 0, Z1), "#fbbf24", 2.5);
+
+    // 超声 350mm 安全锥
+    const sonarCol = latestOut.gated.hit ? "#f87171" : "rgba(56,189,248,0.45)";
+    const sR = 0.35;
+    drawLine3D(proj, carToWorld(L, 0, 0.08), carToWorld(L + sR * Math.cos(0.32), sR * Math.sin(0.32), 0.08), sonarCol, 1.5, [4, 3]);
+    drawLine3D(proj, carToWorld(L, 0, 0.08), carToWorld(L + sR * Math.cos(-0.32), sR * Math.sin(-0.32), 0.08), sonarCol, 1.5, [4, 3]);
+    drawLine3D(proj, carToWorld(L + sR * Math.cos(0.32), sR * Math.sin(0.32), 0.08), carToWorld(L + sR * Math.cos(-0.32), sR * Math.sin(-0.32), 0.08), sonarCol, 1.5);
+
+    // 俯仰云台与相机视锥
+    const camZ = params.camHeightMM / 1000;
+    const camPos = carToWorld(0.05, 0, camZ);
+    drawLine3D(proj, carToWorld(0.05, 0, Z1), camPos, "#94a3b8", 2.5);
+    const depRad = (tracker.pitch - params.levelPitch) * params.pitchSign * Math.PI / 180;
+    const frustDist = 2.6;
+    const halfV = Math.tan((params.vfovDeg * Math.PI / 180) / 2) * frustDist;
+    const halfH = halfV * (params.frameW / params.frameH);
+    const rayPt = (sx, sy) => {
+      // 相机局部：沿光轴向前 frustDist，右 sx，上 sy
+      const x1 = frustDist * Math.cos(depRad) + sy * Math.sin(depRad);
+      const z1 = -frustDist * Math.sin(depRad) + sy * Math.cos(depRad);
+      const y1 = -sx;
+      return carToWorld(0.05 + x1, y1, camZ + z1);
+    };
+    const c1 = rayPt(-halfH, halfV), c2 = rayPt(halfH, halfV), c3 = rayPt(halfH, -halfV), c4 = rayPt(-halfH, -halfV);
+    const axisEnd = rayPt(0, 0);
+    for (const c of [c1, c2, c3, c4]) drawLine3D(proj, camPos, c, "rgba(251,191,36,0.35)", 1);
+    drawLine3D(proj, c1, c2, "rgba(251,191,36,0.35)", 1);
+    drawLine3D(proj, c2, c3, "rgba(251,191,36,0.35)", 1);
+    drawLine3D(proj, c3, c4, "rgba(251,191,36,0.35)", 1);
+    drawLine3D(proj, c4, c1, "rgba(251,191,36,0.35)", 1);
+    // 光轴（亮金）与水平参考线（虚线）
+    drawLine3D(proj, camPos, axisEnd, "#fbbf24", 2);
+    drawLine3D(proj, camPos, carToWorld(0.05 + 1.6, 0, camZ), "rgba(226,232,240,0.35)", 1, [5, 4]);
+    drawLabel3D(proj, carToWorld(-0.18, 0, camZ / 2), `h_cam=${params.camHeightMM}mm`, "#38bdf8");
+
+    // 5. 绘制 3D 人物与高度/躯干/距离标注
+    for (let idx = 0; idx < people.length; idx++) {
+      const p = people[idx];
+      const hM = p.hMM / 1000;
+      const isSel = latestOut.dec.selectedIndex >= 0 && latestOut.boxes[latestOut.dec.selectedIndex]?.id === p.id;
+      const col = isSel ? (latestOut.dec.state === "VETO" ? "#f87171" : (latestOut.dec.locked ? "#fbbf24" : "#34d399")) : "#94a3b8";
+
+      // 简化 3D 骨架：双腿、躯干、双臂、头
+      drawLine3D(proj, [p.x, p.y - 0.12, 0], [p.x, p.y, hM * 0.48], col, 3);
+      drawLine3D(proj, [p.x, p.y + 0.12, 0], [p.x, p.y, hM * 0.48], col, 3);
+      drawLine3D(proj, [p.x, p.y, hM * 0.48], [p.x, p.y, hM * 0.85], col, 4);
+      drawLine3D(proj, [p.x, p.y - 0.22, hM * 0.62], [p.x, p.y + 0.22, hM * 0.80], col, 2.5);
+      const head = proj(p.x, p.y, hM * 0.93);
+      if (head) {
+        ctx3.fillStyle = col;
+        ctx3.beginPath();
+        ctx3.arc(head.x, head.y, Math.max(4, 24 / head.d), 0, Math.PI * 2);
+        ctx3.fill();
+      }
+      // 躯干中心点（TorsoCenterMM = H/2）
+      const torsoP = proj(p.x, p.y, hM * 0.5);
+      if (torsoP) {
+        ctx3.fillStyle = "#f472b6";
+        ctx3.beginPath();
+        ctx3.arc(torsoP.x, torsoP.y, 4, 0, Math.PI * 2);
+        ctx3.fill();
+      }
+      // 高度标尺线 + 真实地距连线
+      if (idx === 0 || isSel) {
+        drawLine3D(proj, [p.x, p.y + 0.35, 0], [p.x, p.y + 0.35, hM], "rgba(52,211,153,0.7)", 1.2, [3, 3]);
+        drawLabel3D(proj, [p.x, p.y + 0.35, hM + 0.06], `H=${p.hMM}mm (torso=${Math.round(p.hMM / 2)})`, col);
+        const dTrue = Math.hypot(p.x - car.x, p.y - car.y);
+        drawLine3D(proj, [car.x, car.y, 0.02], [p.x, p.y, 0.02], "rgba(244,114,182,0.65)", 1.5, [6, 4]);
+        drawLabel3D(proj, [(car.x + p.x) / 2, (car.y + p.y) / 2, 0.06], `d_true=${dTrue.toFixed(2)}m`, "#f472b6");
+      }
+    }
+
+    ctx3.restore();
+
+    // 左上角 3D 状态浮层
+    const dTrue0 = Math.hypot(people[0].x - car.x, people[0].y - car.y);
+    document.getElementById("worldHud").innerHTML =
+      `<div><b>Car</b> x=${car.x.toFixed(2)}m y=${car.y.toFixed(2)}m yaw=${(car.yaw * 180 / Math.PI).toFixed(0)}°</div>` +
+      `<div><b>Gimbal</b> Pitch=${tracker.pitch}° (α=${((tracker.pitch - params.levelPitch) * params.pitchSign).toFixed(0)}°) · h_cam=${params.camHeightMM}mm</div>` +
+      `<div><b>Person</b> d_true=${dTrue0.toFixed(2)}m · H=${params.personHeightMM}mm</div>` +
+      (cameraFrozen ? `<div style="color:#f87171"><b>[CAMERA FROZEN]</b> 超 300ms 已自动归零油门</div>` : "");
+  }
+
+  // =========================================================================
+  // 4. 模拟 640×480 摄像头画中画渲染（与 follow-preview HUD 风格一致）
+  // =========================================================================
+  function drawCam2D() {
+    const W = camCanvas.width, H = camCanvas.height;
+    const sx = W / params.frameW, sy = H / params.frameH;
+    ctx2.clearRect(0, 0, W, H);
+    ctx2.fillStyle = "#080c12";
+    ctx2.fillRect(0, 0, W, H);
+
+    // 死区矩形与中心十字
+    const cx = W / 2, cy = H / 2;
+    const dzW = params.deadzone * W / 2, dzH = params.vertDeadzone * H / 2;
+    ctx2.strokeStyle = "rgba(251,191,36,0.55)";
+    ctx2.lineWidth = 1;
+    ctx2.strokeRect(cx - dzW, cy - dzH, dzW * 2, dzH * 2);
+    ctx2.strokeStyle = "rgba(226,232,240,0.7)";
+    ctx2.beginPath();
+    ctx2.moveTo(cx - 10, cy); ctx2.lineTo(cx + 10, cy);
+    ctx2.moveTo(cx, cy - 10); ctx2.lineTo(cx, cy + 10);
+    ctx2.stroke();
+
+    const { boxes, dec } = latestOut;
+    boxes.forEach((b, i) => {
+      const isSel = i === dec.selectedIndex;
+      const col = isSel ? (dec.state === "VETO" ? "#f87171" : (dec.locked ? "#fbbf24" : "#34d399")) : "#38bdf8";
+      ctx2.strokeStyle = col;
+      ctx2.lineWidth = isSel ? 2.5 : 1.2;
+      ctx2.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
+
+      const tx = (b.x + b.w / 2) * sx, ty = (b.y + b.h / 2) * sy;
+      if (isSel) {
+        ctx2.strokeStyle = "#f472b6";
+        ctx2.lineWidth = 1.6;
+        ctx2.beginPath(); ctx2.moveTo(cx, cy); ctx2.lineTo(tx, ty); ctx2.stroke();
+        ctx2.fillStyle = col;
+        ctx2.beginPath(); ctx2.arc(tx, ty, 4, 0, Math.PI * 2); ctx2.fill();
+      }
+      ctx2.fillStyle = col;
+      ctx2.font = "10px monospace";
+      const tag = isSel ? (dec.state === "VETO" ? "VETO" : (dec.locked ? "LOCK" : "TGT")) : b.id;
+      ctx2.fillText(`${tag} h=${Math.round(b.h / params.frameH * 100)}%`, b.x * sx + 2, Math.max(10, b.y * sy - 3));
+    });
+
+    if (cameraFrozen) {
+      ctx2.fillStyle = "rgba(248,113,113,0.85)";
+      ctx2.font = "bold 12px monospace";
+      ctx2.fillText("CAMERA FROZEN", 8, 18);
+    }
+  }
+
+  function updatePanel() {
+    const { cmd, dec, gated, sonarMM } = latestOut;
+    const badge = document.getElementById("stateBadge");
+    badge.textContent = gated.hit ? "SONAR STOP" : (dec.locked && dec.state === "TRACK" ? "LOCKED" : dec.state);
+    badge.className = "badge " + (
+      gated.hit || dec.state === "VETO" ? "b-veto" :
+      dec.locked && dec.state === "TRACK" ? "b-lock" :
+      dec.state === "TRACK" ? "b-track" : "b-hold"
+    );
+
+    document.getElementById("mDrive").textContent = `${gated.throttle}% / ${gated.turn}`;
+    document.getElementById("mWheels").textContent = `${car.wheelL} / ${car.wheelR}`;
+    const alpha = (cmd.pitch - params.levelPitch) * params.pitchSign;
+    document.getElementById("mPitch").textContent = `${cmd.pitch}° (${alpha >= 0 ? "+" : ""}${alpha}°)`;
+    document.getElementById("mSonar").textContent = sonarMM >= 0 ? `${sonarMM}mm${gated.hit ? " [STOP]" : ""}` : "clear";
+    const dTrue = Math.hypot(people[0].x - car.x, people[0].y - car.y);
+    document.getElementById("mDTrue").textContent = `${dTrue.toFixed(2)} m`;
+    const db = dec.dBox > 0 ? (dec.dBox / 1000).toFixed(2) : "--";
+    const dp = dec.dPitch > 0 ? (dec.dPitch / 1000).toFixed(2) : "--";
+    document.getElementById("mDEst").textContent = `${db}m / ${dp}m`;
+
+    document.getElementById("lblThr").textContent = `${gated.throttle}%`;
+    document.getElementById("barThr").style.width = `${clamp(gated.throttle / params.maxThrottle * 100, 0, 100)}%`;
+    document.getElementById("lblTrn").textContent = `${gated.turn}`;
+    const trnPct = clamp(Math.abs(gated.turn) / params.maxTurn * 50, 0, 50);
+    const barTrn = document.getElementById("barTrn");
+    barTrn.style.left = gated.turn >= 0 ? "50%" : `${50 - trnPct}%`;
+    barTrn.style.width = `${trnPct}%`;
+  }
+
+  // =========================================================================
+  // 4.5 实时桥接客户端（连接 follow-preview -ws :8765 的 /ws WebSocket）
+  // =========================================================================
+  let bridgeWS = null;
+  let bridgeConnected = false;
+  let lastBridgeFrame = null;
+
+  function applyBridgeFrame(data, dt) {
+    if (!data || !data.decision) return;
+    if (data.params) {
+      if (data.params.cam_height_mm) params.camHeightMM = data.params.cam_height_mm;
+      if (data.params.person_height_mm) params.personHeightMM = data.params.person_height_mm;
+      if (data.params.vfov_deg) params.vfovDeg = data.params.vfov_deg;
+    }
+    const fw = data.frame_w || 640, fh = data.frame_h || 480;
+    params.frameW = fw; params.frameH = fh;
+    const boxes = (data.boxes || []).map((b, i) => ({
+      x: b.x, y: b.y, w: b.w, h: b.h, score: b.score || 0.9, id: `LIVE${i}`
+    }));
+    const d = data.decision;
+    const cmd = {
+      throttle: (data.cmd && data.cmd.throttle) || 0,
+      turn: (data.cmd && data.cmd.turn) || 0,
+      pitch: (data.cmd && data.cmd.pitch) || params.levelPitch
+    };
+    car.pitchDeg = cmd.pitch;
+
+    // 根据 2D 检测框中心与单目估距反投影到 3D 世界坐标
+    const fy = (fh * 0.5) / Math.tan(params.vfovDeg * Math.PI / 360);
+    const alpha = (car.pitchDeg - params.levelPitch) * params.pitchSign * Math.PI / 180;
+    const ca = Math.cos(alpha), sa = Math.sin(alpha);
+    const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw);
+    const ox = car.x + 0.12 * cy, oy = car.y + 0.12 * sy;
+
+    const recon = boxes.map((b, i) => {
+      const isSel = i === d.selected_index;
+      const distMM = (isSel && d.box_dist_mm > 200) ? d.box_dist_mm : (params.personHeightMM * fy / Math.max(b.h, 10));
+      const dM = clamp(distMM / 1000, 0.35, 6.0);
+      const yc = -((b.x + b.w * 0.5) - fw * 0.5) / fy * dM;
+      const zc = -((b.y + b.h * 0.5) - fh * 0.5) / fy * dM;
+      const xb = ca * dM + sa * zc;
+      const wx = ox + cy * xb - sy * yc;
+      const wy = oy + sy * xb + cy * yc;
+      return { x: wx, y: wy, h: params.personHeightMM / 1000, w: 0.48, id: b.id, distractor: !isSel };
+    });
+    if (recon.length > 0) people = recon;
+
+    const sonarMM = measureSonarMM();
+    const gated = sonarForwardGate(cmd, sonarMM);
+    const wheels = arcadeMix(gated.throttle, gated.turn);
+    car.wheelL = wheels.l; car.wheelR = wheels.r;
+    const maxV = 1.15, wb = 0.22;
+    const vl = car.wheelL / 100 * maxV, vr = car.wheelR / 100 * maxV;
+    const v = 0.5 * (vl + vr), om = (vr - vl) / wb;
+    car.yaw += om * dt;
+    car.x += v * Math.cos(car.yaw) * dt;
+    car.y += v * Math.sin(car.yaw) * dt;
+    if (car.trail.length === 0 || Math.hypot(car.x - car.trail[car.trail.length - 1][0], car.y - car.trail[car.trail.length - 1][1]) > 0.04) {
+      car.trail.push([car.x, car.y]);
+      if (car.trail.length > 260) car.trail.shift();
+    }
+
+    latestOut = {
+      boxes,
+      cmd,
+      dec: {
+        state: d.state || "IDLE",
+        selectedIndex: typeof d.selected_index === "number" ? d.selected_index : -1,
+        locked: !!d.track_locked,
+        dBox: d.box_dist_mm || 0,
+        dPitch: d.pitch_dist_mm || 0,
+        clipped: !!d.bottom_clipped,
+        disagree: !!d.dist_disagree
+      },
+      gated,
+      sonarMM
+    };
+  }
+
+  function toggleBridge() {
+    const btn = document.getElementById("btnBridge");
+    const url = document.getElementById("wsUrl").value.trim();
+    if (bridgeWS) {
+      bridgeWS.close();
+      bridgeWS = null;
+      bridgeConnected = false;
+      btn.textContent = "连接桥接";
+      btn.classList.remove("active");
+      return;
+    }
+    try {
+      bridgeWS = new WebSocket(url);
+      btn.textContent = "连接中...";
+      bridgeWS.onopen = () => {
+        bridgeConnected = true;
+        scenario = "live";
+        document.getElementById("scenarioSel").value = "live";
+        btn.textContent = "断开桥接";
+        btn.classList.add("active");
+      };
+      bridgeWS.onmessage = (ev) => {
+        try { lastBridgeFrame = JSON.parse(ev.data); } catch (_) {}
+      };
+      bridgeWS.onclose = bridgeWS.onerror = () => {
+        bridgeConnected = false;
+        bridgeWS = null;
+        btn.textContent = "连接桥接";
+        btn.classList.remove("active");
+      };
+    } catch (_) {
+      btn.textContent = "连接失败";
+    }
+  }
+
+  // =========================================================================
+  // 5. UI 绑定与主动画循环
+  // =========================================================================
+  const bindSlider = (id, vid, key, scale = 1) => {
+    const el = document.getElementById(id), vl = document.getElementById(vid);
+    el.addEventListener("input", () => {
+      vl.textContent = el.value;
+      params[key] = Number(el.value) * scale;
+    });
+  };
+  bindSlider("pCamH", "vCamH", "camHeightMM");
+  bindSlider("pPerH", "vPerH", "personHeightMM");
+  bindSlider("pVfov", "vVfov", "vfovDeg");
+  bindSlider("pMaxT", "vMaxT", "maxThrottle");
+  bindSlider("pTurnG", "vTurnG", "turnGain");
+  bindSlider("pPStep", "vPStep", "pitchStep");
+  bindSlider("pDis", "vDis", "disagreeRatio", 0.01);
+
+  document.getElementById("scenarioSel").addEventListener("change", e => {
+    scenario = e.target.value;
+    resetSim();
+  });
+  document.getElementById("btnPause").addEventListener("click", e => {
+    paused = !paused;
+    e.target.textContent = paused ? "继续" : "暂停";
+  });
+  document.getElementById("btnFreeze").addEventListener("click", e => {
+    cameraFrozen = !cameraFrozen;
+    e.target.classList.toggle("active", cameraFrozen);
+  });
+  document.getElementById("btnBridge").addEventListener("click", toggleBridge);
+  document.getElementById("btnExportGo").addEventListener("click", () => {
+    const personMM = Math.round(params.personHeightMM);
+    const torsoMM = Math.round(personMM / 2);
+    const code = `// 由 sim3d.html 一键导出 — 可直接替换 vision/follow/law.go 中的 DefaultParams
+func DefaultParams(frameW, frameH float64) Params {
+\tconst personMM = ${personMM}
+\treturn Params{
+\t\tFrameW: frameW, FrameH: frameH,
+\t\tMaxThrottle: ${Math.round(params.maxThrottle)},
+\t\tMaxTurn:     ${Math.round(params.maxTurn)},
+\t\tTurnGain:    ${params.turnGain.toFixed(1)},
+\t\tDeadzone:    ${params.deadzone.toFixed(2)},
+\t\tNearHeight:  ${params.nearHeight.toFixed(2)},
+\t\tFarHeight:   ${params.farHeight.toFixed(2)},
+\t\tMinHeight:   ${params.minHeight.toFixed(2)},
+\t\tMinScore:    ${params.minScore.toFixed(2)},
+\t\tLostAfter:   ${Math.round(params.lostAfterMs)} * time.Millisecond,
+
+\t\tForwardPitch:   ${Math.round(params.forwardPitch)},
+\t\tPitchStep:      ${Math.round(params.pitchStep)},
+\t\tPitchGain:      ${params.pitchGain.toFixed(1)},
+\t\tVertDeadzone:   ${params.vertDeadzone.toFixed(2)},
+\t\tPitchHold:      ${Math.round(params.pitchHoldMs)} * time.Millisecond,
+\t\tLevelPitch:     ${Math.round(params.levelPitch)},
+\t\tPitchSign:      ${Math.round(params.pitchSign)},
+\t\tCamHeightMM:    ${Math.round(params.camHeightMM)},
+\t\tTorsoCenterMM:  ${torsoMM}, // personMM / 2
+\t\tPersonHeightMM: personMM,
+\t\tVFOVDeg:        ${params.vfovDeg.toFixed(1)},
+\t\tDisagreeRatio:  ${params.disagreeRatio.toFixed(2)},
+\t\tMinPitchDeg:    ${params.minPitchDeg.toFixed(1)},
+\t}
+}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(() => {
+        const b = document.getElementById("btnExportGo");
+        b.textContent = "已复制 Go 代码";
+        setTimeout(() => { b.textContent = "导出 Go 参数"; }, 1800);
+      }).catch(() => window.prompt("复制以下 Go DefaultParams 代码：", code));
+    } else {
+      window.prompt("复制以下 Go DefaultParams 代码：", code);
+    }
+  });
+  document.getElementById("btnReset").addEventListener("click", resetSim);
+  document.querySelectorAll(".view-controls button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".view-controls button").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      view.mode = btn.dataset.cam;
+    });
+  });
+  window.addEventListener("keydown", e => { keys[e.code] = true; });
+  window.addEventListener("keyup", e => { keys[e.code] = false; });
+
+  resetSim();
+  let lastTs = performance.now();
+  function loop(ts) {
+    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (!paused) {
+      if (scenario === "live") {
+        if (bridgeConnected && lastBridgeFrame) applyBridgeFrame(lastBridgeFrame, dt);
+      } else {
+        stepSim(dt);
+      }
+    }
+    drawWorld3D();
+    drawCam2D();
+    updatePanel();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

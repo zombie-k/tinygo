@@ -100,6 +100,11 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 			st.Reason = FAILSAFE_STALL
 			f = ApplySafety(st, f)
 		}
+	} else if st.Speed.HasOpenLoopSlew() {
+		if in.EncValid {
+			st.Speed.Update(0, 0)
+		}
+		f.PWML, f.PWMR = st.Speed.PWM()
 	} else {
 		f.PWML, f.PWMR = f.Left, f.Right
 	}
@@ -193,6 +198,8 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 			stop = cfg.LostLinePolicy != LOST_LINE_CONTINUE
 		}
 		if stop {
+			// 丢线停车时复位 PID，避免残留积分在重新寻回黑线时造成反向猛甩。
+			st.PID.Reset()
 			return f
 		}
 	}

@@ -1,0 +1,696 @@
+"""
+host/desktop/ground_station.py — STM32 智能小车上位机核心引擎（纯 Python，无 GUI 依赖）
+
+复用既有已验证模块：
+  - protocol.py : v1 串口帧编解码、CRC-8、16B 遥测解析
+  - client.py   : SerialClient 串口读线程与事件队列
+  - autotune.py : FOPDT 辨识 + IMC + 闭环坐标下降自动 PID 整定
+
+本模块同时服务于：
+  1. Python 原生可视化上位机（host/desktop/dashboard_py.py）
+  2. 可选本地 Web 仪表盘后端（host/desktop/web_server.py）
+  3. 离线 --demo 仿真模式（无需连接真机即可完整体验驾驶、传感可视化与自动调参）
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+import struct
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Deque, Dict, List, Optional, Tuple
+
+import autotune
+import protocol as proto
+from client import SerialClient
+
+MODE_NAMES = {0: "Manual", 1: "Line", 2: "Auto", 3: "Link"}
+RESULT_NAMES = {
+    0: "OK",
+    1: "BAD_FRAME",
+    2: "UNKNOWN_CMD",
+    3: "BAD_PARAM",
+    4: "BUSY",
+    5: "NOT_ARMED",
+    6: "UNSUPPORTED",
+}
+
+
+@dataclass
+class TelemetrySnapshot:
+    ts: float = 0.0
+    mode: int = 0
+    flags: int = 0
+    throttle: int = 0
+    turn: int = 0
+    distance_mm: int = 0xFFFF
+    ir_mask: int = 0
+    line_mask: int = 0
+    yaw_deg: float = 0.0
+    speed_l: int = 0
+    speed_r: int = 0
+
+    @property
+    def armed(self) -> bool:
+        return bool(self.flags & 0x01)
+
+    @property
+    def ps2_ok(self) -> bool:
+        return bool(self.flags & 0x02)
+
+    @property
+    def avoiding(self) -> bool:
+        return bool(self.flags & 0x04)
+
+    @property
+    def obstacle(self) -> bool:
+        return bool(self.flags & 0x08)
+
+    @property
+    def imu_ok(self) -> bool:
+        return bool(self.flags & 0x10)
+
+    @property
+    def line_active(self) -> bool:
+        return bool(self.flags & 0x20)
+
+    @property
+    def link_ok(self) -> bool:
+        return bool(self.flags & 0x40)
+
+    @property
+    def failsafe(self) -> bool:
+        return bool(self.flags & 0x80)
+
+    def to_dict(self) -> Dict:
+        return {
+            "ts": round(self.ts, 3),
+            "mode": self.mode,
+            "mode_name": MODE_NAMES.get(self.mode, f"M{self.mode}"),
+            "flags": self.flags,
+            "armed": self.armed,
+            "ps2_ok": self.ps2_ok,
+            "avoiding": self.avoiding,
+            "obstacle": self.obstacle,
+            "imu_ok": self.imu_ok,
+            "line_active": self.line_active,
+            "link_ok": self.link_ok,
+            "failsafe": self.failsafe,
+            "throttle": self.throttle,
+            "turn": self.turn,
+            "distance_mm": self.distance_mm,
+            "ir_mask": self.ir_mask,
+            "line_mask": self.line_mask,
+            "yaw_deg": round(self.yaw_deg, 2),
+            "speed_l": self.speed_l,
+            "speed_r": self.speed_r,
+        }
+
+
+class GroundStation:
+    """线程安全的上位机核心控制器：管理串口/仿真连接、150ms Link 续期、遥测缓存与自动 PID 整定。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.client = SerialClient()
+        self.demo_mode: bool = False
+        self.port: str = ""
+        self.baud: int = 115200
+
+        # 控制状态
+        self.uart_drive: bool = False
+        self.wheel_mode: bool = False
+        self.cmd_throttle: int = 0
+        self.cmd_turn: int = 0
+        self.cmd_wheel_l: int = 0
+        self.cmd_wheel_r: int = 0
+        self.steer_angle: int = 90
+        self.sonar_angle: int = 90
+        self.level: int = 40
+        self.closed_loop: bool = True
+        self.telemetry_enabled: bool = True
+        self.line_pid: List[int] = [300, 0, 800]
+        self.speed_pid: List[int] = [500, 800, 0]
+        self.max_pulses: List[int] = [370, 370]
+
+        # 遥测与历史曲线（60s @ 10Hz = 600 点）
+        self.t0: float = time.monotonic()
+        self.telemetry = TelemetrySnapshot()
+        self.hist_t: Deque[float] = deque(maxlen=600)
+        self.hist_sl: Deque[int] = deque(maxlen=600)
+        self.hist_sr: Deque[int] = deque(maxlen=600)
+        self.hist_dist: Deque[float] = deque(maxlen=600)
+        self.hist_yaw: Deque[float] = deque(maxlen=600)
+        self.logs: Deque[Dict] = deque(maxlen=200)
+
+        # 统计计数（兼容 Demo 与串口模式）
+        self.demo_tx: int = 0
+        self.demo_rx: int = 0
+        self.demo_err: int = 0
+
+        # Demo 仿真内部状态
+        self._demo_mode_id: int = 0
+        self._demo_armed: bool = False
+        self._demo_failsafe: bool = False
+        self._demo_yaw: float = 0.0
+        self._demo_sl: float = 0.0
+        self._demo_sr: float = 0.0
+        self._demo_last_drive: float = 0.0
+
+        # 自动 PID 调参状态
+        self.autotune_running: bool = False
+        self.autotune_status: str = "Ready"
+        self.autotune_result: Optional[Dict] = None
+        self.autotune_curve_t: List[float] = []
+        self.autotune_curve_y: List[float] = []
+        self.autotune_curve_sp: float = 0.0
+
+        # 后台调度线程（50ms 事件处理 + 150ms Link 心跳 + 100ms Demo 遥测）
+        self._stop = threading.Event()
+        self._bg_thread = threading.Thread(target=self._bg_loop, daemon=True, name="gs-loop")
+        self._bg_thread.start()
+
+    # ------------------------------------------------------------------ 生命周期
+    def close(self) -> None:
+        self._stop.set()
+        self.disconnect()
+
+    @staticmethod
+    def list_ports() -> List[str]:
+        return SerialClient.list_ports()
+
+    @property
+    def connected(self) -> bool:
+        return self.demo_mode or self.client.connected
+
+    def connect_serial(self, port: str, baud: int = 115200) -> None:
+        self.disconnect()
+        self.client.connect(port, baud)
+        with self._lock:
+            self.demo_mode = False
+            self.port = port
+            self.baud = baud
+            self._append_log("SYS", f"已连接串口 {port} @ {baud}")
+
+    def connect_demo(self) -> None:
+        self.disconnect()
+        with self._lock:
+            self.demo_mode = True
+            self.port = "DEMO"
+            self.baud = 115200
+            self._demo_mode_id = 0
+            self._demo_armed = False
+            self._demo_failsafe = False
+            self._demo_yaw = 0.0
+            self._demo_sl = 0.0
+            self._demo_sr = 0.0
+            self._append_log("SYS", "已进入本地 Demo 仿真模式（无需 STM32 硬件）")
+
+    def disconnect(self) -> None:
+        with self._lock:
+            self.uart_drive = False
+            self.cmd_throttle = 0
+            self.cmd_turn = 0
+            self.demo_mode = False
+        self.client.disconnect()
+
+    def _append_log(self, tag: str, msg: str) -> None:
+        self.logs.append({"ts": round(time.monotonic() - self.t0, 2), "tag": tag, "msg": msg})
+
+    # ------------------------------------------------------------------ 指令下发
+    def _send_cmd(self, dev: int, cmd: int, payload: bytes = b"", desc: str = "") -> None:
+        if not self.connected:
+            raise RuntimeError("尚未连接串口或 Demo 模式")
+        if self.demo_mode:
+            with self._lock:
+                self.demo_tx += 1
+                self.demo_rx += 1
+                if desc:
+                    self._append_log("TX", f"{desc} -> OK (DEMO)")
+            return
+        seq = self.client.send(dev, cmd, payload)
+        with self._lock:
+            if desc:
+                self._append_log("TX", f"#{seq} {desc}")
+
+    def ping(self) -> None:
+        self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, b"", "System.Ping")
+
+    def set_mode(self, mode: int) -> None:
+        mode = max(0, min(3, int(mode)))
+        self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, struct.pack(">B", mode), f"SetMode({MODE_NAMES.get(mode, mode)})")
+        with self._lock:
+            if mode != 3:
+                self.uart_drive = False
+            if self.demo_mode:
+                self._demo_mode_id = mode
+                self._demo_armed = False
+                self._demo_last_drive = time.monotonic()
+
+    def set_ready(self, armed: bool) -> None:
+        val = 1 if armed else 0
+        self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, struct.pack(">B", val), f"SetReady({val})")
+        with self._lock:
+            if not armed:
+                self.uart_drive = False
+            if self.demo_mode:
+                self._demo_armed = bool(armed)
+                if armed:
+                    self._demo_failsafe = False
+                    self._demo_last_drive = time.monotonic()
+
+    def enter_link_and_arm(self) -> None:
+        """一键安全进入 Link 并武装，同时开启 150ms 驾驶保活续期。"""
+        self.set_mode(3)
+        self.set_ready(True)
+        with self._lock:
+            self.uart_drive = True
+            self.cmd_throttle = 0
+            self.cmd_turn = 0
+            self._demo_last_drive = time.monotonic()
+        self.send_drive(0, 0)
+
+    def emergency_stop(self) -> None:
+        """最高优先级急停：清零目标、退出 UART 驾驶并下发 Chassis.Stop。"""
+        with self._lock:
+            self.uart_drive = False
+            self.cmd_throttle = 0
+            self.cmd_turn = 0
+            self.cmd_wheel_l = 0
+            self.cmd_wheel_r = 0
+            if self.demo_mode:
+                self._demo_armed = False
+                self._demo_failsafe = True
+        if self.connected:
+            try:
+                self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_STOP, b"", "EMERGENCY STOP")
+            except Exception as exc:
+                with self._lock:
+                    self._append_log("ERR", f"急停发送失败: {exc}")
+
+    def set_drive_target(self, throttle: int, turn: int) -> None:
+        thr = max(-100, min(100, int(throttle)))
+        trn = max(-100, min(100, int(turn)))
+        with self._lock:
+            self.wheel_mode = False
+            self.cmd_throttle = thr
+            self.cmd_turn = trn
+        if self.connected and self.uart_drive:
+            self.send_drive(thr, trn)
+
+    def send_drive(self, throttle: int, turn: int) -> None:
+        thr = max(-100, min(100, int(throttle)))
+        trn = max(-100, min(100, int(turn)))
+        self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_DRIVE, struct.pack(">bb", thr, trn), "")
+        with self._lock:
+            if self.demo_mode:
+                self._demo_last_drive = time.monotonic()
+
+    def set_wheel_target(self, left: int, right: int) -> None:
+        l = max(-100, min(100, int(left)))
+        r = max(-100, min(100, int(right)))
+        with self._lock:
+            self.wheel_mode = True
+            self.cmd_wheel_l = l
+            self.cmd_wheel_r = r
+        if self.connected and self.uart_drive:
+            self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", l, r), "")
+            with self._lock:
+                if self.demo_mode:
+                    self._demo_last_drive = time.monotonic()
+
+    def set_level(self, level: int) -> None:
+        lv = max(0, min(90, int(level)))
+        with self._lock:
+            self.level = lv
+        if self.connected:
+            self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, struct.pack(">B", lv), f"SetLevel({lv})")
+
+    def set_line_pid(self, kp: int, ki: int, kd: int) -> None:
+        with self._lock:
+            self.line_pid = [int(kp), int(ki), int(kd)]
+        if self.connected:
+            self._send_cmd(
+                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID,
+                struct.pack(">hhh", int(kp), int(ki), int(kd)),
+                f"LinePID({kp},{ki},{kd})",
+            )
+
+    def set_speed_pid(self, kp: int, ki: int, kd: int) -> None:
+        with self._lock:
+            self.speed_pid = [int(kp), int(ki), int(kd)]
+        if self.connected:
+            self._send_cmd(
+                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID,
+                struct.pack(">hhh", int(kp), int(ki), int(kd)),
+                f"SpeedPID({kp},{ki},{kd})",
+            )
+
+    def set_closed_loop(self, enabled: bool) -> None:
+        with self._lock:
+            self.closed_loop = bool(enabled)
+        if self.connected:
+            self._send_cmd(
+                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP,
+                struct.pack(">B", 1 if enabled else 0),
+                f"ClosedLoop({1 if enabled else 0})",
+            )
+
+    def set_max_pulses(self, left: int, right: int) -> None:
+        l = max(1, min(65535, int(left)))
+        r = max(1, min(65535, int(right)))
+        with self._lock:
+            self.max_pulses = [l, r]
+        if self.connected:
+            self._send_cmd(
+                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES,
+                struct.pack(">HH", l, r),
+                f"MaxPulses({l},{r})",
+            )
+
+    def set_steering_angle(self, angle: int) -> None:
+        ang = max(0, min(180, int(angle)))
+        with self._lock:
+            self.steer_angle = ang
+        if self.connected:
+            self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, struct.pack(">B", ang), f"SteerAngle({ang})")
+
+    def set_sonar_angle(self, angle: int) -> None:
+        ang = max(0, min(180, int(angle)))
+        with self._lock:
+            self.sonar_angle = ang
+        if self.connected:
+            self._send_cmd(proto.DEV_SONAR, proto.CMD_SONAR_SET_SERVO_ANGLE, struct.pack(">B", ang), f"SonarAngle({ang})")
+
+    def reset_yaw(self) -> None:
+        if self.connected:
+            self._send_cmd(proto.DEV_IMU, proto.CMD_IMU_RESET_YAW, b"", "IMU.ResetYaw")
+        with self._lock:
+            if self.demo_mode:
+                self._demo_yaw = 0.0
+
+    # ------------------------------------------------------------------ 自动 PID 整定
+    def start_autotune(self, simulate: Optional[bool] = None) -> bool:
+        """在后台线程启动 FOPDT + IMC + 坐标下降自动速度环整定。"""
+        with self._lock:
+            if self.autotune_running:
+                return False
+            use_sim = self.demo_mode or (not self.client.connected) if simulate is None else simulate
+            port, baud = self.port, self.baud
+            self.autotune_running = True
+            self.autotune_status = "Running FOPDT + IMC Auto-Tune..."
+            self._append_log("TUNE", f"启动自动速度环整定 ({'仿真电机模型' if use_sim else f'实机 {port}'})")
+
+        def _worker() -> None:
+            reopen_serial = False
+            try:
+                if not use_sim and self.client.connected:
+                    # 临时释放串口给 HardwareTarget 独占，结束后自动重连
+                    self.uart_drive = False
+                    self.client.disconnect()
+                    reopen_serial = True
+                    time.sleep(0.15)
+                target = autotune.SimulatedPlant() if use_sim else autotune.HardwareTarget(port, baud)
+                res = autotune.run_autotune(target)
+                best = res["best"]
+                ml, mr = res["model_left"], res["model_right"]
+
+                # 用最优参数生成一条平滑的闭环阶跃响应曲线供仪表盘绘制
+                sim_eval = autotune.SimulatedPlant(
+                    max_pulses_l=float(ml["max_pulses_50ms"]),
+                    max_pulses_r=float(mr["max_pulses_50ms"]),
+                    tau_s=max(0.08, 0.5 * (ml["tau_s"] + mr["tau_s"])),
+                    dead_time_s=max(0.02, 0.5 * (ml["theta_s"] + mr["theta_s"])),
+                )
+                t_c, yl_c, yr_c, _ = sim_eval.run_closed_loop_step(
+                    ml["max_pulses_50ms"], mr["max_pulses_50ms"],
+                    best["kp"], best["ki"], best["kd"], 50, 2.0,
+                )
+                y_avg = [round(0.5 * (a + b), 2) for a, b in zip(yl_c, yr_c)]
+                sp = 50.0 * (ml["max_pulses_50ms"] + mr["max_pulses_50ms"]) / 200.0
+
+                with self._lock:
+                    self.autotune_result = res
+                    self.autotune_curve_t = [round(x, 3) for x in t_c]
+                    self.autotune_curve_y = y_avg
+                    self.autotune_curve_sp = round(sp, 1)
+                    self.autotune_status = (
+                        f"OK: Kp={best['kp']} Ki={best['ki']} Kd={best['kd']} "
+                        f"(Mp={best['overshoot_pct']:.1f}%, ts={best['settling_time_s']:.2f}s)"
+                    )
+                    self._append_log("TUNE", self.autotune_status)
+            except Exception as exc:
+                with self._lock:
+                    self.autotune_status = f"ERR: {exc}"
+                    self._append_log("ERR", self.autotune_status)
+            finally:
+                if reopen_serial:
+                    try:
+                        self.client.connect(port, baud)
+                    except Exception:
+                        pass
+                with self._lock:
+                    self.autotune_running = False
+
+        threading.Thread(target=_worker, daemon=True, name="gs-autotune").start()
+        return True
+
+    def apply_autotune_to_firmware(self) -> bool:
+        with self._lock:
+            res = self.autotune_result
+        if not res:
+            return False
+        best = res["best"]
+        ml, mr = res["model_left"], res["model_right"]
+        self.set_max_pulses(ml["max_pulses_50ms"], mr["max_pulses_50ms"])
+        self.set_speed_pid(best["kp"], best["ki"], best["kd"])
+        self.set_closed_loop(True)
+        return True
+
+    def build_go_config_snippet(self) -> str:
+        with self._lock:
+            if self.autotune_result and self.autotune_result.get("go_snippet"):
+                return self.autotune_result["go_snippet"]
+            kp, ki, kd = self.speed_pid
+            ml, mr = self.max_pulses
+            cl = "true" if self.closed_loop else "false"
+        return (
+            "Speed: control.SpeedConfig{\n"
+            f"\tEnabled:         {cl},\n"
+            f"\tMaxPulsesL:      {ml},\n"
+            f"\tMaxPulsesR:      {mr},\n"
+            "\tEncoderSignL:    1,\n"
+            "\tEncoderSignR:    1,\n"
+            "\tMinPWM:          5,\n"
+            f"\tKp:              {kp},\n"
+            f"\tKi:              {ki},\n"
+            f"\tKd:              {kd},\n"
+            "\tSlewLimit:       30,\n"
+            "\tStallPWM:        60,\n"
+            "\tStallCycles:     20,\n"
+            "\tControlPeriodMs: 50,\n"
+            "},"
+        )
+
+    def export_csv(self, out_path: str) -> int:
+        with self._lock:
+            rows = list(zip(self.hist_t, self.hist_sl, self.hist_sr, self.hist_dist, self.hist_yaw))
+        with open(out_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["time_s", "speed_l_cps", "speed_r_cps", "distance_mm", "yaw_deg"])
+            for r in rows:
+                w.writerow([round(r[0], 3), r[1], r[2], round(r[3], 1), round(r[4], 2)])
+        return len(rows)
+
+    # ------------------------------------------------------------------ 后台循环
+    def _record_telemetry(self, snap: TelemetrySnapshot) -> None:
+        self.telemetry = snap
+        self.hist_t.append(snap.ts)
+        self.hist_sl.append(snap.speed_l)
+        self.hist_sr.append(snap.speed_r)
+        self.hist_dist.append(float(snap.distance_mm) if snap.distance_mm != 0xFFFF else float("nan"))
+        self.hist_yaw.append(snap.yaw_deg)
+
+    def _step_demo(self, dt: float) -> None:
+        now = time.monotonic()
+        t = now - self.t0
+        with self._lock:
+            if self._demo_mode_id == 3 and self._demo_armed:
+                if now - self._demo_last_drive > 0.55:
+                    self._demo_armed = False
+                    self._demo_failsafe = True
+                    self._demo_mode_id = 0
+                    self.uart_drive = False
+                    self._append_log("WARN", "DEMO Link 超时 (>500ms)，自动解除武装")
+
+            if self._demo_armed and not self._demo_failsafe:
+                if self.wheel_mode:
+                    tl, tr = self.cmd_wheel_l, self.cmd_wheel_r
+                else:
+                    l = self.cmd_throttle + self.cmd_turn
+                    r = self.cmd_throttle - self.cmd_turn
+                    pk = max(abs(l), abs(r), 100)
+                    tl, tr = l * 100.0 / pk, r * 100.0 / pk
+            else:
+                tl, tr = 0.0, 0.0
+
+            # 一阶电机响应近似 (counts/s)
+            max_cps_l = self.max_pulses[0] * 20.0
+            max_cps_r = self.max_pulses[1] * 20.0
+            alpha = min(1.0, dt / 0.18)
+            self._demo_sl += alpha * (tl / 100.0 * max_cps_l - self._demo_sl)
+            self._demo_sr += alpha * (tr / 100.0 * max_cps_r - self._demo_sr)
+            self._demo_yaw = (self._demo_yaw + (self._demo_sl - self._demo_sr) * 0.008 * dt) % 360.0
+            if self._demo_yaw > 180.0:
+                self._demo_yaw -= 360.0
+
+            # 模拟超声障碍物距离 & 5 路循迹扫描
+            dist_mm = int(max(180, min(2200, 950 + 700 * math.sin(t * 0.45))))
+            line_idx = int((math.sin(t * 0.8) + 1.0) * 2.49)
+            line_mask = (1 << line_idx) & 0x1F
+            ir_mask = 0x01 if dist_mm < 320 else 0
+            flags = 0
+            if self._demo_armed:
+                flags |= 0x01
+            flags |= 0x02  # PS2 OK
+            if dist_mm < 350:
+                flags |= 0x08  # Obstacle
+            flags |= 0x10  # IMU OK
+            if line_mask:
+                flags |= 0x20
+            if self._demo_mode_id == 3:
+                flags |= 0x40
+            if self._demo_failsafe:
+                flags |= 0x80
+
+            snap = TelemetrySnapshot(
+                ts=t,
+                mode=self._demo_mode_id,
+                flags=flags,
+                throttle=self.cmd_throttle if self._demo_armed else 0,
+                turn=self.cmd_turn if self._demo_armed else 0,
+                distance_mm=dist_mm,
+                ir_mask=ir_mask,
+                line_mask=line_mask,
+                yaw_deg=self._demo_yaw,
+                speed_l=int(round(self._demo_sl)),
+                speed_r=int(round(self._demo_sr)),
+            )
+            self.demo_rx += 1
+            self._record_telemetry(snap)
+
+    def _drain_serial(self) -> None:
+        for ev in self.client.drain():
+            if ev.direction == "err":
+                with self._lock:
+                    self._append_log("ERR", str(ev.packet.get("error", "serial error")))
+                    self.uart_drive = False
+                continue
+            if ev.direction == "raw":
+                with self._lock:
+                    self._append_log("RAW", str(ev.packet.get("text", "")))
+                continue
+            if ev.direction == "rx":
+                pkt = ev.packet
+                if pkt.get("type") == proto.TYPE_EVT and pkt.get("cmd") == proto.EVT_TELEMETRY:
+                    tel = proto.decode_telemetry(pkt["payload"])
+                    snap = TelemetrySnapshot(
+                        ts=time.monotonic() - self.t0,
+                        mode=tel["mode"],
+                        flags=tel["flags"],
+                        throttle=tel["throttle"],
+                        turn=tel["turn"],
+                        distance_mm=tel["distance_mm"],
+                        ir_mask=tel["ir_mask"],
+                        line_mask=tel["line_mask"],
+                        yaw_deg=tel["yaw_centideg"] / 100.0,
+                        speed_l=tel["speed_l"],
+                        speed_r=tel["speed_r"],
+                    )
+                    with self._lock:
+                        self._record_telemetry(snap)
+                        if self.uart_drive and (snap.mode != 3 or not snap.armed or snap.failsafe):
+                            self.uart_drive = False
+                elif pkt.get("type") == proto.TYPE_RSP:
+                    payload = pkt.get("payload") or b""
+                    res_code = payload[0] if payload else 0
+                    rname = RESULT_NAMES.get(res_code, f"R{res_code}")
+                    with self._lock:
+                        self._append_log("RX", f"#{pkt.get('seq')} dev={pkt.get('dev')} cmd={pkt.get('cmd')} -> {rname}")
+                        if res_code == proto.RESULT_NOT_ARMED:
+                            self.uart_drive = False
+
+    def _bg_loop(self) -> None:
+        last_keepalive = 0.0
+        last_demo = time.monotonic()
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if self.client.connected:
+                self._drain_serial()
+            elif self.demo_mode and (now - last_demo >= 0.1):
+                self._step_demo(now - last_demo)
+                last_demo = now
+
+            # UART Link 驾驶 150ms 保活续期（固件超时 500ms）
+            if self.connected and self.uart_drive and (now - last_keepalive >= 0.15):
+                try:
+                    with self._lock:
+                        wm = self.wheel_mode
+                        thr, trn = self.cmd_throttle, self.cmd_turn
+                        wl, wr = self.cmd_wheel_l, self.cmd_wheel_r
+                    if wm:
+                        self.set_wheel_target(wl, wr)
+                    else:
+                        self.send_drive(thr, trn)
+                except Exception:
+                    with self._lock:
+                        self.uart_drive = False
+                last_keepalive = now
+            time.sleep(0.03)
+
+    # ------------------------------------------------------------------ 状态快照（供 Python/Web UI）
+    def snapshot(self) -> Dict:
+        with self._lock:
+            tx = self.demo_tx if self.demo_mode else self.client.tx_count
+            rx = self.demo_rx if self.demo_mode else self.client.rx_count
+            err = self.demo_err if self.demo_mode else self.client.error_count
+            return {
+                "connected": self.connected,
+                "demo_mode": self.demo_mode,
+                "port": self.port,
+                "baud": self.baud,
+                "ports": self.list_ports(),
+                "uart_drive": self.uart_drive,
+                "wheel_mode": self.wheel_mode,
+                "cmd_throttle": self.cmd_throttle,
+                "cmd_turn": self.cmd_turn,
+                "steer_angle": self.steer_angle,
+                "sonar_angle": self.sonar_angle,
+                "level": self.level,
+                "closed_loop": self.closed_loop,
+                "line_pid": list(self.line_pid),
+                "speed_pid": list(self.speed_pid),
+                "max_pulses": list(self.max_pulses),
+                "stats": {"tx": tx, "rx": rx, "err": err},
+                "telemetry": self.telemetry.to_dict(),
+                "history": {
+                    "t": [round(x, 2) for x in list(self.hist_t)[-180:]],
+                    "speed_l": list(self.hist_sl)[-180:],
+                    "speed_r": list(self.hist_sr)[-180:],
+                    "dist": [None if math.isnan(x) else round(x, 1) for x in list(self.hist_dist)[-180:]],
+                    "yaw": [round(x, 2) for x in list(self.hist_yaw)[-180:]],
+                },
+                "autotune": {
+                    "running": self.autotune_running,
+                    "status": self.autotune_status,
+                    "result": self.autotune_result,
+                    "curve_t": self.autotune_curve_t,
+                    "curve_y": self.autotune_curve_y,
+                    "curve_sp": self.autotune_curve_sp,
+                },
+                "logs": list(self.logs)[-30:],
+            }
