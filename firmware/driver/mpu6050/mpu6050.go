@@ -44,10 +44,12 @@ const CALIBRATE_GYRO_SAMPLES = 256
 // 1.5 °/s = 1,500,000。
 const GYRO_DEADZONE_DEFAULT int32 = 1500000
 
-// YAW_AXIS_Z、YAW_AXIS_Y 选择 yaw 积分轴：水平放置用 Z，竖直安装的板子用 Y。
+// YAW_AXIS_Z、YAW_AXIS_Y、YAW_AXIS_X 选择 yaw 积分轴：
+// 水平放置用 Z；竖直安装按模块丝印朝向选 Y 或 X（哪个轴垂直地面就选哪个）。
 const (
 	YAW_AXIS_Z = 0
 	YAW_AXIS_Y = 1
+	YAW_AXIS_X = 2
 )
 
 // Dev 是挂在一条 I²C 总线上的 MPU6050。
@@ -144,9 +146,12 @@ func be16(hi, lo byte) int16 {
 // 水平放置用 YAW_AXIS_Z；竖直安装且转向相反时通常用 YAW_AXIS_Y 加 sign=-1。
 // 非 YAW_AXIS_Y 的轴值都归一为 Z，sign 非负归一为 +1。
 func (d *Dev) SetYawAxis(axis uint8, sign int32) {
-	if axis == YAW_AXIS_Y {
+	switch axis {
+	case YAW_AXIS_X:
+		d.yawAxis = YAW_AXIS_X
+	case YAW_AXIS_Y:
 		d.yawAxis = YAW_AXIS_Y
-	} else {
+	default:
 		d.yawAxis = YAW_AXIS_Z
 	}
 	if sign < 0 {
@@ -223,7 +228,10 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	rotZ := s.gz - d.gyroZ0
 
 	rot := rotZ
-	if d.yawAxis == YAW_AXIS_Y {
+	switch d.yawAxis {
+	case YAW_AXIS_X:
+		rot = rotX
+	case YAW_AXIS_Y:
 		rot = rotY
 	}
 	// 死区：|rot| < 1.5 °/s 时视为静止；边界值本身不滤除。

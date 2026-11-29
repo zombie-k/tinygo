@@ -37,9 +37,9 @@ var cfg = control.Config{
 	AvoidTurnMode:             control.AVOID_TURN_TANK, // 原地坦克转，不依赖转向舵机
 	TankTurnSpeedPct:          50,
 	ArcTurnThrottlePct:        60,
-	Turn45TimeoutMs:           2500,
-	Turn90TimeoutMs:           3000,
-	Turn180TimeoutMs:          4000,
+	Turn45TimeoutMs:           800,
+	Turn90TimeoutMs:           1200,
+	Turn180TimeoutMs:          2000,
 	TurnToleranceCentiDeg:     500,
 	YawSign:                   1,
 
@@ -109,6 +109,6 @@ const (
 	DRAW_INTERVAL_MS         int64 = 250
 	FLUSH_INTERVAL_MS        int64 = 50
 	// 整帧 DMA 正常约 23ms。超过此时仍 Busy 视为卡死（电机 EMI 常见），必须 Abort。
-	DMA_ABORT_MS int64 = 100
-	MPU_CALIBRATE_DELAY_MS   int64 = 2000
+	DMA_ABORT_MS           int64 = 100
+	MPU_CALIBRATE_DELAY_MS int64 = 2000
 )

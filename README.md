@@ -67,7 +67,7 @@ python3 vision/sim/sim3d.py --bridge http://127.0.0.1:8765
 xdg-open vision/sim/sim3d.html
 ```
 
-文档索引见 [`docs/README.md`](docs/README.md)。
+文档索引见 [`docs/README.md`](docs/README.md)；STM32 固件可视化流程图导读见 [`docs/stm32-firmware-flow.md`](docs/stm32-firmware-flow.md)。
 
 ## 相对来源
 

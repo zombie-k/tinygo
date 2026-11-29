@@ -6,7 +6,7 @@
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
 
-> 本文讲“代码怎么跑、为什么这样写、怎么调”。需求编号与验收标准见
+> 本文讲“代码怎么跑、为什么这样写、怎么调”。**建议先配合可视化流程图导读 [`stm32-firmware-flow.md`](stm32-firmware-flow.md) 一起看**，能快速串联启动、10ms 主循环、安全门、UART 邮箱与 OLED DMA。需求编号与验收标准见
 > [`requirements.md`](requirements.md)；线序与接线见 [`hardware.md`](hardware.md)；
 > 帧格式见 [`protocol.md`](protocol.md)。历史设计动机见
 > [`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md)，

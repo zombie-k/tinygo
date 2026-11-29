@@ -136,7 +136,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 			SetMode(st, cfg, MODE_MANUAL, nowMs)
 		case in.PS2.Pressed&BTN_L2 != 0:
 			SetMode(st, cfg, MODE_LINE, nowMs)
-		case in.PS2.Pressed&BTN_SQUARE != 0:
+		case in.PS2.Pressed&BTN_R1 != 0:
 			SetMode(st, cfg, MODE_AUTO, nowMs)
 		}
 		return
@@ -164,7 +164,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		SetMode(st, cfg, MODE_MANUAL, nowMs)
 	case in.PS2.Pressed&BTN_L2 != 0:
 		SetMode(st, cfg, MODE_LINE, nowMs)
-	case in.PS2.Pressed&BTN_SQUARE != 0 && cfg.AllowAuto:
+	case in.PS2.Pressed&BTN_R1 != 0 && cfg.AllowAuto:
 		SetMode(st, cfg, MODE_AUTO, nowMs)
 	}
 
@@ -173,7 +173,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		stepLevel(st, cfg, LEVEL_STEP)
 	case in.PS2.Pressed&BTN_CROSS != 0:
 		stepLevel(st, cfg, -LEVEL_STEP)
-	case in.PS2.Pressed&(BTN_R1|BTN_R2) != 0:
+	case in.PS2.Pressed&(BTN_R2) != 0:
 		st.Level = 0
 	}
 	return false

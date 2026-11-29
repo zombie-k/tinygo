@@ -17,6 +17,7 @@
 | [`analysis.md`](analysis.md) | ✅ 当前 | 架构、包职责、P0/P1/P2 发现、资源基线、风险与验证边界（TB6612/速度环/DMA 后复核） |
 | [`requirements.md`](requirements.md) | ✅ 当前 | 可作为重新设计唯一输入的需求基线：HR/FR/NFR/IF 编号、用例、状态机、配置默认值、验收标准、追溯矩阵、开放问题 |
 | [`algorithms-and-theory.md`](algorithms-and-theory.md) | ✅ 当前 | 速度环前馈+增量 PID、FOPDT+IMC 自动调参、变步长循迹、混控几何、中值滤波、YOLO 双线性/单目测距、IWDG/DMA 数学推导 |
+| [`stm32-firmware-flow.md`](stm32-firmware-flow.md) | ✅ 当前 | **STM32 固件代码流程图与执行逻辑导读**（启动、10ms 主循环、安全状态机、UART 双协程、OLED DMA、避障 FSM 与按现象查代码表） |
 | [`implementation.md`](implementation.md) | ✅ 当前 | 目录职责、共享运行时 `apprun`、启动顺序、10ms 网格、模式/避障/速度环算法、协议调用链、OLED DMA、驱动加固、调参、故障排查 |
 | [`protocol.md`](protocol.md) | ✅ 当前 | 帧格式、CRC-8、命令/结果码、速度环 0x05–0x07、遥测布局、golden 帧、时序、权限矩阵、上位机映射、`schema.json` 一致性校验 |
 | [`hardware.md`](hardware.md) | ✅ 当前 | 两车引脚、I2C/DMA 互斥、TB6612/编码器、PS2/超声/IR/循迹、供电、舵机校准、常见故障 |
@@ -61,7 +62,7 @@ OLED、5 ticker 调度等均已过时。当前 OLED 使用 `driver/oled`（原 o
 
 ## 阅读顺序
 
-1. 新读者：`analysis.md`（现状）→ `requirements.md`（需求与验收）→ `implementation.md`（怎么实现/调参）。
+1. 新读者：**`stm32-firmware-flow.md`（先看流程图建立全貌）** → `analysis.md`（现状）→ `requirements.md`（需求与验收）→ `implementation.md`（细节与调参）。
 2. 算法与数学推导：`algorithms-and-theory.md` → `speed-pid-tuning.md`。
 3. 改协议：`protocol.md` + `pkg/protocol/schema.json` + `scripts/gen-protocol.py` + `firmware/comm`。
 4. 接线/烧录：`hardware.md` + `firmware/board` + `firmware/examples/README.md`。

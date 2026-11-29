@@ -100,7 +100,8 @@ func setup() {
 
 	if dev, err := mpu6050.New(machine.I2C1); err == nil {
 		mpu = dev
-		mpu.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
+		// 实测模块立装：Y=俯仰、Z=翻滚，因此竖直偏航轴为 X（若顺时针右转90°显示-90，将 1 改为 -1）
+		mpu.SetYawAxis(mpu6050.YAW_AXIS_X, -1)
 	}
 
 	d := oled.New(machine.I2C1, 0x3C)
@@ -224,13 +225,20 @@ func setSonarAngle(angle int16) {
 	if dispRun.Busy() {
 		return
 	}
-	if sonarAngleSet && angle == lastSonarAngle {
+	diff := angle - lastSonarAngle
+	if diff < 0 {
+		diff = -diff
+	}
+	// 2° 防抖死区（回到正中 90° 时除外），防止摇杆微抖以高频率刷写 I2C1 PCA9685 引发总线冲突。
+	if sonarAngleSet && (diff == 0 || (diff < 2 && angle != 90)) {
 		return
 	}
 	servos.SetAngle(SONAR_SERVO_CHANNEL, int(angle))
 	lastSonarAngle = angle
 	sonarAngleSet = true
-	sonarFlt.Reset()
+	if diff >= 5 {
+		sonarFlt.Reset()
+	}
 }
 
 func ApplyAction(a comm.Action) {
