@@ -97,14 +97,23 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 			st.PhaseStartMs = in.NowMs
 			st.AngleIndex = 0
 			st.Dists = [4]int32{}
+			st.CruiseYawSet = false
+			st.CruiseIntegral = 0
 			out.Avoiding = true
 			break
 		}
-		// 无障碍：把巡航控制权交还调用方（定速直行）。
+		// 无障碍：定速直行；启用 HeadingHoldKp 且 IMU 健康时，闭环锁定当前航向修正跑偏。
 		cruise := Clamp100(int32(in.CruiseThrottle))
+		turn := avoidCruiseHeadingTurn(st, in, cfg, cruise)
 		out.Throttle = cruise
-		out.Left = cruise
-		out.Right = cruise
+		out.Turn = turn
+		out.Steering = turn
+		if turn == 0 {
+			out.Left = cruise
+			out.Right = cruise
+		} else {
+			out.Left, out.Right = mixWheels(cfg.Chassis, cruise, turn)
+		}
 
 	case AVOID_STOPPING:
 		out.Avoiding = true
@@ -335,4 +344,68 @@ func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
 	out.Turn = 0
 	out.Steering = 0
 	out.Left, out.Right = TankMix(cfg.TankTurnSpeedPct, st.TurnLeft)
+}
+
+// avoidCruiseHeadingTurn 在 Auto Idle 巡航阶段利用 IMU 偏航角实现 PI 航向保持：
+//   - 首次以正油门巡航（含避障 Cooldown 结束复位后）锁定当前 Yaw 为目标航向；
+//   - 符号约定与 avoidTurnDone 一致：右偏 delta>0 → err<0 → 负 turn 向左纠偏；
+//   - 积分项带抗饱和限幅，可自动吸收 TT 无编码器左右电机的固有转速差；
+//   - 纠偏幅值同时受 HeadingHoldMaxTurn 与当前 cruise 限制，保证内侧轮只减速不反转。
+func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise int16) int16 {
+	if cruise <= 0 || !in.IMUOK || cfg.YawSign == 0 || cfg.HeadingHoldKp <= 0 {
+		st.CruiseYawSet = false
+		st.CruiseIntegral = 0
+		return 0
+	}
+	if !st.CruiseYawSet {
+		st.CruiseYaw = in.YawCentiDeg
+		st.CruiseYawSet = true
+		st.CruiseIntegral = 0
+		return 0
+	}
+
+	// err > 0 表示车向左偏，需要正 turn 向右纠偏；err < 0 表示车向右偏，需要负 turn 向左纠偏。
+	err := (st.CruiseYaw - in.YawCentiDeg) * cfg.YawSign
+	db := cfg.HeadingHoldDeadbandCentiDeg
+	if db < 0 {
+		db = 0
+	}
+	if err >= -db && err <= db {
+		err = 0
+	}
+
+	maxTurn := cfg.HeadingHoldMaxTurn
+	if maxTurn <= 0 {
+		maxTurn = 25
+	}
+	if maxTurn > cruise {
+		maxTurn = cruise
+	}
+
+	pTerm := (int64(err) * int64(cfg.HeadingHoldKp)) / 10000
+
+	var iTerm int64
+	if cfg.HeadingHoldKi > 0 {
+		iLimit := int64(maxTurn) / 2
+		if iLimit < 1 && maxTurn > 0 {
+			iLimit = 1
+		}
+		maxInt := iLimit * 1_000_000 / int64(cfg.HeadingHoldKi)
+		nextInt := st.CruiseIntegral + int64(err)
+		if nextInt > maxInt {
+			nextInt = maxInt
+		} else if nextInt < -maxInt {
+			nextInt = -maxInt
+		}
+		st.CruiseIntegral = nextInt
+		iTerm = (st.CruiseIntegral * int64(cfg.HeadingHoldKi)) / 1_000_000
+	}
+
+	total := pTerm + iTerm
+	if total > int64(maxTurn) {
+		total = int64(maxTurn)
+	} else if total < -int64(maxTurn) {
+		total = -int64(maxTurn)
+	}
+	return int16(total)
 }

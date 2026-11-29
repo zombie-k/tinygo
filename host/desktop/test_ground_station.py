@@ -96,5 +96,12 @@ class GroundStationTest(unittest.TestCase):
         self.gs._drain_serial()
         self.assertTrue(self.gs.snapshot()["uart_drive"])
 
+    def test_set_heading_pi_updates_snapshot_and_snippet(self):
+        self.gs.set_heading_pi(160, 35, 120)
+        self.assertEqual(self.gs.snapshot()["heading_pi"], [160, 35, 120])
+        snip = self.gs.build_go_config_snippet()
+        self.assertIn("HeadingHoldKp:               160,", snip)
+        self.assertIn("HeadingHoldKi:               35,", snip)
+
 if __name__ == "__main__":
     unittest.main()

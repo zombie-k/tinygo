@@ -402,3 +402,60 @@ func TestAvoidSettleSamplesWhenEchoValid(t *testing.T) {
 		t.Fatalf("phase=%d dists=%v out=%+v", st.Phase, st.Dists, out)
 	}
 }
+
+// 验证 Auto Idle 巡航时的 IMU PI 航向保持：右偏向左纠偏、左偏向右纠偏、死区内保持积分、避障后重锁新航向。
+func TestAvoidHeadingHoldCorrectionAndIntegral(t *testing.T) {
+	cfg := avoidTestConfig()
+	cfg.Chassis = CHASSIS_ARCADE
+	cfg.HeadingHoldKp = 200
+	cfg.HeadingHoldKi = 50
+	cfg.HeadingHoldDeadbandCentiDeg = 100 // 1.0°
+	cfg.HeadingHoldMaxTurn = 25
+
+	var st AvoidState
+	// 第 1 拍锁定当前航向 1000 (10.0°)，输出零转向
+	in := AvoidInput{NowMs: 0, DistMM: 1000, DistValid: true, Armed: true, IMUOK: true, YawCentiDeg: 1000, CruiseThrottle: 30, Config: cfg}
+	out := UpdateAvoid(&st, in)
+	if !st.CruiseYawSet || st.CruiseYaw != 1000 || out.Turn != 0 || out.Left != 30 || out.Right != 30 {
+		t.Fatalf("lock tick failed: st=%+v out=%+v", st, out)
+	}
+
+	// 车向右偏 10° (Yaw=2000, delta=+1000) -> 应输出负 Turn 向左纠偏 (Left < Right)
+	in.NowMs = 10
+	in.YawCentiDeg = 2000
+	out = UpdateAvoid(&st, in)
+	if out.Turn >= 0 || out.Left >= out.Right {
+		t.Fatalf("expected left correction on right drift: out=%+v", out)
+	}
+
+	// 连续右偏多拍，积分应累积并保持负偏置；回到死区内 (Yaw=1050, 偏 0.5°) 后 P=0 但积分偏置保留
+	for i := 2; i <= 40; i++ {
+		in.NowMs = int64(i * 10)
+		in.YawCentiDeg = 1800
+		UpdateAvoid(&st, in)
+	}
+	in.NowMs = 410
+	in.YawCentiDeg = 1050
+	out = UpdateAvoid(&st, in)
+	if out.Turn >= 0 {
+		t.Fatalf("expected learned integral trim to hold inside deadband: turn=%d int=%d", out.Turn, st.CruiseIntegral)
+	}
+
+	// 避障复位后应解锁并在下一巡航拍重新锁定新航向
+	ResetAvoid(&st)
+	in.NowMs = 500
+	in.YawCentiDeg = 5500
+	out = UpdateAvoid(&st, in)
+	if !st.CruiseYawSet || st.CruiseYaw != 5500 || out.Turn != 0 {
+		t.Fatalf("re-lock after ResetAvoid failed: st=%+v out=%+v", st, out)
+	}
+
+	// 未接 IMU (IMUOK=false) 时必须安全退化：清空航向锁与积分，直通 Left=Right=cruise
+	in.NowMs = 510
+	in.IMUOK = false
+	in.YawCentiDeg = 9999
+	out = UpdateAvoid(&st, in)
+	if st.CruiseYawSet || st.CruiseIntegral != 0 || out.Turn != 0 || out.Left != 30 || out.Right != 30 {
+		t.Fatalf("IMU absent fallback failed: st=%+v out=%+v", st, out)
+	}
+}

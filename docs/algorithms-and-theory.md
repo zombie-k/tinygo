@@ -201,3 +201,41 @@ $$
 
 - **IWDG（`firmware/board/iwdg.go`）**：独立内部 RC 时钟 $\text{LSI} \approx 40\text{ kHz}$，预分频 `/64`（`PR=4`）得 $625\text{ Hz}$（$1.6\text{ ms/tick}$），1000ms 超时对应重装载值 `RLR = 625`。在启动校准完成后开启，主循环每 10ms 写 `KR = 0xAAAA` 喂狗。
 - **OLED DMA 中断保护（`firmware/driver/oled/abort_stm32f103.go`）**：`abortActiveDMA()` 在 `interrupt.Disable()` 临界区内完成 `DMA1.CH[5]` 停止、`I2C1.CR2.DMAEN` 清除、`STOP` 发送、`d.busy = 0` 与 `i2cbus.Unlock()`，消除与 `dma1Channel6ISR()` 的并发竞态。
+
+
+---
+
+## 9. Auto 巡航 IMU 航向保持（Heading-Hold PI）
+
+### 9.1 问题建模（为何 TT 开环直行必然跑偏）
+
+TT 两轮差速车无轮速编码器，左右电机在低占空比（20%–30%）下的静态摩擦与转速常存在 10%–25% 的固有差异。当 `AVOID_IDLE` 仅输出 `Left = Right = cruise` 时，车辆会以恒定角速度 $\omega_0 \neq 0$ 持续画弧。
+
+### 9.2 控制律与符号约定（`firmware/control/avoid.go` `avoidCruiseHeadingTurn`）
+
+与 `avoidTurnDone` 保持完全一致的偏航符号约定（右转为正、左转为负）：
+
+$$e_k = (\psi_{\text{ref}} - \psi_k) \cdot \text{YawSign} \quad (\text{单位：}0.01^\circ)$$
+
+- 车辆向右偏（$\psi_k > \psi_{\text{ref}}$）时 $e_k < 0 \Rightarrow u_{\text{turn}} < 0$，经 `ArcadeMix` 使左轮减速、右轮加速，将车头向左拉回；
+- 车辆向左偏时 $e_k > 0 \Rightarrow u_{\text{turn}} > 0$，向右拉回。
+
+离散 PI 控制律（每 10ms 主循环执行一拍）：
+
+$$u_P = \frac{e_k \cdot K_p}{10000}, \qquad I_k = \operatorname{clamp}\!\left(I_{k-1} + e_k,\; \pm I_{\max}\right), \qquad u_I = \frac{I_k \cdot K_i}{10^6}$$
+
+$$u_{\text{turn}} = \operatorname{clamp}\!\left(u_P + u_I,\; \pm \min(\text{HeadingHoldMaxTurn},\; \text{cruise})\right)$$
+
+关键工程保护：
+
+1. **死区与积分保持**：当 $|e_k| \le \text{HeadingHoldDeadbandCentiDeg}$（默认 `100` = $1.0^\circ$）时置 $e_k = 0$，消除陀螺微抖，但**保留已学得的 $I_k$ 偏置**，持续抵消左右电机固有转速差。
+2. **抗饱和与防内轮反转**：积分输出上限钳位在 `maxTurn / 2`；总转向 `maxTurn` 不超过当前 `cruise`，保证直行纠偏时内侧轮最慢只降到 `0`，不发生突然反转。
+3. **无 IMU 安全退化**：当 `!in.IMUOK`（未接 MPU6050、I2C 异常或校准失败）、`YawSign == 0` 或 `HeadingHoldKp <= 0` 时，自动清空 `CruiseYawSet/CruiseIntegral` 并返回 `turn = 0`，退化为原始 `Left = Right = cruise`，绝不误动作。
+4. **生命周期重锁**：遇障进 `AVOID_STOPPING`、停车（`Level == 0`）、解除武装或避障 `Cooldown` 结束 `ResetAvoid` 后自动解锁；下一拍恢复直行时重新锁定新的前进航向。
+
+### 9.3 参数位置与实车整定
+
+参数位于 `firmware/app/tt/config.go`（`HeadingHoldKp / Ki / DeadbandCentiDeg / MaxTurn`）：
+- **直行左右画龙（振荡）**：减小 `HeadingHoldKp`（如 `180 → 110`）或微增死区（`100 → 150`）；
+- **仍缓慢偏向一侧**：增大 `HeadingHoldKi`（如 `25 → 45`）；
+- **一启动就越拐越偏**：正反馈，核对 `YawSign` 与 `mpu.SetYawAxis` 方向（须满足顺时针右转 90° 时 OLED `Y:` 为 `+90`）。

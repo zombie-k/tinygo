@@ -108,7 +108,8 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)`；仅可调时接受 |
 | Chassis | `0x05` | SetSpeedPID | i16 Kp, i16 Ki, i16 Kd | 编码器速度环增益 ×1000，每项须 `0..10000`；仅可调时接受 |
 | Chassis | `0x06` | SetClosedLoop | u8 `0/1` | 1=闭环，0=目标直通 PWM；仅可调时接受 |
-| Chassis | `0x07` | SetMaxPulses | u16 left, u16 right | 左右满速 50ms 编码器脉冲数，必须 >0；仅可调时接受 |
+| Chassis | `0x08` | `SetHeadingPI` | 6B (`>hhh`: Kp, Ki, DeadbandCentiDeg) | Auto 直行 IMU 航向保持 PI 热调（`PERM_TUNE`） |
+| `0x07` | SetMaxPulses | u16 left, u16 right | 左右满速 50ms 编码器脉冲数，必须 >0；仅可调时接受 |
 | Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位；Arcade 无转向舵机：`UNSUPPORTED` |
 | Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件先把 µs 夹到 `MinPulseNs..MaxPulseNs` 再换算 ns；Arcade 无转向舵机：`UNSUPPORTED` |
 | Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`；Arcade 无转向舵机：`UNSUPPORTED` |

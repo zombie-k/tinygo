@@ -25,6 +25,7 @@
 | [`known-limitations.md`](known-limitations.md) | ✅ 当前 | 未标定参数、待实车项、DMA/速度环/IWDG/视觉跟随风险与关闭条件 |
 | [`../firmware/examples/README.md`](../firmware/examples/README.md) | ✅ 当前 | 分层硬件带电验证指南（含 `watchdog_dma`、`motor_calib`、`speed_pid_tune`、`oled_demo`、`servo_ps2` 等） |
 | [`motor-calibration.md`](motor-calibration.md) | ✅ 当前 | TB6612/L298N 极性与死区标定；推荐 `examples/motor_calib` |
+| [`pid-tuning-guide.md`](pid-tuning-guide.md) | ✅ 当前 | **三套 PID 实车调参实战手册（新手向）**：航向保持 PI（含 `0x08` 在线热调）、5 路循迹 PD、速度环自动调参与现场速查表 |
 | [`speed-pid-tuning.md`](speed-pid-tuning.md) | ✅ 当前 | 速度环标定、`examples/speed_pid_tune` 与 `host/desktop/autotune.py` 联动自动调参 |
 | [`person-follow.md`](person-follow.md) | ✅ 当前（未实车） | 树莓派行人跟随：差速固件、俯仰云台、OpenCV/ORT 优化管线、IoU 锁与 PC 调试/仿真入口 |
 | [`vision-preview-and-sim.md`](vision-preview-and-sim.md) | ✅ 当前 | Ubuntu PC 实时视频可视化跟踪 Demo（`follow-preview`）、`UpdateDebug` 契约与双端 3D 闭环仿真器（`sim3d.py`/`sim3d.html`） |

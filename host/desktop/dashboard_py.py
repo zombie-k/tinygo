@@ -85,7 +85,8 @@ class PythonGroundDashboard:
             ([0.298, 0.075, 0.068, 0.048], "Save CSV", "#1f2937", "#334155", self._on_export_csv),
             ([0.025, 0.018, 0.110, 0.045], "ClosedLoop", "#1f2937", "#334155", self._on_toggle_cl),
             ([0.143, 0.018, 0.105, 0.045], "Reset Yaw", "#1f2937", "#334155", lambda _: self._safe_call(self.gs.reset_yaw, "Yaw Reset")),
-            ([0.256, 0.018, 0.110, 0.045], "Ping/Sync", "#1f2937", "#334155", self._on_ping_sync),
+            ([0.256, 0.018, 0.052, 0.045], "Ping", "#1f2937", "#334155", self._on_ping_sync),
+            ([0.312, 0.018, 0.056, 0.045], "Send H-PI", "#0f766e", "#14b8a6", self._on_send_hpi),
         ]
         self._buttons = []
         for rect, label, col, hcol, cb in btn_specs:
@@ -100,8 +101,10 @@ class PythonGroundDashboard:
             ([0.47, 0.245, 0.48, 0.024], "Throttle", -100, 100, 0, 2, "thr"),
             ([0.47, 0.195, 0.48, 0.024], "Turn", -100, 100, 0, 2, "trn"),
             ([0.47, 0.145, 0.48, 0.024], "Level", 0, 90, self.gs.level, 5, "lvl"),
-            ([0.47, 0.095, 0.48, 0.024], "Steer(deg)", 0, 180, 90, 2, "steer"),
-            ([0.47, 0.045, 0.48, 0.024], "Sonar(deg)", 0, 180, 90, 2, "sonar"),
+            ([0.47, 0.095, 0.21, 0.024], "Steer(deg)", 0, 180, 90, 2, "steer"),
+            ([0.74, 0.095, 0.21, 0.024], "Sonar(deg)", 0, 180, 90, 2, "sonar"),
+            ([0.47, 0.045, 0.21, 0.024], "H-Kp", 0, 400, self.gs.heading_pi[0], 10, "hkp"),
+            ([0.74, 0.045, 0.21, 0.024], "H-Ki", 0, 120, self.gs.heading_pi[1], 5, "hki"),
         ]
         self._sliders = {}
         for rect, name, lo, hi, init, step, key in slider_specs:
@@ -136,6 +139,11 @@ class PythonGroundDashboard:
                 self.gs.set_sonar_angle(v)
         except Exception as exc:
             self.notice = f"ERR: {exc}"
+
+    def _on_send_hpi(self, _e) -> None:
+        kp = int(round(self._sliders["hkp"].val))
+        ki = int(round(self._sliders["hki"].val))
+        self._safe_call(lambda: self.gs.set_heading_pi(kp, ki, self.gs.heading_pi[2]), f"Sent Heading PI ({kp}, {ki})")
 
     def _on_ping_sync(self, _e) -> None:
         def _do():

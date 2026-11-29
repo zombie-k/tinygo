@@ -221,6 +221,11 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 // updateAuto 执行一个自动避障 tick。FSM 直接接收当前武装状态（未武装时
 // 复位）以及操作员速度档作为巡航油门；本函数只上报 FSM 要求的结果。
 func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
+	// 将运行时热调后的航向保持 PI 覆盖到本拍配置副本中（不改全局 cfg）。
+	runCfg := cfg
+	runCfg.HeadingHoldKp = st.HeadingKp
+	runCfg.HeadingHoldKi = st.HeadingKi
+	runCfg.HeadingHoldDeadbandCentiDeg = st.HeadingDeadband
 	out := UpdateAvoid(&st.Avoid, AvoidInput{
 		NowMs:          nowMs,
 		DistMM:         in.SonarMM,
@@ -231,7 +236,7 @@ func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		IMUOK:          in.IMUOK,
 		Armed:          st.Armed,
 		CruiseThrottle: st.Level,
-		Config:         cfg,
+		Config:         runCfg,
 	})
 
 	f := DriveFrame{

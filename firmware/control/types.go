@@ -120,6 +120,13 @@ type Config struct {
 	TurnToleranceCentiDeg     int32 // 到达判据容差（0.01°）
 	YawSign                   int32 // +1/-1 对齐 yaw 与转向方向；0 关闭 yaw 判据
 
+	// 直行航向保持（Auto 模式 Idle 巡航时用 IMU 修正无编码器左右轮转速差）。
+	// HeadingHoldKp <= 0 时关闭，保持开环直通兼容。
+	HeadingHoldKp               int32 // 比例增益：turn = err_centideg * Kp / 10000
+	HeadingHoldKi               int32 // 积分增益：自动吸收左右电机固有转速差（0=纯比例）
+	HeadingHoldDeadbandCentiDeg int32 // 航向死区（0.01°），如 100 = 1.0°
+	HeadingHoldMaxTurn          int16 // 航向纠偏最大转向量（且不超过当前巡航油门）
+
 	LineKp          int32 // 循迹 PID 比例增益，×1000
 	LineKi          int32 // 积分增益，×1000
 	LineKd          int32 // 微分增益，×1000
@@ -275,6 +282,9 @@ type AvoidState struct {
 	PhaseStartMs    int64      // 当前相位开始时间（ms）
 	StartYaw        int32      // 转向起始 yaw（0.01°）
 	CooldownStartMs int64      // 冷却开始时间（ms）
+	CruiseYawSet    bool       // Idle 巡航阶段是否已锁定目标航向
+	CruiseYaw       int32      // Idle 巡航锁定的目标偏航角（0.01°）
+	CruiseIntegral  int64      // 航向保持积分累加器（0.01°·tick），带抗饱和限幅
 }
 
 // State 是控制器的完整状态。Safety 内嵌，调用方可直接使用 st.Armed、
@@ -291,6 +301,9 @@ type State struct {
 	PS2EverConnected bool       // PS2 是否成功读过帧（区分“未接”与“掉线”）
 	TelemetryEnabled bool       // 是否发送遥测
 	LinkStartMs      int64      // 进入 Link 的时间戳（ms）
+	HeadingKp        int32      // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
+	HeadingKi        int32      // 运行时 Auto 航向保持 Ki
+	HeadingDeadband  int32      // 运行时 Auto 航向保持死区（0.01°）
 }
 
 // NewState 构造初始控制器状态：未武装、速度档 0、避障 Idle、遥测开启，
@@ -301,7 +314,18 @@ func NewState(cfg Config) State {
 		PID:              NewPID(cfg.LineKp, cfg.LineKi, cfg.LineKd, cfg.LineMaxIntegral),
 		Speed:            NewSpeedState(cfg.Speed),
 		TelemetryEnabled: true,
+		HeadingKp:        cfg.HeadingHoldKp,
+		HeadingKi:        cfg.HeadingHoldKi,
+		HeadingDeadband:  cfg.HeadingHoldDeadbandCentiDeg,
 	}
+}
+
+// SetHeadingHold 在线更新 Auto 巡航 IMU 航向保持参数并清零积分，避免旧积分跳变。
+func (st *State) SetHeadingHold(kp, ki, deadbandCentiDeg int32) {
+	st.HeadingKp = kp
+	st.HeadingKi = ki
+	st.HeadingDeadband = deadbandCentiDeg
+	st.Avoid.CruiseIntegral = 0
 }
 
 // HostPermission 是上位机命令所需的权限级别，按数值递增。

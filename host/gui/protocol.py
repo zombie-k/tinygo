@@ -67,7 +67,8 @@ CMD_CHASSIS_SET_LEVEL = 0x04
 # 0x05..0x07 是编码器闭环速度环命令，权限均为“未武装或 Link”。
 CMD_CHASSIS_SET_SPEED_PID = 0x05  # payload: >hhh，增益 ×1000
 CMD_CHASSIS_SET_CLOSED_LOOP = 0x06  # payload: u8 0/1
-CMD_CHASSIS_SET_MAX_PULSES = 0x07  # payload: >HH，左右满速 50ms 脉冲数
+CMD_CHASSIS_SET_MAX_PULSES = 0x07
+CMD_CHASSIS_SET_HEADING_PI = 0x08  # payload: >HH，左右满速 50ms 脉冲数
 
 # Steering 命令（DEV_STEERING）。
 CMD_STEERING_ANGLE = 0x01

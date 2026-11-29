@@ -178,7 +178,9 @@ flowchart TD
 
 ## 7. Auto 自动避障状态机（AkeMan / TT）与 Follow 前进门控
 
-### 7.1 Auto 避障 FSM（`firmware/control/avoid.go`）
+### 7.1 Auto 避障 FSM 与直行 IMU 航向保持（`firmware/control/avoid.go`）
+
+> 在 `Idle` 巡航阶段，若已配置 `HeadingHoldKp > 0` 且 `IMUOK=true`，会锁定当前航向运行 PI 纠偏（详见 [`algorithms-and-theory.md`](algorithms-and-theory.md) §9）；未接 IMU 时自动退化为 `Left = Right = cruise`。
 
 ```mermaid
 stateDiagram-v2

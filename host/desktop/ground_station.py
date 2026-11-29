@@ -138,6 +138,7 @@ class GroundStation:
         self.line_pid: List[int] = [300, 0, 800]
         self.speed_pid: List[int] = [500, 800, 0]
         self.max_pulses: List[int] = [370, 370]
+        self.heading_pi: List[int] = [180, 25, 100]  # [Kp, Ki, DeadbandCentiDeg]
 
         # 遥测与历史曲线（60s @ 10Hz = 600 点）
         self.t0: float = time.monotonic()
@@ -374,6 +375,19 @@ class GroundStation:
                 f"LinePID({kp},{ki},{kd})",
             )
 
+    def set_heading_pi(self, kp: int, ki: int, deadband_cdeg: int = 100) -> None:
+        kp_i = max(0, min(5000, int(kp)))
+        ki_i = max(0, min(5000, int(ki)))
+        db_i = max(0, min(2000, int(deadband_cdeg)))
+        with self._lock:
+            self.heading_pi = [kp_i, ki_i, db_i]
+        if self.connected:
+            self._send_cmd(
+                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_HEADING_PI,
+                struct.pack(">hhh", kp_i, ki_i, db_i),
+                f"HeadingPI(Kp={kp_i},Ki={ki_i},DB={db_i})",
+            )
+
     def set_speed_pid(self, kp: int, ki: int, kd: int) -> None:
         with self._lock:
             self.speed_pid = [int(kp), int(ki), int(kd)]
@@ -512,7 +526,13 @@ class GroundStation:
             kp, ki, kd = self.speed_pid
             ml, mr = self.max_pulses
             cl = "true" if self.closed_loop else "false"
+        with self._lock:
+            hkp, hki, hdb = self.heading_pi
         return (
+            f"HeadingHoldKp:               {hkp},\n"
+            f"HeadingHoldKi:               {hki},\n"
+            f"HeadingHoldDeadbandCentiDeg: {hdb},\n"
+            "HeadingHoldMaxTurn:          25,\n\n"
             "Speed: control.SpeedConfig{\n"
             f"\tEnabled:         {cl},\n"
             f"\tMaxPulsesL:      {ml},\n"
@@ -736,6 +756,7 @@ class GroundStation:
                 "line_pid": list(self.line_pid),
                 "speed_pid": list(self.speed_pid),
                 "max_pulses": list(self.max_pulses),
+                "heading_pi": list(self.heading_pi),
                 "stats": {"tx": tx, "rx": rx, "err": err},
                 "telemetry": self.telemetry.to_dict(),
                 "history": {

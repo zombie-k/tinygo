@@ -43,6 +43,12 @@ var cfg = control.Config{
 	TurnToleranceCentiDeg:     500,
 	YawSign:                   1,
 
+	// TT 无编码器，低速(20~30%)左右电机固有转速差明显；启用 IMU 航向保持 PI 自动拉直。
+	HeadingHoldKp:               180, // 偏航 10° 产生约 18 转向纠偏
+	HeadingHoldKi:               25,  // 自动积分吸收左右电机固有转速差
+	HeadingHoldDeadbandCentiDeg: 100, // 1.0° 航向死区，抑制微小抖动
+	HeadingHoldMaxTurn:          25,  // 纠偏上限（且不超过当前巡航油门）
+
 	LineKp:          300,
 	LineKi:          0,
 	LineKd:          800,

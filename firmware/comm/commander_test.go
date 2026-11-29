@@ -1288,3 +1288,17 @@ func TestSpeedLoopBadParams(t *testing.T) {
 		t.Fatalf("bad speed params emitted %d actions", b.ActionN)
 	}
 }
+
+func TestSetHeadingPICommand(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	h := NewHandler()
+	// Kp=180 (0x00B4), Ki=25 (0x0019), Deadband=100 (0x0064)
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_HEADING_PI, 1, 0x00, 0xB4, 0x00, 0x19, 0x00, 0x64),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	if st.HeadingKp != 180 || st.HeadingKi != 25 || st.HeadingDeadband != 100 {
+		t.Fatalf("heading PI = (%d,%d,%d), want (180,25,100)", st.HeadingKp, st.HeadingKi, st.HeadingDeadband)
+	}
+}

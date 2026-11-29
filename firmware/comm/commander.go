@@ -565,6 +565,25 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 			return
 		}
 		b.reply(f, protocol.RESULT_OK)
+	case protocol.CMD_CHASSIS_SET_HEADING_PI:
+		// 6 字节：Kp、Ki、DeadbandCentiDeg 各 int16 大端（Auto 直行 IMU 航向保持 PI）。
+		if f.Len < 6 {
+			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		if !control.HostAllows(st, control.PERM_TUNE) {
+			b.reply(f, protocol.RESULT_BUSY)
+			return
+		}
+		kp := int32(be16(f.Payload[0:2]))
+		ki := int32(be16(f.Payload[2:4]))
+		db := int32(be16(f.Payload[4:6]))
+		if kp < 0 || kp > MAX_PID_GAIN || ki < 0 || ki > MAX_PID_GAIN || db < 0 || db > 2000 {
+			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		st.SetHeadingHold(kp, ki, db)
+		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_MAX_PULSES:
 		// 4 字节：左、右轮满速 50ms 脉冲数，各 u16 大端。0 会让 setpoint
 		// 恒为 0、堵转阈值退化，因此视为非法参数。

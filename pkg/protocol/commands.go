@@ -41,6 +41,7 @@ const (
 	CMD_CHASSIS_SET_SPEED_PID   uint8 = 0x05 // 6 字节：Kp,Ki,Kd 各 int16 大端，增益 ×1000
 	CMD_CHASSIS_SET_CLOSED_LOOP uint8 = 0x06 // PAYLOAD[0]=1 开 / 0 关闭环
 	CMD_CHASSIS_SET_MAX_PULSES  uint8 = 0x07 // 4 字节：左/右轮满速 50ms 脉冲数各 u16 大端
+	CMD_CHASSIS_SET_HEADING_PI  uint8 = 0x08 // 6 字节：Kp,Ki,DeadbandCentiDeg 各 int16 大端（Auto 直行 IMU 航向保持 PI）
 )
 
 // Steering 命令。

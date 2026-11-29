@@ -123,6 +123,8 @@ def make_handler(gs: GroundStation):
                     gs.set_sonar_angle(int(req["angle"]))
                 elif action == "line_pid":
                     gs.set_line_pid(int(req["kp"]), int(req["ki"]), int(req["kd"]))
+                elif action == "heading_pi":
+                    gs.set_heading_pi(int(req["kp"]), int(req["ki"]), int(req.get("deadband", 100)))
                 elif action == "speed_pid":
                     gs.set_speed_pid(int(req["kp"]), int(req["ki"]), int(req["kd"]))
                 elif action == "max_pulses":
