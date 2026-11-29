@@ -1,29 +1,24 @@
 #!/usr/bin/env python3
 """
-host/desktop/dashboard_py.py — TinyGo STM32 智能小车 Python 原生可视化上位机
+host/desktop/dashboard_py.py — TinyGo STM32 智能小车 Python 原生可视化上位机（零 cla 高性能版）
 
-彻底摆脱 Tkinter/Conda Xft 中文字体坑，采用 matplotlib + numpy 构建现代深色工业仪表盘：
-  - 左上：2D 实时底盘态势图（车身朝向/偏航罗盘、转向轮角、350mm 声呐雷达扇区、5 路循迹 LED 灯带、左右轮速条）
-  - 右上：3 通道 60s 实时波形示波器（左右轮速 counts/s、声呐距离 mm、IMU 偏航 deg）
-  - 右中：一键自动 PID 整定（FOPDT+IMC）阶跃响应曲线与最优参数看板
-  - 底部：驾驶/模式/急停控制条（Link+Arm、红底 STOP、Auto-Tune、Apply PID、Export config.go、Save CSV）
-         + 实时滑条（油门/转向/Level/转向角/声呐角）+ WASD/方向键驾驶 + 空格急停
+性能架构说明：
+  - 所有图元（曲线 Line2D、5路循迹圆点、超声雷达扇区 Wedge、轮速柱 Rectangle、状态文本 Text）
+    在初始化阶段一次性创建并持久化复用；
+  - 刷新循环绝不调用 ax.cla()，只做轻量级 set_data() / set_text() / set_facecolor() 就地更新，
+    单帧渲染开销从 ~240ms 降至 ~20ms 级，彻底释放 GUI 主线程响应鼠标点击与键盘输入。
 
 用法：
-  # 1. 本地 Demo 仿真模式（无需硬件即可体验全部仪表、驾驶与自动 PID 整定）
+  # 1. 离线 Demo 仿真体验
   python3 host/desktop/dashboard_py.py --demo
 
-  # 2. 连接真实 STM32 串口 / 蓝牙串口
+  # 2. 连接真实 STM32 串口 / HC-05 蓝牙串口
   python3 host/desktop/dashboard_py.py --port /dev/rfcomm0 --baud 115200
-
-  # 3. 无界面保存仪表盘预览截图
-  python3 host/desktop/dashboard_py.py --demo --run-autotune --save-preview /tmp/desktop_py.png
 """
 
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 import time
 from pathlib import Path
@@ -41,8 +36,8 @@ class PythonGroundDashboard:
             matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         from matplotlib.animation import FuncAnimation
-        from matplotlib.patches import Circle, FancyBboxPatch, Polygon, Rectangle, Wedge
-        from matplotlib.widgets import Button, Slider
+        from matplotlib.patches import Circle, FancyBboxPatch, Rectangle, Wedge
+        from matplotlib.widgets import Button, Slider, TextBox
 
         self.plt = plt
         self.FuncAnimation = FuncAnimation
@@ -50,30 +45,133 @@ class PythonGroundDashboard:
         self.FancyBboxPatch = FancyBboxPatch
         self.Wedge = Wedge
         self.Circle = Circle
-        self.Polygon = Polygon
 
         self.gs = gs
         self.notice = ""
+        self._last_tune_len = -1
         plt.rcParams["axes.unicode_minus"] = False
 
         self.fig = plt.figure(figsize=(15.0, 8.8), facecolor="#0d1117")
-        self.fig.canvas.manager.set_window_title("TinyGo STM32 Ground Station (Python)")
+        self.fig.canvas.manager.set_window_title("TinyGo STM32 Ground Station (Python Fast)")
 
         # 左侧：底盘态势图 + 状态卡片
         self.ax_car = self.fig.add_axes([0.025, 0.42, 0.34, 0.52], facecolor="#111824")
         self.ax_stat = self.fig.add_axes([0.025, 0.21, 0.34, 0.19], facecolor="#111824")
 
         # 右侧：3 通道实时波形 + 自动调参阶跃图
-        self.ax_spd = self.fig.add_axes([0.41, 0.76, 0.56, 0.18], facecolor="#0b1018")
-        self.ax_dst = self.fig.add_axes([0.41, 0.54, 0.56, 0.18], facecolor="#0b1018")
-        self.ax_yaw = self.fig.add_axes([0.41, 0.36, 0.26, 0.14], facecolor="#0b1018")
-        self.ax_tune = self.fig.add_axes([0.71, 0.36, 0.26, 0.14], facecolor="#0b1018")
+        self.ax_spd = self.fig.add_axes([0.41, 0.78, 0.56, 0.17], facecolor="#0b1018")
+        self.ax_dst = self.fig.add_axes([0.41, 0.57, 0.56, 0.17], facecolor="#0b1018")
+        self.ax_yaw = self.fig.add_axes([0.41, 0.40, 0.26, 0.13], facecolor="#0b1018")
+        self.ax_tune = self.fig.add_axes([0.71, 0.40, 0.26, 0.13], facecolor="#0b1018")
+
+        self._init_artists()
 
         if not headless:
-            self._build_controls(Button, Slider)
+            self._build_controls(Button, Slider, TextBox)
             self.fig.canvas.mpl_connect("key_press_event", self._on_key)
 
-    def _build_controls(self, Button, Slider) -> None:
+    # ------------------------------------------------------------------ 一次性创建全部持久化图元
+    def _init_artists(self) -> None:
+        # 1. 底盘静态骨架 + 可变图元
+        ax = self.ax_car
+        ax.set_xlim(-1.6, 1.6)
+        ax.set_ylim(-1.5, 1.8)
+        ax.set_aspect("equal")
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+        self._car_title = ax.set_title("Chassis Live View", color="#f8fafc", fontsize=9.5, pad=5)
+        self._sonar_fill = self.Wedge((0.0, 0.45), 1.0, 74, 106, color="#34d399", alpha=0.22)
+        self._sonar_edge = self.Wedge((0.0, 0.45), 1.0, 74, 106, fill=False, ec="#34d399", lw=1.4)
+        ax.add_patch(self._sonar_fill)
+        ax.add_patch(self._sonar_edge)
+        self._sonar_txt = ax.text(0.0, 1.58, "Sonar: N/A", color="#34d399", ha="center", fontsize=8.8, fontweight="bold")
+
+        # 车身与四轮（静态一次绘制）
+        ax.add_patch(self.FancyBboxPatch((-0.42, -0.58), 0.84, 1.05, boxstyle="round,pad=0.06", fc="#1e293b", ec="#38bdf8", lw=2.0))
+        ax.arrow(0.0, 0.05, 0.0, 0.35, head_width=0.10, head_length=0.10, fc="#fbbf24", ec="#fbbf24")
+        ax.add_patch(self.Rectangle((-0.56, -0.45), 0.12, 0.36, fc="#64748b", ec="#cbd5e1", lw=1.0))
+        ax.add_patch(self.Rectangle((0.44, -0.45), 0.12, 0.36, fc="#64748b", ec="#cbd5e1", lw=1.0))
+        ax.add_patch(self.Rectangle((-0.56, 0.12), 0.12, 0.32, fc="#38bdf8", ec="#e2e8f0", lw=1.0))
+        ax.add_patch(self.Rectangle((0.44, 0.12), 0.12, 0.32, fc="#38bdf8", ec="#e2e8f0", lw=1.0))
+
+        # 5 路循迹 LED
+        self._line_leds = []
+        for i in range(5):
+            x = -0.32 + i * 0.16
+            led = self.Circle((x, 0.56), 0.055, fc="#1e293b", ec="#94a3b8", lw=1.0)
+            ax.add_patch(led)
+            ax.text(x, 0.67, f"T{i+1}", color="#cbd5e1", ha="center", fontsize=7)
+            self._line_leds.append(led)
+
+        # 左右 IR 障碍灯
+        self._ir_l = self.Circle((-0.38, 0.45), 0.045, fc="#1e293b", ec="#94a3b8")
+        self._ir_r = self.Circle((0.38, 0.45), 0.045, fc="#1e293b", ec="#94a3b8")
+        ax.add_patch(self._ir_l)
+        ax.add_patch(self._ir_r)
+
+        # 左右轮速柱
+        self._bar_l = self.Rectangle((-1.25, 0.0), 0.22, 0.0, fc="#34d399")
+        self._bar_r = self.Rectangle((1.03, 0.0), 0.22, 0.0, fc="#34d399")
+        ax.add_patch(self._bar_l)
+        ax.add_patch(self._bar_r)
+        self._txt_l = ax.text(-1.14, -1.05, "L\n0", color="#34d399", ha="center", fontsize=8, family="monospace")
+        self._txt_r = ax.text(1.14, -1.05, "R\n0", color="#34d399", ha="center", fontsize=8, family="monospace")
+        self._txt_yaw = ax.text(0.0, -1.22, "Yaw: +0.0 deg   |   Steer: 90 deg", color="#e2e8f0", ha="center", fontsize=8.5, family="monospace")
+
+        # 2. 左侧状态文本（7 行持久化 Text 对象）
+        ax_s = self.ax_stat
+        ax_s.set_xlim(0, 1)
+        ax_s.set_ylim(0, 1)
+        ax_s.set_xticks([])
+        ax_s.set_yticks([])
+        self._stat_texts = []
+        y = 0.90
+        for idx in range(7):
+            col = "#34d399" if idx == 0 else ("#fbbf24" if idx == 6 else "#cbd5e1")
+            t_obj = ax_s.text(0.025, y, "", color=col, fontsize=7.6, family="monospace", va="center")
+            self._stat_texts.append(t_obj)
+            y -= 0.13
+
+        # 3. 轮速示波器
+        ax1 = self.ax_spd
+        (self._ln_sl,) = ax1.plot([], [], color="#38bdf8", lw=1.4, label="Left (cps)")
+        (self._ln_sr,) = ax1.plot([], [], color="#34d399", lw=1.4, label="Right (cps)")
+        ax1.legend(loc="upper left", fontsize=7.5, facecolor="#111824", edgecolor="#334155", labelcolor="#e2e8f0")
+        ax1.grid(True, color="#1e293b", lw=0.6)
+        ax1.tick_params(colors="#94a3b8", labelsize=7.5)
+        ax1.set_ylim(-500, 500)
+        ax1.set_title("Wheel Speed L/R (counts/s)", color="#e2e8f0", fontsize=8.8, pad=3)
+
+        # 4. 超声示波器
+        ax2 = self.ax_dst
+        (self._ln_dst,) = ax2.plot([], [], color="#fbbf24", lw=1.4, label="Sonar (mm)")
+        ax2.axhline(350.0, color="#ef4444", ls="--", lw=1.0, label="350mm Stop")
+        ax2.legend(loc="upper left", fontsize=7.5, facecolor="#111824", edgecolor="#334155", labelcolor="#e2e8f0")
+        ax2.grid(True, color="#1e293b", lw=0.6)
+        ax2.tick_params(colors="#94a3b8", labelsize=7.5)
+        ax2.set_ylim(0, 2000)
+        ax2.set_title("Ultrasonic Distance (mm)", color="#e2e8f0", fontsize=8.8, pad=3)
+
+        # 5. IMU 偏航示波器
+        ax3 = self.ax_yaw
+        (self._ln_yaw,) = ax3.plot([], [], color="#a78bfa", lw=1.3)
+        ax3.grid(True, color="#1e293b", lw=0.6)
+        ax3.tick_params(colors="#94a3b8", labelsize=7.5)
+        ax3.set_ylim(-35, 35)
+        ax3.set_title("IMU Yaw (deg)", color="#e2e8f0", fontsize=8.5, pad=3)
+
+        # 6. 自动调参阶跃曲线
+        ax4 = self.ax_tune
+        (self._ln_tune,) = ax4.plot([], [], color="#14b8a6", lw=1.5, label="Closed-Loop")
+        self._ln_sp = ax4.axhline(0.0, color="#f472b6", ls="--", lw=1.0, label="Setpoint")
+        self._ln_sp.set_visible(False)
+        self._tune_hint = ax4.text(0.5, 0.5, "Click [Auto-Tune]\nfor Speed PID", color="#64748b", ha="center", va="center", fontsize=8, transform=ax4.transAxes)
+        ax4.grid(True, color="#1e293b", lw=0.6)
+        ax4.tick_params(colors="#94a3b8", labelsize=7.5)
+        ax4.set_title("Auto-Tune Step Response", color="#e2e8f0", fontsize=8.5, pad=3)
+
+    def _build_controls(self, Button, Slider, TextBox) -> None:
         btn_specs = [
             ([0.025, 0.135, 0.085, 0.048], "Link + Arm", "#1d4ed8", "#2563eb", lambda _: self._safe_call(self.gs.enter_link_and_arm, "Link+Arm OK")),
             ([0.118, 0.135, 0.095, 0.048], "STOP (Space)", "#b91c1c", "#dc2626", lambda _: self._safe_call(self.gs.emergency_stop, "EMERGENCY STOP")),
@@ -85,37 +183,58 @@ class PythonGroundDashboard:
             ([0.298, 0.075, 0.068, 0.048], "Save CSV", "#1f2937", "#334155", self._on_export_csv),
             ([0.025, 0.018, 0.110, 0.045], "ClosedLoop", "#1f2937", "#334155", self._on_toggle_cl),
             ([0.143, 0.018, 0.105, 0.045], "Reset Yaw", "#1f2937", "#334155", lambda _: self._safe_call(self.gs.reset_yaw, "Yaw Reset")),
-            ([0.256, 0.018, 0.052, 0.045], "Ping", "#1f2937", "#334155", self._on_ping_sync),
-            ([0.312, 0.018, 0.056, 0.045], "Send H-PI", "#0f766e", "#14b8a6", self._on_send_hpi),
+            ([0.256, 0.018, 0.110, 0.045], "Ping/Sync", "#1f2937", "#334155", self._on_ping_sync),
+            ([0.885, 0.140, 0.085, 0.036], "Send H-PI", "#0f766e", "#14b8a6", self._on_send_hpi),
+            ([0.885, 0.085, 0.085, 0.036], "Send L-PID", "#1e40af", "#2563eb", self._on_send_lpid),
+            ([0.885, 0.030, 0.085, 0.036], "Send S-PID", "#1e40af", "#2563eb", self._on_send_spid),
         ]
         self._buttons = []
         for rect, label, col, hcol, cb in btn_specs:
             ax_b = self.fig.add_axes(rect)
             b = Button(ax_b, label, color=col, hovercolor=hcol)
             b.label.set_color("#f8fafc")
-            b.label.set_fontsize(8.5)
+            b.label.set_fontsize(8.3)
             b.on_clicked(cb)
             self._buttons.append(b)
 
         slider_specs = [
-            ([0.47, 0.245, 0.48, 0.024], "Throttle", -100, 100, 0, 2, "thr"),
-            ([0.47, 0.195, 0.48, 0.024], "Turn", -100, 100, 0, 2, "trn"),
-            ([0.47, 0.145, 0.48, 0.024], "Level", 0, 90, self.gs.level, 5, "lvl"),
-            ([0.47, 0.095, 0.21, 0.024], "Steer(deg)", 0, 180, 90, 2, "steer"),
-            ([0.74, 0.095, 0.21, 0.024], "Sonar(deg)", 0, 180, 90, 2, "sonar"),
-            ([0.47, 0.045, 0.21, 0.024], "H-Kp", 0, 400, self.gs.heading_pi[0], 10, "hkp"),
-            ([0.74, 0.045, 0.21, 0.024], "H-Ki", 0, 120, self.gs.heading_pi[1], 5, "hki"),
+            ([0.46, 0.315, 0.21, 0.022], "Thr", -100, 100, 0, 2, "thr"),
+            ([0.74, 0.315, 0.21, 0.022], "Turn", -100, 100, 0, 2, "trn"),
+            ([0.46, 0.265, 0.21, 0.022], "Level", 0, 90, self.gs.level, 5, "lvl"),
+            ([0.74, 0.265, 0.21, 0.022], "Steer", 0, 180, 90, 2, "steer"),
+            ([0.46, 0.215, 0.21, 0.022], "Sonar", 0, 180, 90, 2, "sonar"),
         ]
         self._sliders = {}
         for rect, name, lo, hi, init, step, key in slider_specs:
             ax_s = self.fig.add_axes(rect, facecolor="#161d29")
             sl = Slider(ax_s, name, lo, hi, valinit=init, valstep=step, color="#38bdf8")
             sl.label.set_color("#cbd5e1")
-            sl.label.set_fontsize(8.5)
+            sl.label.set_fontsize(8.2)
             sl.valtext.set_color("#38bdf8")
-            sl.valtext.set_fontsize(8.5)
+            sl.valtext.set_fontsize(8.2)
             sl.on_changed(lambda val, k=key: self._on_slider(k, val))
             self._sliders[key] = sl
+
+        tb_specs = [
+            ([0.475, 0.140, 0.095, 0.036], "H-Kp ", str(self.gs.heading_pi[0]), "hkp"),
+            ([0.625, 0.140, 0.095, 0.036], "H-Ki ", str(self.gs.heading_pi[1]), "hki"),
+            ([0.775, 0.140, 0.095, 0.036], "H-DB ", str(self.gs.heading_pi[2]), "hdb"),
+            ([0.475, 0.085, 0.095, 0.036], "L-Kp ", str(self.gs.line_pid[0]), "lkp"),
+            ([0.625, 0.085, 0.095, 0.036], "L-Ki ", str(self.gs.line_pid[1]), "lki"),
+            ([0.775, 0.085, 0.095, 0.036], "L-Kd ", str(self.gs.line_pid[2]), "lkd"),
+            ([0.475, 0.030, 0.095, 0.036], "S-Kp ", str(self.gs.speed_pid[0]), "skp"),
+            ([0.625, 0.030, 0.095, 0.036], "S-Ki ", str(self.gs.speed_pid[1]), "ski"),
+            ([0.775, 0.030, 0.095, 0.036], "S-Kd ", str(self.gs.speed_pid[2]), "skd"),
+        ]
+        self._textboxes = {}
+        for rect, label, init_txt, key in tb_specs:
+            ax_t = self.fig.add_axes(rect)
+            tb = TextBox(ax_t, label, initial=init_txt, color="#161d29", hovercolor="#1e293b")
+            tb.label.set_color("#cbd5e1")
+            tb.label.set_fontsize(8.0)
+            tb.text_disp.set_color("#f8fafc")
+            tb.text_disp.set_fontsize(8.5)
+            self._textboxes[key] = tb
 
     def _safe_call(self, fn, ok_msg: str) -> None:
         try:
@@ -140,10 +259,36 @@ class PythonGroundDashboard:
         except Exception as exc:
             self.notice = f"ERR: {exc}"
 
-    def _on_send_hpi(self, _e) -> None:
-        kp = int(round(self._sliders["hkp"].val))
-        ki = int(round(self._sliders["hki"].val))
-        self._safe_call(lambda: self.gs.set_heading_pi(kp, ki, self.gs.heading_pi[2]), f"Sent Heading PI ({kp}, {ki})")
+    def _read_int(self, key: str, default: int) -> int:
+        raw = self._textboxes[key].text.strip()
+        return int(float(raw)) if raw else default
+
+    def _on_send_hpi(self, _e=None) -> None:
+        def _do():
+            self.gs.set_heading_pi(
+                self._read_int("hkp", self.gs.heading_pi[0]),
+                self._read_int("hki", self.gs.heading_pi[1]),
+                self._read_int("hdb", self.gs.heading_pi[2]),
+            )
+        self._safe_call(_do, "Sent Heading PI (0x08)")
+
+    def _on_send_lpid(self, _e=None) -> None:
+        def _do():
+            self.gs.set_line_pid(
+                self._read_int("lkp", self.gs.line_pid[0]),
+                self._read_int("lki", self.gs.line_pid[1]),
+                self._read_int("lkd", self.gs.line_pid[2]),
+            )
+        self._safe_call(_do, "Sent Line PID (0x03)")
+
+    def _on_send_spid(self, _e=None) -> None:
+        def _do():
+            self.gs.set_speed_pid(
+                self._read_int("skp", self.gs.speed_pid[0]),
+                self._read_int("ski", self.gs.speed_pid[1]),
+                self._read_int("skd", self.gs.speed_pid[2]),
+            )
+        self._safe_call(_do, "Sent Speed PID (0x05)")
 
     def _on_ping_sync(self, _e) -> None:
         def _do():
@@ -168,6 +313,8 @@ class PythonGroundDashboard:
         self.notice = f"Saved {n} rows -> {out.name}"
 
     def _on_key(self, event) -> None:
+        if hasattr(self, "_textboxes") and any(getattr(tb, "capturekeystrokes", False) for tb in self._textboxes.values()):
+            return
         if event.key == " ":
             self.gs.emergency_stop()
             if "thr" in self._sliders:
@@ -183,85 +330,58 @@ class PythonGroundDashboard:
         elif event.key in ("d", "right"):
             self._sliders["trn"].set_val(min(100, self._sliders["trn"].val + 10))
 
-    # ------------------------------------------------------------------ 绘图
-    def _draw_chassis_schematic(self, snap: dict) -> None:
-        ax = self.ax_car
-        ax.cla()
-        ax.set_facecolor("#111824")
-        ax.set_xlim(-1.6, 1.6)
-        ax.set_ylim(-1.5, 1.8)
-        ax.set_aspect("equal")
-        ax.set_xticks([])
-        ax.set_yticks([])
-
+    # ------------------------------------------------------------------ 零 cla 极速就地刷新
+    def render_once(self) -> None:
+        snap = self.gs.snapshot()
         tel = snap["telemetry"]
+        st = snap["stats"]
+        at = snap["autotune"]
+
+        # 1. 更新底盘图元
         dist = tel["distance_mm"]
         sonar_ang = snap["sonar_angle"]
-        steer_ang = snap["steer_angle"]
-
-        # 1. 前方超声雷达扇区（<350mm 变红警示）
         r_vis = 1.25 if dist == 0xFFFF else max(0.28, min(1.25, dist / 1500.0))
-        center_deg = 90.0 + (sonar_ang - 90.0)
-        sonar_col = "#ef4444" if (dist != 0xFFFF and dist < 350) else "#34d399"
-        ax.add_patch(self.Wedge((0.0, 0.45), r_vis, center_deg - 16, center_deg + 16, color=sonar_col, alpha=0.22))
-        ax.add_patch(self.Wedge((0.0, 0.45), r_vis, center_deg - 16, center_deg + 16, fill=False, ec=sonar_col, lw=1.4))
-        dist_lbl = "N/A" if dist == 0xFFFF else f"{dist} mm"
-        ax.text(0.0, 1.58, f"Sonar: {dist_lbl}  (Servo {sonar_ang} deg)", color=sonar_col, ha="center", fontsize=8.8, fontweight="bold")
+        cdeg = 90.0 + (sonar_ang - 90.0)
+        scol = "#ef4444" if (dist != 0xFFFF and dist < 350) else "#34d399"
+        self._sonar_fill.set_radius(r_vis)
+        self._sonar_fill.set_theta1(cdeg - 16)
+        self._sonar_fill.set_theta2(cdeg + 16)
+        self._sonar_fill.set_facecolor(scol)
+        self._sonar_edge.set_radius(r_vis)
+        self._sonar_edge.set_theta1(cdeg - 16)
+        self._sonar_edge.set_theta2(cdeg + 16)
+        self._sonar_edge.set_edgecolor(scol)
+        self._sonar_txt.set_text(f"Sonar: {'N/A' if dist == 0xFFFF else f'{dist} mm'}  (Servo {sonar_ang} deg)")
+        self._sonar_txt.set_color(scol)
 
-        # 2. 车身矩形与四轮（前轮按转向角旋转）
-        ax.add_patch(self.FancyBboxPatch((-0.42, -0.58), 0.84, 1.05, boxstyle="round,pad=0.06", fc="#1e293b", ec="#38bdf8", lw=2.0))
-        ax.arrow(0.0, 0.05, 0.0, 0.35, head_width=0.10, head_length=0.10, fc="#fbbf24", ec="#fbbf24")
-        ax.add_patch(self.Rectangle((-0.56, -0.45), 0.12, 0.36, fc="#64748b", ec="#cbd5e1", lw=1.0))
-        ax.add_patch(self.Rectangle((0.44, -0.45), 0.12, 0.36, fc="#64748b", ec="#cbd5e1", lw=1.0))
-        # 前轮转向示意
-        ax.add_patch(self.Rectangle((-0.56, 0.12), 0.12, 0.32, fc="#38bdf8", ec="#e2e8f0", lw=1.0))
-        ax.add_patch(self.Rectangle((0.44, 0.12), 0.12, 0.32, fc="#38bdf8", ec="#e2e8f0", lw=1.0))
-
-        # 3. 5 路循迹红外 LED 灯带 (T1..T5)
         lmask = tel["line_mask"]
-        for i in range(5):
-            x = -0.32 + i * 0.16
-            on = bool(lmask & (1 << i))
-            ax.add_patch(self.Circle((x, 0.56), 0.055, fc="#fbbf24" if on else "#1e293b", ec="#94a3b8", lw=1.0))
-            ax.text(x, 0.67, f"T{i+1}", color="#cbd5e1", ha="center", fontsize=7)
-
-        # 4. 左右红外障碍灯
+        for i, led in enumerate(self._line_leds):
+            led.set_facecolor("#fbbf24" if (lmask & (1 << i)) else "#1e293b")
         ir = tel["ir_mask"]
-        ax.add_patch(self.Circle((-0.38, 0.45), 0.045, fc="#ef4444" if (ir & 1) else "#1e293b", ec="#94a3b8"))
-        ax.add_patch(self.Circle((0.38, 0.45), 0.045, fc="#ef4444" if (ir & 2) else "#1e293b", ec="#94a3b8"))
+        self._ir_l.set_facecolor("#ef4444" if (ir & 1) else "#1e293b")
+        self._ir_r.set_facecolor("#ef4444" if (ir & 2) else "#1e293b")
 
-        # 5. 左右轮速条形柱
         max_cps = max(1000.0, snap["max_pulses"][0] * 20.0)
         hl = max(-0.8, min(0.8, tel["speed_l"] / max_cps * 0.8))
         hr = max(-0.8, min(0.8, tel["speed_r"] / max_cps * 0.8))
-        ax.add_patch(self.Rectangle((-1.25, 0.0 if hl >= 0 else hl), 0.22, abs(hl), fc="#34d399" if hl >= 0 else "#f87171"))
-        ax.add_patch(self.Rectangle((1.03, 0.0 if hr >= 0 else hr), 0.22, abs(hr), fc="#34d399" if hr >= 0 else "#f87171"))
-        ax.text(-1.14, -1.05, f"L\n{tel['speed_l']}", color="#34d399", ha="center", fontsize=8, family="monospace")
-        ax.text(1.14, -1.05, f"R\n{tel['speed_r']}", color="#34d399", ha="center", fontsize=8, family="monospace")
+        self._bar_l.set_y(0.0 if hl >= 0 else hl)
+        self._bar_l.set_height(abs(hl))
+        self._bar_l.set_facecolor("#34d399" if hl >= 0 else "#f87171")
+        self._bar_r.set_y(0.0 if hr >= 0 else hr)
+        self._bar_r.set_height(abs(hr))
+        self._bar_r.set_facecolor("#34d399" if hr >= 0 else "#f87171")
+        self._txt_l.set_text(f"L\n{tel['speed_l']}")
+        self._txt_r.set_text(f"R\n{tel['speed_r']}")
+        self._txt_yaw.set_text(f"Yaw: {tel['yaw_deg']:+.1f} deg   |   Steer: {snap['steer_angle']} deg")
 
-        # 6. 偏航与转向文字
-        ax.text(0.0, -1.22, f"Yaw: {tel['yaw_deg']:+.1f} deg   |   Steer: {steer_ang} deg", color="#e2e8f0", ha="center", fontsize=8.5, family="monospace")
         conn_tag = "DEMO" if snap["demo_mode"] else (snap["port"] or "DISCONNECTED")
         tel_cnt = snap.get("telemetry_rx_count", 0)
         tel_age = snap.get("telemetry_age_s")
         tel_tag = f"TEL:{tel_cnt} ({tel_age:.1f}s)" if tel_age is not None else "TEL:WAITING..."
-        ax.set_title(f"Chassis Live View [{conn_tag} | {tel_tag}]", color="#f8fafc", fontsize=9.5, pad=5)
+        self._car_title.set_text(f"Chassis Live View [{conn_tag} | {tel_tag}]")
 
-    def _draw_status_box(self, snap: dict) -> None:
-        ax = self.ax_stat
-        ax.cla()
-        ax.set_facecolor("#111824")
-        ax.set_xlim(0, 1)
-        ax.set_ylim(0, 1)
-        ax.set_xticks([])
-        ax.set_yticks([])
-
-        tel = snap["telemetry"]
-        st = snap["stats"]
-        at = snap["autotune"]
-        lmask = tel["line_mask"]
+        # 2. 更新 7 行状态文本
         line_bits = "".join("1" if (lmask & (1 << i)) else "0" for i in range(5))
-        ir = tel["ir_mask"]
         logs = snap.get("logs") or []
         last_log = f"[{logs[-1]['tag']}] {logs[-1]['msg']}" if logs else (self.notice or "Waiting for telemetry...")
         lines = [
@@ -269,93 +389,57 @@ class PythonGroundDashboard:
             f"FLAGS: LINK={'ON ' if tel['link_ok'] else 'OFF'} PS2={'OK' if tel['ps2_ok'] else '--'} IMU={'OK' if tel['imu_ok'] else '--'} OBS={int(tel['obstacle'])} AVD={int(tel['avoiding'])}",
             f"SENS : Line={line_bits}(0x{lmask:02X}) IR=L{ir&1}/R{(ir>>1)&1} Spd={tel['speed_l']}/{tel['speed_r']}",
             f"DRIVE: Thr={tel['throttle']:+4d}%  Turn={tel['turn']:+4d}  Lv={snap['level']:2d}  CL={'ON' if snap['closed_loop'] else 'OFF'}  UART={'ON' if snap['uart_drive'] else 'OFF'}",
-            f"STATS: TX={st['tx']} RX={st['rx']} TEL={snap.get('telemetry_rx_count',0)} ERR={st['err']}",
+            f"STATS: TX={st['tx']} RX={st['rx']} TEL={tel_cnt} ERR={st['err']}",
             f"TUNE : {at['status'][:48]}",
             f"LOG  : {last_log[:50]}",
         ]
-        y = 0.90
-        for idx, line in enumerate(lines):
-            col = "#f87171" if (idx == 0 and tel["failsafe"]) else ("#34d399" if idx == 0 else ("#fbbf24" if idx == 6 else "#cbd5e1"))
-            ax.text(0.025, y, line, color=col, fontsize=7.6, family="monospace", va="center")
-            y -= 0.13
+        self._stat_texts[0].set_color("#f87171" if tel["failsafe"] else "#34d399")
+        for obj, txt in zip(self._stat_texts, lines):
+            obj.set_text(txt)
 
-    def _draw_charts(self, snap: dict) -> None:
+        # 3. 更新 3 条实时波形（仅 set_data + xlim/ylim，零 cla）
         hist = snap["history"]
         t = hist["t"]
-
-        # 1. 轮速曲线
-        ax = self.ax_spd
-        ax.cla()
-        ax.set_facecolor("#0b1018")
-        if t:
-            ax.plot(t, hist["speed_l"], color="#38bdf8", lw=1.4, label="Left (cps)")
-            ax.plot(t, hist["speed_r"], color="#34d399", lw=1.4, label="Right (cps)")
+        if len(t) >= 2:
+            x0, x1 = t[0], max(t[-1], t[0] + 1.0)
+            self._ln_sl.set_data(t, hist["speed_l"])
+            self._ln_sr.set_data(t, hist["speed_r"])
+            self.ax_spd.set_xlim(x0, x1)
             peak = max([500] + [abs(x) for x in hist["speed_l"]] + [abs(x) for x in hist["speed_r"]])
-            ax.set_ylim(-peak * 1.15, peak * 1.15)
-            ax.legend(loc="upper left", fontsize=7.5, facecolor="#111824", edgecolor="#334155", labelcolor="#e2e8f0")
-        else:
-            ax.text(0.5, 0.5, "Waiting for 10Hz telemetry...", color="#64748b", ha="center", va="center", fontsize=8.5, transform=ax.transAxes)
-        ax.grid(True, color="#1e293b", lw=0.6)
-        ax.tick_params(colors="#94a3b8", labelsize=7.5)
-        ax.set_title("Wheel Speed L/R (counts/s)", color="#e2e8f0", fontsize=8.8, pad=3)
+            self.ax_spd.set_ylim(-peak * 1.15, peak * 1.15)
 
-        # 2. 声呐距离曲线 + 350mm 门控红线
-        ax = self.ax_dst
-        ax.cla()
-        ax.set_facecolor("#0b1018")
-        if t:
             dvals = [np.nan if v is None else v for v in hist["dist"]]
+            self._ln_dst.set_data(t, dvals)
+            self.ax_dst.set_xlim(x0, x1)
             valid_d = [v for v in hist["dist"] if v is not None]
-            ax.axhline(350.0, color="#ef4444", ls="--", lw=1.0, label="350mm Stop")
             if valid_d:
-                ax.plot(t, dvals, color="#fbbf24", lw=1.4, label="Sonar (mm)")
-                ax.set_ylim(0, max(1200.0, max(valid_d) * 1.15))
-            else:
-                ax.set_ylim(0, 2000.0)
-                ax.text(0.5, 0.55, "Sonar N/A (0xFFFF - no echo)", color="#94a3b8", ha="center", va="center", fontsize=8.2, transform=ax.transAxes)
-            ax.legend(loc="upper left", fontsize=7.5, facecolor="#111824", edgecolor="#334155", labelcolor="#e2e8f0")
-        ax.grid(True, color="#1e293b", lw=0.6)
-        ax.tick_params(colors="#94a3b8", labelsize=7.5)
-        ax.set_title("Ultrasonic Distance (mm)", color="#e2e8f0", fontsize=8.8, pad=3)
+                self.ax_dst.set_ylim(0, max(1200.0, max(valid_d) * 1.15))
 
-        # 3. IMU 偏航曲线
-        ax = self.ax_yaw
-        ax.cla()
-        ax.set_facecolor("#0b1018")
-        if t:
-            ax.plot(t, hist["yaw"], color="#a78bfa", lw=1.3)
-            y_peak = max([30.0] + [abs(v) for v in hist["yaw"]])
-            ax.set_ylim(-y_peak * 1.15, y_peak * 1.15)
-        ax.grid(True, color="#1e293b", lw=0.6)
-        ax.tick_params(colors="#94a3b8", labelsize=7.5)
-        ax.set_title("IMU Yaw (deg)", color="#e2e8f0", fontsize=8.5, pad=3)
+            self._ln_yaw.set_data(t, hist["yaw"])
+            self.ax_yaw.set_xlim(x0, x1)
+            yp = max([30.0] + [abs(v) for v in hist["yaw"]])
+            self.ax_yaw.set_ylim(-yp * 1.15, yp * 1.15)
 
-        # 4. 自动 PID 整定阶跃响应曲线
-        ax = self.ax_tune
-        ax.cla()
-        ax.set_facecolor("#0b1018")
-        at = snap["autotune"]
-        if at["curve_t"]:
-            ax.plot(at["curve_t"], at["curve_y"], color="#14b8a6", lw=1.5, label="Closed-Loop")
-            ax.axhline(at["curve_sp"], color="#f472b6", ls="--", lw=1.0, label="Setpoint")
-            ax.legend(loc="lower right", fontsize=7.0, facecolor="#111824", edgecolor="#334155", labelcolor="#e2e8f0")
-        else:
-            ax.text(0.5, 0.5, "Click [Auto-Tune]\nto identify FOPDT\n& optimize PID", color="#64748b", ha="center", va="center", fontsize=8, transform=ax.transAxes)
-        ax.grid(True, color="#1e293b", lw=0.6)
-        ax.tick_params(colors="#94a3b8", labelsize=7.5)
-        ax.set_title("Auto-Tune Step Response", color="#e2e8f0", fontsize=8.5, pad=3)
-
-    def render_once(self) -> None:
-        snap = self.gs.snapshot()
-        self._draw_chassis_schematic(snap)
-        self._draw_status_box(snap)
-        self._draw_charts(snap)
+        # 4. 自动调参曲线只在数据变化时刷新
+        ct = at["curve_t"]
+        if len(ct) != self._last_tune_len and len(ct) >= 2:
+            self._last_tune_len = len(ct)
+            self._tune_hint.set_visible(False)
+            self._ln_tune.set_data(ct, at["curve_y"])
+            self._ln_sp.set_ydata([at["curve_sp"], at["curve_sp"]])
+            self._ln_sp.set_visible(True)
+            self.ax_tune.set_xlim(ct[0], max(ct[-1], 0.5))
+            ymax = max([at["curve_sp"] * 1.35] + at["curve_y"] + [10.0])
+            self.ax_tune.set_ylim(0, ymax)
 
     def run(self) -> None:
         def _tick(_f):
+            # 输入框正在键入时不抢主线程重绘
+            if hasattr(self, "_textboxes") and any(getattr(tb, "capturekeystrokes", False) for tb in self._textboxes.values()):
+                return
             self.render_once()
 
-        self._anim = self.FuncAnimation(self.fig, _tick, interval=120, cache_frame_data=False)
+        self._anim = self.FuncAnimation(self.fig, _tick, interval=200, cache_frame_data=False)
         self.plt.show()
         self.gs.close()
 

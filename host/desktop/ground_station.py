@@ -203,13 +203,8 @@ class GroundStation:
             self.last_telemetry_mono = 0.0
             self._cached_ports = self.list_ports()
             self._append_log("SYS", f"Connected {port} @ {baud}")
-        # 主动确保固件遥测开启并查询一次初始状态（失败不阻断连接）
-        try:
-            self.set_telemetry(True)
-            self.request_status()
-        except Exception as exc:
-            with self._lock:
-                self._append_log("WARN", f"Init handshake skipped: {exc}")
+        # 注意：不在打开串口第 0ms 立刻写帧（/dev/rfcomm0 蓝牙刚建链时立刻写会触发 readiness 报错）；
+        # 固件开机默认 TelemetryEnabled=true，直接被动接收 10Hz 遥测，按需点 Ping 按钮即可同步状态。
 
     def connect_demo(self) -> None:
         self.disconnect()

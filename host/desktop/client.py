@@ -148,16 +148,32 @@ class SerialClient:
                 self.events.put(FrameEvent("raw", {"text": text}, time.time()))
 
     def _reader(self) -> None:
+        consec_err = 0
         while not self._stop.is_set():
             ser = self._ser
             if ser is None:
                 return
             try:
                 chunk = ser.read(64)
-            except Exception as exc:  # 串口拔出、驱动错误等
-                if not self._stop.is_set():
-                    self.error_count += 1
-                    self.events.put(FrameEvent("err", {"error": str(exc)}, time.time()))
+                consec_err = 0
+            except Exception as exc:  # 串口拔出、rfcomm 瞬断、多进程抢占等
+                if self._stop.is_set():
+                    return
+                consec_err += 1
+                self.error_count += 1
+                msg = str(exc)
+                # /dev/rfcomm0 刚建链或短暂抖动时 pyserial 常抛 "readiness to read"，容忍前 5 次短暂重试
+                if "readiness to read" in msg and consec_err <= 5:
+                    if consec_err == 1:
+                        self.events.put(FrameEvent("err", {"error": f"{msg} (retrying...)"}, time.time()))
+                    time.sleep(0.15)
+                    continue
+                self.events.put(FrameEvent("err", {"error": msg}, time.time()))
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                self._ser = None
                 return
             if not chunk:
                 continue

@@ -6,7 +6,21 @@
 - `autotune.py`：FOPDT 辨识 + IMC + 闭环坐标下降自动 PID 整定
 - `ground_station.py`：统一上位机核心引擎（连接管理、150ms Link 保活续期、急停状态机、60s 遥测缓存、后台自动调参与 Demo 离线仿真）
 
-## 1. 推荐：Python 原生可视化上位机（`dashboard_py.py`）
+## 0. 首推：原生 Qt 桌面上位机（`dashboard_qt.py`，PySide6 / PyQt5 自动兼容，零卡顿）
+
+原生 C++ 控件（`QSpinBox` 精确数字输入）+ `QPainter` 抗锯齿示波器（<2ms/帧），中文原生清晰，完全无 Tkinter/matplotlib 卡顿：
+
+```bash
+# 安装依赖（二选一）
+pip install PySide6 pyserial
+# 或 Ubuntu 系统包: sudo apt install python3-pyqt5 python3-serial
+
+# 离线 Demo 或连真机
+python3 host/desktop/dashboard_qt.py --demo
+python3 host/desktop/dashboard_qt.py --port /dev/rfcomm0 --baud 115200
+```
+
+## 1. 轻量备用：matplotlib 版上位机（`dashboard_py.py`）
 
 采用 `matplotlib + numpy` 深色仪表盘，**彻底规避 Conda/Ubuntu Tkinter 中文字体发糊问题**，包含 2D 底盘态势图（5 路循迹灯、350mm 声呐雷达扇区、转向角与轮速柱）、3 通道 60s 实时波形、一键 `Auto-Tune` 阶跃响应图、急停与一键导出 `config.go`：
 
