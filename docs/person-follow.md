@@ -13,7 +13,7 @@
 
 ## 三块机器
 
-树莓派 4B 用已经编好的 OpenCV 从 CSI 取 BGR（2 缓冲乒乓池 `RawFrame`，避免逐帧 RGBA 堆拷贝），经双线性 letterbox（`FillInputBGR`）送入 ONNX Runtime 跑 YOLOv8n（输入 320，3 线程留出 1 核给采集与串口）。控制律是纯 Go，算出油门、转向和俯仰角。底盘每 100ms 发一帧已有的 `CMD_CHASSIS_DRIVE`。检测慢的时候，发送循环继续用槽里的最新指令，不等推理返回；若采集帧序号（`Slot.LoadSeq`）超过 **300ms** 未刷新（相机卡死/断线），自动强制输出零油门零转向。
+树莓派 4B 用已经编好的 OpenCV 从 CSI 取 BGR（`FrameSlot` 严格置换三缓冲，零每帧 RGBA 堆拷贝且杜绝采集覆盖推理内存的撕裂/竞态），经双线性 letterbox（`FillInputBGR`）送入 ONNX Runtime 跑 YOLOv8n/YOLO11n（自动按模型张量适配 `256/320/640` 分辨率，3 线程留出 1 核给采集与串口）。控制律是纯 Go，采用连续时间 PD 转向（`TurnKd`）、角速度限速云台（`PitchMaxDegPerSec`）与恒速预测 IoU 目标锁。底盘每 100ms 发一帧已有的 `CMD_CHASSIS_DRIVE`。检测慢的时候，发送循环继续用槽里的最新指令，不等推理返回；若采集帧序号超过 **300ms** 未刷新（相机卡死/断线），按 100ms 节拍向跟踪器喂空框，立即归零油门转向并平滑收回云台。
 
 STM32F103 跑 `firmware/app/follow`。它通过共享运行时 `firmware/internal/apprun` 把 TB6612、编码器、超声（带 3 样本中值滤波 `SonarFilter`）、红外、PS2、PCA9685 与 1s IWDG 硬件看门狗装进一条 10ms 循环。驾驶帧经 `ArcadeMix` 变成左右轮速。超声和红外的前进门控写在这套固件自己的 Link 路径里，不改 `firmware/control/link.go`。
 

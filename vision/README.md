@@ -21,15 +21,15 @@
 库是一条单向管道。检测、控制律、串口互不知道对方的设备：
 
 ```text
-采集分辨率的图（2-buffer 乒乓池，零每帧 RGBA 堆拷贝）
+采集分辨率的图（FrameSlot 严格置换三缓冲，零每帧 RGBA 堆拷贝、零撕裂）
     │  camera_cv.go   CaptureLatest          只在 ort
     ▼
-Slot[*RawFrame]            容量 1 + 单调序号 LoadSeq（300ms 未刷新则停车）
-    │  infer_ort.go   Detector.DetectBGR     只在 ort（IntraOpNumThreads=3）
+FrameSlot                  三缓冲 + 单调序号 Acquire（300ms 未刷新按 100ms 节拍停车回中）
+    │  infer_ort.go   Detector.DetectBGR     只在 ort（自动适配 256/320/640，IntraOpNumThreads=3）
     │  yolo.go        FillInputBGR（双线性）/ 解码 / NMS / MapBox / ClipBox
     ▼
 []Box                      原图像素，左上角 + 宽高（已裁切到画面内）
-    │  law.go         Tracker.Update / UpdateDebug（IoU 锁 + 半身裁切保护）
+    │  law.go         Tracker.Update / UpdateDebug（恒速预测 IoU 锁 + 连续时间 PD + 角速度云台 + 上下沿裁切保护）
     ▼
 Command (+ Decision)       油门、转向、俯仰角（及调试诊断快照）
     │  Slot[Command]       （cmd/follow-preview 在此直接渲染窗口，不连串口）

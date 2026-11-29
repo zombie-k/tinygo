@@ -50,6 +50,79 @@ class SimCoreTest(unittest.TestCase):
         self.assertFalse(dec.dist_disagree)
         self.assertGreater(cmd.throttle, 0)
 
+    def test_top_clipped_bypasses_pitch_veto(self):
+        p = Params()
+        tr = Tracker(p)
+        tr.pitch = 75
+        # 框顶边贴近画面顶部 (<= 0.04 * 480 = 19.2)，高度被上沿截断
+        b = Box(x=280, y=4, w=80, h=138, score=0.9)
+        cmd, dec = tr.update(1000.0, [b])
+        self.assertTrue(dec.top_clipped)
+        self.assertFalse(dec.dist_disagree)
+        self.assertGreater(cmd.throttle, 0)
+
+    def test_turn_pd_damping_reduces_turn_on_converging_target(self):
+        p_pd = Params(turn_gain=40.0, turn_kd=10.0)
+        p_p = Params(turn_gain=40.0, turn_kd=0.0)
+        tr_pd = Tracker(p_pd)
+        tr_p = Tracker(p_p)
+        # 目标从右侧向画面中心快速收敛：D 项应产生阻尼（负贡献）减小转向
+        b1 = Box(x=460, y=140, w=80, h=180, score=0.9)
+        b2 = Box(x=390, y=140, w=80, h=180, score=0.9)
+        tr_pd.update(1000.0, [b1])
+        tr_p.update(1000.0, [b1])
+        cmd_pd, dec_pd = tr_pd.update(1100.0, [b2])
+        cmd_p, _ = tr_p.update(1100.0, [b2])
+        self.assertLess(dec_pd.turn_d, 0.0)
+        self.assertLess(cmd_pd.turn, cmd_p.turn)
+
+    def test_pitch_slew_rate_is_framerate_independent(self):
+        # 5fps (dt=200ms) 与 20fps (4x 50ms) 在相同 200ms 内云台转动应接近
+        p = Params(pitch_max_deg_per_sec=25.0, pitch_gain=100.0, vert_deadzone=0.02)
+        b_high = Box(x=280, y=20, w=80, h=140, score=0.9)  # 目标偏上，需要抬头（减小 pitch）
+        tr_slow = Tracker(p)
+        tr_slow.update(1000.0, [b_high])
+        cmd_slow, _ = tr_slow.update(1200.0, [b_high])  # dt=0.2s -> max 5 deg
+
+        tr_fast = Tracker(p)
+        tr_fast.update(1000.0, [b_high])
+        cmd_fast = None
+        for i in range(1, 5):
+            cmd_fast, _ = tr_fast.update(1000.0 + i * 50.0, [b_high])
+        self.assertLess(cmd_slow.pitch, 90)
+        self.assertLessEqual(abs(cmd_slow.pitch - cmd_fast.pitch), 2)
+
+    def test_velocity_prediction_keeps_fast_moving_target(self):
+        p = Params()
+        tr = Tracker(p)
+        # Frame 1: x=200, w=80
+        b1 = Box(x=200, y=140, w=80, h=180, score=0.9)
+        tr.update(1000.0, [b1])
+        # Frame 2 (+50ms): +20px -> 400 px/s，原始 IoU > 0.20，建立速度估计
+        b2 = Box(x=220, y=140, w=80, h=180, score=0.9)
+        _, dec2 = tr.update(1050.0, [b2])
+        self.assertTrue(dec2.track_locked)
+        # Frame 3 (+100ms): +55px -> raw IoU < 0.20，但预测框中心前移拉高 IoU 保持锁定，击败左侧更大的干扰框
+        b_big = Box(x=30, y=80, w=140, h=280, score=0.95)
+        b3 = Box(x=275, y=140, w=80, h=180, score=0.88)
+        _, dec3 = tr.update(1150.0, [b_big, b3])
+        self.assertTrue(dec3.track_locked)
+        self.assertEqual(dec3.selected_index, 1)
+        self.assertIsNotNone(dec3.pred_box)
+
+    def test_stale_camera_freeze_recovers_to_return(self):
+        w = SimWorld("circle")
+        # 先跑几步锁定目标
+        for _ in range(15):
+            w.step(0.05)
+        # 模拟摄像头卡死 1.2 秒，应触发 100ms 节流下的 STALE_CAM -> RETURN 归中
+        w.toggle_camera_freeze()
+        for _ in range(25):
+            w.step(0.05)
+        self.assertEqual(w.decision.state, "RETURN")
+        self.assertEqual(w.cmd.throttle, 0)
+        self.assertEqual(w.cmd.turn, 0)
+
     def test_3d_simulation_and_live_bridge_backprojection(self):
         w = SimWorld("circle")
         for _ in range(30):
@@ -94,11 +167,13 @@ class SimCoreTest(unittest.TestCase):
         for expected in (
             "func DefaultParams(frameW, frameH float64) Params",
             "const personMM = 1760",
-            "CamHeightMM:    240",
-            "TorsoCenterMM:  880",
-            "VFOVDeg:        65.0",
+            "CamHeightMM:       240",
+            "TorsoCenterMM:     880",
+            "VFOVDeg:           65.0",
             "MaxThrottle: 22",
-            "LevelPitch:     90",
+            "TurnKd:",
+            "PitchMaxDegPerSec:",
+            "LevelPitch:        90",
         ):
             self.assertIn(expected, snippet)
 

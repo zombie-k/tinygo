@@ -25,7 +25,7 @@ var (
 	trigger = machine.PB12
 	echo    = machine.PB13
 
-	echoIRQ   bool   // EnableIRQ 成功后为 true
+	echoIRQ   bool  // EnableIRQ 成功后为 true
 	echoEdges uint8 // 本次测量已进 ISR 的次数；超限则关中断，防 Echo 噪声把 CPU 占死
 
 	// readTimeoutCycles 是 DEFAULT_READ_TIMEOUT_NS 按当前主频换算的周期数，

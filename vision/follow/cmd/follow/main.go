@@ -156,7 +156,7 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 	}
 	defer det.Close()
 
-	var frames follow.Slot[follow.RawFrame]
+	var frames follow.FrameSlot
 	camErr := make(chan error, 1)
 	go func() { camErr <- follow.CaptureLatest(ctx, camera, &frames) }()
 
@@ -165,6 +165,7 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 	var printed follow.Command
 	var lastSeq uint64
 	var lastFrameAt time.Time
+	var lastStaleUpdate time.Time
 
 	for {
 		select {
@@ -184,11 +185,15 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 		default:
 		}
 
-		frame, seq, ok := frames.LoadSeq()
-		if !ok || seq == lastSeq {
-			// 摄像头卡死或帧率低于推理时，不重复推理同一旧帧；超时主动喂 nil 停车。
-			if tr != nil && !lastFrameAt.IsZero() && time.Since(lastFrameAt) >= 300*time.Millisecond {
-				cmd := tr.Update(time.Now(), nil)
+		frame, seq, ok := frames.Acquire(lastSeq)
+		if !ok {
+			// 摄像头卡死或帧率低于推理时，不重复推理同一旧帧；超过 300ms 无新帧按 100ms 节拍喂 nil
+			// （既保证 300ms 立刻停车，又防止 10ms 轮询以 100Hz 狂打俯仰步进导致云台猛甩回中）。
+			now := time.Now()
+			if tr != nil && !lastFrameAt.IsZero() && now.Sub(lastFrameAt) >= 300*time.Millisecond &&
+				(lastStaleUpdate.IsZero() || now.Sub(lastStaleUpdate) >= 100*time.Millisecond) {
+				lastStaleUpdate = now
+				cmd := tr.Update(now, nil)
 				latest.Store(cmd)
 				if cmd.Throttle != printed.Throttle || cmd.Turn != printed.Turn || cmd.Pitch != printed.Pitch || cmd.Seen != printed.Seen {
 					fmt.Printf("cmd throttle=%d turn=%d pitch=%d seen=%v (camera stale)\n", cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Seen)
@@ -200,6 +205,7 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 		}
 		lastSeq = seq
 		lastFrameAt = time.Now()
+		lastStaleUpdate = time.Time{}
 
 		boxes, err := det.DetectBGR(frame)
 		if err != nil {

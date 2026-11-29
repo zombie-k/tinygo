@@ -10,10 +10,11 @@
 //   - 可选通过 -ws :8765 实时向 3D 仿真器（sim3d.html / sim3d.py）推送检测框与控制决策。
 //
 // 快捷键：
-//   q / ESC  退出
-//   Space/p  暂停 / 继续
-//   r        重置 Tracker 状态（俯仰回 90°、清目标锁存）
-//   s        保存当前带决策叠加层的截图（PNG）
+//
+//	q / ESC  退出
+//	Space/p  暂停 / 继续
+//	r        重置 Tracker 状态（俯仰回 90°、清目标锁存）
+//	s        保存当前带决策叠加层的截图（PNG）
 package main
 
 import (

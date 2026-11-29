@@ -62,7 +62,8 @@ type SpeedState struct {
 	speedL  int32 // 左轮方向修正后的实测脉冲数
 	speedR  int32
 
-	// 增量式 PID 的反馈修正累加器与两级误差历史：corr 逐周期累加 Δu 并做抗饱和限幅，
+	// 增量式 PID 的反馈修正累加器（单位 0.001% PWM，即 ×1000 精度）与两级误差历史：
+	// corr 逐周期累加未截断的 Δu 并在输出饱和边界内抗饱和限幅，避免小误差被 /1000 截断为 0；
 	// e1=上一周期误差，e2=上上周期误差。
 	corrL, corrR int32
 	err1L, err2L int32
@@ -303,28 +304,48 @@ func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, s
 	*err1 = e
 
 	// 用 int64 计算：Kd=10000、误差二阶差分可达数十万时 int32 会溢出。
-	// 增量式 PID 必须把 Δu 累加到反馈修正量 corr 上（并在 [-100-target, 100-target]
-	// 内抗饱和限幅），否则 Ki 退化为纯比例项、Kp 退化为微分项，无法消除稳态误差且到达
-	// 目标时会反向冲击。
-	inc := (int64(s.cfg.Kp)*int64(d) + int64(s.cfg.Ki)*int64(e) + int64(s.cfg.Kd)*int64(d2)) / 1000
-	nextCorr := int64(*corr) + inc
-	minCorr := int64(-100 - int32(target))
-	maxCorr := int64(100 - int32(target))
+	// 在 ×1000（0.001% PWM）精度下累加 Δu 到 corr，避免 |Ki*e| < 1000 时每拍被整数除法
+	// 截断为 0 导致积分失灵；同时实现条件积分抗饱和（Conditional Integration）：
+	// 当输出已触及 ±100 或 SlewLimit 斜坡上限且积分项继续推向饱和侧时，冻结本拍积分，
+	// 防止加减速斜坡期间积分过充导致末端超调。
+	pMillis := int64(s.cfg.Kp) * int64(d)
+	iMillis := int64(s.cfg.Ki) * int64(e)
+	dMillis := int64(s.cfg.Kd) * int64(d2)
+
+	limit := int32(s.cfg.SlewLimit)
+	maxAllowed := int32(prev) + limit
+	if maxAllowed > 100 {
+		maxAllowed = 100
+	}
+	minAllowed := int32(prev) - limit
+	if minAllowed < -100 {
+		minAllowed = -100
+	}
+
+	tentativeOut := int64(target)*1000 + int64(*corr) + pMillis + iMillis + dMillis
+	if (tentativeOut > int64(maxAllowed)*1000 && iMillis > 0) ||
+		(tentativeOut < int64(minAllowed)*1000 && iMillis < 0) {
+		iMillis = 0
+	}
+
+	deltaMillis := pMillis + iMillis + dMillis
+	nextCorr := int64(*corr) + deltaMillis
+	minCorr := int64(-100-int32(target)) * 1000
+	maxCorr := int64(100-int32(target)) * 1000
 	if nextCorr > maxCorr {
 		nextCorr = maxCorr
 	} else if nextCorr < minCorr {
 		nextCorr = minCorr
 	}
 	*corr = int32(nextCorr)
-	out := int32(target) + *corr
+	out := int32(target) + int32(nextCorr/1000)
 	out = int32(Clamp100(out))
 
-	limit := int32(s.cfg.SlewLimit)
-	if out > int32(prev)+limit {
-		out = int32(prev) + limit
+	if out > maxAllowed {
+		out = maxAllowed
 	}
-	if out < int32(prev)-limit {
-		out = int32(prev) - limit
+	if out < minAllowed {
+		out = minAllowed
 	}
 	out = int32(s.applyDeadzone(out))
 

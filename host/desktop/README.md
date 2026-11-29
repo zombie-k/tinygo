@@ -20,6 +20,20 @@ python3 host/desktop/dashboard_qt.py --demo
 python3 host/desktop/dashboard_qt.py --port /dev/rfcomm0 --baud 115200
 ```
 
+界面与固件协议 1:1 对应（`firmware/comm/commander.go`）：
+
+| 区域 | 内容 | 协议 / 规则 |
+| --- | --- | --- |
+| 顶栏 | 串口/Demo、`Link + Arm`、`ARM`、`DISARM`、红色急停（`Space`） | `SetMode(3)`→`SetReady(1)`→150ms `SetDrive` 保活；急停 = `Chassis.Stop` |
+| 状态横幅 | 遥测延迟、模式、ARMED/FAILSAFE/AVOID/OBSTACLE/LINK/PS2/IMU、闭环、UART 驾驶 | 遥测 flags 8 位全部可视化 |
+| 权限横幅 | 实时说明当前能做什么 | `PERM_DRIVE`：Link 且已武装；`PERM_TUNE`：未武装或 Link（否则 `BUSY`） |
+| 驾驶与执行器 | 弹簧回中虚拟摇杆（可 Hold）+ WASD/方向键按住驾驶；Wheel 左右轮直控台架标定；Level；舵机角度 / 脉宽 µs / 回中；声呐云台角度 + 预设 | `0x01 SetDrive`、`0x02 SetWheel`、`0x04 SetLevel`、`Steering 0x01/0x02/0x03`、`Sonar 0x02` |
+| 实时示波器 | 轮速 L/R、超声（350mm 参考线）、偏航；暂停；导出 CSV | 10Hz 遥测 |
+| PID 与标定 | 航向 PI、循迹 PID、速度 PID、`MaxPulses L/R`、闭环；一键 Auto-Tune；导出 config.go（含 Heading/Line/Speed） | `0x08`、`0x03`、`0x05`、`0x07`、`0x06` |
+| 协议日志 | 单调 `log_seq` 驱动（环形缓冲满 200 条后仍实时刷新）+ 标签过滤 | TX/RX/ERR/WARN/TUNE/SYS/RAW |
+
+安全细节：所有滑条/摇杆写入经 60ms 合并节流（同一参数只发最新值，避免 STM32 8 槽 Mailbox 溢出）；摇杆松手、急停、切换 Drive/Wheel 时的归零立即下发；键盘驾驶忽略 autoRepeat、松键归零、窗口失焦自动清零，焦点在数字/文本输入框时不劫持按键。
+
 ## 1. 轻量备用：matplotlib 版上位机（`dashboard_py.py`）
 
 采用 `matplotlib + numpy` 深色仪表盘，**彻底规避 Conda/Ubuntu Tkinter 中文字体发糊问题**，包含 2D 底盘态势图（5 路循迹灯、350mm 声呐雷达扇区、转向角与轮速柱）、3 通道 60s 实时波形、一键 `Auto-Tune` 阶跃响应图、急停与一键导出 `config.go`：

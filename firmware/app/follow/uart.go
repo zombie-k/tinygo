@@ -3,26 +3,22 @@
 package main
 
 import (
-	"device/stm32"
-
 	"github.com/zombie-k/tinygo/firmware/comm"
 	"github.com/zombie-k/tinygo/firmware/internal/apprun"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// USART1 与 HC-05 共用。接收委托 apprun；协议帧发送使用有界 TXE 轮询，避免背压挂死主循环。
-const uartSpinLimit = 8000
-
+// USART1 与 HC-05 / 树莓派共用。接收与有界 TXE 写出均委托 apprun。
 func uartReceiverTask(mailbox *protocol.Mailbox) {
 	apprun.UARTReceiverTask(uart, mailbox)
 }
 
 func writeTelemetryFrame(f protocol.Frame) {
-	writeFrame(f)
+	apprun.WriteFrame(uart, f)
 }
 
 func writeReplyFrame(f protocol.Frame) {
-	writeFrame(f)
+	apprun.WriteFrame(uart, f)
 }
 
 func flushReplies(b *comm.Batch) {
@@ -34,31 +30,4 @@ func flushReplies(b *comm.Batch) {
 			writeReplyFrame(b.Replies[i].Frame)
 		}
 	}
-}
-
-func writeFrame(f protocol.Frame) {
-	var buf [protocol.MAX_FRAME]byte
-	n := protocol.Encode(f, buf[:])
-	if n <= 0 {
-		return
-	}
-	uartWriteBounded(buf[:n])
-}
-
-func uartWriteBounded(p []byte) {
-	for i := 0; i < len(p); i++ {
-		if !uartWaitTXE() {
-			return
-		}
-		stm32.USART1.DR.Set(uint32(p[i]))
-	}
-}
-
-func uartWaitTXE() bool {
-	for i := 0; i < uartSpinLimit; i++ {
-		if stm32.USART1.SR.HasBits(stm32.USART_SR_TXE) {
-			return true
-		}
-	}
-	return false
 }

@@ -118,13 +118,14 @@ class Sim3DApp:
         # 实时物理与控制律参数滑条
         p = self.world.params
         slider_specs = [
-            ([0.52, 0.145, 0.18, 0.022], "CamH(mm)", 100, 600, p.cam_height_mm, 10, "cam_height_mm"),
-            ([0.52, 0.110, 0.18, 0.022], "PersonH", 1200, 2000, p.person_height_mm, 20, "person_height_mm"),
-            ([0.52, 0.075, 0.18, 0.022], "VFOV(deg)", 45, 90, p.vfov_deg, 1, "vfov_deg"),
-            ([0.52, 0.040, 0.18, 0.022], "MaxThr(%)", 10, 45, p.max_throttle, 1, "max_throttle"),
+            ([0.52, 0.145, 0.17, 0.022], "CamH(mm)", 100, 600, p.cam_height_mm, 10, "cam_height_mm"),
+            ([0.52, 0.110, 0.17, 0.022], "PersonH", 1200, 2000, p.person_height_mm, 20, "person_height_mm"),
+            ([0.52, 0.075, 0.17, 0.022], "VFOV(deg)", 45, 90, p.vfov_deg, 1, "vfov_deg"),
+            ([0.52, 0.040, 0.17, 0.022], "MaxThr(%)", 10, 45, p.max_throttle, 1, "max_throttle"),
             ([0.79, 0.145, 0.17, 0.022], "TurnGain", 30, 100, p.turn_gain, 2, "turn_gain"),
-            ([0.79, 0.110, 0.17, 0.022], "PitchStep", 1, 5, p.pitch_step, 1, "pitch_step"),
-            ([0.79, 0.075, 0.17, 0.022], "Disagree%", 20, 80, int(p.disagree_ratio * 100), 5, "disagree_pct"),
+            ([0.79, 0.110, 0.17, 0.022], "TurnKd", 0, 20, p.turn_kd, 1, "turn_kd"),
+            ([0.79, 0.075, 0.17, 0.022], "Pitch°/s", 5, 60, p.pitch_max_deg_per_sec, 1, "pitch_max_deg_per_sec"),
+            ([0.79, 0.040, 0.17, 0.022], "YOLO FPS", 4, 30, p.sim_vision_fps, 1, "sim_vision_fps"),
         ]
         self._sliders = []
         for rect, name, lo, hi, init, step, attr in slider_specs:
@@ -323,6 +324,10 @@ class Sim3DApp:
         ax.plot([cx, cx], [cy - 14, cy + 14], color="#e2e8f0", lw=1.0, alpha=0.8)
 
         dec = self.world.decision
+        if dec.pred_box is not None and dec.pred_box.w > 0 and dec.pred_box.h > 0:
+            pb = dec.pred_box
+            ax.add_patch(self.Rectangle((pb.x, pb.y), pb.w, pb.h, fill=False, ec="#22d3ee", ls="--", lw=1.3, alpha=0.85))
+            ax.text(pb.x + 3, min(H - 6, pb.y + pb.h + 12), "PRED", color="#22d3ee", fontsize=7.5, family="monospace")
         for i, b in enumerate(self.world.boxes):
             is_sel = (i == dec.selected_index)
             if is_sel:
@@ -362,13 +367,14 @@ class Sim3DApp:
         dp = f"{dec.pitch_dist_mm/1000:.2f}m" if dec.pitch_dist_mm > 0 else "--"
         sonar_txt = f"{int(w.sonar_mm)}mm {'[STOP]' if w.sonar_hit else ''}" if w.sonar_mm >= 0 else "clear"
 
+        clip_txt = "TOP+BOT" if (dec.top_clipped and dec.bottom_clipped) else ("BOT" if dec.bottom_clipped else ("TOP" if dec.top_clipped else "NO"))
         lines = [
-            f"STATE   : {dec.state}   LOCK: {dec.track_locked}   CLIP: {dec.bottom_clipped}   VETO: {dec.dist_disagree}",
-            f"DRIVE   : Throttle={w.gated_thr:+3d}%   Turn={w.gated_turn:+3d}   Wheels(L/R)=({w.car.wheel_l:+3d}, {w.car.wheel_r:+3d})",
-            f"GIMBAL  : Pitch={w.cmd.pitch:3d} deg  (alpha={alpha:+3d} deg)   Moved={dec.pitch_moved}",
+            f"STATE   : {dec.state}   LOCK: {dec.track_locked}   CLIP: {clip_txt}   VETO: {dec.dist_disagree}",
+            f"DRIVE   : Thr={w.gated_thr:+3d}%  Turn={w.gated_turn:+3d} (P={dec.turn_p:+.1f} D={dec.turn_d:+.1f})  L/R=({w.car.wheel_l:+3d},{w.car.wheel_r:+3d})",
+            f"GIMBAL  : Pitch={w.cmd.pitch:3d} deg (alpha={alpha:+3d}°)  Rate={int(p.pitch_max_deg_per_sec)}°/s  Moved={dec.pitch_moved}",
             f"DIST    : d_true={d_true:.2f}m   d_box={db}   d_pitch={dp}   Sonar={sonar_txt}",
-            f"ERRORS  : eX={dec.horiz_err:+.3f}   eY={dec.vert_err:+.3f}   hRatio={dec.height_ratio:.2f}",
-            f"GEOM    : CamH={int(p.cam_height_mm)}mm  PersonH={int(p.person_height_mm)}mm  VFOV={int(p.vfov_deg)}deg",
+            f"ERRORS  : eX={dec.horiz_err:+.3f}  eY={dec.vert_err:+.3f}  hRatio={dec.height_ratio:.2f}  vX={dec.vel_cx:+.0f}px/s",
+            f"GEOM    : CamH={int(p.cam_height_mm)}mm  PersonH={int(p.person_height_mm)}mm  VFOV={int(p.vfov_deg)}°  SimFPS={int(p.sim_vision_fps)}",
         ]
         if w.scenario == "live":
             lines.append(f"BRIDGE  : {'CONNECTED' if w.bridge_alive else 'WAITING...'}   FPS={w.bridge_fps:.1f}   Infer={w.bridge_infer_ms:.1f}ms")

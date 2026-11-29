@@ -2,12 +2,15 @@
 // DMA 超时强断）+ apprun.SonarFilter（三点中值滤波）的联合行为。
 //
 // 实机判据：
-//   1. 正常运行时 LED 每 500ms 翻转，OLED 实时显示 tick、中值距离 mm 与 DMA 刷新次数；
-//   2. 串口每秒打印一行状态，且 1s IWDG 持续被主循环喂狗不复位；
-//   3. 将下方的 simulateHang 改为 true 后，故意卡死主循环 1.5s，应在约 1s 时观察到
-//      MCU 被 IWDG 自动硬件复位并重新打印 "[watchdog_dma] boot"。
 //
-//	tinygo flash -target=bluepill ./firmware/examples/watchdog_dma
+//  1. 正常运行时 LED 每 500ms 翻转，OLED 实时显示 tick、中值距离 mm 与 DMA 刷新次数；
+//
+//  2. 串口每秒打印一行状态，且 1s IWDG 持续被主循环喂狗不复位；
+//
+//  3. 将下方的 simulateHang 改为 true 后，故意卡死主循环 1.5s，应在约 1s 时观察到
+//     MCU 被 IWDG 自动硬件复位并重新打印 "[watchdog_dma] boot"。
+//
+//     tinygo flash -target=bluepill ./firmware/examples/watchdog_dma
 package main
 
 import (

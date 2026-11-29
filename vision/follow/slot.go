@@ -37,3 +37,65 @@ func (s *Slot[T]) LoadSeq() (T, uint64, bool) {
 	defer s.mu.Unlock()
 	return s.v, s.seq, s.ok
 }
+
+// FrameSlot 是面向单生产者（相机采集）与单消费者（YOLO 推理）的无撕裂三缓冲槽。
+// 任意时刻 writeIdx / readyIdx / readIdx 始终是 {0,1,2} 的置换：
+//   - 生产者独占 bufs[writeIdx]，写完后调用 Publish() 与 readyIdx 交换；
+//   - 消费者调用 Acquire(lastSeq) 将 readIdx 与 readyIdx 交换，随后独占 bufs[readIdx]
+//     直到下一次 Acquire()。
+//
+// 即使相机帧率远高于推理帧率（如 30fps vs 5fps），生产者也绝不会覆盖消费者正在读取的像素内存，
+// 消除数据竞争与画面撕裂，且预热后全程零堆分配。
+type FrameSlot struct {
+	mu       sync.Mutex
+	bufs     [3]RawFrame
+	writeIdx int
+	readyIdx int
+	readIdx  int
+	seq      uint64
+	hasData  bool
+	inited   bool
+}
+
+func (f *FrameSlot) ensureInit() {
+	if !f.inited {
+		f.writeIdx = 0
+		f.readyIdx = 1
+		f.readIdx = 2
+		f.inited = true
+	}
+}
+
+// WriteBuffer 返回生产者当前独占的可写帧缓冲（仅限单一采集协程调用）。
+func (f *FrameSlot) WriteBuffer() *RawFrame {
+	f.ensureInit()
+	return &f.bufs[f.writeIdx]
+}
+
+// Publish 发布刚写入完成的帧，并与中间槽交换，使生产者立即获得下一块空闲缓冲。
+func (f *FrameSlot) Publish() uint64 {
+	f.mu.Lock()
+	f.ensureInit()
+	f.writeIdx, f.readyIdx = f.readyIdx, f.writeIdx
+	f.seq++
+	f.hasData = true
+	seq := f.seq
+	f.mu.Unlock()
+	return seq
+}
+
+// Acquire 获取比 lastSeq 更新的最新一帧。若无新帧返回 (zero, lastSeq, false)；
+// 若有新帧则交换进消费者独占槽并返回，直到下次 Acquire 前该帧像素不会被生产者改写。
+func (f *FrameSlot) Acquire(lastSeq uint64) (RawFrame, uint64, bool) {
+	f.mu.Lock()
+	f.ensureInit()
+	if !f.hasData || f.seq == lastSeq {
+		f.mu.Unlock()
+		return RawFrame{}, lastSeq, false
+	}
+	f.readIdx, f.readyIdx = f.readyIdx, f.readIdx
+	frame := f.bufs[f.readIdx]
+	seq := f.seq
+	f.mu.Unlock()
+	return frame, seq, true
+}

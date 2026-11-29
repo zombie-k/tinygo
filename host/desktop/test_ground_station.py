@@ -98,10 +98,38 @@ class GroundStationTest(unittest.TestCase):
 
     def test_set_heading_pi_updates_snapshot_and_snippet(self):
         self.gs.set_heading_pi(160, 35, 120)
+        self.gs.set_line_pid(280, 10, 650)
         self.assertEqual(self.gs.snapshot()["heading_pi"], [160, 35, 120])
         snip = self.gs.build_go_config_snippet()
         self.assertIn("HeadingHoldKp:               160,", snip)
         self.assertIn("HeadingHoldKi:               35,", snip)
+        self.assertIn("LineKp:                      280,", snip)
+        self.assertIn("LineKd:                      650,", snip)
+
+    def test_steering_pulse_center_and_monotonic_log_seq(self):
+        self.gs.set_steering_pulse(1850)
+        snap = self.gs.snapshot()
+        self.assertEqual(snap["steer_pulse"], 1850)
+        self.assertGreater(snap["steer_angle"], 100)
+
+        self.gs.center_steering()
+        snap2 = self.gs.snapshot()
+        self.assertEqual(snap2["steer_angle"], 90)
+        self.assertEqual(snap2["steer_pulse"], 1500)
+
+        # 验证超过 deque(maxlen=200) 后 log_seq 仍单调递增，UI 日志不会卡死
+        seq_before = snap2["log_seq"]
+        for i in range(215):
+            with self.gs._lock:
+                self.gs._append_log("SYS", f"msg-{i}")
+        snap3 = self.gs.snapshot()
+        self.assertEqual(snap3["log_seq"], seq_before + 215)
+        self.assertEqual(snap3["logs"][-1]["msg"], "msg-214")
+
+        self.gs.clear_logs()
+        snap4 = self.gs.snapshot()
+        self.assertEqual(snap4["logs"], [])
+        self.assertGreater(snap4["log_seq"], snap3["log_seq"])
 
 if __name__ == "__main__":
     unittest.main()

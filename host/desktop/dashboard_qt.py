@@ -1,21 +1,36 @@
 #!/usr/bin/env python3
 """
-host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide6 / PyQt5 自动兼容）
+host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide6 / PyQt5 双兼容）
 
-特性：
-  - 100% 复用 ground_station.py（protocol.py + client.py + autotune.py + 150ms Link 续期 + Demo 仿真）
-  - 原生 C++ Qt 控件（QSpinBox 精确数字输入、QSlider、QPushButton）+ QPainter 抗锯齿实时波形（<2ms/帧，彻底零卡顿）
-  - 自动兼容 PySide6 与 PyQt5，Ubuntu 下中文 CJK 字体原生清晰渲染，无 Conda Tk 字体坑
-  - 支持三套 PID（航向 PI 0x08 / 循迹 PID 0x03 / 速度 PID 0x05）直接输入热调、一键 Auto-Tune 与导出 config.go
+设计原则：界面上每一个控件都 1:1 对应固件真实存在的协议命令与权限规则
+（firmware/comm/commander.go + pkg/protocol），不做“OK 但无动作”的假按钮。
 
-安装依赖（二选一）：
-  pip install PySide6 pyserial          # 推荐
-  # 或 Ubuntu 系统包：
-  sudo apt install python3-pyqt5 python3-serial
+界面架构：
+  顶部栏   ：串口/波特率/Demo 连接 + Link+Arm / ARM / DISARM / 红色急停（Space）
+  状态横幅 ：遥测健康度、模式、ARMED、FAILSAFE、AVOID、OBSTACLE、LINK、PS2、IMU、闭环、
+             当前固件权限（PERM_DRIVE / PERM_TUNE）+ TX/RX/TEL/ERR 计数
+  左栏     ：2D 底盘态势图（声呐云台扇区 + 350mm 停车环、前轮转向偏角、5 路循迹 LED +
+             加权误差条、左右红外灯、轮速柱、偏航罗盘、避障/障碍告警光晕）+ 6 张数值卡
+  右侧 Tab ：
+    1. 驾驶与执行器：四模式切换（随遥测高亮）、Drive 弹簧回中虚拟摇杆 + WASD/方向键
+       按住驾驶 / Wheel 左右轮独立直控（极性与编码器台架标定）、Level、转向舵机
+       角度/脉宽(µs)/回中、声呐云台角度 + 预设、闭环/遥测开关、IMU 清零、Ping+同步
+    2. 实时示波器：轮速 L/R、超声距离（350mm 参考线）、IMU 偏航，可暂停、导出 CSV
+    3. PID 与标定：航向 PI(0x08) / 循迹 PID(0x03) / 速度 PID(0x05) + 编码器量程
+       MaxPulses(0x07) + 闭环(0x06) + 一键 Auto-Tune + 导出 config.go 片段
+    4. 协议日志  ：基于单调 log_seq 的实时日志（不会在 200 条后冻结）+ 标签过滤
 
-用法：
-  python3 host/desktop/dashboard_qt.py --demo
-  python3 host/desktop/dashboard_qt.py --port /dev/rfcomm0 --baud 115200
+安全要点：
+  - 所有滑条/摇杆写入经 60ms 合并节流（同一 key 只发最新值），避免 STM32 8 槽 Mailbox 溢出；
+    摇杆松手/急停的“归零”立即下发，不经节流。
+  - 键盘驾驶只在勾选启用、焦点不在输入框时生效；松键自动归零，忽略 autoRepeat；
+    窗口失焦时自动清零。
+  - 驾驶命令仅在固件 Link+Armed 下生效（150ms 保活，固件 500ms 超时停车）；
+    调参/舵机仅在未武装或 Link 下生效，否则固件返回 BUSY。
+
+用法（Ubuntu 推荐直接用系统 python3-pyqt5）：
+  /usr/bin/python3 host/desktop/dashboard_qt.py --demo
+  /usr/bin/python3 host/desktop/dashboard_qt.py --port /dev/rfcomm0 --baud 115200
 """
 
 from __future__ import annotations
@@ -24,7 +39,7 @@ import argparse
 import math
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ground_station import GroundStation  # noqa: E402
@@ -40,54 +55,307 @@ except ImportError:
     except ImportError as exc:
         raise SystemExit(
             "未检测到 PySide6 或 PyQt5，请先安装其一：\n"
-            "  pip install PySide6 pyserial\n"
-            "  或 sudo apt install python3-pyqt5 python3-serial"
+            "  sudo apt install -y python3-pyqt5 python3-serial\n"
+            "  然后用 /usr/bin/python3 host/desktop/dashboard_qt.py 启动"
         ) from exc
 
+
+def _qenum(owner, name: str, group: str):
+    """兼容 PyQt5 扁平枚举（Qt.AlignCenter）与 PySide6/PyQt6 作用域枚举（Qt.AlignmentFlag.AlignCenter）。"""
+    val = getattr(owner, name, None)
+    if val is None:
+        val = getattr(getattr(owner, group), name)
+    return val
+
+
 Qt = QtCore.Qt
-AlignCenter = getattr(Qt, "AlignCenter", None) or Qt.AlignmentFlag.AlignCenter
-Horizontal = getattr(Qt, "Horizontal", None) or Qt.Orientation.Horizontal
-Key_Space = getattr(Qt, "Key_Space", None) or Qt.Key.Key_Space
-Antialiasing = getattr(QtGui.QPainter, "Antialiasing", None) or QtGui.QPainter.RenderHint.Antialiasing
-DashLine = getattr(Qt, "DashLine", None) or Qt.PenStyle.DashLine
-NoPen = getattr(Qt, "NoPen", None) or Qt.PenStyle.NoPen
+AlignCenter = _qenum(Qt, "AlignCenter", "AlignmentFlag")
+AlignLeft = _qenum(Qt, "AlignLeft", "AlignmentFlag")
+AlignVCenter = _qenum(Qt, "AlignVCenter", "AlignmentFlag")
+Horizontal = _qenum(Qt, "Horizontal", "Orientation")
+LeftButton = _qenum(Qt, "LeftButton", "MouseButton")
+DashLine = _qenum(Qt, "DashLine", "PenStyle")
+DotLine = _qenum(Qt, "DotLine", "PenStyle")
+NoPen = _qenum(Qt, "NoPen", "PenStyle")
+NoBrush = _qenum(Qt, "NoBrush", "BrushStyle")
+NoFocus = _qenum(Qt, "NoFocus", "FocusPolicy")
+ClickFocus = _qenum(Qt, "ClickFocus", "FocusPolicy")
+Antialiasing = _qenum(QtGui.QPainter, "Antialiasing", "RenderHint")
+EV_KEY_PRESS = _qenum(QtCore.QEvent, "KeyPress", "Type")
+EV_KEY_RELEASE = _qenum(QtCore.QEvent, "KeyRelease", "Type")
+
+KEY = {name: _qenum(Qt, name, "Key") for name in (
+    "Key_Space", "Key_W", "Key_A", "Key_S", "Key_D", "Key_Up", "Key_Down", "Key_Left", "Key_Right",
+)}
+DRIVE_KEYS = {
+    KEY["Key_W"]: "fwd", KEY["Key_Up"]: "fwd",
+    KEY["Key_S"]: "back", KEY["Key_Down"]: "back",
+    KEY["Key_A"]: "left", KEY["Key_Left"]: "left",
+    KEY["Key_D"]: "right", KEY["Key_Right"]: "right",
+}
+
+MODE_LABELS = {0: "Manual 手动", 1: "Line 循迹", 2: "Auto 避障", 3: "Link 上位机"}
+MODE_COLORS = {0: "#1d4ed8", 1: "#7c3aed", 2: "#b45309", 3: "#0f766e"}
+LINE_WEIGHTS = (-200, -100, 0, 100, 200)  # 与 firmware/control/line.go lineWeights 一致
+SONAR_STOP_MM = 350                       # 与 firmware/app/follow/gate.go / Auto 避障阈值一致
+SEND_COALESCE_MS = 60                     # 滑条/摇杆写入合并节流周期
+LOG_TAGS = ("ALL", "TX", "RX", "ERR", "WARN", "TUNE", "SYS", "RAW")
 
 
 DARK_QSS = """
-QMainWindow, QWidget { background-color: #0d1117; color: #e6edf3; font-size: 13px; }
+QMainWindow, QDialog { background-color: #0d1117; }
+QWidget { color: #e6edf3; font-size: 13px; }
+QAbstractItemView { background-color: #0b1018; color: #e6edf3; selection-background-color: #1d4ed8; }
+QToolTip { background-color: #1e293b; color: #e6edf3; border: 1px solid #334155; padding: 4px; }
 QGroupBox {
     background-color: #141b26; border: 1px solid #243043; border-radius: 8px;
-    margin-top: 10px; padding: 10px 8px 8px 8px; font-weight: 600; color: #38bdf8;
+    margin-top: 12px; padding: 12px 10px 10px 10px; font-weight: 600; color: #38bdf8;
 }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }
+QTabWidget::pane { border: 1px solid #243043; border-radius: 8px; background-color: #111824; top: -1px; }
+QTabBar::tab {
+    background-color: #161f2e; color: #94a3b8; border: 1px solid #243043;
+    border-bottom: none; border-top-left-radius: 7px; border-top-right-radius: 7px;
+    padding: 8px 18px; margin-right: 4px; font-weight: 600;
+}
+QTabBar::tab:selected { background-color: #1d4ed8; color: #ffffff; border-color: #3b82f6; }
+QTabBar::tab:hover:!selected { background-color: #1f2b3e; color: #e6edf3; }
 QPushButton {
     background-color: #1f2937; color: #f8fafc; border: 1px solid #334155;
-    border-radius: 6px; padding: 5px 10px; font-weight: 500;
+    border-radius: 6px; padding: 6px 12px; font-weight: 500;
 }
 QPushButton:hover { border-color: #38bdf8; background-color: #273549; }
 QPushButton:pressed { background-color: #0f172a; }
-QPushButton#btnStop { background-color: #b91c1c; border-color: #ef4444; font-weight: 700; padding: 6px 14px; }
+QPushButton:checked { background-color: #1d4ed8; border-color: #60a5fa; color: #ffffff; font-weight: 700; }
+QPushButton:disabled { color: #475569; border-color: #1e293b; }
+QPushButton#btnStop { background-color: #b91c1c; border-color: #ef4444; font-weight: 800; padding: 7px 18px; }
 QPushButton#btnStop:hover { background-color: #dc2626; }
-QPushButton#btnPrimary { background-color: #1d4ed8; border-color: #3b82f6; }
+QPushButton#btnPrimary { background-color: #1d4ed8; border-color: #3b82f6; font-weight: 600; }
 QPushButton#btnPrimary:hover { background-color: #2563eb; }
-QPushButton#btnTeal { background-color: #0f766e; border-color: #14b8a6; }
+QPushButton#btnArm { background-color: #15803d; border-color: #22c55e; font-weight: 700; }
+QPushButton#btnArm:hover { background-color: #16a34a; }
+QPushButton#btnTeal { background-color: #0f766e; border-color: #14b8a6; font-weight: 600; }
 QPushButton#btnTeal:hover { background-color: #0d9488; }
 QComboBox, QSpinBox, QPlainTextEdit {
     background-color: #0b1018; color: #f8fafc; border: 1px solid #334155;
-    border-radius: 5px; padding: 3px 6px;
+    border-radius: 6px; padding: 4px 8px;
 }
 QSpinBox:focus, QComboBox:focus { border-color: #38bdf8; }
-QLabel#kpiVal { font-family: monospace; font-size: 13px; font-weight: 600; color: #34d399; }
-QLabel#kpiWarn { font-family: monospace; font-size: 13px; font-weight: 600; color: #f87171; }
+QCheckBox { spacing: 6px; }
+QSlider::groove:horizontal { height: 6px; background: #1e293b; border-radius: 3px; }
+QSlider::handle:horizontal { background: #38bdf8; width: 16px; margin: -6px 0; border-radius: 8px; }
+QSlider::sub-page:horizontal { background: #1d4ed8; border-radius: 3px; }
+QFrame#metricCard { background-color: #0b1018; border: 1px solid #223045; border-radius: 8px; }
+QLabel#banner { border-radius: 7px; padding: 7px 10px; font-weight: 600; }
+QLabel#hint { color: #94a3b8; font-size: 12px; }
+QSplitter::handle { background-color: #0d1117; }
 """
 
 
-class ChassisCanvas(QtWidgets.QWidget):
-    """QPainter 2D 底盘态势图：声呐雷达扇区、5 路循迹 LED、左右红外灯、左右轮速柱。"""
+def pill_style(bg: str, fg: str = "#ffffff", border: str = "") -> str:
+    bd = border or bg
+    return (
+        f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+        "border-radius: 11px; padding: 3px 10px; font-weight: 700; font-size: 12px;"
+    )
+
+
+PILL_OFF = pill_style("#1e293b", "#94a3b8", "#334155")
+PILL_OK = pill_style("#065f46", "#d1fae5", "#10b981")
+PILL_WARN = pill_style("#78350f", "#fef3c7", "#f59e0b")
+PILL_BAD = pill_style("#b91c1c", "#ffffff", "#f87171")
+PILL_INFO = pill_style("#1e3a8a", "#dbeafe", "#3b82f6")
+CARD_VAL_STYLE = "font-size: 16px; font-weight: 700; font-family: monospace; background: transparent; "
+
+BANNER_STYLES = {
+    "ok": "background-color: #052e1f; color: #6ee7b7; border: 1px solid #10b981;",
+    "warn": "background-color: #3b2405; color: #fcd34d; border: 1px solid #f59e0b;",
+    "bad": "background-color: #3f0d0d; color: #fca5a5; border: 1px solid #ef4444;",
+    "info": "background-color: #0c1f3f; color: #93c5fd; border: 1px solid #3b82f6;",
+    "off": "background-color: #111827; color: #94a3b8; border: 1px solid #334155;",
+}
+
+
+def line_error(mask: int) -> Optional[int]:
+    """复现 firmware/control/line.go LineError：有效路的权重整数平均；全灭返回 None。"""
+    active = [LINE_WEIGHTS[i] for i in range(5) if mask & (1 << i)]
+    if not active:
+        return None
+    return int(sum(active) / len(active))
+
+
+def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
+    """按固件 control.HostAllows 规则推导当前权限。
+
+    返回 (level, text, drive_ok, tune_ok)：
+      PERM_DRIVE：mode==Link 且 armed（否则 SetDrive/SetWheel 返回 UNSUPPORTED / NOT_ARMED）
+      PERM_TUNE ：!armed 或 mode==Link（否则调参/舵机/Level 返回 BUSY）
+    """
+    if not snap.get("connected"):
+        return "off", "未连接：控件仅本地预览，不会下发任何帧。", False, False
+    tel = snap["telemetry"]
+    link = tel["mode"] == 3
+    armed = tel["armed"]
+    tune_ok = (not armed) or link
+    if tel["failsafe"] and not armed:
+        return "bad", "FAILSAFE：固件已因超时/急停解除武装。确认安全后点击「Link + Arm」重新进入。", False, True
+    if link and armed:
+        if snap.get("uart_drive"):
+            return ("ok", "PERM_DRIVE ✔ Link+Armed：摇杆/键盘/轮控实时生效（150ms 保活，固件 500ms 无帧自动停车）；"
+                    "调参与舵机标定同样允许。", True, True)
+        return "warn", "Link+Armed，但上位机驾驶保活未开启：点击「Link + Arm」开启 150ms 续期。", False, True
+    if link:
+        return "warn", "Link 但未武装：驾驶命令将返回 NOT_ARMED；调参/舵机允许。点击「Link + Arm」开始驾驶。", False, True
+    if not armed:
+        return ("info", f"{tel['mode_name']} 未武装：PERM_TUNE ✔ 可调参、舵机/云台标定、Level；"
+                "驾驶需切到 Link 并武装。", False, True)
+    return ("bad", f"{tel['mode_name']} 已武装（PS2/板载控制中）：调参/舵机返回 BUSY，驾驶返回 UNSUPPORTED。"
+            "先解除武装或切到 Link。", False, tune_ok)
+
+
+# ============================================================================ 自绘控件
+class JoystickPad(QtWidgets.QWidget):
+    """2D 弹簧回中虚拟摇杆：上推 = 油门正，右推 = 右转正。松手立即回到 (0, 0)，可选 Hold 锁定。"""
+
+    DEADZONE = 0.06
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(310, 240)
+        self.setMinimumSize(220, 220)
+        self.setFocusPolicy(ClickFocus)  # 点击摇杆即把焦点从输入框移走，键盘驾驶立即可用
+        self.on_change: Optional[Callable[[int, int, bool], None]] = None  # (turn, throttle, released)
+        self.hold = False
+        self.live = False  # 是否处于 PERM_DRIVE（仅影响绘制颜色/提示）
+        self._x = 0.0
+        self._y = 0.0
+        self._dragging = False
+        self._external = False
+
+    # ---- 公共接口
+    def value(self) -> Tuple[int, int]:
+        return int(round(self._x * 100)), int(round(self._y * 100))
+
+    def set_external(self, turn: int, throttle: int) -> None:
+        """键盘驾驶时同步显示外部输入（不触发回调）。"""
+        if self._dragging:
+            return
+        self._external = bool(turn or throttle)
+        self._x = max(-1.0, min(1.0, turn / 100.0))
+        self._y = max(-1.0, min(1.0, throttle / 100.0))
+        self.update()
+
+    def recenter(self, notify: bool = True) -> None:
+        self._x = self._y = 0.0
+        self._dragging = False
+        self._external = False
+        self.update()
+        if notify and self.on_change:
+            self.on_change(0, 0, True)
+
+    # ---- 几何
+    def _geom(self) -> Tuple[float, float, float]:
+        w, h = self.width(), self.height()
+        r = min(w, h) * 0.5 - 28
+        return w * 0.5, h * 0.5, max(20.0, r)
+
+    def _set_from_pos(self, pos) -> None:
+        cx, cy, r = self._geom()
+        dx = (pos.x() - cx) / r
+        dy = -(pos.y() - cy) / r
+        mag = math.hypot(dx, dy)
+        if mag > 1.0:
+            dx, dy = dx / mag, dy / mag
+        if abs(dx) < self.DEADZONE:
+            dx = 0.0
+        if abs(dy) < self.DEADZONE:
+            dy = 0.0
+        self._x, self._y = dx, dy
+        self.update()
+        if self.on_change:
+            t, thr = self.value()
+            self.on_change(t, thr, False)
+
+    @staticmethod
+    def _event_pos(ev):
+        return ev.position() if hasattr(ev, "position") else ev.pos()
+
+    def mousePressEvent(self, ev) -> None:
+        if ev.button() == LeftButton:
+            self._dragging = True
+            self._external = False
+            self._set_from_pos(self._event_pos(ev))
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._dragging:
+            self._set_from_pos(self._event_pos(ev))
+
+    def mouseReleaseEvent(self, ev) -> None:
+        if ev.button() == LeftButton and self._dragging:
+            self._dragging = False
+            if not self.hold:
+                self.recenter(notify=True)
+
+    def paintEvent(self, _ev) -> None:
+        p = QtGui.QPainter(self)
+        p.setRenderHint(Antialiasing)
+        cx, cy, r = self._geom()
+        p.fillRect(self.rect(), QtGui.QColor("#0b1018"))
+        ring = QtGui.QColor("#10b981") if self.live else QtGui.QColor("#475569")
+
+        p.setPen(QtGui.QPen(ring, 2.0))
+        p.setBrush(QtGui.QColor("#111a28"))
+        p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+        p.setPen(QtGui.QPen(QtGui.QColor("#1f2b3e"), 1.0, DashLine))
+        p.setBrush(NoBrush)
+        p.drawEllipse(QtCore.QPointF(cx, cy), r * 0.5, r * 0.5)
+        p.drawLine(QtCore.QPointF(cx - r, cy), QtCore.QPointF(cx + r, cy))
+        p.drawLine(QtCore.QPointF(cx, cy - r), QtCore.QPointF(cx, cy + r))
+        # 死区方框
+        dz = r * self.DEADZONE
+        p.setPen(QtGui.QPen(QtGui.QColor("#334155"), 1.0))
+        p.drawRect(QtCore.QRectF(cx - dz, cy - dz, dz * 2, dz * 2))
+
+        p.setPen(QtGui.QColor("#64748b"))
+        f = p.font()
+        f.setPointSize(8)
+        p.setFont(f)
+        p.drawText(QtCore.QRectF(cx - 40, cy - r - 2, 80, 14), AlignCenter, "前进 +")
+        p.drawText(QtCore.QRectF(cx - 40, cy + r - 12, 80, 14), AlignCenter, "后退 −")
+        p.drawText(QtCore.QRectF(cx - r + 2, cy - 16, 40, 14), AlignLeft, "左")
+        p.drawText(QtCore.QRectF(cx + r - 22, cy - 16, 20, 14), AlignLeft, "右")
+
+        kx, ky = cx + self._x * r, cy - self._y * r
+        vec_col = QtGui.QColor("#fbbf24") if self._external else QtGui.QColor("#38bdf8")
+        if not self.live:
+            vec_col = QtGui.QColor("#64748b")
+        p.setPen(QtGui.QPen(vec_col, 3.0))
+        p.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(kx, ky))
+        p.setPen(QtGui.QPen(QtGui.QColor("#e2e8f0"), 1.5))
+        p.setBrush(vec_col)
+        p.drawEllipse(QtCore.QPointF(kx, ky), 15, 15)
+
+        t, thr = self.value()
+        f.setPointSize(9)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QtGui.QColor("#e2e8f0"))
+        txt = f"油门 {thr:+d}  转向 {t:+d}"
+        if self.hold:
+            txt += "  [HOLD]"
+        p.drawText(QtCore.QRectF(0, self.height() - 16, self.width(), 14), AlignCenter, txt)
+        if not self.live:
+            p.setPen(QtGui.QColor("#f59e0b"))
+            p.drawText(QtCore.QRectF(0, 2, self.width(), 14), AlignCenter, "预览：未 Link+Armed，不会驱动车轮")
+
+
+class ChassisCanvas(QtWidgets.QWidget):
+    """QPainter 2D 底盘态势图（俯视，车头朝上）。"""
+
+    SONAR_RANGE_MM = 2000.0
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(340, 330)
         self._snap: dict = {}
 
     def update_snapshot(self, snap: dict) -> None:
@@ -100,82 +368,174 @@ class ChassisCanvas(QtWidgets.QWidget):
         w, h = self.width(), self.height()
         p.fillRect(0, 0, w, h, QtGui.QColor("#0b1018"))
         if not self._snap:
+            p.setPen(QtGui.QColor("#64748b"))
+            p.drawText(self.rect(), AlignCenter, "等待连接…")
             return
 
-        tel = self._snap["telemetry"]
-        cx, cy = w * 0.5, h * 0.56
+        snap = self._snap
+        tel = snap["telemetry"]
         dist = tel["distance_mm"]
-        sonar_ang = self._snap.get("sonar_angle", 90)
+        sonar_ang = snap.get("sonar_angle", 90)
+        steer_ang = snap.get("steer_angle", 90)
+        cx, cy = w * 0.5, h * 0.60  # 车体中心
+        body_w, body_h = 72.0, 104.0
+        nose_y = cy - body_h * 0.5
+        radar_r = min(w * 0.46, nose_y - 26)
 
-        # 1. 前方声呐雷达扇区（<350mm 变红警示）
-        r_px = min(w, h) * (0.36 if dist == 0xFFFF else max(0.11, min(0.36, dist / 1600.0 * 0.36)))
-        scol = QtGui.QColor("#ef4444") if (dist != 0xFFFF and dist < 350) else QtGui.QColor("#34d399")
-        fill_col = QtGui.QColor(scol)
-        fill_col.setAlpha(60)
-        p.setBrush(fill_col)
-        p.setPen(QtGui.QPen(scol, 1.5))
-        # Qt drawPie 角度单位为 1/16 度，90° 为正上方
-        center_deg = 90.0 + (sonar_ang - 90.0)
-        rect = QtCore.QRectF(cx - r_px, cy - 42 - r_px, r_px * 2, r_px * 2)
-        p.drawPie(rect, int((center_deg - 16) * 16), int(32 * 16))
+        # ---- 1. 告警光晕（避障中 / 障碍）
+        if tel["avoiding"] or tel["obstacle"]:
+            glow = QtGui.QColor("#f97316" if tel["avoiding"] else "#ef4444")
+            glow.setAlpha(55)
+            p.setPen(NoPen)
+            p.setBrush(glow)
+            p.drawRoundedRect(QtCore.QRectF(cx - body_w * 0.5 - 14, cy - body_h * 0.5 - 14,
+                                            body_w + 28, body_h + 28), 18, 18)
 
-        p.setPen(scol)
-        dist_lbl = "N/A (0xFFFF)" if dist == 0xFFFF else f"{dist} mm"
-        p.drawText(QtCore.QRectF(0, 4, w, 20), AlignCenter, f"Sonar: {dist_lbl}  |  Servo: {sonar_ang}°")
+        # ---- 2. 声呐云台扇区 + 距离环（0..2000mm 线性；350mm 停车环）
+        def mm_to_px(mm: float) -> float:
+            return radar_r * max(0.0, min(1.0, mm / self.SONAR_RANGE_MM))
 
-        # 2. 车身底盘与四轮
+        p.setBrush(NoBrush)
+        p.setPen(QtGui.QPen(QtGui.QColor("#1e293b"), 1.0, DotLine))
+        for mm in (500, 1000, 1500, 2000):
+            rr = mm_to_px(mm)
+            p.drawArc(QtCore.QRectF(cx - rr, nose_y - rr, rr * 2, rr * 2), 0, 180 * 16)
+        rs = mm_to_px(SONAR_STOP_MM)
+        p.setPen(QtGui.QPen(QtGui.QColor("#ef4444"), 1.2, DashLine))
+        p.drawArc(QtCore.QRectF(cx - rs, nose_y - rs, rs * 2, rs * 2), 0, 180 * 16)
+
+        valid = dist != 0xFFFF
+        near = valid and dist < SONAR_STOP_MM
+        scol = QtGui.QColor("#ef4444") if near else QtGui.QColor("#34d399")
+        # 云台 90° = 正前；角度增大朝左（与 drawPie 的逆时针角一致）
+        r_hit = mm_to_px(dist) if valid else radar_r
+        fill = QtGui.QColor(scol)
+        fill.setAlpha(70 if valid else 25)
+        p.setBrush(fill)
+        p.setPen(QtGui.QPen(scol, 1.4))
+        p.drawPie(QtCore.QRectF(cx - r_hit, nose_y - r_hit, r_hit * 2, r_hit * 2),
+                  int((sonar_ang - 15) * 16), int(30 * 16))
+        # 中轴线
+        rad = math.radians(sonar_ang)
+        p.setPen(QtGui.QPen(QtGui.QColor("#475569"), 1.0, DashLine))
+        p.drawLine(QtCore.QPointF(cx, nose_y),
+                   QtCore.QPointF(cx + radar_r * math.cos(rad), nose_y - radar_r * math.sin(rad)))
+
+        # ---- 3. 车体 + 轮子（前轮按舵机角度偏转）
         p.setBrush(QtGui.QColor("#1e293b"))
         p.setPen(QtGui.QPen(QtGui.QColor("#38bdf8"), 2.0))
-        p.drawRoundedRect(QtCore.QRectF(cx - 38, cy - 46, 76, 94), 8, 8)
-        # 车头朝向箭头
-        p.setPen(QtGui.QPen(QtGui.QColor("#fbbf24"), 2.5))
-        p.drawLine(QtCore.QPointF(cx, cy + 10), QtCore.QPointF(cx, cy - 30))
-        p.drawLine(QtCore.QPointF(cx, cy - 30), QtCore.QPointF(cx - 7, cy - 20))
-        p.drawLine(QtCore.QPointF(cx, cy - 30), QtCore.QPointF(cx + 7, cy - 20))
+        p.drawRoundedRect(QtCore.QRectF(cx - body_w * 0.5, cy - body_h * 0.5, body_w, body_h), 9, 9)
 
-        # 3. 5 路循迹 LED (T1..T5)
-        lmask = tel["line_mask"]
-        for i in range(5):
-            lx = cx - 30 + i * 15
-            on = bool(lmask & (1 << i))
-            p.setBrush(QtGui.QColor("#fbbf24") if on else QtGui.QColor("#1e293b"))
+        def draw_wheel(x: float, y: float, ang_deg: float, color: str) -> None:
+            p.save()
+            p.translate(x, y)
+            p.rotate(ang_deg)
             p.setPen(QtGui.QPen(QtGui.QColor("#94a3b8"), 1.0))
-            p.drawEllipse(QtCore.QPointF(lx, cy - 55), 5.0, 5.0)
+            p.setBrush(QtGui.QColor(color))
+            p.drawRoundedRect(QtCore.QRectF(-6, -14, 12, 28), 3, 3)
+            p.restore()
 
-        # 4. 左右红外障碍灯
+        steer_dev = -(steer_ang - 90.0)  # 舵机 >90 向左（逆时针），画布 rotate 正为顺时针
+        steer_dev = max(-40.0, min(40.0, steer_dev))
+        max_cps = max(1000.0, snap["max_pulses"][0] * 20.0)
+        sl, sr = tel["speed_l"], tel["speed_r"]
+
+        def spd_col(v: int) -> str:
+            if abs(v) < 20:
+                return "#334155"
+            return "#10b981" if v > 0 else "#f87171"
+
+        fy, ry = cy - body_h * 0.32, cy + body_h * 0.32
+        draw_wheel(cx - body_w * 0.5 - 8, fy, steer_dev, "#334155")
+        draw_wheel(cx + body_w * 0.5 + 8, fy, steer_dev, "#334155")
+        draw_wheel(cx - body_w * 0.5 - 8, ry, 0.0, spd_col(sl))
+        draw_wheel(cx + body_w * 0.5 + 8, ry, 0.0, spd_col(sr))
+
+        # ---- 4. 指令矢量（遥测 throttle/turn）
+        thr, trn = tel["throttle"], tel["turn"]
+        vx, vy = cx + trn * 0.28, cy - thr * 0.36
+        p.setPen(QtGui.QPen(QtGui.QColor("#fbbf24"), 2.6))
+        p.drawLine(QtCore.QPointF(cx, cy + 6), QtCore.QPointF(vx, vy))
+        p.setBrush(QtGui.QColor("#fbbf24"))
+        p.drawEllipse(QtCore.QPointF(vx, vy), 3.5, 3.5)
+
+        # ---- 5. 5 路循迹 LED + 加权误差条（-200..200）
+        lmask = tel["line_mask"]
+        led_y = nose_y + 12
+        for i in range(5):
+            lx = cx - 28 + i * 14
+            on = bool(lmask & (1 << i))
+            p.setBrush(QtGui.QColor("#fbbf24") if on else QtGui.QColor("#0f172a"))
+            p.setPen(QtGui.QPen(QtGui.QColor("#94a3b8"), 1.0))
+            p.drawEllipse(QtCore.QPointF(lx, led_y), 5, 5)
+        err = line_error(lmask)
+        bar_y = led_y + 11
+        p.setPen(QtGui.QPen(QtGui.QColor("#334155"), 1.0))
+        p.drawLine(QtCore.QPointF(cx - 30, bar_y), QtCore.QPointF(cx + 30, bar_y))
+        if err is not None:
+            ex = cx + err / 200.0 * 28
+            p.setPen(QtGui.QPen(QtGui.QColor("#fbbf24"), 3.0))
+            p.drawLine(QtCore.QPointF(cx, bar_y), QtCore.QPointF(ex, bar_y))
+
+        # ---- 6. 左右红外障碍灯（车头两角）
         ir = tel["ir_mask"]
-        p.setBrush(QtGui.QColor("#ef4444") if (ir & 1) else QtGui.QColor("#1e293b"))
-        p.drawEllipse(QtCore.QPointF(cx - 36, cy - 42), 4.5, 4.5)
-        p.setBrush(QtGui.QColor("#ef4444") if (ir & 2) else QtGui.QColor("#1e293b"))
-        p.drawEllipse(QtCore.QPointF(cx + 36, cy - 42), 4.5, 4.5)
+        for bit, sx in ((1, -1), (2, 1)):
+            on = bool(ir & bit)
+            p.setBrush(QtGui.QColor("#ef4444") if on else QtGui.QColor("#0f172a"))
+            p.setPen(QtGui.QPen(QtGui.QColor("#fca5a5") if on else QtGui.QColor("#475569"), 1.2))
+            p.drawEllipse(QtCore.QPointF(cx + sx * (body_w * 0.5 - 6), nose_y + 4), 5, 5)
 
-        # 5. 左右轮速柱状条
-        max_cps = max(1000.0, self._snap["max_pulses"][0] * 20.0)
-        for side, spd, bx in (("L", tel["speed_l"], cx - 95), ("R", tel["speed_r"], cx + 77)):
+        # ---- 7. 左右轮速柱（底部两侧）
+        bar_h = 70.0
+        for side, spd, bx in (("L", sl, 14.0), ("R", sr, w - 34.0)):
             frac = max(-1.0, min(1.0, spd / max_cps))
-            bh = abs(frac) * 58.0
-            by = cy - bh if frac >= 0 else cy
+            base_y = h - 40.0 - bar_h * 0.5
+            p.setPen(QtGui.QPen(QtGui.QColor("#1e293b"), 1.0))
+            p.setBrush(QtGui.QColor("#0f172a"))
+            p.drawRect(QtCore.QRectF(bx, base_y - bar_h * 0.5, 20, bar_h))
+            hh = abs(frac) * bar_h * 0.5
             p.setPen(NoPen)
-            p.setBrush(QtGui.QColor("#34d399") if frac >= 0 else QtGui.QColor("#f87171"))
-            p.drawRect(QtCore.QRectF(bx, by, 18, bh))
+            p.setBrush(QtGui.QColor("#10b981") if frac >= 0 else QtGui.QColor("#f87171"))
+            p.drawRect(QtCore.QRectF(bx, base_y - hh if frac >= 0 else base_y, 20, hh))
             p.setPen(QtGui.QColor("#cbd5e1"))
-            p.drawText(QtCore.QRectF(bx - 16, cy + 56, 50, 28), AlignCenter, f"{side}:{spd}")
+            p.drawText(QtCore.QRectF(bx - 14, base_y + bar_h * 0.5 + 2, 48, 16), AlignCenter, f"{side} {spd}")
 
-        # 6. 底部偏航与转向读数
-        p.setPen(QtGui.QColor("#e2e8f0"))
-        p.drawText(
-            QtCore.QRectF(0, h - 22, w, 18),
-            AlignCenter,
-            f"Yaw: {tel['yaw_deg']:+.1f}°   |   Steer: {self._snap.get('steer_angle', 90)}°",
-        )
+        # ---- 8. 偏航罗盘（右上角）
+        yaw = tel["yaw_deg"]
+        kc = QtCore.QPointF(w - 36, 36)
+        p.setPen(QtGui.QPen(QtGui.QColor("#334155"), 1.5))
+        p.setBrush(QtGui.QColor("#0f172a"))
+        p.drawEllipse(kc, 24, 24)
+        yr = math.radians(yaw)
+        p.setPen(QtGui.QPen(QtGui.QColor("#a78bfa"), 2.4))
+        p.drawLine(kc, QtCore.QPointF(kc.x() - 20 * math.sin(yr), kc.y() - 20 * math.cos(yr)))
+        p.setPen(QtGui.QColor("#cbd5e1"))
+        p.drawText(QtCore.QRectF(w - 72, 62, 72, 16), AlignCenter, f"{yaw:+.1f}°")
+
+        # ---- 9. 顶部文字
+        p.setPen(scol)
+        dist_lbl = "无回波" if not valid else f"{dist} mm"
+        p.drawText(QtCore.QRectF(8, 6, w - 90, 18), AlignLeft | AlignVCenter,
+                   f"声呐 {dist_lbl} · 云台 {sonar_ang}°")
+        p.setPen(QtGui.QColor("#94a3b8"))
+        p.drawText(QtCore.QRectF(8, 24, w - 90, 18), AlignLeft | AlignVCenter,
+                   f"转向舵机 {steer_ang}° ({snap.get('steer_pulse', 1500)}µs)")
+        tags = []
+        if tel["avoiding"]:
+            tags.append("避障中")
+        if tel["obstacle"]:
+            tags.append("障碍!")
+        if tags:
+            p.setPen(QtGui.QColor("#fb923c"))
+            p.drawText(QtCore.QRectF(0, h - 20, w, 18), AlignCenter, " · ".join(tags))
 
 
 class ScopeCanvas(QtWidgets.QWidget):
-    """超轻量 QPainter 示波器组件（<1ms/帧），支持多通道曲线与水平警戒线。"""
+    """超轻量 QPainter 示波器组件（<1ms/帧），支持多通道曲线与水平参考线。"""
 
     def __init__(self, title: str, y_min: float, y_max: float, ref_y: Optional[float] = None, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(105)
+        self.setMinimumHeight(130)
         self.title = title
         self.default_ymin = y_min
         self.default_ymax = y_max
@@ -194,15 +554,13 @@ class ScopeCanvas(QtWidgets.QWidget):
         w, h = self.width(), self.height()
         p.fillRect(0, 0, w, h, QtGui.QColor("#0b1018"))
 
-        # 网格与边框
-        pad_l, pad_r, pad_t, pad_b = 46, 10, 22, 10
+        pad_l, pad_r, pad_t, pad_b = 54, 12, 24, 12
         pw, ph = max(10, w - pad_l - pad_r), max(10, h - pad_t - pad_b)
         p.setPen(QtGui.QPen(QtGui.QColor("#1e293b"), 1.0))
         for i in range(5):
             y = pad_t + ph * i / 4.0
             p.drawLine(int(pad_l), int(y), int(w - pad_r), int(y))
 
-        # 动态量程（带保底，避免静止 0 值时曲线消失）
         vals = [v for _, _, arr in self._series for v in arr if v is not None and math.isfinite(v)]
         ymin, ymax = self.default_ymin, self.default_ymax
         if vals:
@@ -217,33 +575,30 @@ class ScopeCanvas(QtWidgets.QWidget):
         def map_y(v: float) -> float:
             return pad_t + ph * (1.0 - (v - ymin) / (ymax - ymin))
 
-        # Y 轴刻度与标题
         p.setPen(QtGui.QColor("#94a3b8"))
-        p.drawText(4, pad_t + 8, f"{ymax:.0f}")
-        p.drawText(4, int(pad_t + ph), f"{ymin:.0f}")
+        p.drawText(6, pad_t + 8, f"{ymax:.0f}")
+        p.drawText(6, int(pad_t + ph), f"{ymin:.0f}")
         p.setPen(QtGui.QColor("#e2e8f0"))
-        p.drawText(pad_l, 15, self.title)
+        p.drawText(pad_l, 16, self.title)
 
-        # 水平参考线（如 350mm 急停线或 Auto-Tune 目标值）
         if self.ref_y is not None and ymin <= self.ref_y <= ymax:
             ry = map_y(self.ref_y)
-            pen = QtGui.QPen(QtGui.QColor("#ef4444"), 1.1, DashLine)
-            p.setPen(pen)
+            p.setPen(QtGui.QPen(QtGui.QColor("#ef4444"), 1.2, DashLine))
             p.drawLine(int(pad_l), int(ry), int(w - pad_r), int(ry))
 
-        # 绘制各通道折线与右上角图例
         lx = w - pad_r - 6
         for name, color_hex, arr in reversed(self._series):
-            col = QtGui.QColor(color_hex)
-            p.setPen(col)
-            lx -= len(name) * 7 + 16
-            p.drawText(int(lx), 15, f"■ {name}")
+            last = next((v for v in reversed(arr) if v is not None and math.isfinite(v)), None)
+            label = f"■ {name}" + (f" {last:.0f}" if last is not None else "")
+            p.setPen(QtGui.QColor(color_hex))
+            lx -= len(label) * 7 + 14
+            p.drawText(int(lx), 16, label)
 
         for _name, color_hex, arr in self._series:
             n = len(arr)
             if n < 2:
                 continue
-            p.setPen(QtGui.QPen(QtGui.QColor(color_hex), 1.6))
+            p.setPen(QtGui.QPen(QtGui.QColor(color_hex), 1.8))
             path = QtGui.QPainterPath()
             started = False
             for i, v in enumerate(arr):
@@ -260,235 +615,643 @@ class ScopeCanvas(QtWidgets.QWidget):
             p.drawPath(path)
 
 
+# ============================================================================ 主窗口
 class QtGroundStationWindow(QtWidgets.QMainWindow):
     def __init__(self, gs: GroundStation, initial_port: str = "", initial_baud: int = 115200) -> None:
         super().__init__()
         self.gs = gs
-        self.setWindowTitle(f"TinyGo STM32 原生上位机 ({QT_BINDING} 60fps)")
-        self.resize(1380, 860)
+        self.setWindowTitle(f"TinyGo STM32 上位机 · {QT_BINDING}")
+        self.resize(1440, 900)
         self.setStyleSheet(DARK_QSS)
 
-        self._last_log_count = 0
-        self._build_ui(initial_port, initial_baud)
+        self._pending: Dict[str, Callable[[], None]] = {}  # 60ms 合并节流队列
+        self._keys: set = set()
+        self._last_log_seq = -1
+        self._last_log_filter = ""
+        self._last_mode_id = -1
+        self._last_level_synced: Optional[int] = None
+        self._scope_paused = False
 
-        # 60ms 轻量刷新定时器（QPainter 单帧 <2ms，UI 完全零卡顿）
+        self._build_ui(initial_port, initial_baud)
+        self.pad.setFocus()  # 启动时不要把焦点留在可编辑串口框里，否则键盘驾驶被屏蔽
+
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+        self._flush_timer = QtCore.QTimer(self)
+        self._flush_timer.timeout.connect(self._flush_pending)
+        self._flush_timer.start(SEND_COALESCE_MS)
+
         self._timer = QtCore.QTimer(self)
         self._timer.timeout.connect(self._refresh)
         self._timer.start(60)
 
-    def _build_ui(self, initial_port: str, initial_baud: int) -> None:
-        central = QtWidgets.QWidget()
-        self.setCentralWidget(central)
-        root = QtWidgets.QVBoxLayout(central)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(8)
+    # ------------------------------------------------------------------ 构建工具
+    @staticmethod
+    def _make_metric_card(label: str, init_val: str = "--"):
+        box = QtWidgets.QFrame()
+        box.setObjectName("metricCard")
+        v = QtWidgets.QVBoxLayout(box)
+        v.setContentsMargins(10, 6, 10, 6)
+        v.setSpacing(1)
+        k = QtWidgets.QLabel(label)
+        k.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        val = QtWidgets.QLabel(init_val)
+        val.setStyleSheet(CARD_VAL_STYLE + "color: #f8fafc;")
+        v.addWidget(k)
+        v.addWidget(val)
+        return box, val
 
-        # ---------------- 顶部连接与安全工具栏 ----------------
-        top = QtWidgets.QHBoxLayout()
-        self.cmb_port = QtWidgets.QComboBox()
-        self.cmb_port.setMinimumWidth(160)
-        self._refresh_ports(initial_port)
-
-        self.spn_baud = QtWidgets.QSpinBox()
-        self.spn_baud.setRange(9600, 921600)
-        self.spn_baud.setValue(initial_baud)
-        self.spn_baud.setFixedWidth(92)
-
-        btn_ref = QtWidgets.QPushButton("刷新串口")
-        btn_ref.clicked.connect(lambda: self._refresh_ports())
-        btn_conn = QtWidgets.QPushButton("连接串口")
-        btn_conn.setObjectName("btnPrimary")
-        btn_conn.clicked.connect(self._on_connect_serial)
-        btn_demo = QtWidgets.QPushButton("Demo 仿真")
-        btn_demo.clicked.connect(lambda: self._safe(self.gs.connect_demo))
-        btn_disc = QtWidgets.QPushButton("断开")
-        btn_disc.clicked.connect(lambda: self._safe(self.gs.disconnect))
-
-        btn_m0 = QtWidgets.QPushButton("Manual")
-        btn_m0.clicked.connect(lambda: self._safe(lambda: self.gs.set_mode(0)))
-        btn_m1 = QtWidgets.QPushButton("Line")
-        btn_m1.clicked.connect(lambda: self._safe(lambda: self.gs.set_mode(1)))
-        btn_m2 = QtWidgets.QPushButton("Auto")
-        btn_m2.clicked.connect(lambda: self._safe(lambda: self.gs.set_mode(2)))
-
-        btn_link = QtWidgets.QPushButton("Link + Arm")
-        btn_link.setObjectName("btnPrimary")
-        btn_link.clicked.connect(lambda: self._safe(self.gs.enter_link_and_arm))
-
-        btn_stop = QtWidgets.QPushButton("急停 STOP (Space)")
-        btn_stop.setObjectName("btnStop")
-        btn_stop.clicked.connect(self._on_stop)
-
-        for w in (self.cmb_port, self.spn_baud, btn_ref, btn_conn, btn_demo, btn_disc, btn_m0, btn_m1, btn_m2, btn_link, btn_stop):
-            top.addWidget(w)
-        top.addStretch(1)
-        root.addLayout(top)
-
-        # ---------------- 主体双栏 ----------------
-        body = QtWidgets.QHBoxLayout()
-        body.setSpacing(10)
-        root.addLayout(body, 1)
-
-        # 左栏：底盘态势 + 状态遥测 + 驾驶云台
-        left_col = QtWidgets.QVBoxLayout()
-        body.addLayout(left_col, 4)
-
-        grp_car = QtWidgets.QGroupBox("底盘实时态势与遥测")
-        vc = QtWidgets.QVBoxLayout(grp_car)
-        self.chassis = ChassisCanvas()
-        vc.addWidget(self.chassis, 1)
-
-        grid_kpi = QtWidgets.QGridLayout()
-        self.lbl_conn = QtWidgets.QLabel("--")
-        self.lbl_mode = QtWidgets.QLabel("--")
-        self.lbl_flags = QtWidgets.QLabel("--")
-        self.lbl_sens = QtWidgets.QLabel("--")
-        self.lbl_stats = QtWidgets.QLabel("--")
-        for lbl in (self.lbl_conn, self.lbl_mode, self.lbl_flags, self.lbl_sens, self.lbl_stats):
-            lbl.setObjectName("kpiVal")
-        grid_kpi.addWidget(QtWidgets.QLabel("连接/活跃:"), 0, 0)
-        grid_kpi.addWidget(self.lbl_conn, 0, 1)
-        grid_kpi.addWidget(QtWidgets.QLabel("模式/武装:"), 1, 0)
-        grid_kpi.addWidget(self.lbl_mode, 1, 1)
-        grid_kpi.addWidget(QtWidgets.QLabel("状态标志:"), 2, 0)
-        grid_kpi.addWidget(self.lbl_flags, 2, 1)
-        grid_kpi.addWidget(QtWidgets.QLabel("循迹/红外:"), 3, 0)
-        grid_kpi.addWidget(self.lbl_sens, 3, 1)
-        grid_kpi.addWidget(QtWidgets.QLabel("通信统计:"), 4, 0)
-        grid_kpi.addWidget(self.lbl_stats, 4, 1)
-        vc.addLayout(grid_kpi)
-        left_col.addWidget(grp_car, 3)
-
-        grp_drv = QtWidgets.QGroupBox("驾驶、档位与云台控制")
-        vd = QtWidgets.QGridLayout(grp_drv)
-        self.sl_thr, self.sp_thr = self._make_slider_pair(-100, 100, 0, lambda v: self._send_drive())
-        self.sl_trn, self.sp_trn = self._make_slider_pair(-100, 100, 0, lambda v: self._send_drive())
-        self.sl_lvl, self.sp_lvl = self._make_slider_pair(0, 90, self.gs.level, lambda v: self._safe(lambda: self.gs.set_level(v)))
-        self.sl_str, self.sp_str = self._make_slider_pair(0, 180, 90, lambda v: self._safe(lambda: self.gs.set_steering_angle(v)))
-        self.sl_son, self.sp_son = self._make_slider_pair(0, 180, 90, lambda v: self._safe(lambda: self.gs.set_sonar_angle(v)))
-
-        for row, (name, sl, sp) in enumerate([
-            ("油门 (%)", self.sl_thr, self.sp_thr),
-            ("转向", self.sl_trn, self.sp_trn),
-            ("速度档 Lv", self.sl_lvl, self.sp_lvl),
-            ("转向舵机°", self.sl_str, self.sp_str),
-            ("声呐云台°", self.sl_son, self.sp_son),
-        ]):
-            vd.addWidget(QtWidgets.QLabel(name), row, 0)
-            vd.addWidget(sl, row, 1)
-            vd.addWidget(sp, row, 2)
-
-        act_row = QtWidgets.QHBoxLayout()
-        btn_cl = QtWidgets.QPushButton("切换闭环")
-        btn_cl.clicked.connect(lambda: self._safe(lambda: self.gs.set_closed_loop(not self.gs.closed_loop)))
-        btn_yaw = QtWidgets.QPushButton("偏航清零")
-        btn_yaw.clicked.connect(lambda: self._safe(self.gs.reset_yaw))
-        btn_ping = QtWidgets.QPushButton("Ping / 同步")
-        btn_ping.clicked.connect(self._on_ping_sync)
-        for b in (btn_cl, btn_yaw, btn_ping):
-            act_row.addWidget(b)
-        vd.addLayout(act_row, 5, 0, 1, 3)
-        left_col.addWidget(grp_drv, 2)
-
-        # 右栏：实时波形 + 三套 PID 精确数字输入 + Auto-Tune + 日志
-        right_col = QtWidgets.QVBoxLayout()
-        body.addLayout(right_col, 6)
-
-        grp_scope = QtWidgets.QGroupBox("实时遥测示波器（QPainter 零卡顿）")
-        vs = QtWidgets.QVBoxLayout(grp_scope)
-        self.sc_spd = ScopeCanvas("Wheel Speed L / R (counts/s)", -500, 500)
-        self.sc_dst = ScopeCanvas("Ultrasonic Distance (mm)  [Red=350mm Stop]", 0, 2000, ref_y=350.0)
-        self.sc_yaw = ScopeCanvas("IMU Yaw (deg)", -35, 35, ref_y=0.0)
-        vs.addWidget(self.sc_spd)
-        vs.addWidget(self.sc_dst)
-        vs.addWidget(self.sc_yaw)
-        right_col.addWidget(grp_scope, 4)
-
-        grp_pid = QtWidgets.QGroupBox("三套 PID 精确数字热调 & 速度环自动整定")
-        vp = QtWidgets.QVBoxLayout(grp_pid)
-        pg = QtWidgets.QGridLayout()
-
-        self.sp_hkp, self.sp_hki, self.sp_hdb = self._make_pid_spins(self.gs.heading_pi, (0, 5000), (0, 2000), (0, 2000))
-        self.sp_lkp, self.sp_lki, self.sp_lkd = self._make_pid_spins(self.gs.line_pid, (0, 10000), (0, 10000), (0, 10000))
-        self.sp_skp, self.sp_ski, self.sp_skd = self._make_pid_spins(self.gs.speed_pid, (0, 10000), (0, 10000), (0, 10000))
-
-        btn_hpi = QtWidgets.QPushButton("下发航向 PI (0x08)")
-        btn_hpi.setObjectName("btnTeal")
-        btn_hpi.clicked.connect(lambda: self._safe(lambda: self.gs.set_heading_pi(self.sp_hkp.value(), self.sp_hki.value(), self.sp_hdb.value())))
-
-        btn_lpid = QtWidgets.QPushButton("下发循迹 PID (0x03)")
-        btn_lpid.setObjectName("btnPrimary")
-        btn_lpid.clicked.connect(lambda: self._safe(lambda: self.gs.set_line_pid(self.sp_lkp.value(), self.sp_lki.value(), self.sp_lkd.value())))
-
-        btn_spid = QtWidgets.QPushButton("下发速度 PID (0x05)")
-        btn_spid.setObjectName("btnPrimary")
-        btn_spid.clicked.connect(lambda: self._safe(lambda: self.gs.set_speed_pid(self.sp_skp.value(), self.sp_ski.value(), self.sp_skd.value())))
-
-        pid_rows = [
-            ("航向 PI (Kp/Ki/死区)", self.sp_hkp, self.sp_hki, self.sp_hdb, btn_hpi),
-            ("循迹 PID (Kp/Ki/Kd)", self.sp_lkp, self.sp_lki, self.sp_lkd, btn_lpid),
-            ("速度 PID (Kp/Ki/Kd)", self.sp_skp, self.sp_ski, self.sp_skd, btn_spid),
-        ]
-        for r, (title, a, b, c, btn) in enumerate(pid_rows):
-            pg.addWidget(QtWidgets.QLabel(title), r, 0)
-            pg.addWidget(a, r, 1)
-            pg.addWidget(b, r, 2)
-            pg.addWidget(c, r, 3)
-            pg.addWidget(btn, r, 4)
-        vp.addLayout(pg)
-
-        tune_bar = QtWidgets.QHBoxLayout()
-        btn_at = QtWidgets.QPushButton("一键 Auto-Tune 速度环")
-        btn_at.setObjectName("btnTeal")
-        btn_at.clicked.connect(lambda: self._safe(self.gs.start_autotune))
-        btn_ap = QtWidgets.QPushButton("应用最优速度 PID")
-        btn_ap.clicked.connect(lambda: self._safe(self.gs.apply_autotune_to_firmware))
-        btn_go = QtWidgets.QPushButton("导出 config.go")
-        btn_go.clicked.connect(self._on_export_go)
-        btn_csv = QtWidgets.QPushButton("保存 CSV")
-        btn_csv.clicked.connect(self._on_export_csv)
-        self.lbl_tune = QtWidgets.QLabel("Ready")
-        self.lbl_tune.setObjectName("kpiVal")
-        for w in (btn_at, btn_ap, btn_go, btn_csv, self.lbl_tune):
-            tune_bar.addWidget(w)
-        tune_bar.addStretch(1)
-        vp.addLayout(tune_bar)
-
-        self.sc_tune = ScopeCanvas("Auto-Tune Closed-Loop Step Response", 0, 200)
-        self.sc_tune.setMinimumHeight(85)
-        vp.addWidget(self.sc_tune)
-        right_col.addWidget(grp_pid, 3)
-
-        grp_log = QtWidgets.QGroupBox("协议帧与诊断日志")
-        vl = QtWidgets.QVBoxLayout(grp_log)
-        self.txt_log = QtWidgets.QPlainTextEdit()
-        self.txt_log.setReadOnly(True)
-        self.txt_log.setMaximumHeight(96)
-        vl.addWidget(self.txt_log)
-        right_col.addWidget(grp_log, 1)
-
-    def _make_slider_pair(self, lo: int, hi: int, init: int, on_val):
+    @staticmethod
+    def _make_slider_pair(lo: int, hi: int, init: int, on_val: Callable[[int], None]):
         sl = QtWidgets.QSlider(Horizontal)
         sl.setRange(lo, hi)
         sl.setValue(init)
         sp = QtWidgets.QSpinBox()
         sp.setRange(lo, hi)
         sp.setValue(init)
-        sp.setFixedWidth(68)
+        sp.setFixedWidth(78)
         sl.valueChanged.connect(sp.setValue)
         sp.valueChanged.connect(sl.setValue)
         sp.valueChanged.connect(on_val)
         return sl, sp
 
-    def _make_pid_spins(self, init_vals: List[int], r0, r1, r2):
-        out = []
-        for val, (lo, hi) in zip(init_vals, (r0, r1, r2)):
-            sp = QtWidgets.QSpinBox()
-            sp.setRange(lo, hi)
-            sp.setValue(int(val))
-            out.append(sp)
-        return out[0], out[1], out[2]
+    @staticmethod
+    def _make_spin(lo: int, hi: int, val: int, width: int = 90) -> QtWidgets.QSpinBox:
+        sp = QtWidgets.QSpinBox()
+        sp.setRange(lo, hi)
+        sp.setValue(int(val))
+        sp.setMinimumWidth(width)
+        return sp
 
+    @staticmethod
+    def _banner() -> QtWidgets.QLabel:
+        lb = QtWidgets.QLabel("")
+        lb.setObjectName("banner")
+        lb.setWordWrap(True)
+        lb.setStyleSheet(BANNER_STYLES["off"])
+        return lb
+
+    @staticmethod
+    def _hint(text: str) -> QtWidgets.QLabel:
+        lb = QtWidgets.QLabel(text)
+        lb.setObjectName("hint")
+        lb.setWordWrap(True)
+        return lb
+
+    @staticmethod
+    def _set_checked_silent(w, checked: bool) -> None:
+        if w.isChecked() != checked:
+            w.blockSignals(True)
+            w.setChecked(checked)
+            w.blockSignals(False)
+
+    @staticmethod
+    def _set_value_silent(w, value: int) -> None:
+        if w.value() != value:
+            w.blockSignals(True)
+            w.setValue(value)
+            w.blockSignals(False)
+
+    # ------------------------------------------------------------------ 主布局
+    def _build_ui(self, initial_port: str, initial_baud: int) -> None:
+        central = QtWidgets.QWidget()
+        self.setCentralWidget(central)
+        root = QtWidgets.QVBoxLayout(central)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+
+        # ---- 顶部：连接 + 安全
+        top = QtWidgets.QHBoxLayout()
+        top.setSpacing(8)
+        self.cmb_port = QtWidgets.QComboBox()
+        self.cmb_port.setEditable(True)
+        self.cmb_port.setMinimumWidth(170)
+        self._refresh_ports(initial_port)
+        self.cmb_baud = QtWidgets.QComboBox()
+        for b in (9600, 57600, 115200, 230400, 460800, 921600):
+            self.cmb_baud.addItem(str(b))
+        self.cmb_baud.setEditable(True)
+        self.cmb_baud.setCurrentText(str(initial_baud))
+        self.cmb_baud.setFixedWidth(96)
+
+        btn_ref = QtWidgets.QPushButton("刷新")
+        btn_ref.clicked.connect(lambda: self._refresh_ports(self.cmb_port.currentText()))
+        self.btn_conn = QtWidgets.QPushButton("连接串口")
+        self.btn_conn.setObjectName("btnPrimary")
+        self.btn_conn.clicked.connect(self._on_connect_serial)
+        btn_demo = QtWidgets.QPushButton("Demo 仿真")
+        btn_demo.clicked.connect(lambda: self._safe(self.gs.connect_demo))
+        btn_disc = QtWidgets.QPushButton("断开")
+        btn_disc.clicked.connect(self._on_disconnect)
+
+        btn_link = QtWidgets.QPushButton("Link + Arm")
+        btn_link.setObjectName("btnPrimary")
+        btn_link.setToolTip("SetMode(Link) → SetReady(1) → 开启 150ms SetDrive 保活")
+        btn_link.clicked.connect(lambda: self._safe(self.gs.enter_link_and_arm))
+        btn_arm = QtWidgets.QPushButton("ARM")
+        btn_arm.setObjectName("btnArm")
+        btn_arm.setToolTip("System.SetReady(1)：固件仅在 Link 模式下接受")
+        btn_arm.clicked.connect(lambda: self._safe(lambda: self.gs.set_ready(True)))
+        btn_disarm = QtWidgets.QPushButton("DISARM")
+        btn_disarm.setToolTip("System.SetReady(0)：解除武装（解除后允许调参）")
+        btn_disarm.clicked.connect(lambda: self._safe(lambda: self.gs.set_ready(False)))
+        btn_stop = QtWidgets.QPushButton("急停 STOP  (Space)")
+        btn_stop.setObjectName("btnStop")
+        btn_stop.setFocusPolicy(NoFocus)
+        btn_stop.clicked.connect(self._on_stop)
+
+        top.addWidget(QtWidgets.QLabel("串口"))
+        for w in (self.cmb_port, self.cmb_baud, btn_ref, self.btn_conn, btn_demo, btn_disc):
+            top.addWidget(w)
+        top.addStretch(1)
+        for w in (btn_link, btn_arm, btn_disarm, btn_stop):
+            top.addWidget(w)
+        root.addLayout(top)
+
+        # ---- 状态横幅
+        pills = QtWidgets.QHBoxLayout()
+        pills.setSpacing(6)
+        self.pill: Dict[str, QtWidgets.QLabel] = {}
+        for key, txt in (("tel", "未连接"), ("mode", "模式 --"), ("arm", "DISARMED"), ("fs", "FAILSAFE"),
+                         ("avoid", "AVOID"), ("obs", "OBSTACLE"), ("link", "LINK"), ("ps2", "PS2"),
+                         ("imu", "IMU"), ("cl", "闭环"), ("drv", "UART 驾驶")):
+            lb = QtWidgets.QLabel(txt)
+            lb.setStyleSheet(PILL_OFF)
+            pills.addWidget(lb)
+            self.pill[key] = lb
+        pills.addStretch(1)
+        self.lbl_stats = QtWidgets.QLabel("TX:0  RX:0  TEL:0  ERR:0")
+        self.lbl_stats.setStyleSheet("color: #94a3b8; font-family: monospace; font-size: 12px;")
+        pills.addWidget(self.lbl_stats)
+        root.addLayout(pills)
+
+        # ---- 主体：左态势 + 右 Tab（可拖动分隔）
+        split = QtWidgets.QSplitter(Horizontal)
+        root.addWidget(split, 1)
+
+        left = QtWidgets.QWidget()
+        lv = QtWidgets.QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(8)
+        grp_car = QtWidgets.QGroupBox("底盘实时态势")
+        vc = QtWidgets.QVBoxLayout(grp_car)
+        self.chassis = ChassisCanvas()
+        vc.addWidget(self.chassis, 1)
+        lv.addWidget(grp_car, 1)
+
+        cards = QtWidgets.QGridLayout()
+        cards.setSpacing(6)
+        self.card: Dict[str, QtWidgets.QLabel] = {}
+        for i, (key, label) in enumerate((("dist", "超声距离"), ("yaw", "IMU 偏航"), ("spd", "轮速 L / R (cps)"),
+                                          ("line", "循迹 / 误差"), ("cmd", "遥测油门 / 转向"), ("ir", "红外 L / R · Level"))):
+            box, val = self._make_metric_card(label)
+            cards.addWidget(box, i // 2, i % 2)
+            self.card[key] = val
+        lv.addLayout(cards)
+        split.addWidget(left)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.addTab(self._build_tab_drive(), "驾驶与执行器")
+        self.tabs.addTab(self._build_tab_scope(), "实时示波器")
+        self.tabs.addTab(self._build_tab_pid(), "PID 与标定")
+        self.tabs.addTab(self._build_tab_log(), "协议日志")
+        split.addWidget(self.tabs)
+        split.setStretchFactor(0, 4)
+        split.setStretchFactor(1, 6)
+        split.setSizes([520, 900])
+
+    # ------------------------------------------------------------------ Tab 1：驾驶与执行器
+    def _build_tab_drive(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+
+        self.banner_drive = self._banner()
+        lay.addWidget(self.banner_drive)
+
+        grp_m = QtWidgets.QGroupBox("运行模式（System.SetMode 0x10，PS2 切换也会实时高亮）")
+        hm = QtWidgets.QHBoxLayout(grp_m)
+        self._mode_btns: Dict[int, QtWidgets.QPushButton] = {}
+        for mid, label in MODE_LABELS.items():
+            b = QtWidgets.QPushButton(label)
+            b.setMinimumHeight(34)
+            b.clicked.connect(lambda _=False, m=mid: self._safe(lambda: self.gs.set_mode(m)))
+            hm.addWidget(b)
+            self._mode_btns[mid] = b
+        lay.addWidget(grp_m)
+
+        # 驾驶区：Drive / Wheel 切换
+        grp_d = QtWidgets.QGroupBox("UART 驾驶（仅 Link+Armed 生效）")
+        vd = QtWidgets.QVBoxLayout(grp_d)
+        sw = QtWidgets.QHBoxLayout()
+        self.btn_page_drive = QtWidgets.QPushButton("Drive 油门/转向 (0x01)")
+        self.btn_page_wheel = QtWidgets.QPushButton("Wheel 左/右轮直控 (0x02)")
+        for b in (self.btn_page_drive, self.btn_page_wheel):
+            b.setCheckable(True)
+            b.setFocusPolicy(NoFocus)
+            b.setMinimumWidth(220)
+            sw.addWidget(b)
+        self.btn_page_drive.setChecked(True)
+        grp_pg = QtWidgets.QButtonGroup(grp_d)
+        grp_pg.setExclusive(True)
+        grp_pg.addButton(self.btn_page_drive)
+        grp_pg.addButton(self.btn_page_wheel)
+        self.btn_page_drive.clicked.connect(lambda: self._set_drive_page(0))
+        self.btn_page_wheel.clicked.connect(lambda: self._set_drive_page(1))
+        sw.addStretch(1)
+        vd.addLayout(sw)
+
+        self.stack_drive = QtWidgets.QStackedWidget()
+        vd.addWidget(self.stack_drive, 1)
+
+        # -- Drive 页
+        pg_drive = QtWidgets.QWidget()
+        hd = QtWidgets.QHBoxLayout(pg_drive)
+        hd.setContentsMargins(0, 4, 0, 0)
+        self.pad = JoystickPad()
+        self.pad.on_change = self._on_pad_change
+        hd.addWidget(self.pad, 3)
+
+        side = QtWidgets.QGridLayout()
+        side.setVerticalSpacing(8)
+        self.chk_hold = QtWidgets.QCheckBox("Hold 锁定（松手不回中）")
+        self.chk_hold.toggled.connect(self._on_hold_toggled)
+        self.chk_kb = QtWidgets.QCheckBox("键盘驾驶 WASD / 方向键（按住生效，松开归零）")
+        self.chk_kb.setChecked(True)
+        self.chk_kb.toggled.connect(lambda _on: self._clear_keys())
+        self.sp_scale = self._make_spin(10, 100, 60, 70)
+        self.sp_scale.setSuffix(" %")
+        self.sp_scale.setToolTip("摇杆满偏对应的最大油门/转向百分比（安全限幅）")
+        self.sp_kb = self._make_spin(10, 100, 40, 70)
+        self.sp_kb.setSuffix(" %")
+        self.lbl_out = QtWidgets.QLabel("下发：油门 +0 / 转向 +0")
+        self.lbl_out.setStyleSheet("font-family: monospace; font-size: 14px; color: #fbbf24;")
+        btn_zero = QtWidgets.QPushButton("归零")
+        btn_zero.clicked.connect(lambda: self.pad.recenter(notify=True))
+
+        side.addWidget(self.chk_hold, 0, 0, 1, 2)
+        side.addWidget(self.chk_kb, 1, 0, 1, 2)
+        side.addWidget(QtWidgets.QLabel("摇杆限幅"), 2, 0)
+        side.addWidget(self.sp_scale, 2, 1)
+        side.addWidget(QtWidgets.QLabel("键盘力度"), 3, 0)
+        side.addWidget(self.sp_kb, 3, 1)
+        side.addWidget(self.lbl_out, 4, 0, 1, 2)
+        side.addWidget(btn_zero, 5, 0, 1, 2)
+        side.addWidget(self._hint("PS2 / 固件约定：前推为正油门，右推为正转向（ArcadeMix 左轮 = 油门 + 转向）。"), 6, 0, 1, 2)
+        side.setRowStretch(7, 1)
+        side_w = QtWidgets.QWidget()
+        side_w.setLayout(side)
+        hd.addWidget(side_w, 2)
+        self.stack_drive.addWidget(pg_drive)
+
+        # -- Wheel 页
+        pg_wheel = QtWidgets.QWidget()
+        gw = QtWidgets.QGridLayout(pg_wheel)
+        gw.setContentsMargins(0, 8, 0, 0)
+        gw.setVerticalSpacing(12)
+        self.sl_wl, self.sp_wl = self._make_slider_pair(-100, 100, 0, lambda _v: self._queue_wheel())
+        self.sl_wr, self.sp_wr = self._make_slider_pair(-100, 100, 0, lambda _v: self._queue_wheel())
+        self.chk_wlink = QtWidgets.QCheckBox("左右联动（同值）")
+        self.chk_wlink.toggled.connect(lambda on: on and self.sp_wr.setValue(self.sp_wl.value()))
+        self.sp_wl.valueChanged.connect(lambda v: self.chk_wlink.isChecked() and self.sp_wr.setValue(v))
+        btn_wzero = QtWidgets.QPushButton("两轮归零")
+        btn_wzero.clicked.connect(self._zero_wheels)
+        gw.addWidget(QtWidgets.QLabel("左轮 L (%)"), 0, 0)
+        gw.addWidget(self.sl_wl, 0, 1)
+        gw.addWidget(self.sp_wl, 0, 2)
+        gw.addWidget(QtWidgets.QLabel("右轮 R (%)"), 1, 0)
+        gw.addWidget(self.sl_wr, 1, 1)
+        gw.addWidget(self.sp_wr, 1, 2)
+        gw.addWidget(self.chk_wlink, 2, 1)
+        gw.addWidget(btn_wzero, 2, 2)
+        gw.addWidget(self._hint(
+            "台架标定：架空车轮，逐个给 +30% 观察转向与遥测轮速符号——正指令应得到正 counts/s；"
+            "若相反，修改 config.go 的 EncoderSignL/R 或电机极性。速度闭环开启时该值是目标速度百分比。"), 3, 0, 1, 3)
+        gw.setRowStretch(4, 1)
+        self.stack_drive.addWidget(pg_wheel)
+        lay.addWidget(grp_d, 1)
+
+        # 执行器与标定
+        grp_s = QtWidgets.QGroupBox("执行器与标定（PERM_TUNE：未武装或 Link）")
+        gs_ = QtWidgets.QGridLayout(grp_s)
+        gs_.setVerticalSpacing(8)
+        self.sl_lvl, self.sp_lvl = self._make_slider_pair(
+            0, 90, self.gs.level, lambda v: self._queue("level", lambda: self.gs.set_level(v)))
+        self.sl_str, self.sp_str = self._make_slider_pair(
+            0, 180, self.gs.steer_angle, lambda v: self._queue("steer", lambda: self.gs.set_steering_angle(v)))
+        self.sl_son, self.sp_son = self._make_slider_pair(
+            0, 180, self.gs.sonar_angle, lambda v: self._queue("sonar", lambda: self.gs.set_sonar_angle(v)))
+        self.sp_pulse = self._make_spin(500, 2500, self.gs.steer_pulse, 90)
+        self.sp_pulse.setSuffix(" µs")
+        self.sp_pulse.setSingleStep(10)
+        btn_pulse = QtWidgets.QPushButton("下发脉宽 (0x02)")
+        btn_pulse.clicked.connect(lambda: self._safe(lambda: self.gs.set_steering_pulse(self.sp_pulse.value())))
+        btn_center = QtWidgets.QPushButton("回中 Center (0x03)")
+        btn_center.clicked.connect(self._on_center_steering)
+
+        gs_.addWidget(QtWidgets.QLabel("速度档 Level"), 0, 0)
+        gs_.addWidget(self.sl_lvl, 0, 1)
+        gs_.addWidget(self.sp_lvl, 0, 2)
+        gs_.addWidget(QtWidgets.QLabel("转向/云台舵机角度"), 1, 0)
+        gs_.addWidget(self.sl_str, 1, 1)
+        gs_.addWidget(self.sp_str, 1, 2)
+        pulse_row = QtWidgets.QHBoxLayout()
+        pulse_row.addWidget(self.sp_pulse)
+        pulse_row.addWidget(btn_pulse)
+        pulse_row.addWidget(btn_center)
+        pulse_row.addStretch(1)
+        gs_.addWidget(QtWidgets.QLabel("舵机脉宽微调"), 2, 0)
+        gs_.addLayout(pulse_row, 2, 1, 1, 2)
+        gs_.addWidget(QtWidgets.QLabel("声呐云台角度"), 3, 0)
+        gs_.addWidget(self.sl_son, 3, 1)
+        gs_.addWidget(self.sp_son, 3, 2)
+        preset = QtWidgets.QHBoxLayout()
+        for ang in (0, 45, 90, 135, 180):
+            b = QtWidgets.QPushButton(f"{ang}°")
+            b.setFixedWidth(56)
+            b.clicked.connect(lambda _=False, a=ang: self.sp_son.setValue(a))
+            preset.addWidget(b)
+        preset.addStretch(1)
+        gs_.addWidget(QtWidgets.QLabel("云台预设"), 4, 0)
+        gs_.addLayout(preset, 4, 1, 1, 2)
+        gs_.addWidget(self._hint("Arcade 无转向舵机：舵机命令返回 UNSUPPORTED；follow 车的“舵机”为相机俯仰云台。"
+                                 "脉宽会被固件夹到 cfg.Servo 标定端点。"), 5, 0, 1, 3)
+        lay.addWidget(grp_s)
+
+        # 快捷操作
+        act = QtWidgets.QHBoxLayout()
+        self.chk_cl = QtWidgets.QCheckBox("编码器速度闭环 (0x06)")
+        self.chk_cl.setChecked(self.gs.closed_loop)
+        self.chk_cl.toggled.connect(lambda on: self._safe(lambda: self.gs.set_closed_loop(on)))
+        self.chk_tel = QtWidgets.QCheckBox("10Hz 遥测 (0x12)")
+        self.chk_tel.setChecked(self.gs.telemetry_enabled)
+        self.chk_tel.toggled.connect(lambda on: self._safe(lambda: self.gs.set_telemetry(on)))
+        btn_yaw = QtWidgets.QPushButton("IMU 偏航清零")
+        btn_yaw.clicked.connect(lambda: self._safe(self.gs.reset_yaw))
+        btn_ping = QtWidgets.QPushButton("Ping + 同步状态")
+        btn_ping.clicked.connect(self._on_ping_sync)
+        for w in (self.chk_cl, self.chk_tel):
+            act.addWidget(w)
+        act.addStretch(1)
+        for w in (btn_yaw, btn_ping):
+            act.addWidget(w)
+        lay.addLayout(act)
+        return page
+
+    # ------------------------------------------------------------------ Tab 2：示波器
+    def _build_tab_scope(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+        self.sc_spd = ScopeCanvas("轮速 Wheel Speed (counts/s)", -500, 500, ref_y=0.0)
+        self.sc_dst = ScopeCanvas(f"超声距离 (mm)  [红虚线 = {SONAR_STOP_MM}mm 停车阈值]", 0, 2000, ref_y=float(SONAR_STOP_MM))
+        self.sc_yaw = ScopeCanvas("IMU 偏航 Yaw (deg)", -35, 35, ref_y=0.0)
+        for sc in (self.sc_spd, self.sc_dst, self.sc_yaw):
+            lay.addWidget(sc, 1)
+        bar = QtWidgets.QHBoxLayout()
+        self.chk_pause = QtWidgets.QCheckBox("暂停波形")
+        self.chk_pause.toggled.connect(lambda on: setattr(self, "_scope_paused", bool(on)))
+        btn_csv = QtWidgets.QPushButton("导出 60s 遥测 CSV")
+        btn_csv.clicked.connect(self._on_export_csv)
+        bar.addWidget(self.chk_pause)
+        bar.addStretch(1)
+        bar.addWidget(self._hint("显示最近 18s（180 点 @10Hz）；CSV 导出完整 60s 缓存。"))
+        bar.addWidget(btn_csv)
+        lay.addLayout(bar)
+        return page
+
+    # ------------------------------------------------------------------ Tab 3：PID 与标定
+    def _build_tab_pid(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+        self.banner_tune = self._banner()
+        lay.addWidget(self.banner_tune)
+
+        grp = QtWidgets.QGroupBox("三套固件 PID（整数定点，RAM 生效，断电恢复 config.go 默认值）")
+        pg = QtWidgets.QGridLayout(grp)
+        pg.setVerticalSpacing(10)
+        hpi, lpid, spid = self.gs.heading_pi, self.gs.line_pid, self.gs.speed_pid
+        self.sp_hkp, self.sp_hki, self.sp_hdb = (self._make_spin(0, 5000, hpi[0]), self._make_spin(0, 5000, hpi[1]),
+                                                 self._make_spin(0, 2000, hpi[2]))
+        self.sp_lkp, self.sp_lki, self.sp_lkd = (self._make_spin(0, 10000, lpid[0]), self._make_spin(0, 10000, lpid[1]),
+                                                 self._make_spin(0, 10000, lpid[2]))
+        self.sp_skp, self.sp_ski, self.sp_skd = (self._make_spin(0, 10000, spid[0]), self._make_spin(0, 10000, spid[1]),
+                                                 self._make_spin(0, 10000, spid[2]))
+        for c, t in enumerate(("控制环", "Kp", "Ki", "Kd / 死区(0.01°)", "")):
+            lb = QtWidgets.QLabel(t)
+            lb.setStyleSheet("color: #94a3b8;")
+            pg.addWidget(lb, 0, c)
+        btn_h = QtWidgets.QPushButton("下发航向 PI (0x08)")
+        btn_h.setObjectName("btnTeal")
+        btn_h.clicked.connect(lambda: self._safe(lambda: self.gs.set_heading_pi(
+            self.sp_hkp.value(), self.sp_hki.value(), self.sp_hdb.value())))
+        btn_l = QtWidgets.QPushButton("下发循迹 PID (0x03)")
+        btn_l.setObjectName("btnPrimary")
+        btn_l.clicked.connect(lambda: self._safe(lambda: self.gs.set_line_pid(
+            self.sp_lkp.value(), self.sp_lki.value(), self.sp_lkd.value())))
+        btn_s = QtWidgets.QPushButton("下发速度 PID (0x05)")
+        btn_s.setObjectName("btnPrimary")
+        btn_s.clicked.connect(lambda: self._safe(lambda: self.gs.set_speed_pid(
+            self.sp_skp.value(), self.sp_ski.value(), self.sp_skd.value())))
+        for r, (name, a, b, c, btn) in enumerate((
+            ("Auto 航向保持 PI", self.sp_hkp, self.sp_hki, self.sp_hdb, btn_h),
+            ("5 路循迹 Line PID", self.sp_lkp, self.sp_lki, self.sp_lkd, btn_l),
+            ("编码器速度 Speed PID", self.sp_skp, self.sp_ski, self.sp_skd, btn_s),
+        ), start=1):
+            pg.addWidget(QtWidgets.QLabel(name), r, 0)
+            pg.addWidget(a, r, 1)
+            pg.addWidget(b, r, 2)
+            pg.addWidget(c, r, 3)
+            pg.addWidget(btn, r, 4)
+        lay.addWidget(grp)
+
+        grp_e = QtWidgets.QGroupBox("编码器量程标定（SetMaxPulses 0x07：100% PWM 时每 50ms 脉冲数）")
+        he = QtWidgets.QHBoxLayout(grp_e)
+        self.sp_mpl = self._make_spin(1, 65535, self.gs.max_pulses[0])
+        self.sp_mpr = self._make_spin(1, 65535, self.gs.max_pulses[1])
+        btn_mp = QtWidgets.QPushButton("下发 MaxPulses")
+        btn_mp.setObjectName("btnPrimary")
+        btn_mp.clicked.connect(lambda: self._safe(lambda: self.gs.set_max_pulses(self.sp_mpl.value(), self.sp_mpr.value())))
+        self.chk_cl2 = QtWidgets.QCheckBox("闭环 (0x06)")
+        self.chk_cl2.setChecked(self.gs.closed_loop)
+        self.chk_cl2.toggled.connect(lambda on: self._safe(lambda: self.gs.set_closed_loop(on)))
+        for w in (QtWidgets.QLabel("左 L"), self.sp_mpl, QtWidgets.QLabel("右 R"), self.sp_mpr, btn_mp, self.chk_cl2):
+            he.addWidget(w)
+        he.addStretch(1)
+        lay.addWidget(grp_e)
+
+        grp_at = QtWidgets.QGroupBox("速度环一键自动整定（FOPDT 辨识 + IMC 初值 + 闭环坐标下降）")
+        vat = QtWidgets.QVBoxLayout(grp_at)
+        bar = QtWidgets.QHBoxLayout()
+        self.btn_at = QtWidgets.QPushButton("一键 Auto-Tune")
+        self.btn_at.setObjectName("btnTeal")
+        self.btn_at.clicked.connect(lambda: self._safe(self.gs.start_autotune))
+        btn_ap = QtWidgets.QPushButton("应用最优 PID + MaxPulses")
+        btn_ap.clicked.connect(self._on_apply_autotune)
+        btn_go = QtWidgets.QPushButton("导出 config.go 片段")
+        btn_go.clicked.connect(self._on_export_go)
+        for w in (self.btn_at, btn_ap, btn_go):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        vat.addLayout(bar)
+        self.lbl_tune = QtWidgets.QLabel("就绪")
+        self.lbl_tune.setStyleSheet("color: #34d399; font-family: monospace;")
+        self.lbl_tune.setWordWrap(True)
+        vat.addWidget(self.lbl_tune)
+        vat.addWidget(self._hint("实机整定会临时独占串口并自动重连；请把车轮架空。Demo/未连接时使用仿真电机模型。"))
+        self.sc_tune = ScopeCanvas("Auto-Tune 闭环阶跃响应", 0, 200)
+        vat.addWidget(self.sc_tune, 1)
+        lay.addWidget(grp_at, 1)
+        return page
+
+    # ------------------------------------------------------------------ Tab 4：日志
+    def _build_tab_log(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+        bar = QtWidgets.QHBoxLayout()
+        self.cmb_log = QtWidgets.QComboBox()
+        for t in LOG_TAGS:
+            self.cmb_log.addItem(t)
+        self.chk_autoscroll = QtWidgets.QCheckBox("自动滚动")
+        self.chk_autoscroll.setChecked(True)
+        btn_clr = QtWidgets.QPushButton("清空日志")
+        btn_clr.clicked.connect(self._on_clear_logs)
+        bar.addWidget(QtWidgets.QLabel("过滤"))
+        bar.addWidget(self.cmb_log)
+        bar.addWidget(self.chk_autoscroll)
+        bar.addStretch(1)
+        bar.addWidget(btn_clr)
+        lay.addLayout(bar)
+        self.txt_log = QtWidgets.QPlainTextEdit()
+        self.txt_log.setReadOnly(True)
+        self.txt_log.setStyleSheet("font-family: monospace; font-size: 12px;")
+        lay.addWidget(self.txt_log, 1)
+        return page
+
+    # ------------------------------------------------------------------ 发送调度
+    def _queue(self, key: str, fn: Callable[[], None]) -> None:
+        """同一 key 在 60ms 内只发最新一次，防止 STM32 8 槽 Mailbox 被滑条拖动淹没。"""
+        self._pending[key] = fn
+
+    def _flush_pending(self) -> None:
+        if not self._pending:
+            return
+        pending, self._pending = self._pending, {}
+        for fn in pending.values():
+            self._safe(fn)
+
+    def _safe(self, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - GUI 层统一兜底
+            self.gs.log("ERR", str(exc))
+
+    # ------------------------------------------------------------------ 驾驶
+    def _scaled(self, turn: int, throttle: int) -> Tuple[int, int]:
+        k = self.sp_scale.value() / 100.0
+        return int(round(turn * k)), int(round(throttle * k))
+
+    def _apply_drive(self, turn: int, throttle: int, immediate: bool = False) -> None:
+        self.lbl_out.setText(f"下发：油门 {throttle:+d} / 转向 {turn:+d}")
+        if immediate:
+            self._pending.pop("drive", None)
+            self._safe(lambda: self.gs.set_drive_target(throttle, turn))
+        else:
+            self._queue("drive", lambda: self.gs.set_drive_target(throttle, turn))
+
+    def _on_pad_change(self, turn: int, throttle: int, released: bool) -> None:
+        t, thr = self._scaled(turn, throttle)
+        self._apply_drive(t, thr, immediate=released or (t == 0 and thr == 0))
+
+    def _on_hold_toggled(self, on: bool) -> None:
+        self.pad.hold = bool(on)
+        if not on:
+            self.pad.recenter(notify=True)
+
+    def _set_drive_page(self, idx: int) -> None:
+        """切换 Drive / Wheel：两种命令互斥，切换时先把另一种归零。"""
+        self.stack_drive.setCurrentIndex(idx)
+        self._clear_keys()
+        if idx == 0:
+            self._zero_wheels(send=True)
+            self.pad.recenter(notify=False)
+            self._apply_drive(0, 0, immediate=True)
+        else:
+            self.pad.recenter(notify=False)
+            self._zero_wheels(send=True)
+
+    def _queue_wheel(self) -> None:
+        l, r = self.sp_wl.value(), self.sp_wr.value()
+        self._queue("wheel", lambda: self.gs.set_wheel_target(l, r))
+
+    def _zero_wheels(self, send: bool = True) -> None:
+        for w in (self.sp_wl, self.sp_wr):
+            self._set_value_silent(w, 0)
+        for w in (self.sl_wl, self.sl_wr):
+            self._set_value_silent(w, 0)
+        if send:
+            self._pending.pop("wheel", None)
+            self._safe(lambda: self.gs.set_wheel_target(0, 0))
+
+    def _keyboard_vector(self) -> Tuple[int, int]:
+        mag = self.sp_kb.value()
+        thr = (mag if "fwd" in self._keys else 0) - (mag if "back" in self._keys else 0)
+        trn = (mag if "right" in self._keys else 0) - (mag if "left" in self._keys else 0)
+        return trn, thr
+
+    def _apply_keyboard(self) -> None:
+        trn, thr = self._keyboard_vector()
+        self.pad.set_external(trn, thr)
+        self._apply_drive(trn, thr, immediate=(trn == 0 and thr == 0))
+
+    def _clear_keys(self) -> None:
+        if self._keys:
+            self._keys.clear()
+            self.pad.set_external(0, 0)
+            if self.stack_drive.currentIndex() == 0:
+                self._apply_drive(0, 0, immediate=True)
+
+    def _keyboard_drive_active(self) -> bool:
+        return (self.chk_kb.isChecked() and self.tabs.currentIndex() == 0
+                and self.stack_drive.currentIndex() == 0)
+
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802 - Qt API
+        et = ev.type()
+        if et not in (EV_KEY_PRESS, EV_KEY_RELEASE):
+            return False
+        # 每个按键事件只处理一次：只认当前焦点控件（或无焦点时的主窗口）作为接收者
+        target = QtWidgets.QApplication.focusWidget() or self
+        if obj is not target or not self.isActiveWindow():
+            return False
+        # 正在输入数字/文本时不劫持按键（可编辑 QComboBox 的焦点在其内部 QLineEdit 上）
+        if isinstance(target, (QtWidgets.QSpinBox, QtWidgets.QLineEdit)):
+            return False
+        key = ev.key()
+        if key == KEY["Key_Space"]:
+            if et == EV_KEY_PRESS and not ev.isAutoRepeat():
+                self._on_stop()
+            return True
+        action = DRIVE_KEYS.get(key)
+        if action is None or not self._keyboard_drive_active():
+            return False
+        if ev.isAutoRepeat():
+            return True
+        if et == EV_KEY_PRESS:
+            self._keys.add(action)
+        else:
+            self._keys.discard(action)
+        self._apply_keyboard()
+        return True
+
+    # ------------------------------------------------------------------ 按钮回调
     def _refresh_ports(self, prefer: str = "") -> None:
         ports = self.gs.refresh_ports()
         self.cmb_port.clear()
@@ -496,56 +1259,78 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
             self.cmb_port.addItem(p)
         if prefer:
             idx = self.cmb_port.findText(prefer)
-            if idx >= 0:
-                self.cmb_port.setCurrentIndex(idx)
-            else:
+            if idx < 0:
                 self.cmb_port.addItem(prefer)
-                self.cmb_port.setCurrentText(prefer)
-
-    def _safe(self, fn) -> None:
-        try:
-            fn()
-        except Exception as exc:
-            self.txt_log.appendPlainText(f"[ERR] {exc}")
+                idx = self.cmb_port.findText(prefer)
+            self.cmb_port.setCurrentIndex(idx)
 
     def _on_connect_serial(self) -> None:
         port = self.cmb_port.currentText().strip()
-        baud = self.spn_baud.value()
+        try:
+            baud = int(self.cmb_baud.currentText().strip())
+        except ValueError:
+            self.gs.log("ERR", f"非法波特率: {self.cmb_baud.currentText()}")
+            return
         if port:
             self._safe(lambda: self.gs.connect_serial(port, baud))
 
-    def _send_drive(self) -> None:
-        self._safe(lambda: self.gs.set_drive_target(self.sp_thr.value(), self.sp_trn.value()))
+    def _on_disconnect(self) -> None:
+        self._reset_drive_ui()
+        self._safe(self.gs.disconnect)
+
+    def _reset_drive_ui(self) -> None:
+        self._pending.pop("drive", None)
+        self._pending.pop("wheel", None)
+        self._keys.clear()
+        self.chk_hold.setChecked(False)
+        self.pad.recenter(notify=False)
+        self._zero_wheels(send=False)
+        self.lbl_out.setText("下发：油门 +0 / 转向 +0")
 
     def _on_stop(self) -> None:
-        self.sp_thr.blockSignals(True)
-        self.sp_trn.blockSignals(True)
-        self.sp_thr.setValue(0)
-        self.sp_trn.setValue(0)
-        self.sl_thr.setValue(0)
-        self.sl_trn.setValue(0)
-        self.sp_thr.blockSignals(False)
-        self.sp_trn.blockSignals(False)
+        self._reset_drive_ui()
         self._safe(self.gs.emergency_stop)
 
+    def _on_center_steering(self) -> None:
+        self._pending.pop("steer", None)
+        self._set_value_silent(self.sp_str, 90)
+        self._set_value_silent(self.sl_str, 90)
+        self._set_value_silent(self.sp_pulse, 1500)
+        self._safe(self.gs.center_steering)
+
     def _on_ping_sync(self) -> None:
-        def _do():
+        def _do() -> None:
             self.gs.ping()
-            self.gs.set_telemetry(True)
             self.gs.request_status()
+        self._safe(_do)
+
+    def _on_apply_autotune(self) -> None:
+        def _do() -> None:
+            if not self.gs.apply_autotune_to_firmware():
+                self.gs.log("WARN", "尚无 Auto-Tune 结果，请先运行一键整定")
+                return
+            snap = self.gs.snapshot()
+            for sp, v in zip((self.sp_skp, self.sp_ski, self.sp_skd), snap["speed_pid"]):
+                sp.setValue(int(v))
+            self.sp_mpl.setValue(int(snap["max_pulses"][0]))
+            self.sp_mpr.setValue(int(snap["max_pulses"][1]))
         self._safe(_do)
 
     def _on_export_go(self) -> None:
         code = self.gs.build_go_config_snippet()
-        out = Path(__file__).resolve().parent / "exported_speed_config.go.txt"
-        out.write_text(code, encoding="utf-8")
+        out = Path(__file__).resolve().parent / "exported_config.go.txt"
+        try:
+            out.write_text(code, encoding="utf-8")
+        except OSError as exc:
+            self.gs.log("ERR", f"写入 {out} 失败: {exc}")
         dlg = QtWidgets.QDialog(self)
-        dlg.setWindowTitle(f"已导出到 {out.name}")
-        dlg.resize(520, 360)
+        dlg.setWindowTitle(f"config.go 片段（已保存 {out.name}）")
+        dlg.resize(600, 460)
         lay = QtWidgets.QVBoxLayout(dlg)
         ed = QtWidgets.QPlainTextEdit()
         ed.setPlainText(code)
         ed.setReadOnly(True)
+        ed.setStyleSheet("font-family: monospace;")
         lay.addWidget(ed)
         btn_cp = QtWidgets.QPushButton("复制到剪贴板")
         btn_cp.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(code))
@@ -554,62 +1339,162 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
 
     def _on_export_csv(self) -> None:
         out = Path(__file__).resolve().parent / "telemetry_export.csv"
-        n = self.gs.export_csv(str(out))
-        self.txt_log.appendPlainText(f"[SYS] 已保存 {n} 行遥测 -> {out}")
+        try:
+            n = self.gs.export_csv(str(out))
+            self.gs.log("SYS", f"已保存 {n} 行遥测 -> {out}")
+        except OSError as exc:
+            self.gs.log("ERR", f"导出 CSV 失败: {exc}")
 
-    def keyPressEvent(self, event) -> None:
-        fw = QtWidgets.QApplication.focusWidget()
-        if isinstance(fw, (QtWidgets.QSpinBox, QtWidgets.QLineEdit, QtWidgets.QPlainTextEdit)):
-            super().keyPressEvent(event)
-            return
-        if event.key() == Key_Space:
-            self._on_stop()
-            return
-        super().keyPressEvent(event)
+    def _on_clear_logs(self) -> None:
+        self.gs.clear_logs()
+        self.txt_log.clear()
+
+    # ------------------------------------------------------------------ 周期刷新
+    def _set_pill(self, key: str, text: str, style: str) -> None:
+        lb = self.pill[key]
+        if lb.text() != text:
+            lb.setText(text)
+        if lb.styleSheet() != style:
+            lb.setStyleSheet(style)
 
     def _refresh(self) -> None:
+        if self._keys and not self.isActiveWindow():
+            self._clear_keys()  # 失焦时不会收到 KeyRelease，主动归零
+
         snap = self.gs.snapshot()
         tel = snap["telemetry"]
         st = snap["stats"]
         at = snap["autotune"]
-
         self.chassis.update_snapshot(snap)
 
+        # ---- 状态横幅
         conn_tag = "DEMO" if snap["demo_mode"] else (snap["port"] or "未连接")
+        tel_cnt = snap.get("telemetry_rx_count", 0)
         age = snap.get("telemetry_age_s")
-        tel_tag = f"TEL:{snap.get('telemetry_rx_count', 0)} ({age:.1f}s)" if age is not None else "等待遥测..."
-        self.lbl_conn.setText(f"{conn_tag} | {tel_tag}")
-        self.lbl_mode.setText(f"{tel['mode_name']} | ARM:{'YES' if tel['armed'] else 'NO'} | FS:{'YES' if tel['failsafe'] else 'NO'}")
-        self.lbl_mode.setObjectName("kpiWarn" if tel["failsafe"] else "kpiVal")
-        self.lbl_flags.setText(f"LINK:{int(tel['link_ok'])} PS2:{int(tel['ps2_ok'])} IMU:{int(tel['imu_ok'])} OBS:{int(tel['obstacle'])} CL:{int(snap['closed_loop'])}")
-        lbits = "".join("1" if (tel["line_mask"] & (1 << i)) else "0" for i in range(5))
-        ir = tel["ir_mask"]
-        self.lbl_sens.setText(f"Line:{lbits} (0x{tel['line_mask']:02X}) | IR:L{ir&1}/R{(ir>>1)&1}")
-        self.lbl_stats.setText(f"TX:{st['tx']}  RX:{st['rx']}  ERR:{st['err']}")
-        self.lbl_tune.setText(at["status"])
+        if not snap["connected"]:
+            self._set_pill("tel", "未连接", PILL_OFF)
+        elif age is not None and age < 1.0:
+            self._set_pill("tel", f"{conn_tag} · 遥测 {age * 1000:.0f}ms", PILL_OK)
+        elif age is not None:
+            self._set_pill("tel", f"{conn_tag} · 遥测中断 {age:.1f}s", PILL_BAD)
+        else:
+            self._set_pill("tel", f"{conn_tag} · 等待遥测…", PILL_WARN)
 
-        h = snap["history"]
-        self.sc_spd.set_series([("L", "#38bdf8", h["speed_l"]), ("R", "#34d399", h["speed_r"])])
-        self.sc_dst.set_series([("Sonar", "#fbbf24", h["dist"])], ref_y=350.0)
-        self.sc_yaw.set_series([("Yaw", "#a78bfa", h["yaw"])], ref_y=0.0)
+        live = snap["connected"] and age is not None and age < 1.5
+        mode_id = tel["mode"]
+        self._set_pill("mode", f"模式 {tel['mode_name']}",
+                       pill_style(MODE_COLORS.get(mode_id, "#334155")) if live else PILL_OFF)
+        self._set_pill("arm", "ARMED" if tel["armed"] else "DISARMED",
+                       pill_style("#15803d", "#ffffff", "#22c55e") if tel["armed"] else PILL_OFF)
+        self._set_pill("fs", "FAILSAFE!" if tel["failsafe"] else "FAILSAFE", PILL_BAD if tel["failsafe"] else PILL_OFF)
+        self._set_pill("avoid", "避障中" if tel["avoiding"] else "AVOID", PILL_WARN if tel["avoiding"] else PILL_OFF)
+        self._set_pill("obs", "障碍!" if tel["obstacle"] else "OBSTACLE", PILL_BAD if tel["obstacle"] else PILL_OFF)
+        self._set_pill("link", "LINK", PILL_OK if tel["link_ok"] else PILL_OFF)
+        self._set_pill("ps2", "PS2 在线" if tel["ps2_ok"] else "PS2 离线", PILL_OK if tel["ps2_ok"] else PILL_OFF)
+        self._set_pill("imu", "IMU OK" if tel["imu_ok"] else "IMU OFF", PILL_OK if tel["imu_ok"] else PILL_OFF)
+        self._set_pill("cl", "闭环 ON" if snap["closed_loop"] else "闭环 OFF", PILL_INFO if snap["closed_loop"] else PILL_OFF)
+        self._set_pill("drv", "UART 驾驶 ON" if snap["uart_drive"] else "UART 驾驶 OFF",
+                       PILL_OK if snap["uart_drive"] else PILL_OFF)
+        self.lbl_stats.setText(f"TX:{st['tx']}  RX:{st['rx']}  TEL:{tel_cnt}  ERR:{st['err']}")
+
+        # ---- 权限横幅
+        level, text, drive_ok, tune_ok = permission_state(snap)
+        style = BANNER_STYLES[level]
+        for bn in (self.banner_drive, self.banner_tune):
+            if bn.text() != text:
+                bn.setText(text)
+            if bn.styleSheet() != style:
+                bn.setStyleSheet(style)
+        if self.pad.live != drive_ok:
+            self.pad.live = drive_ok
+            self.pad.update()
+
+        # ---- 模式按钮高亮
+        if mode_id != self._last_mode_id:
+            self._last_mode_id = mode_id
+            for mid, btn in self._mode_btns.items():
+                if mid == mode_id:
+                    c = MODE_COLORS[mid]
+                    btn.setStyleSheet(f"background-color: {c}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;")
+                else:
+                    btn.setStyleSheet("")
+
+        # ---- 后端状态回写（不触发 TX）
+        lvl = int(snap["level"])
+        if lvl != self._last_level_synced:
+            self._last_level_synced = lvl
+            if not self.sl_lvl.isSliderDown() and not self.sp_lvl.hasFocus() and "level" not in self._pending:
+                self._set_value_silent(self.sp_lvl, lvl)
+                self._set_value_silent(self.sl_lvl, lvl)
+        for chk in (self.chk_cl, self.chk_cl2):
+            self._set_checked_silent(chk, bool(snap["closed_loop"]))
+        self._set_checked_silent(self.chk_tel, bool(snap.get("telemetry_enabled", True)))
+        if not self.sp_pulse.hasFocus():
+            self._set_value_silent(self.sp_pulse, int(snap.get("steer_pulse", 1500)))
+        steer = int(snap.get("steer_angle", 90))
+        if not self.sl_str.isSliderDown() and not self.sp_str.hasFocus() and "steer" not in self._pending:
+            self._set_value_silent(self.sp_str, steer)
+            self._set_value_silent(self.sl_str, steer)
+
+        # ---- 数值卡
+        dist = tel["distance_mm"]
+        near = dist != 0xFFFF and dist < SONAR_STOP_MM
+        self.card["dist"].setText("无回波" if dist == 0xFFFF else f"{dist} mm")
+        dist_style = CARD_VAL_STYLE + ("color: #f87171;" if near else "color: #f8fafc;")
+        if self.card["dist"].styleSheet() != dist_style:
+            self.card["dist"].setStyleSheet(dist_style)
+        self.card["yaw"].setText(f"{tel['yaw_deg']:+.2f}°")
+        self.card["spd"].setText(f"{tel['speed_l']} / {tel['speed_r']}")
+        lbits = "".join("●" if tel["line_mask"] & (1 << i) else "○" for i in range(5))
+        err = line_error(tel["line_mask"])
+        self.card["line"].setText(f"{lbits} {'--' if err is None else f'{err:+d}'}")
+        self.card["cmd"].setText(f"{tel['throttle']:+d} / {tel['turn']:+d}")
+        ir = tel["ir_mask"]
+        self.card["ir"].setText(f"{'■' if ir & 1 else '□'} {'■' if ir & 2 else '□'} · L{lvl}")
+
+        # ---- 波形
+        if not self._scope_paused:
+            h = snap["history"]
+            self.sc_spd.set_series([("L", "#38bdf8", h["speed_l"]), ("R", "#34d399", h["speed_r"])])
+            self.sc_dst.set_series([("Sonar", "#fbbf24", h["dist"])])
+            self.sc_yaw.set_series([("Yaw", "#a78bfa", h["yaw"])])
+
+        # ---- Auto-Tune
+        self.lbl_tune.setText(at["status"])
+        self.btn_at.setEnabled(not at["running"])
         if at["curve_y"]:
             self.sc_tune.set_series([("Step", "#14b8a6", at["curve_y"])], ref_y=at["curve_sp"])
 
-        logs = snap.get("logs") or []
-        if len(logs) != self._last_log_count:
-            self._last_log_count = len(logs)
-            self.txt_log.setPlainText("\n".join(f"[{x['ts']}s][{x['tag']}] {x['msg']}" for x in logs[-25:]))
-            sb = self.txt_log.verticalScrollBar()
-            sb.setValue(sb.maximum())
+        # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
+        flt = self.cmb_log.currentText()
+        seq = snap.get("log_seq", 0)
+        if seq != self._last_log_seq or flt != self._last_log_filter:
+            self._last_log_seq = seq
+            self._last_log_filter = flt
+            logs = snap.get("logs") or []
+            if flt != "ALL":
+                logs = [x for x in logs if x.get("tag") == flt]
+            self.txt_log.setPlainText("\n".join(f"[{x['ts']:>8.2f}s] {x['tag']:<4} {x['msg']}" for x in logs))
+            if self.chk_autoscroll.isChecked():
+                sb = self.txt_log.verticalScrollBar()
+                sb.setValue(sb.maximum())
 
-    def closeEvent(self, event) -> None:
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
         self._timer.stop()
+        self._flush_timer.stop()
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        try:
+            self.gs.emergency_stop()
+        except Exception:  # noqa: BLE001
+            pass
         self.gs.close()
         super().closeEvent(event)
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="TinyGo STM32 原生 Qt 桌面上位机 (PySide6/PyQt5)")
+    ap = argparse.ArgumentParser(description="TinyGo STM32 原生 Qt 桌面上位机")
     ap.add_argument("--demo", action="store_true", help="启动即进入离线 Demo 仿真模式")
     ap.add_argument("--port", default="", help="启动即连接串口（如 /dev/rfcomm0）")
     ap.add_argument("--baud", type=int, default=115200, help="波特率")
@@ -619,7 +1504,7 @@ def main() -> None:
     if args.port:
         try:
             gs.connect_serial(args.port, args.baud)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             print(f"[WARN] 启动连接 {args.port} 失败: {exc}")
     elif args.demo:
         gs.connect_demo()

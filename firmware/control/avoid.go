@@ -263,9 +263,9 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	st.PhaseStartMs = in.NowMs
 	st.Phase = AVOID_TURN
 
-	// 四个扇区全部阻塞：转 180°。默认向左；若只有右侧 IR 触发则改为向右。
+	// 四个扇区全部阻塞：转 180°。默认向左；若仅左侧 IR 触发则改为向右（远离障碍侧）。
 	if dists[best] < cfg.ObstacleDistThresholdMM {
-		st.TurnLeft = !(in.IRRight && !in.IRLeft)
+		st.TurnLeft = !(in.IRLeft && !in.IRRight)
 		st.TargetCentiDeg = AVOID_TARGET_180_CENTI_DEG
 		st.TurnTimeoutMs = cfg.Turn180TimeoutMs
 		return

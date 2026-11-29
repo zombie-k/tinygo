@@ -97,6 +97,46 @@ func TestSpeedIntegralEliminatesSteadyStateError(t *testing.T) {
 	}
 }
 
+// TestSpeedSmallErrorStillIntegrates 验证小误差下（|Ki*e| < 1000）反馈累加器在 ×1000
+// 精度下不会每拍被整数截断为 0，持续累加仍能消除稳态误差。
+func TestSpeedSmallErrorStillIntegrates(t *testing.T) {
+	cfg := speedTestConfig()
+	cfg.Kp = 0
+	cfg.Ki = 200 // e=2 时单拍增量 400/1000 = 0.4% PWM，旧实现会被截断为 0 永远不积分
+	cfg.StallCycles = 100
+	s := NewSpeedState(cfg)
+	s.SetTarget(50, 50)
+	var out int16
+	for i := 0; i < 5; i++ {
+		out, _ = s.Update(48, 48)
+	}
+	// 5 拍累计 5 * 400 = 2000 → +2% PWM → 52
+	if out != 52 {
+		t.Fatalf("small error integral after 5 steps: got %d, want 52", out)
+	}
+}
+
+// TestSpeedConditionalIntegrationDuringSlew 验证斜坡限幅期间条件积分抗饱和：
+// 起步被 SlewLimit 钳制时积分项不继续正向累加，防止到达设定转速时出现积分过冲。
+func TestSpeedConditionalIntegrationDuringSlew(t *testing.T) {
+	cfg := speedTestConfig()
+	cfg.Kp = 0
+	cfg.Ki = 1000
+	cfg.SlewLimit = 20
+	cfg.StallCycles = 100
+	s := NewSpeedState(cfg)
+	s.SetTarget(60, 60)
+
+	// 第 1 拍：prev=0, maxAllowed=20，前馈 60 已超过斜坡上限 20，积分应被冻结。
+	l1, _ := s.Update(0, 0)
+	if l1 != 20 {
+		t.Fatalf("step 1 slew got %d, want 20", l1)
+	}
+	if s.corrL != 0 {
+		t.Fatalf("integral wound up during slew saturation: corrL=%d, want 0", s.corrL)
+	}
+}
+
 // TestSpeedDirectionSign 验证编码器符号修正：物理反转的脉冲乘 -1 后，
 // Speeds 报告为正向前进。这里同时检查左右轮独立符号。
 func TestSpeedDirectionSign(t *testing.T) {

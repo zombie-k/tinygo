@@ -224,3 +224,57 @@ func TestUpdateDebugDecision(t *testing.T) {
 		t.Fatalf("missing geometry diagnostics: %+v", dec)
 	}
 }
+
+func TestTrackerContinuousTimeTurnDamping(t *testing.T) {
+	p := DefaultParams(640, 480)
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+	// 第 1 帧：人在右侧较远处（cx=480, err=+0.5）
+	tr.Update(t0, []Box{{X: 450, Y: 100, W: 60, H: 150, Score: 0.9}})
+	// 100ms 后人快速向中心移动至 cx=384（err=+0.2，纯 P 应为 14）；微分项为负，转向应小于纯 P 14。
+	cmd := tr.Update(t0.Add(100*time.Millisecond), []Box{{X: 354, Y: 100, W: 60, H: 150, Score: 0.9}})
+	if cmd.Turn >= 14 {
+		t.Fatalf("expected PD damping < 14 when converging to center, got %d", cmd.Turn)
+	}
+}
+
+func TestTrackerPitchRateIndependentOfFPS(t *testing.T) {
+	p := DefaultParams(640, 480)
+	b := Box{X: 300, Y: 0, W: 40, H: 100, Score: 0.9}
+
+	// 5fps (dt=200ms)：25°/s × 0.2s = 5°/帧
+	trSlow := NewTracker(p)
+	t0 := time.Unix(0, 0)
+	c1 := trSlow.Update(t0, []Box{b})
+	c2 := trSlow.Update(t0.Add(200*time.Millisecond), []Box{b})
+	if c1.Pitch-c2.Pitch != 5 {
+		t.Fatalf("5fps pitch step = %d, want 5 deg", c1.Pitch-c2.Pitch)
+	}
+
+	// 30fps (dt=33ms)：25°/s × 0.033s ≈ 1°/帧
+	trFast := NewTracker(p)
+	f1 := trFast.Update(t0, []Box{b})
+	f2 := trFast.Update(t0.Add(33*time.Millisecond), []Box{b})
+	if f1.Pitch-f2.Pitch != 1 {
+		t.Fatalf("30fps pitch step = %d, want 1 deg", f1.Pitch-f2.Pitch)
+	}
+}
+
+func TestTrackerVelocityPredictionKeepsFastMovingTarget(t *testing.T) {
+	p := DefaultParams(640, 480)
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+
+	// 帧 1 & 帧 2（50ms 间隔，位移 20px，原始 IoU=30/70=0.43 ≥ 0.20）：建立目标 A 沿 +X 的 400 px/s 速度估计
+	tr.Update(t0, []Box{{X: 340, Y: 100, W: 50, H: 150, Score: 0.9}})
+	tr.Update(t0.Add(50*time.Millisecond), []Box{{X: 360, Y: 100, W: 50, H: 150, Score: 0.9}})
+
+	// 帧 3（100ms 后，模拟低帧率/单帧抖动）：A 匀速走到 X=400（与上帧 X=360 的原始 IoU 仅 10/90=0.11 < 0.20，
+	// 但与恒速预测框 X=400 的 IoU = 1.0！），同时左侧出现更大路人 B（X=100）。
+	personA3 := Box{X: 400, Y: 100, W: 50, H: 150, Score: 0.9}
+	passerbyB := Box{X: 100, Y: 80, W: 100, H: 200, Score: 0.95}
+	cmd, dec := tr.UpdateDebug(t0.Add(150*time.Millisecond), []Box{passerbyB, personA3})
+	if !dec.TrackLocked || dec.SelectedIndex != 1 || cmd.Turn <= 0 {
+		t.Fatalf("velocity prediction failed to keep lock on moving target: cmd=%+v dec=%+v", cmd, dec)
+	}
+}

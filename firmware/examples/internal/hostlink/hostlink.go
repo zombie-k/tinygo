@@ -38,16 +38,16 @@ type Assign struct {
 	SonarAngle   uint8
 	sonarAngleOk bool
 
-	LineKp, LineKi, LineKd     int16
-	linePIDOk                  bool
-	SpeedKp, SpeedKi, SpeedKd  int16
-	speedPIDOk                 bool
-	ClosedLoop                 bool
-	closedLoopOk               bool
-	MaxPulsesL, MaxPulsesR     uint16
-	maxPulsesOk                bool
-	TelemetryOn bool
-	YawReset    bool
+	LineKp, LineKi, LineKd    int16
+	linePIDOk                 bool
+	SpeedKp, SpeedKi, SpeedKd int16
+	speedPIDOk                bool
+	ClosedLoop                bool
+	closedLoopOk              bool
+	MaxPulsesL, MaxPulsesR    uint16
+	maxPulsesOk               bool
+	TelemetryOn               bool
+	YawReset                  bool
 
 	telemSeq uint8
 	telemMs  int64
@@ -139,7 +139,7 @@ func (a *Assign) WheelFresh(nowMs int64) (left, right int16, ok bool) {
 	return int16(a.Left), int16(a.Right), true
 }
 
-func (a *Assign) SteerAngleSet() (uint8, bool) { return a.SteerAngle, a.steerAngleOk }
+func (a *Assign) SteerAngleSet() (uint8, bool)  { return a.SteerAngle, a.steerAngleOk }
 func (a *Assign) SteerPulseSet() (uint16, bool) { return a.SteerPulseUs, a.steerPulseOk }
 
 // TakeSteerCenter 消费一次回中请求。

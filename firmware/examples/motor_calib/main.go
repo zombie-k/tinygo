@@ -70,7 +70,7 @@ func main() {
 		BIN1:     pins.BIN1,
 		BIN2:     pins.BIN2,
 		STBY:     pins.STBY,
-		HasSTBY:  false, // PCB V2 STBY 硬件上拉
+		HasSTBY:  false,              // PCB V2 STBY 硬件上拉
 		PeriodNs: motor.PERIOD_20KHZ, // 需 TinyGo 节拍补丁（TIM4→TIM1）
 		Calib:    calib,
 	})

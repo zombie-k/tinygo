@@ -56,6 +56,9 @@ type Params struct {
 	// TurnGain 把水平误差换成转向刻度。误差已经归一化到 −1..1（贴在画面最右边是 +1），
 	// 乘 TurnGain 后四舍五入，再夹到 ±MaxTurn。默认 70 时满幅会算出 70，被 MaxTurn 55 截断。
 	TurnGain float64
+	// TurnKd 是连续时间水平误差微分阻尼增益（Turn += TurnKd * d(err)/dt，单位：转向刻度·秒）。
+	// 在 5–30fps 下均按真实帧间隔 dt 归一化，抑制小车高速转向或低帧率相位滞后导致的左右画龙；0 表示纯比例。
+	TurnKd float64
 	// Deadzone 是水平死区，和误差同一套 −1..1。绝对值小于它就当人已在中央，转向记 0。
 	// 默认 0.06 大约是半幅的 6%。俯仰距离核对也要求这一拍误差已经落进死区。
 	Deadzone float64
@@ -72,9 +75,11 @@ type Params struct {
 	// 没到点沿用上一拍，用来跨过单个丢帧。边界取等号就停。
 	LostAfter time.Duration
 
-	// 俯仰：测到树莓派帧率中位数之前，每拍最多走 PitchStep 度。
-	ForwardPitch int // 前视角，度。人丢失且 PitchHold 结束后回到这里
-	PitchStep    int // 每个检测帧俯仰最多转动的度数。跟踪和回前视共用这一限速
+	// 俯仰：按角速度 PitchMaxDegPerSec（°/s）随真实帧间隔 dt 限速，实现帧率解耦；
+	// 当 PitchMaxDegPerSec <= 0 或 dt 极小（首帧/合成单测）时退回每拍 PitchStep 度。
+	ForwardPitch      int     // 前视角，度。人丢失且 PitchHold 结束后回到这里
+	PitchStep         int     // 缺省/退化单拍最大步长（度）
+	PitchMaxDegPerSec float64 // 云台最大俯仰角速度（°/s），默认 25°/s，跨 5–30fps 一致
 	// PitchGain 把垂直误差换成期望转动的度数。误差 −1..1（人在画面最下方是 +1），
 	// 乘 PitchGain 再乘 PitchSign，然后夹到 ±PitchStep。默认 40 时满幅想转 40°，实际只走 2°。
 	PitchGain      float64
@@ -100,6 +105,7 @@ func DefaultParams(frameW, frameH float64) Params {
 		MaxThrottle: 25,
 		MaxTurn:     55,
 		TurnGain:    70,
+		TurnKd:      8,
 		Deadzone:    0.06,
 		NearHeight:  0.55,
 		FarHeight:   0.18,
@@ -107,32 +113,42 @@ func DefaultParams(frameW, frameH float64) Params {
 		MinScore:    0.45,
 		LostAfter:   300 * time.Millisecond,
 
-		ForwardPitch:   90,
-		PitchStep:      2,
-		PitchGain:      40,
-		VertDeadzone:   0.06,
-		PitchHold:      500 * time.Millisecond,
-		LevelPitch:     90,
-		PitchSign:      1,
-		CamHeightMM:    200,
-		TorsoCenterMM:  personMM / 2,
-		PersonHeightMM: personMM,
-		VFOVDeg:        67,
-		DisagreeRatio:  0.40,
-		MinPitchDeg:    5,
+		ForwardPitch:      90,
+		PitchStep:         2,
+		PitchMaxDegPerSec: 25,
+		PitchGain:         40,
+		VertDeadzone:      0.06,
+		PitchHold:         500 * time.Millisecond,
+		LevelPitch:        90,
+		PitchSign:         1,
+		CamHeightMM:       200,
+		TorsoCenterMM:     personMM / 2,
+		PersonHeightMM:    personMM,
+		VFOVDeg:           67,
+		DisagreeRatio:     0.40,
+		MinPitchDeg:       5,
 	}
 }
 
-// Tracker 记住上一拍有人时的指令，用来跨过单个丢帧；也记住俯仰角，
-// 因为云台每拍只走一小步，目标角不能只从当前这一帧的像素重算。
+// Tracker 记住上一拍有人时的指令、运动预测速度与水平误差微分状态，用来跨过丢帧、
+// 在低帧率横向运动时保持目标锁存，并以帧率无关的角速度驱动俯仰云台。
 type Tracker struct {
-	p        Params
-	last     Command
-	lastBox  Box
-	hasBox   bool
-	lastSeen time.Time
-	seen     bool
-	pitch    int
+	p          Params
+	last       Command
+	lastBox    Box
+	velCX      float64 // 目标中心 X 像素速度（px/s，Alpha-Beta 滤波）
+	velCY      float64 // 目标中心 Y 像素速度（px/s）
+	velW       float64 // 目标宽变化速度（px/s）
+	velH       float64 // 目标高变化速度（px/s）
+	hasVel     bool
+	hasBox     bool
+	lastSeen   time.Time
+	lastUpdate time.Time
+	seen       bool
+	pitch      int
+	prevErr    float64
+	dErrFilt   float64
+	hasPrevErr bool
 }
 
 func NewTracker(p Params) *Tracker {
@@ -141,7 +157,7 @@ func NewTracker(p Params) *Tracker {
 
 // Update 根据这一拍的框计算油门、转向和俯仰目标。
 // 没有合格的人时：未满 LostAfter 沿用上一拍油门和转向；满了就归零。
-// 俯仰在归零之后再保持 PitchHold，然后每拍朝前视角走一步。不做水平搜索。
+// 俯仰在归零之后再保持 PitchHold，然后按角速度朝前视角收回。不做水平搜索。
 func (tr *Tracker) Update(now time.Time, boxes []Box) Command {
 	cmd, _ := tr.UpdateDebug(now, boxes)
 	return cmd
@@ -155,13 +171,39 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	if p.FrameW == 0 || p.FrameH == 0 {
 		return Command{}, dec
 	}
-	// 仅在未超过 LostAfter 时启用上一目标框的 IoU 连续性锁存，防止多人交叉时横跳。
-	usePrev := tr.hasBox && tr.seen && now.Sub(tr.lastSeen) < p.LostAfter
-	idx, b, locked, ok := pickIndex(p, boxes, tr.lastBox, usePrev)
-	if !ok {
-		return tr.lost(now)
+	var dt float64
+	if !tr.lastUpdate.IsZero() {
+		if d := now.Sub(tr.lastUpdate).Seconds(); d > 0 {
+			dt = d
+		}
 	}
-	cmd, dec := tr.commandFor(b, idx, locked)
+	tr.lastUpdate = now
+
+	// 仅在未超过 LostAfter 时启用上一目标框（含恒速运动预测框）的 IoU 连续性锁存，
+	// 既防多人交叉横跳，也能在树莓派 5fps 横向走动时保持锁存不丢目标。
+	usePrev := tr.hasBox && tr.seen && now.Sub(tr.lastSeen) < p.LostAfter
+	predBox := tr.lastBox
+	if usePrev && tr.hasVel {
+		predDt := now.Sub(tr.lastSeen).Seconds()
+		if predDt > 0 && predDt <= 0.5 {
+			predBox = predictBox(tr.lastBox, tr.velCX, tr.velCY, tr.velW, tr.velH, predDt, p.FrameW, p.FrameH)
+		}
+	}
+	idx, b, locked, ok := pickIndex(p, boxes, tr.lastBox, predBox, usePrev)
+	if !ok {
+		return tr.lost(now, dt)
+	}
+	seenDt := 0.0
+	if tr.seen {
+		seenDt = now.Sub(tr.lastSeen).Seconds()
+	}
+	if locked && seenDt >= 0.02 && seenDt <= 0.5 {
+		tr.updateBoxVelocity(b, seenDt)
+	} else {
+		tr.velCX, tr.velCY, tr.velW, tr.velH = 0, 0, 0, 0
+		tr.hasVel = false
+	}
+	cmd, dec := tr.commandFor(b, idx, locked, dt)
 	cmd.Seen = true
 	tr.last = cmd
 	tr.lastBox = b
@@ -172,7 +214,7 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 }
 
 // lost 处理这一拍没有合格的人。从未见到人时只把云台放在前视角。
-func (tr *Tracker) lost(now time.Time) (Command, Decision) {
+func (tr *Tracker) lost(now time.Time, dt float64) (Command, Decision) {
 	p := tr.p
 	dec := Decision{State: "IDLE", SelectedIndex: -1}
 	if !tr.seen {
@@ -185,36 +227,59 @@ func (tr *Tracker) lost(now time.Time) (Command, Decision) {
 		dec.State = "HOLD"
 		return prev, dec
 	}
-	// 超过 LostAfter 解除旧目标框绑定，避免重新入画时被陈旧位置误吸引。
+	// 超过 LostAfter 解除旧目标框与微分记忆，避免重新入画时被陈旧状态冲击。
 	tr.hasBox = false
+	tr.hasVel = false
+	tr.hasPrevErr = false
+	tr.dErrFilt = 0
 	// 油门和转向到点就停。俯仰先停在最后的角度，避免人只是眨眼就被云台甩回。
 	if since < p.LostAfter+p.PitchHold {
 		dec.State = "HOLD"
 		return Command{PitchSet: true, Pitch: tr.pitch}, dec
 	}
-	tr.stepToward(p.ForwardPitch)
+	tr.stepToward(p.ForwardPitch, tr.pitchStepForDt(dt))
 	dec.State = "RETURN"
 	return Command{PitchSet: true, Pitch: tr.pitch}, dec
 }
 
-// commandFor 先算转向和框高油门，再让俯仰朝躯干迈一步。
+// commandFor 先算连续时间 PD 转向与框高油门，再按帧率解耦角速度驱动俯仰。
 // 只有水平误差已在死区里、并且这一步没有真的转动，才允许俯仰距离否决油门。
-func (tr *Tracker) commandFor(b Box, idx int, locked bool) (Command, Decision) {
+func (tr *Tracker) commandFor(b Box, idx int, locked bool, dt float64) (Command, Decision) {
 	p := tr.p
 	err := horizontalErr(p, b)
 	verr := verticalErr(p, b)
-	turn := int8(clamp(math.Round(err*p.TurnGain), float64(-p.MaxTurn), float64(p.MaxTurn)))
+
+	dTerm := 0.0
+	if tr.hasPrevErr && p.TurnKd > 0 && dt >= 0.02 && dt <= 0.5 {
+		rawDeriv := (err - tr.prevErr) / dt
+		// 一阶低通滤除 YOLO 框中心像素抖动放大
+		tr.dErrFilt = 0.5*tr.dErrFilt + 0.5*rawDeriv
+		if err != 0 {
+			dTerm = tr.dErrFilt * p.TurnKd
+		}
+	} else {
+		tr.dErrFilt = 0
+	}
+	tr.prevErr = err
+	tr.hasPrevErr = true
+
+	turnRaw := err*p.TurnGain + dTerm
+	if err == 0 {
+		turnRaw = 0
+	}
+	turn := int8(clamp(math.Round(turnRaw), float64(-p.MaxTurn), float64(p.MaxTurn)))
 	hRatio := b.H / p.FrameH
 	th := throttleFromHeight(p, hRatio)
 
-	pitch, moved := tr.trackPitch(b)
+	pitch, moved := tr.trackPitch(b, dt)
 	dp, okP := pitchDistanceMM(p, pitch)
 	db, okB := boxDistanceMM(p, b.H)
 	disagree := okP && okB && db > 0 && math.Abs(dp-db)/db > p.DisagreeRatio
 	bottomClipped := b.Y+b.H >= p.FrameH*0.96
+	topClipped := b.Y <= p.FrameH*0.04
 
 	state := "TRACK"
-	if err == 0 && !moved && !bottomClipped && disagree {
+	if err == 0 && !moved && !bottomClipped && !topClipped && disagree {
 		th = 0
 		state = "VETO"
 	}
@@ -281,23 +346,42 @@ func verticalErr(p Params, b Box) float64 {
 	return verr
 }
 
-func (tr *Tracker) trackPitch(b Box) (pitch int, moved bool) {
-	p := tr.p
-	verr := verticalErr(p, b)
-	step := float64(p.PitchStep)
+// pitchStepForDt 按真实帧间隔 dt 和 PitchMaxDegPerSec 计算本拍允许的最大俯仰步长（度）。
+// dt 不在 [0.02s, 0.5s]（如首帧或合成测试）或 PitchMaxDegPerSec<=0 时退回 PitchStep。
+func (tr *Tracker) pitchStepForDt(dt float64) int {
+	base := tr.p.PitchStep
+	if base < 1 {
+		base = 1
+	}
+	if tr.p.PitchMaxDegPerSec <= 0 || dt < 0.02 || dt > 0.5 {
+		return base
+	}
+	step := int(math.Round(tr.p.PitchMaxDegPerSec * dt))
 	if step < 1 {
 		step = 1
 	}
+	maxCap := base
+	if maxCap < 8 {
+		maxCap = 8
+	}
+	if step > maxCap {
+		step = maxCap
+	}
+	return step
+}
+
+func (tr *Tracker) trackPitch(b Box, dt float64) (pitch int, moved bool) {
+	p := tr.p
+	verr := verticalErr(p, b)
+	step := float64(tr.pitchStepForDt(dt))
 	delta := math.Round(verr * p.PitchGain * p.PitchSign)
 	delta = clamp(delta, -step, step)
 	return tr.applyPitchDelta(int(delta))
 }
 
 // stepToward 在人已经丢失、保持时间也过了之后，把俯仰角朝前视角度收回。
-// 仍然每拍只走 PitchStep，和跟踪时同一条限速。
-func (tr *Tracker) stepToward(target int) {
+func (tr *Tracker) stepToward(target, step int) {
 	delta := target - tr.pitch
-	step := tr.p.PitchStep
 	if step < 1 {
 		step = 1
 	}
@@ -308,6 +392,42 @@ func (tr *Tracker) stepToward(target int) {
 		delta = -step
 	}
 	tr.applyPitchDelta(delta)
+}
+
+func (tr *Tracker) updateBoxVelocity(b Box, dt float64) {
+	newCX := b.X + b.W/2
+	newCY := b.Y + b.H/2
+	oldCX := tr.lastBox.X + tr.lastBox.W/2
+	oldCY := tr.lastBox.Y + tr.lastBox.H/2
+	instVCX := (newCX - oldCX) / dt
+	instVCY := (newCY - oldCY) / dt
+	instVW := (b.W - tr.lastBox.W) / dt
+	instVH := (b.H - tr.lastBox.H) / dt
+	if !tr.hasVel {
+		tr.velCX, tr.velCY, tr.velW, tr.velH = instVCX, instVCY, instVW, instVH
+		tr.hasVel = true
+		return
+	}
+	// Alpha-Beta 速度平滑（beta=0.45）：兼顾跟手性与抗框抖动
+	const beta = 0.45
+	tr.velCX = (1-beta)*tr.velCX + beta*instVCX
+	tr.velCY = (1-beta)*tr.velCY + beta*instVCY
+	tr.velW = (1-beta)*tr.velW + beta*instVW
+	tr.velH = (1-beta)*tr.velH + beta*instVH
+}
+
+func predictBox(prev Box, vcx, vcy, vw, vh, dt, frameW, frameH float64) Box {
+	cx := prev.X + prev.W/2 + vcx*dt
+	cy := prev.Y + prev.H/2 + vcy*dt
+	w := prev.W + vw*dt
+	h := prev.H + vh*dt
+	if w < 1 {
+		w = prev.W
+	}
+	if h < 1 {
+		h = prev.H
+	}
+	return ClipBox(Box{X: cx - w/2, Y: cy - h/2, W: w, H: h, Score: prev.Score}, frameW, frameH)
 }
 
 func (tr *Tracker) applyPitchDelta(delta int) (pitch int, moved bool) {
@@ -368,10 +488,10 @@ func boxDistanceMM(p Params, boxH float64) (float64, bool) {
 	return d, true
 }
 
-// pick 选择本拍跟随目标：先过滤低分/过矮框；若存在正在跟踪的上一目标框且有候选框
-// 与其 IoU >= 0.20，则优先锁定 IoU 最高的连续目标，避免多人在场时目标横跳；
-// 否则按面积→水平居中→分数回退。
-func pickIndex(p Params, boxes []Box, prev Box, hasPrev bool) (idx int, chosen Box, locked bool, ok bool) {
+// pickIndex 选择本拍跟随目标：先过滤低分/过矮框；若存在正在跟踪的上一目标框且有候选框
+// 与其原始位置或恒速预测位置 IoU >= 0.20，则优先锁定 IoU 最高的连续目标，避免多人在场
+// 或低帧率横向移动时目标横跳；否则按面积→水平居中→分数回退。
+func pickIndex(p Params, boxes []Box, prev, pred Box, hasPrev bool) (idx int, chosen Box, locked bool, ok bool) {
 	bestIdx := -1
 	var best Box
 	trackIdx := -1
@@ -384,7 +504,11 @@ func pickIndex(p Params, boxes []Box, prev Box, hasPrev bool) (idx int, chosen B
 			continue
 		}
 		if hasPrev {
-			if ov := iou(b, prev); ov >= minTrackIoU && (ov > bestIoU || (ov == bestIoU && better(p, b, bestTrack))) {
+			ov := iou(b, prev)
+			if ovPred := iou(b, pred); ovPred > ov {
+				ov = ovPred
+			}
+			if ov >= minTrackIoU && (ov > bestIoU || (ov == bestIoU && better(p, b, bestTrack))) {
 				bestIoU = ov
 				bestTrack = b
 				trackIdx = i

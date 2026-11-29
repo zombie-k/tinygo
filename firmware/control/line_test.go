@@ -125,3 +125,32 @@ func TestLineTurnClampsToLevelRange(t *testing.T) {
 		t.Fatalf("saturated turn=%d", got)
 	}
 }
+
+// 验证循迹主路径 updateLine 按真实 nowMs 步长调用 ComputeErrorDt：
+// 当超拍（dt=50ms，为标称 10ms 的 5 倍）时，微分项按 10/dt 缩小，避免误放大。
+func TestUpdateLineUsesRealDtMs(t *testing.T) {
+	cfg := Config{
+		Chassis:         CHASSIS_ARCADE,
+		MaxLevel:        90,
+		LineKp:          0,
+		LineKi:          0,
+		LineKd:          500, // 纯微分：Δe=100, dt=10ms -> 50; dt=50ms -> 10
+		LineMaxIntegral: 100000,
+		LineLostMs:      200,
+		LostLinePolicy:  LOST_LINE_SEARCH_THEN_STOP,
+	}
+	st := NewState(cfg)
+	st.Mode = MODE_LINE
+	st.Armed = true
+	st.Level = 50
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}, Line: [5]bool{false, false, true, false, false}}
+
+	// 第 1 拍：中心 (err=0)
+	Update(&st, in, cfg, 100)
+	// 第 2 拍超拍 50ms：右偏一步 (err=+100)，微分项 = 500 * (100 * 10 / 50) / 1000 = 10
+	in.Line = [5]bool{false, false, false, true, false}
+	f := Update(&st, in, cfg, 150)
+	if f.Turn != 10 {
+		t.Fatalf("overrun dt=50ms turn=%d, want 10 (not unscaled 50)", f.Turn)
+	}
+}

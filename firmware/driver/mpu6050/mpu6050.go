@@ -22,6 +22,8 @@ const ADDRESS uint16 = 0x68
 // 寄存器地址风格对齐官方 drivers/mpu6050/registers.go。
 // 本文件只真正读写其中少数几个；其余列出便于对照数据手册。
 const (
+	SMPLRT_DIV      = 0x19 // 采样率分频器：SampleRate = GyroODR(1kHz) / (1 + SMPLRT_DIV)
+	CONFIG          = 0x1A // DLPF 低通滤波器配置（bit2..0）
 	ACCEL_XOUT_H    = 0x3B // Accel X out (high); burst 14B through gyro Z
 	ACCEL_XOUT_L    = 0x3C
 	GYRO_XOUT_H     = 0x43 // Gyro X out (high)
@@ -34,7 +36,10 @@ const (
 	FIFO_R_W        = 0x74 // FIFO read/write
 	WHO_AM_I        = 0x75 // Who am I
 
-	CLOCK_INTERNAL = 0x00 // PWR_MGMT_1 clock = internal 8 MHz; clears SLEEP
+	CLOCK_INTERNAL = 0x00 // 内部 8 MHz RC 振荡器
+	CLOCK_PLL_X    = 0x01 // X 轴陀螺 PLL 时钟源（数据手册推荐，比内部 RC 温漂更低）
+	DLPF_42HZ      = 0x03 // DLPF_CFG=3：陀螺 42 Hz / 加速度 44 Hz 低通，1 kHz 内采，抑制电机高频振动混叠
+	SMPLRT_100HZ   = 0x09 // 1000 / (1 + 9) = 100 Hz 输出率（适配 50 Hz / 20 ms 轮询）
 )
 
 // CALIBRATE_GYRO_SAMPLES 是 Calibrate 用来求陀螺零偏的静止样本数。
@@ -65,6 +70,8 @@ type Dev struct {
 	// 运行不会像旧版 int32 那样转几圈就溢出。
 	yawAccumulator int64
 	lastTime       time.Time
+	prevRot        int32 // 上一有效拍的死区后角速度（µ°/s），用于梯形积分
+	hasPrevRot     bool
 
 	// reg 是寄存器读的 1 字节命令缓冲，复用以避免每次采样都新建切片产生
 	// 堆分配；I²C 事务是同步的，返回后即可再次改写。
@@ -94,11 +101,26 @@ func New(bus drivers.I2C) (*Dev, error) {
 	return d, nil
 }
 
-// configure 选择内部 8 MHz 振荡器并唤醒设备（PWR_MGMT_1 = CLOCK_INTERNAL）。
-// 没有写量程寄存器，所以换算常数对应默认的 ±2 g 与 ±250 °/s；若要改量程，
-// 必须同步修改 readSample 里的换算。
+// configure 唤醒设备并配置推荐 PLL 时钟源、42 Hz 数字低通滤波（抑制直流电机高频振动混叠）
+// 与 100 Hz 采样率。量程保持默认 ±2 g 与 ±250 °/s。
 func (d *Dev) configure() error {
-	return d.bus.Tx(d.address, []byte{PWR_MGMT_1, CLOCK_INTERNAL}, nil)
+	if err := d.bus.Tx(d.address, []byte{PWR_MGMT_1, CLOCK_PLL_X}, nil); err != nil {
+		return err
+	}
+	if err := d.bus.Tx(d.address, []byte{CONFIG, DLPF_42HZ}, nil); err != nil {
+		return err
+	}
+	return d.bus.Tx(d.address, []byte{SMPLRT_DIV, SMPLRT_100HZ}, nil)
+}
+
+// WhoAmI 读取 WHO_AM_I (0x75) 寄存器，供诊断自检使用（原装芯片为 0x68，部分兼容片为 0x70/0x98）。
+func (d *Dev) WhoAmI() (byte, error) {
+	var out [1]byte
+	d.reg[0] = WHO_AM_I
+	if err := d.bus.Tx(d.address, d.reg[:], out[:]); err != nil {
+		return 0, err
+	}
+	return out[0], nil
 }
 
 // sample 是一次突发读得到的加速度与角速度。
@@ -177,6 +199,8 @@ func (d *Dev) Calibrate() {
 		sumY += int64(s.gy)
 		sumZ += int64(s.gz)
 		n++
+		// 按 2ms 间隔采样，使 256 个样本覆盖约 0.5s 独立周期，避免连续读到同一锁存值。
+		time.Sleep(2 * time.Millisecond)
 	}
 	if n == 0 {
 		d.healthy = false
@@ -187,6 +211,8 @@ func (d *Dev) Calibrate() {
 	d.gyroY0 = int32(sumY / n)
 	d.gyroZ0 = int32(sumZ / n)
 	d.yawAccumulator = 0
+	d.prevRot = 0
+	d.hasPrevRot = false
 	d.lastTime = time.Now() // 避免首次 Update 拿到一个巨大的 dt
 	d.healthy = true
 }
@@ -200,20 +226,19 @@ func (d *Dev) Calibrate() {
 func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	now := time.Now()
 
-	// 没有积分基线（首次）或同一毫秒内重复调用时 dt=0，但样本照读，
+	// 没有积分基线（首次）时 dtUs=0，但样本照读，
 	// 以保证 Healthy 与返回轴值反映真实传感器。
-	var dt int64
+	var dtUs int64
 	if d.lastTime.IsZero() {
 		d.lastTime = now
 	} else {
-		dt = now.Sub(d.lastTime).Milliseconds()
+		dtUs = now.Sub(d.lastTime).Microseconds()
 		// 限制单步时长：主循环卡顿后不能把陈旧样本积分到无限长的时间上。
-		const maxDtMs int64 = 2000
-		if dt > maxDtMs {
-			dt = maxDtMs
+		const maxDtUs int64 = 2_000_000
+		if dtUs > maxDtUs {
+			dtUs = maxDtUs
 		}
-		// 只在 dt>0 时推进基线，否则同毫秒内的多次调用会把时间吃掉。
-		if dt > 0 {
+		if dtUs > 0 {
 			d.lastTime = now
 		}
 	}
@@ -239,12 +264,17 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 		rot = 0
 	}
 
-	if dt > 0 {
-		// 增量 = rot(µ°/s)/1000 * sign * dt(ms)
-		//      = (m°/s) * ms，即 1e-6 °；全程 int64，不会溢出。
-		// 整数除法先截断到 m°/s，亚 m°/s 的部分丢失（死区已覆盖该量级）。
-		d.yawAccumulator += int64(rot) * int64(d.yawSign) / 1000 * dt
+	if dtUs > 0 {
+		// 梯形积分 + 微秒级 dt：平均角速度 avgRot(µ°/s) * dtUs(µs) / 1e6 = 1e-6 °。
+		// 当 rot ≈ 2.5e8 µ°/s、dtUs ≤ 2e6 µs 时，乘积 ≤ 5e14，远小于 int64 上限 9.2e18。
+		avgRot := int64(rot)
+		if d.hasPrevRot {
+			avgRot = (int64(d.prevRot) + int64(rot)) / 2
+		}
+		d.yawAccumulator += avgRot * int64(d.yawSign) * dtUs / 1_000_000
 	}
+	d.prevRot = rot
+	d.hasPrevRot = true
 
 	// 加速度 µg→mg、角速度 µ°/s→°/s 均截断；yaw 返回整度。
 	return d.yawDegrees(),
@@ -288,6 +318,8 @@ func (d *Dev) GetYawCentiDeg() int32 {
 // 新的 yaw 上。
 func (d *Dev) ResetYaw() {
 	d.yawAccumulator = 0
+	d.prevRot = 0
+	d.hasPrevRot = false
 	d.lastTime = time.Now()
 }
 

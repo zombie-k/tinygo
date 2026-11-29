@@ -124,11 +124,16 @@ func hold(ctx context.Context, conn *link.Conn, latest *Slot[Command], phases []
 		_ = sendStop(conn)
 		return err
 	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
 	if len(phases) == 0 {
 		for {
-			if err := ctx.Err(); err != nil {
+			select {
+			case <-ctx.Done():
 				_ = sendStop(conn)
-				return err
+				return ctx.Err()
+			case <-ticker.C:
 			}
 			var cmd Command
 			if latest != nil {
@@ -143,8 +148,10 @@ func hold(ctx context.Context, conn *link.Conn, latest *Slot[Command], phases []
 		fmt.Printf("bench throttle=%d turn=%d\n", cmd.Throttle, cmd.Turn)
 		deadline := time.Now().Add(time.Second)
 		for time.Now().Before(deadline) {
-			if err := ctx.Err(); err != nil {
-				return fail(err)
+			select {
+			case <-ctx.Done():
+				return fail(ctx.Err())
+			case <-ticker.C:
 			}
 			if err := send(cmd); err != nil {
 				return fail(err)

@@ -27,6 +27,10 @@ func (f *fakeI2C) Tx(addr uint16, w, r []byte) error {
 		f.writes++
 		return nil
 	}
+	if len(w) == 1 && w[0] == WHO_AM_I && len(r) == 1 {
+		r[0] = 0x68
+		return nil
+	}
 	if len(w) != 1 || w[0] != ACCEL_XOUT_H {
 		return errors.New("unexpected register")
 	}
@@ -155,5 +159,22 @@ func TestNewReturnsConfigureError(t *testing.T) {
 	}
 	if d != nil {
 		t.Fatal("New should return a nil device on configure failure")
+	}
+}
+
+// TestConfigureSetsDLPFAndWhoAmI 验证初始化写入 PWR_MGMT_1 + CONFIG(DLPF) + SMPLRT_DIV 共 3 次配置，
+// 且 WhoAmI 返回芯片 ID。
+func TestConfigureSetsDLPFAndWhoAmI(t *testing.T) {
+	bus := &fakeI2C{}
+	d, err := New(bus)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if bus.writes != 3 {
+		t.Fatalf("configure writes=%d, want 3 (PWR_MGMT_1, CONFIG, SMPLRT_DIV)", bus.writes)
+	}
+	id, err := d.WhoAmI()
+	if err != nil || id != 0x68 {
+		t.Fatalf("WhoAmI=(0x%02X, %v), want (0x68, nil)", id, err)
 	}
 }

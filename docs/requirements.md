@@ -281,10 +281,10 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| FR-MAN-01 | 油门：`throttle = RY × level / 100`；RY 已取反，前推为正；`level` 0..90 | `TestManualLevelAndTurn` |
+| FR-MAN-01 | 油门：`throttle = LY × level / 100`；`LY`/`RY` 均在硬件层取反，前推为正；`level` 0..90 | `TestManualLevelAndTurn` |
 | FR-MAN-02 | 转向：`turn = LX × SteeringGainPct / 100`（默认 100）；**不乘 level**，低速也能打满方向 | `TestManualLevelAndTurn`、`TestManualGainAndIRClamp` |
 | FR-MAN-03 | 前向 IR 左/右任一触发且 `throttle > IRThrottleLimit(30)` → 油门限到 30；不刹停；倒车不受限 | `TestManualGainAndIRClamp` |
-| FR-MAN-04 | 左摇杆 LY 控制声呐舵机：`angle=(LY+100)×180/200`，钳位 0..180；0 为 90°；PS2 ±90 范围对应约 9..171° | `TestManualSonarAngleMapping` |
+| FR-MAN-04 | 右摇杆 RY 控制声呐舵机：`angle=(RY+100)×180/200`，钳位 0..180；0 为 90°；PS2 ±90 范围对应约 9..171° | `TestManualSonarAngleMapping` |
 | FR-MAN-05 | 轮速按车种混控：AkeMan `AckermannMix`（内侧减速，倒车按幅值）；Arcade `ArcadeMix`（超 100 同步缩放） | `TestAckermannMix`、`TestArcadeMixNormalizes`、`TestMixesSaturate` |
 | FR-MAN-06 | Manual 与其它模式一样经过 `ApplySafety`；未 arm/失联时无运动输出 | `TestSafetyGate` |
 | FR-MAN-07 | AkeMan 输出 `Steering=turn` 供 ch0；Arcade 无转向舵机，`Steering` 不写硬件 | 代码审查；实车 |
@@ -317,7 +317,7 @@
 | FR-AUTO-05 | 采样有效窗 150ms；无效/无回波记 999mm；最近有效距离由硬件保存，`-1` 不得覆盖 | 代码审查；`TestAvoidScanAndTurn` |
 | FR-AUTO-06 | IR 融合：左 IR 将 0/1 扇区（左90/左45）置 0；右 IR 将 2/3（右45/右90）置 0 | 代码审查 + 实车 |
 | FR-AUTO-07 | 选向：取最大距离；当最优是 90° 外侧扇区时，若相邻 45° 方向与其差 ≤`AvoidPrefer45HysteresisMM(100mm)`，改选 45°；减少过度转向 | 代码审查 + 实车 |
-| FR-AUTO-08 | 四向都 <350mm → 180° 调头；默认向左；若只有右侧 IR 触发则向右 | 代码审查 + 实车 |
+| FR-AUTO-08 | 四向都 <350mm → 180° 调头；默认向左；若仅左侧 IR 触发则向右（远离障碍侧） | `TestAvoidAllBlockedTurns180`；代码审查 + 实车 |
 | FR-AUTO-09 | 转向：默认 `Tank`（`TankTurnSpeedPct=50`，前轮中位，左右轮反向）；可选 `Arc`（`ArcTurnThrottlePct=60`，前轮打向目标，Ackermann 混控）；目标 45/90/180° | `TestAvoidTurnTimeFallback`；实车对比 |
 | FR-AUTO-10 | 结束条件：IMU 健康时按偏航 `(yaw-start)×YawSign` 与目标（容差 `TurnToleranceCentiDeg=500`，即 5°）；否则/同时按超时 45°=2.5s、90°=3s、180°=4s | `TestAvoidTurnTimeFallback`；实车标定 |
 | FR-AUTO-11 | 无 IMU/未校准/`YawSign=0`：只用时间兜底，不得卡死或无限旋转 | `TestAvoidTurnTimeFallback` |

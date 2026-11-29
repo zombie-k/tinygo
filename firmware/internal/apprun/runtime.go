@@ -101,11 +101,11 @@ func DrainMailbox(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame
 	return n
 }
 
-// WriteFrame 将单帧编码进固定栈缓冲后经 UART 写出，全程零堆分配。
+// WriteFrame 将单帧编码进固定栈缓冲后经 UART 有界写出，全程零堆分配，防止背压挂死主循环。
 func WriteFrame(uart *machine.UART, f protocol.Frame) {
 	var buf [protocol.MAX_FRAME]byte
 	if n := protocol.Encode(f, buf[:]); n > 0 {
-		uart.Write(buf[:n])
+		writeUARTBounded(uart, buf[:n])
 	}
 }
 
@@ -163,7 +163,7 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 	r.RX = r.Pad.GetStick(ps2.PSS_RX)
 	r.RY = -r.Pad.GetStick(ps2.PSS_RY)
 	r.LX = r.Pad.GetStick(ps2.PSS_LX)
-	r.LY = r.Pad.GetStick(ps2.PSS_LY)
+	r.LY = -r.Pad.GetStick(ps2.PSS_LY)
 }
 
 // Recover 仅在未武装且接收机离线时，最多每 intervalMs 重跑一次握手。

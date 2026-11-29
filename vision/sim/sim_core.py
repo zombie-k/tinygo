@@ -66,12 +66,14 @@ class Params:
     deadzone: float = 0.06
     vert_deadzone: float = 0.06
     turn_gain: float = 70.0
+    turn_kd: float = 8.0           # 连续时间水平误差微分阻尼（转向刻度·秒）
     max_turn: int = 55
     far_height_ratio: float = 0.18
     close_height_ratio: float = 0.55
     max_throttle: int = 25
     pitch_gain: float = 40.0
     pitch_step: int = 2
+    pitch_max_deg_per_sec: float = 25.0  # 帧率无关的云台最大俯仰角速度（°/s）
     pitch_min: int = 55
     pitch_max: int = 125
     pitch_level: int = 90
@@ -86,7 +88,9 @@ class Params:
     pitch_hold_ms: float = 500.0
     track_iou_min: float = 0.20
     bottom_clip_ratio: float = 0.96
+    top_clip_ratio: float = 0.04
     sonar_stop_mm: float = 350.0   # 固件超声门控阈值 (mm)
+    sim_vision_fps: float = 10.0   # 模拟树莓派 YOLO 推理帧率 (5..30 fps)
 
     def to_go_default_params(self) -> str:
         """导出与 vision/follow/law.go 完全一致的 Go DefaultParams 代码片段，可直接粘贴回固件/视觉库。"""
@@ -101,25 +105,27 @@ class Params:
             f"\t\tMaxThrottle: {int(self.max_throttle)},\n"
             f"\t\tMaxTurn:     {int(self.max_turn)},\n"
             f"\t\tTurnGain:    {self.turn_gain:.1f},\n"
+            f"\t\tTurnKd:      {self.turn_kd:.1f},\n"
             f"\t\tDeadzone:    {self.deadzone:.2f},\n"
             f"\t\tNearHeight:  {self.close_height_ratio:.2f},\n"
             f"\t\tFarHeight:   {self.far_height_ratio:.2f},\n"
             f"\t\tMinHeight:   {self.min_height_ratio:.2f},\n"
             f"\t\tMinScore:    {self.min_score:.2f},\n"
             f"\t\tLostAfter:   {int(round(self.hold_ms))} * time.Millisecond,\n\n"
-            f"\t\tForwardPitch:   {int(self.pitch_level)},\n"
-            f"\t\tPitchStep:      {int(self.pitch_step)},\n"
-            f"\t\tPitchGain:      {self.pitch_gain:.1f},\n"
-            f"\t\tVertDeadzone:   {self.vert_deadzone:.2f},\n"
-            f"\t\tPitchHold:      {int(round(self.pitch_hold_ms))} * time.Millisecond,\n"
-            f"\t\tLevelPitch:     {int(self.pitch_level)},\n"
-            f"\t\tPitchSign:      {float(self.pitch_sign):.0f},\n"
-            f"\t\tCamHeightMM:    {int(round(self.cam_height_mm))},\n"
-            f"\t\tTorsoCenterMM:  {torso_mm}, // personMM / 2\n"
-            "\t\tPersonHeightMM: personMM,\n"
-            f"\t\tVFOVDeg:        {self.vfov_deg:.1f},\n"
-            f"\t\tDisagreeRatio:  {self.disagree_ratio:.2f},\n"
-            f"\t\tMinPitchDeg:    {self.min_pitch_deg:.1f},\n"
+            f"\t\tForwardPitch:      {int(self.pitch_level)},\n"
+            f"\t\tPitchStep:         {int(self.pitch_step)},\n"
+            f"\t\tPitchMaxDegPerSec: {self.pitch_max_deg_per_sec:.1f},\n"
+            f"\t\tPitchGain:         {self.pitch_gain:.1f},\n"
+            f"\t\tVertDeadzone:      {self.vert_deadzone:.2f},\n"
+            f"\t\tPitchHold:         {int(round(self.pitch_hold_ms))} * time.Millisecond,\n"
+            f"\t\tLevelPitch:        {int(self.pitch_level)},\n"
+            f"\t\tPitchSign:         {float(self.pitch_sign):.0f},\n"
+            f"\t\tCamHeightMM:       {int(round(self.cam_height_mm))},\n"
+            f"\t\tTorsoCenterMM:     {torso_mm}, // personMM / 2\n"
+            "\t\tPersonHeightMM:    personMM,\n"
+            f"\t\tVFOVDeg:           {self.vfov_deg:.1f},\n"
+            f"\t\tDisagreeRatio:     {self.disagree_ratio:.2f},\n"
+            f"\t\tMinPitchDeg:       {self.min_pitch_deg:.1f},\n"
             "\t}\n"
             "}\n"
         )
@@ -134,23 +140,38 @@ class Command:
 
 @dataclass
 class Decision:
-    state: str = "IDLE"            # IDLE / TRACK / VETO / HOLD / LOST
+    state: str = "IDLE"            # IDLE / TRACK / VETO / HOLD / RETURN
     has_selected: bool = False
     selected_index: int = -1
     selected: Box = field(default_factory=Box)
+    pred_box: Optional[Box] = None # Alpha-Beta 恒速预测框（供 2D 画中画虚线可视化）
     track_locked: bool = False
     horiz_err: float = 0.0
     vert_err: float = 0.0
+    turn_p: float = 0.0            # 转向比例分量
+    turn_d: float = 0.0            # 转向微分阻尼分量
+    vel_cx: float = 0.0            # 目标水平像素速度 (px/s)
     height_ratio: float = 0.0
     box_dist_mm: float = 0.0
     pitch_dist_mm: float = 0.0
     dist_disagree: bool = False
     bottom_clipped: bool = False
+    top_clipped: bool = False
     pitch_moved: bool = False
 
 
+def clip_box(b: Box, frame_w: float, frame_h: float) -> Box:
+    if frame_w <= 0 or frame_h <= 0:
+        return b
+    x1 = clamp(b.x, 0.0, frame_w)
+    y1 = clamp(b.y, 0.0, frame_h)
+    x2 = clamp(b.x + b.w, 0.0, frame_w)
+    y2 = clamp(b.y + b.h, 0.0, frame_h)
+    return Box(x=x1, y=y1, w=max(0.0, x2 - x1), h=max(0.0, y2 - y1), score=b.score, label=b.label)
+
+
 class Tracker:
-    """vision/follow/law.go 中 Tracker.UpdateDebug 的 1:1 Python 实现。"""
+    """vision/follow/law.go 中 Tracker.UpdateDebug 的 1:1 Python 实现（含 PD 转向、角速度云台与恒速预测锁）。"""
 
     def __init__(self, params: Params) -> None:
         self.p = params
@@ -158,18 +179,69 @@ class Tracker:
         self.last_cmd = Command(0, 0, params.pitch_level)
         self.seen_ever: bool = False
         self.last_seen_ms: float = 0.0
+        self.last_update_ms: Optional[float] = None
         self.has_prev_box: bool = False
         self.prev_box: Box = Box()
+        self.vel_cx: float = 0.0
+        self.vel_cy: float = 0.0
+        self.vel_w: float = 0.0
+        self.vel_h: float = 0.0
+        self.has_vel: bool = False
+        self.prev_err: float = 0.0
+        self.d_err_filt: float = 0.0
+        self.has_prev_err: bool = False
 
     def reset(self) -> None:
         self.pitch = self.p.pitch_level
         self.last_cmd = Command(0, 0, self.p.pitch_level)
         self.seen_ever = False
         self.last_seen_ms = 0.0
+        self.last_update_ms = None
         self.has_prev_box = False
         self.prev_box = Box()
+        self.vel_cx = self.vel_cy = self.vel_w = self.vel_h = 0.0
+        self.has_vel = False
+        self.prev_err = 0.0
+        self.d_err_filt = 0.0
+        self.has_prev_err = False
 
-    def _pick_index(self, boxes: List[Box]) -> Tuple[int, bool]:
+    def _predict_box(self, dt_s: float) -> Box:
+        p = self.p
+        prev = self.prev_box
+        cx = prev.x + prev.w * 0.5 + self.vel_cx * dt_s
+        cy = prev.y + prev.h * 0.5 + self.vel_cy * dt_s
+        w = prev.w + self.vel_w * dt_s
+        h = prev.h + self.vel_h * dt_s
+        if w < 1.0:
+            w = prev.w
+        if h < 1.0:
+            h = prev.h
+        return clip_box(Box(x=cx - w * 0.5, y=cy - h * 0.5, w=w, h=h, score=prev.score, label=prev.label), p.frame_w, p.frame_h)
+
+    def _update_box_velocity(self, b: Box, dt_s: float) -> None:
+        old = self.prev_box
+        inst_vcx = ((b.x + b.w * 0.5) - (old.x + old.w * 0.5)) / dt_s
+        inst_vcy = ((b.y + b.h * 0.5) - (old.y + old.h * 0.5)) / dt_s
+        inst_vw = (b.w - old.w) / dt_s
+        inst_vh = (b.h - old.h) / dt_s
+        if not self.has_vel:
+            self.vel_cx, self.vel_cy, self.vel_w, self.vel_h = inst_vcx, inst_vcy, inst_vw, inst_vh
+            self.has_vel = True
+            return
+        beta = 0.45
+        self.vel_cx = (1.0 - beta) * self.vel_cx + beta * inst_vcx
+        self.vel_cy = (1.0 - beta) * self.vel_cy + beta * inst_vcy
+        self.vel_w = (1.0 - beta) * self.vel_w + beta * inst_vw
+        self.vel_h = (1.0 - beta) * self.vel_h + beta * inst_vh
+
+    def _pitch_step_for_dt(self, dt_s: float) -> int:
+        base = max(1, int(self.p.pitch_step))
+        if self.p.pitch_max_deg_per_sec <= 0 or dt_s < 0.02 or dt_s > 0.5:
+            return base
+        step = max(1, int(round(self.p.pitch_max_deg_per_sec * dt_s)))
+        return min(step, max(base, 8))
+
+    def _pick_index(self, boxes: List[Box], pred_box: Optional[Box], use_prev: bool) -> Tuple[int, bool]:
         p = self.p
         cands: List[int] = []
         for i, b in enumerate(boxes):
@@ -181,12 +253,14 @@ class Tracker:
         if not cands:
             return -1, False
 
-        # 1. IoU 连续性锁：多人交叉时优先锁定与上一帧目标重叠度最高者
-        if self.has_prev_box:
+        # 1. 恒速预测 IoU 连续性锁：低帧率横向走动或多人交叉时优先锁定重叠度最高者
+        if use_prev:
             best_i = -1
             best_iou = p.track_iou_min
             for idx in cands:
                 ov = box_iou(self.prev_box, boxes[idx])
+                if pred_box is not None:
+                    ov = max(ov, box_iou(pred_box, boxes[idx]))
                 if ov >= best_iou:
                     best_iou = ov
                     best_i = idx
@@ -239,9 +313,22 @@ class Tracker:
         if p.frame_w <= 0 or p.frame_h <= 0:
             return Command(0, 0, p.pitch_level), dec
 
-        idx, locked = self._pick_index(boxes)
+        dt_s = 0.0
+        if self.last_update_ms is not None and now_ms > self.last_update_ms:
+            dt_s = (now_ms - self.last_update_ms) / 1000.0
+        self.last_update_ms = now_ms
+
+        use_prev = self.has_prev_box and self.seen_ever and (now_ms - self.last_seen_ms < p.hold_ms)
+        pred_box: Optional[Box] = None
+        if use_prev:
+            pred_dt = (now_ms - self.last_seen_ms) / 1000.0
+            if self.has_vel and 0.0 < pred_dt <= 0.5:
+                pred_box = self._predict_box(pred_dt)
+            else:
+                pred_box = self.prev_box
+
+        idx, locked = self._pick_index(boxes, pred_box, use_prev)
         if idx < 0:
-            self.has_prev_box = False
             if not self.seen_ever:
                 dec.state = "IDLE"
                 return Command(0, 0, p.pitch_level), dec
@@ -252,20 +339,37 @@ class Tracker:
                 cmd = Command(self.last_cmd.throttle, self.last_cmd.turn, self.pitch)
                 return cmd, dec
 
-            dec.state = "LOST"
-            if elapsed >= p.hold_ms + p.pitch_hold_ms:
-                diff = p.pitch_level - self.pitch
-                if diff > p.pitch_step:
-                    self.pitch += p.pitch_step
-                elif diff < -p.pitch_step:
-                    self.pitch -= p.pitch_step
-                else:
-                    self.pitch = p.pitch_level
+            self.has_prev_box = False
+            self.has_vel = False
+            self.has_prev_err = False
+            self.d_err_filt = 0.0
+            if elapsed < p.hold_ms + p.pitch_hold_ms:
+                dec.state = "HOLD"
+                cmd = Command(0, 0, self.pitch)
+                self.last_cmd = cmd
+                return cmd, dec
+
+            dec.state = "RETURN"
+            step = self._pitch_step_for_dt(dt_s)
+            diff = p.pitch_level - self.pitch
+            if diff > step:
+                self.pitch += step
+            elif diff < -step:
+                self.pitch -= step
+            else:
+                self.pitch = p.pitch_level
             cmd = Command(0, 0, self.pitch)
             self.last_cmd = cmd
             return cmd, dec
 
         sel = boxes[idx]
+        seen_dt = (now_ms - self.last_seen_ms) / 1000.0 if self.seen_ever else 0.0
+        if locked and 0.02 <= seen_dt <= 0.5:
+            self._update_box_velocity(sel, seen_dt)
+        else:
+            self.vel_cx = self.vel_cy = self.vel_w = self.vel_h = 0.0
+            self.has_vel = False
+
         self.seen_ever = True
         self.last_seen_ms = now_ms
         self.has_prev_box = True
@@ -274,28 +378,44 @@ class Tracker:
         dec.has_selected = True
         dec.selected_index = idx
         dec.selected = sel
+        dec.pred_box = pred_box
         dec.track_locked = locked
+        dec.vel_cx = self.vel_cx
 
         # 归一化误差 [-1, 1]（右正、下正）
         ex = clamp(((sel.x + sel.w * 0.5) - p.frame_w * 0.5) / (p.frame_w * 0.5), -1.0, 1.0)
         ey = clamp(((sel.y + sel.h * 0.5) - p.frame_h * 0.5) / (p.frame_h * 0.5), -1.0, 1.0)
+        if abs(ex) < p.deadzone:
+            ex = 0.0
+        if abs(ey) < p.vert_deadzone:
+            ey = 0.0
         dec.horiz_err = ex
         dec.vert_err = ey
 
-        # 转向控制（正值右转）
-        if abs(ex) < p.deadzone:
-            turn = 0
+        # 连续时间一阶低通 PD 转向控制（正值右转）
+        d_term = 0.0
+        if self.has_prev_err and p.turn_kd > 0.0 and 0.02 <= dt_s <= 0.5:
+            raw_d = (ex - self.prev_err) / dt_s
+            self.d_err_filt = 0.5 * self.d_err_filt + 0.5 * raw_d
+            if ex != 0.0:
+                d_term = self.d_err_filt * p.turn_kd
         else:
-            turn = int(round(clamp(ex * p.turn_gain, -p.max_turn, p.max_turn)))
+            self.d_err_filt = 0.0
+        self.prev_err = ex
+        self.has_prev_err = True
 
-        # 云台俯仰控制（单拍限幅 pitch_step）
+        p_term = ex * p.turn_gain
+        dec.turn_p = p_term
+        dec.turn_d = d_term
+        turn_raw = 0.0 if ex == 0.0 else (p_term + d_term)
+        turn = int(round(clamp(turn_raw, -p.max_turn, p.max_turn)))
+
+        # 帧率无关的云台俯仰角速度限幅
         old_pitch = self.pitch
-        if abs(ey) >= p.vert_deadzone:
-            delta = clamp(ey * p.pitch_gain * p.pitch_sign, -p.pitch_step, p.pitch_step)
-            step = int(round(delta))
-            if step == 0:
-                step = 1 if delta > 0 else -1
-            self.pitch = int(clamp(self.pitch + step, p.pitch_min, p.pitch_max))
+        max_step = self._pitch_step_for_dt(dt_s)
+        if ey != 0.0:
+            delta = clamp(round(ey * p.pitch_gain * p.pitch_sign), -max_step, max_step)
+            self.pitch = int(clamp(self.pitch + int(delta), p.pitch_min, p.pitch_max))
         dec.pitch_moved = (self.pitch != old_pitch)
 
         # 油门线性插值（框高占比：far -> max_throttle，close -> 0，不倒车）
@@ -309,12 +429,13 @@ class Tracker:
             ratio = (p.close_height_ratio - hr) / (p.close_height_ratio - p.far_height_ratio)
             thr = int(round(ratio * p.max_throttle))
 
-        # 双路测距交叉否决（底边被裁切时跳过）
+        # 双路测距交叉否决（上下沿裁切时均跳过）
         dec.bottom_clipped = (sel.y + sel.h) >= (p.frame_h * p.bottom_clip_ratio)
+        dec.top_clipped = sel.y <= (p.frame_h * p.top_clip_ratio)
         dec.box_dist_mm = self._box_distance_mm(sel.h)
         dec.pitch_dist_mm = self._pitch_distance_mm(self.pitch)
 
-        if turn == 0 and (not dec.pitch_moved) and (not dec.bottom_clipped):
+        if ex == 0.0 and (not dec.pitch_moved) and (not dec.bottom_clipped) and (not dec.top_clipped):
             if dec.box_dist_mm > 0.0 and dec.pitch_dist_mm > 0.0:
                 rel = abs(dec.pitch_dist_mm - dec.box_dist_mm) / dec.box_dist_mm
                 if rel > p.disagree_ratio:
@@ -542,6 +663,8 @@ class SimWorld:
         self.tracker = Tracker(self.params)
         self.scenario = scenario
         self.sim_time_s: float = 0.0
+        self._last_vision_ms: float = -1e9
+        self._last_stale_ms: float = -1e9
         self.camera_frozen: bool = False
         self.frozen_since_ms: float = 0.0
         self.car = CarState()
@@ -562,6 +685,8 @@ class SimWorld:
         if scenario is not None:
             self.scenario = scenario
         self.sim_time_s = 0.0
+        self._last_vision_ms = -1e9
+        self._last_stale_ms = -1e9
         self.camera_frozen = False
         self.tracker.reset()
         self.car = CarState(x=0.0, y=0.0, yaw=0.0, pitch_deg=self.params.pitch_level, trail=[(0.0, 0.0)])
@@ -744,11 +869,14 @@ class SimWorld:
         now_ms = self.sim_time_s * 1000.0
         self._update_people_motion(dt)
 
-        # 模拟摄像头卡死超过 300ms -> 自动触发 Slot.LoadSeq 保护停车
+        # 模拟摄像头卡死超过 300ms -> 按 100ms 节拍向 Tracker 喂空框（对齐 cmd/follow/main.go）
         if self.camera_frozen:
-            if now_ms - self.frozen_since_ms >= self.params.hold_ms:
-                self.cmd = Command(0, 0, self.car.pitch_deg)
-                self.decision.state = "STALE_CAM"
+            if now_ms - self.frozen_since_ms >= self.params.hold_ms and (now_ms - self._last_stale_ms >= 100.0):
+                self._last_stale_ms = now_ms
+                self.cmd, self.decision = self.tracker.update(now_ms, [])
+                self.car.pitch_deg = self.cmd.pitch
+                if self.decision.state in ("HOLD", "IDLE"):
+                    self.decision.state = "STALE_CAM"
             self.sonar_mm = self._measure_sonar_mm()
             self.gated_thr, self.gated_turn, self.sonar_hit = sonar_forward_gate(
                 self.cmd, self.sonar_mm, self.params.sonar_stop_mm
@@ -757,17 +885,21 @@ class SimWorld:
             self._integrate_car_kinematics(dt)
             return
 
-        # 1. 针孔投影生成 2D 模拟检测框
-        boxes: List[Box] = []
-        for p in self.people:
-            b = PinholeCamera.project_person(p, self.car, self.params)
-            if b is not None:
-                boxes.append(b)
-        self.boxes = boxes
+        # 1. 按可配模拟 YOLO 帧率（sim_vision_fps）投影检测框并推进 Tracker
+        vision_period_ms = 1000.0 / max(1.0, self.params.sim_vision_fps)
+        if now_ms - self._last_vision_ms >= vision_period_ms - 1e-6:
+            self._last_vision_ms = now_ms
+            self._last_stale_ms = -1e9
+            boxes: List[Box] = []
+            for p in self.people:
+                b = PinholeCamera.project_person(p, self.car, self.params)
+                if b is not None:
+                    boxes.append(b)
+            self.boxes = boxes
 
-        # 2. 运行与 vision/follow/law.go 1:1 一致的控制律
-        self.cmd, self.decision = self.tracker.update(now_ms, boxes)
-        self.car.pitch_deg = self.cmd.pitch
+            # 2. 运行与 vision/follow/law.go 1:1 一致的控制律
+            self.cmd, self.decision = self.tracker.update(now_ms, boxes)
+            self.car.pitch_deg = self.cmd.pitch
 
         # 3. 固件 350mm 超声门控 + ArcadeMix 差速混控 + 运动学更新
         self.sonar_mm = self._measure_sonar_mm()

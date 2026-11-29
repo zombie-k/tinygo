@@ -6,4 +6,4 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH \
-  tinygo flash -target=bluepill ./firmware/app/tt
+  tinygo flash -target=./targets/bluepill-4k.json ./firmware/app/tt

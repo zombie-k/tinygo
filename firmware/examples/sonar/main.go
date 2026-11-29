@@ -35,10 +35,10 @@ import (
 )
 
 const (
-	SONAR_CHANNEL    uint8 = 15 // 与 servo_ps2 一致（板级接线 ch15）
-	stickDeadzone    int16 = 8
-	flushIntervalMs  int64 = 50
-	sonarIntervalMs  int64 = 60 // 模块建议触发间隔 ≥60ms
+	SONAR_CHANNEL   uint8 = 1 // 与 servo_ps2 一致（板级接线 ch15）
+	stickDeadzone   int16 = 8
+	flushIntervalMs int64 = 50
+	sonarIntervalMs int64 = 60 // 模块建议触发间隔 ≥60ms
 )
 
 func main() {
@@ -109,12 +109,12 @@ func main() {
 	uart.Write([]byte("sonar: connected type=" + typ + "; RY=pan\r\n"))
 
 	var (
-		lastAngle    int16 = -1
-		lastFlushMs  int64
-		lastSonarMs  int64
-		lastMm       int32 = -1
-		failStreak   int
-		n            int
+		lastAngle   int16 = -1
+		lastFlushMs int64
+		lastSonarMs int64
+		lastMm      int32 = -1
+		failStreak  int
+		n           int
 	)
 
 	for {

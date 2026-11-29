@@ -20,9 +20,9 @@ import (
 //	libcamerasrc ! video/x-raw,width=640,height=480,framerate=15/1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1
 const DefaultCamera = "0"
 
-// CaptureLatest 不停读摄像头，把最新一帧原始 BGR 放进 dst。
-// 内部复用 3 块字节缓冲（triple-buffer，防止采集快于消费时撕裂），只在分辨率变化时分配，降低树莓派 GC 压力。
-func CaptureLatest(ctx context.Context, camera string, dst *Slot[RawFrame]) error {
+// CaptureLatest 不停读摄像头，把最新一帧原始 BGR 写入无撕裂三缓冲 FrameSlot。
+// 内部直接复用 FrameSlot 的三块像素缓冲，只在分辨率变化时分配，避免生产者覆盖消费者正在推理的帧。
+func CaptureLatest(ctx context.Context, camera string, dst *FrameSlot) error {
 	var src interface{} = camera
 	if n, err := strconv.Atoi(camera); err == nil {
 		src = n
@@ -36,33 +36,29 @@ func CaptureLatest(ctx context.Context, camera string, dst *Slot[RawFrame]) erro
 	frame := gocv.NewMat()
 	defer frame.Close()
 
-	var pool [3][]byte
-	bufIdx := 0
-
 	for ctx.Err() == nil {
 		if !cap.Read(&frame) || frame.Empty() {
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
-		raw, ok := copyMatToPool(frame, &pool[bufIdx])
-		if !ok {
+		wb := dst.WriteBuffer()
+		if !copyMatIntoFrame(frame, wb) {
 			continue
 		}
-		dst.Store(raw)
-		bufIdx = (bufIdx + 1) % len(pool)
+		dst.Publish()
 	}
 	return ctx.Err()
 }
 
-// copyMatToPool 将 OpenCV Mat 的原始 BGR/BGRA 字节拷入复用切片，不分配新对象。
-func copyMatToPool(m gocv.Mat, buf *[]byte) (RawFrame, bool) {
+// copyMatIntoFrame 将 OpenCV Mat 的原始 BGR/BGRA 字节拷入复用的 RawFrame，不分配新对象。
+func copyMatIntoFrame(m gocv.Mat, dst *RawFrame) bool {
 	w, h, ch := m.Cols(), m.Rows(), m.Channels()
 	if w <= 0 || h <= 0 || ch < 3 {
-		return RawFrame{}, false
+		return false
 	}
 	data, err := m.DataPtrUint8()
 	if err != nil {
-		return RawFrame{}, false
+		return false
 	}
 	srcStep := m.Step()
 	rowBytes := w * ch
@@ -70,10 +66,10 @@ func copyMatToPool(m gocv.Mat, buf *[]byte) (RawFrame, bool) {
 		srcStep = rowBytes
 	}
 	need := h * rowBytes
-	if cap(*buf) < need {
-		*buf = make([]byte, need)
+	if cap(dst.Pix) < need {
+		dst.Pix = make([]byte, need)
 	}
-	pix := (*buf)[:need]
+	pix := dst.Pix[:need]
 	if srcStep == rowBytes && len(data) >= need {
 		copy(pix, data[:need])
 	} else {
@@ -81,11 +77,10 @@ func copyMatToPool(m gocv.Mat, buf *[]byte) (RawFrame, bool) {
 			copy(pix[y*rowBytes:(y+1)*rowBytes], data[y*srcStep:y*srcStep+rowBytes])
 		}
 	}
-	return RawFrame{
-		W:      w,
-		H:      h,
-		Stride: rowBytes,
-		Ch:     ch,
-		Pix:    pix,
-	}, true
+	dst.W = w
+	dst.H = h
+	dst.Stride = rowBytes
+	dst.Ch = ch
+	dst.Pix = pix
+	return true
 }

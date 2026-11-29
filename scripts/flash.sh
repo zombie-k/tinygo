@@ -8,6 +8,9 @@ case "$TARGET" in
 *firmware/app/follow|*/follow)
 	TGT=./targets/bluepill-follow.json
 	;;
+*firmware/app/akeman|*/akeman|*firmware/app/arcade|*/arcade|*firmware/app/tt|*/tt)
+	TGT=./targets/bluepill-4k.json
+	;;
 esac
 env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH \
   tinygo flash -target="$TGT" "$TARGET"

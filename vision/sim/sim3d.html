@@ -212,11 +212,11 @@
     <div class="card">
       <h2>实时控制与几何遥测</h2>
       <div class="metrics-grid">
-        <div class="metric"><div class="k">油门 / 转向</div><div class="v" id="mDrive">0% / 0</div></div>
+        <div class="metric"><div class="k">油门 / 转向 (P / D)</div><div class="v" id="mDrive">0% / 0</div></div>
         <div class="metric"><div class="k">左轮 / 右轮 (Arcade)</div><div class="v" id="mWheels">0 / 0</div></div>
         <div class="metric"><div class="k">云台俯仰角 Pitch</div><div class="v" id="mPitch">90° (0°)</div></div>
         <div class="metric"><div class="k">超声距离 / 门控</div><div class="v" id="mSonar">--</div></div>
-        <div class="metric"><div class="k">真实距离 d_true</div><div class="v" id="mDTrue">--</div></div>
+        <div class="metric"><div class="k">真实距离 / 速度 vX</div><div class="v" id="mDTrue">--</div></div>
         <div class="metric"><div class="k">d_box / d_pitch</div><div class="v" id="mDEst">--</div></div>
       </div>
       <div class="bar-row">
@@ -224,21 +224,23 @@
         <div class="bar-track"><div id="barThr" class="bar-fill" style="left:0;width:0%"></div></div>
       </div>
       <div class="bar-row">
-        <div class="bar-lbl"><span>Turn (-55..+55)</span><span id="lblTrn">0</span></div>
+        <div class="bar-lbl"><span>Turn (-55..+55) · 含连续时间 PD 阻尼</span><span id="lblTrn">0</span></div>
         <div class="bar-track"><div id="barTrn" class="bar-fill" style="left:50%;width:0%;background:var(--gold)"></div></div>
       </div>
     </div>
 
     <div class="card">
-      <h2>物理与控制律参数（实时生效）</h2>
+      <h2>物理与控制律参数（1:1 实时生效）</h2>
+      <div class="slider-row"><span>YOLO 推理帧率</span><input id="pFps" type="range" min="4" max="30" step="1" value="10"><span class="val" id="vFps">10 fps</span></div>
       <div class="slider-row"><span>CamHeight (mm)</span><input id="pCamH" type="range" min="100" max="600" step="10" value="200"><span class="val" id="vCamH">200</span></div>
       <div class="slider-row"><span>PersonH (mm)</span><input id="pPerH" type="range" min="1200" max="2000" step="20" value="1700"><span class="val" id="vPerH">1700</span></div>
       <div class="slider-row"><span>VFOV (deg)</span><input id="pVfov" type="range" min="45" max="90" step="1" value="67"><span class="val" id="vVfov">67</span></div>
       <div class="slider-row"><span>MaxThrottle (%)</span><input id="pMaxT" type="range" min="10" max="45" step="1" value="25"><span class="val" id="vMaxT">25</span></div>
-      <div class="slider-row"><span>TurnGain</span><input id="pTurnG" type="range" min="30" max="100" step="2" value="70"><span class="val" id="vTurnG">70</span></div>
-      <div class="slider-row"><span>PitchStep (deg)</span><input id="pPStep" type="range" min="1" max="5" step="1" value="2"><span class="val" id="vPStep">2</span></div>
+      <div class="slider-row"><span>TurnGain (Kp)</span><input id="pTurnG" type="range" min="30" max="100" step="2" value="70"><span class="val" id="vTurnG">70</span></div>
+      <div class="slider-row"><span>TurnKd (PD阻尼)</span><input id="pTurnKd" type="range" min="0" max="20" step="1" value="8"><span class="val" id="vTurnKd">8</span></div>
+      <div class="slider-row"><span>PitchRate (°/s)</span><input id="pPRate" type="range" min="5" max="60" step="1" value="25"><span class="val" id="vPRate">25</span></div>
       <div class="slider-row"><span>Disagree (%)</span><input id="pDis" type="range" min="20" max="80" step="5" value="40"><span class="val" id="vDis">40</span></div>
-      <div class="hint">左键拖动旋转 3D 视角，滚轮缩放；选「场景 5」可用 WASD / 方向键自由移动行人。</div>
+      <div class="hint">左键拖动旋转 3D 视角，滚轮缩放；2D 青色虚线框 = Alpha-Beta 恒速预测框；选「场景 5」可用 WASD / 方向键控人。</div>
     </div>
   </aside>
 </main>
@@ -277,6 +279,12 @@
     return { throttle, turn, hit: false };
   }
 
+  function clipBox(b, frameW, frameH) {
+    const x1 = clamp(b.x, 0, frameW), y1 = clamp(b.y, 0, frameH);
+    const x2 = clamp(b.x + b.w, 0, frameW), y2 = clamp(b.y + b.h, 0, frameH);
+    return { ...b, x: x1, y: y1, w: Math.max(0, x2 - x1), h: Math.max(0, y2 - y1) };
+  }
+
   class Tracker {
     constructor(p) { this.reset(p); }
     reset(p) {
@@ -285,12 +293,61 @@
       this.lastCmd = { throttle: 0, turn: 0, seen: false, pitch: p.forwardPitch };
       this.lastBox = null;
       this.hasBox = false;
+      this.velCX = 0; this.velCY = 0; this.velW = 0; this.velH = 0;
+      this.hasVel = false;
       this.lastSeenMs = -1e9;
+      this.lastUpdateMs = null;
       this.seen = false;
+      this.prevErr = 0;
+      this.dErrFilt = 0;
+      this.hasPrevErr = false;
+    }
+    pitchStepForDt(dtS) {
+      const base = Math.max(1, Math.round(this.p.pitchStep));
+      if (this.p.pitchMaxDegPerSec <= 0 || dtS < 0.02 || dtS > 0.5) return base;
+      const step = Math.max(1, Math.round(this.p.pitchMaxDegPerSec * dtS));
+      return Math.min(step, Math.max(base, 8));
+    }
+    predictBox(dtS) {
+      const prev = this.lastBox;
+      const cx = prev.x + prev.w / 2 + this.velCX * dtS;
+      const cy = prev.y + prev.h / 2 + this.velCY * dtS;
+      const w = Math.max(1, prev.w + this.velW * dtS);
+      const h = Math.max(1, prev.h + this.velH * dtS);
+      return clipBox({ x: cx - w / 2, y: cy - h / 2, w, h, score: prev.score }, this.p.frameW, this.p.frameH);
+    }
+    updateBoxVelocity(b, dtS) {
+      const old = this.lastBox;
+      const instVCX = ((b.x + b.w / 2) - (old.x + old.w / 2)) / dtS;
+      const instVCY = ((b.y + b.h / 2) - (old.y + old.h / 2)) / dtS;
+      const instVW = (b.w - old.w) / dtS;
+      const instVH = (b.h - old.h) / dtS;
+      if (!this.hasVel) {
+        this.velCX = instVCX; this.velCY = instVCY; this.velW = instVW; this.velH = instVH;
+        this.hasVel = true;
+        return;
+      }
+      const beta = 0.45;
+      this.velCX = (1 - beta) * this.velCX + beta * instVCX;
+      this.velCY = (1 - beta) * this.velCY + beta * instVCY;
+      this.velW = (1 - beta) * this.velW + beta * instVW;
+      this.velH = (1 - beta) * this.velH + beta * instVH;
     }
     update(nowMs, boxes) {
       const p = this.p;
+      let dtS = 0;
+      if (this.lastUpdateMs !== null && nowMs > this.lastUpdateMs) {
+        dtS = (nowMs - this.lastUpdateMs) / 1000;
+      }
+      this.lastUpdateMs = nowMs;
+
       const usePrev = this.hasBox && this.seen && (nowMs - this.lastSeenMs < p.lostAfterMs);
+      let predBox = null;
+      if (usePrev) {
+        const predDt = (nowMs - this.lastSeenMs) / 1000;
+        predBox = (this.hasVel && predDt > 0 && predDt <= 0.5) ? this.predictBox(predDt) : this.lastBox;
+      }
+
       let bestIdx = -1, best = null, trackIdx = -1, bestTrack = null, bestIoU = 0;
       const better = (a, b) => {
         const aa = a.w * a.h, ba = b.w * b.h;
@@ -304,7 +361,8 @@
         const b = boxes[i];
         if (b.score < p.minScore || b.h / p.frameH < p.minHeight) continue;
         if (usePrev) {
-          const ov = iou(b, this.lastBox);
+          let ov = iou(b, this.lastBox);
+          if (predBox) ov = Math.max(ov, iou(b, predBox));
           if (ov >= 0.20 && (ov > bestIoU || (ov === bestIoU && better(b, bestTrack)))) {
             bestIoU = ov; bestTrack = b; trackIdx = i;
           }
@@ -313,51 +371,69 @@
       }
       const hasSel = trackIdx >= 0 || bestIdx >= 0;
       if (!hasSel) {
+        const emptyDec = (state) => ({
+          state, selectedIndex: -1, locked: false, predBox: null, hErr: 0, vErr: 0,
+          turnP: 0, turnD: 0, velCX: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false, topClipped: false
+        });
         if (!this.seen) {
-          return {
-            cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch },
-            dec: { state: "IDLE", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
-          };
+          return { cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch }, dec: emptyDec("IDLE") };
         }
         const since = nowMs - this.lastSeenMs;
         if (since < p.lostAfterMs) {
-          return {
-            cmd: { ...this.lastCmd, seen: false },
-            dec: { state: "HOLD", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
-          };
+          return { cmd: { ...this.lastCmd, seen: false }, dec: emptyDec("HOLD") };
         }
         this.hasBox = false;
+        this.hasVel = false;
+        this.hasPrevErr = false;
+        this.dErrFilt = 0;
         if (since < p.lostAfterMs + p.pitchHoldMs) {
-          return {
-            cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch },
-            dec: { state: "HOLD", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
-          };
+          return { cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch }, dec: emptyDec("HOLD") };
         }
-        const delta = clamp(p.forwardPitch - this.pitch, -p.pitchStep, p.pitchStep);
-        this.pitch = clamp(this.pitch + delta, 30, 150);
-        return {
-          cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch },
-          dec: { state: "RETURN", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false }
-        };
+        const maxStep = this.pitchStepForDt(dtS);
+        const delta = clamp(p.forwardPitch - this.pitch, -maxStep, maxStep);
+        this.pitch = clamp(this.pitch + delta, 35, 145);
+        return { cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch }, dec: emptyDec("RETURN") };
       }
 
       const selIdx = trackIdx >= 0 ? trackIdx : bestIdx;
       const sel = trackIdx >= 0 ? bestTrack : best;
       const locked = trackIdx >= 0;
+      const seenDt = this.seen ? (nowMs - this.lastSeenMs) / 1000 : 0;
+      if (locked && seenDt >= 0.02 && seenDt <= 0.5) {
+        this.updateBoxVelocity(sel, seenDt);
+      } else {
+        this.velCX = 0; this.velCY = 0; this.velW = 0; this.velH = 0;
+        this.hasVel = false;
+      }
 
       let hErr = clamp(((sel.x + sel.w / 2) - p.frameW / 2) / (p.frameW / 2), -1, 1);
       if (Math.abs(hErr) < p.deadzone) hErr = 0;
       let vErr = clamp(((sel.y + sel.h / 2) - p.frameH / 2) / (p.frameH / 2), -1, 1);
       if (Math.abs(vErr) < p.vertDeadzone) vErr = 0;
 
-      const turn = Math.round(clamp(hErr * p.turnGain, -p.maxTurn, p.maxTurn));
+      let dTerm = 0;
+      if (this.hasPrevErr && p.turnKd > 0 && dtS >= 0.02 && dtS <= 0.5) {
+        const rawD = (hErr - this.prevErr) / dtS;
+        this.dErrFilt = 0.5 * this.dErrFilt + 0.5 * rawD;
+        if (hErr !== 0) dTerm = this.dErrFilt * p.turnKd;
+      } else {
+        this.dErrFilt = 0;
+      }
+      this.prevErr = hErr;
+      this.hasPrevErr = true;
+
+      const pTerm = hErr * p.turnGain;
+      const turnRaw = hErr === 0 ? 0 : (pTerm + dTerm);
+      const turn = Math.round(clamp(turnRaw, -p.maxTurn, p.maxTurn));
+
       const hRatio = sel.h / p.frameH;
       let th = 0;
       if (hRatio >= p.nearHeight) th = 0;
       else if (hRatio <= p.farHeight) th = p.maxThrottle;
       else th = Math.round(clamp(p.maxThrottle * (p.nearHeight - hRatio) / (p.nearHeight - p.farHeight), 0, p.maxThrottle));
 
-      const pDelta = clamp(Math.round(vErr * p.pitchGain * p.pitchSign), -p.pitchStep, p.pitchStep);
+      const maxStep = this.pitchStepForDt(dtS);
+      const pDelta = clamp(Math.round(vErr * p.pitchGain * p.pitchSign), -maxStep, maxStep);
       const nextPitch = clamp(this.pitch + pDelta, 35, 145);
       const moved = nextPitch !== this.pitch;
       this.pitch = nextPitch;
@@ -372,9 +448,10 @@
       }
       const disagree = dBox > 0 && dPitch > 0 && Math.abs(dPitch - dBox) / dBox > p.disagreeRatio;
       const clipped = (sel.y + sel.h) >= p.frameH * 0.96;
+      const topClipped = sel.y <= p.frameH * 0.04;
 
       let state = "TRACK";
-      if (hErr === 0 && !moved && !clipped && disagree) {
+      if (hErr === 0 && !moved && !clipped && !topClipped && disagree) {
         th = 0;
         state = "VETO";
       }
@@ -387,7 +464,11 @@
       this.seen = true;
       return {
         cmd,
-        dec: { state, selectedIndex: selIdx, locked, hErr, vErr, dBox, dPitch, disagree, clipped }
+        dec: {
+          state, selectedIndex: selIdx, locked, predBox, hErr, vErr,
+          turnP: pTerm, turnD: dTerm, velCX: this.velCX,
+          dBox, dPitch, disagree, clipped, topClipped
+        }
       };
     }
   }
@@ -397,11 +478,12 @@
   // =========================================================================
   const params = {
     frameW: 640, frameH: 480,
-    maxThrottle: 25, maxTurn: 55, turnGain: 70,
+    simVisionFPS: 10,
+    maxThrottle: 25, maxTurn: 55, turnGain: 70, turnKd: 8,
     deadzone: 0.06, vertDeadzone: 0.06,
     nearHeight: 0.55, farHeight: 0.18, minHeight: 0.08, minScore: 0.45,
     lostAfterMs: 300, pitchHoldMs: 500,
-    forwardPitch: 90, levelPitch: 90, pitchStep: 2, pitchGain: 40, pitchSign: 1,
+    forwardPitch: 90, levelPitch: 90, pitchStep: 2, pitchMaxDegPerSec: 25, pitchGain: 40, pitchSign: 1,
     camHeightMM: 200, personHeightMM: 1700, vfovDeg: 67,
     disagreeRatio: 0.40, minPitchDeg: 5,
   };
@@ -412,21 +494,24 @@
   let paused = false;
   let cameraFrozen = false;
   let lastCamBoxes = [];
-  let lastCamUpdateMs = 0;
+  let lastCamUpdateMs = -1e9;
+  let lastStaleUpdateMs = -1e9;
   let scenario = "circle";
   const keys = {};
   const tracker = new Tracker(params);
 
   let latestOut = {
     cmd: { throttle: 0, turn: 0, seen: false, pitch: 90 },
-    dec: { state: "IDLE", selectedIndex: -1, locked: false, hErr: 0, vErr: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false },
+    dec: { state: "IDLE", selectedIndex: -1, locked: false, predBox: null, hErr: 0, vErr: 0, turnP: 0, turnD: 0, velCX: 0, dBox: 0, dPitch: 0, disagree: false, clipped: false, topClipped: false },
     gated: { throttle: 0, turn: 0, hit: false },
-    sonarMM: 9999,
+    sonarMM: -1,
     boxes: [],
   };
 
   function resetSim() {
     simMs = 0;
+    lastCamUpdateMs = -1e9;
+    lastStaleUpdateMs = -1e9;
     car.x = 0; car.y = 0; car.yaw = 0; car.wheelL = 0; car.wheelR = 0; car.trail = [];
     tracker.reset(params);
     cameraFrozen = false;
@@ -542,21 +627,23 @@
       }
     }
 
-    // 2. 10Hz 视觉检测 + 帧卡死保护（与 cmd/follow/main.go 一致）
-    if (simMs - lastCamUpdateMs >= 100) {
-      if (!cameraFrozen) {
+    // 2. 按可配模拟 YOLO 帧率推进视觉检测 + 300ms 断流 100ms 节拍平滑回中（与 cmd/follow/main.go 一致）
+    const visionPeriodMs = 1000 / Math.max(1, params.simVisionFPS);
+    if (!cameraFrozen) {
+      if (simMs - lastCamUpdateMs >= visionPeriodMs) {
         lastCamUpdateMs = simMs;
+        lastStaleUpdateMs = -1e9;
         lastCamBoxes = people.map(projectPersonToCamera).filter(Boolean);
         const { cmd, dec } = tracker.update(simMs, lastCamBoxes);
         latestOut.cmd = cmd;
         latestOut.dec = dec;
         latestOut.boxes = lastCamBoxes;
-      } else if (simMs - lastCamUpdateMs >= 300) {
-        // 模拟摄像头卡死超过 300ms -> 喂空框触发安全停车
-        const { cmd, dec } = tracker.update(simMs, []);
-        latestOut.cmd = cmd;
-        latestOut.dec = dec;
       }
+    } else if (simMs - lastCamUpdateMs >= params.lostAfterMs && simMs - lastStaleUpdateMs >= 100) {
+      lastStaleUpdateMs = simMs;
+      const { cmd, dec } = tracker.update(simMs, []);
+      latestOut.cmd = cmd;
+      latestOut.dec = dec;
     }
 
     // 3. 固件前进门控 + ArcadeMix + 差速小车运动学积分
@@ -837,6 +924,19 @@
     ctx2.stroke();
 
     const { boxes, dec } = latestOut;
+    // 绘制 Alpha-Beta 恒速预测框（青色虚线）
+    if (dec.predBox && dec.predBox.w > 0 && dec.predBox.h > 0) {
+      const pb = dec.predBox;
+      ctx2.save();
+      ctx2.setLineDash([4, 3]);
+      ctx2.strokeStyle = "rgba(34,211,238,0.85)";
+      ctx2.lineWidth = 1.4;
+      ctx2.strokeRect(pb.x * sx, pb.y * sy, pb.w * sx, pb.h * sy);
+      ctx2.fillStyle = "#22d3ee";
+      ctx2.font = "9px monospace";
+      ctx2.fillText("PRED", pb.x * sx + 2, Math.min(H - 4, (pb.y + pb.h) * sy + 10));
+      ctx2.restore();
+    }
     boxes.forEach((b, i) => {
       const isSel = i === dec.selectedIndex;
       const col = isSel ? (dec.state === "VETO" ? "#f87171" : (dec.locked ? "#fbbf24" : "#34d399")) : "#38bdf8";
@@ -875,13 +975,16 @@
       dec.state === "TRACK" ? "b-track" : "b-hold"
     );
 
-    document.getElementById("mDrive").textContent = `${gated.throttle}% / ${gated.turn}`;
+    const pStr = dec.turnP !== undefined ? `${dec.turnP >= 0 ? "+" : ""}${Math.round(dec.turnP)}` : "0";
+    const dStr = dec.turnD !== undefined ? `${dec.turnD >= 0 ? "+" : ""}${Math.round(dec.turnD)}` : "0";
+    document.getElementById("mDrive").textContent = `${gated.throttle}% / ${gated.turn} (${pStr}/${dStr})`;
     document.getElementById("mWheels").textContent = `${car.wheelL} / ${car.wheelR}`;
     const alpha = (cmd.pitch - params.levelPitch) * params.pitchSign;
     document.getElementById("mPitch").textContent = `${cmd.pitch}° (${alpha >= 0 ? "+" : ""}${alpha}°)`;
     document.getElementById("mSonar").textContent = sonarMM >= 0 ? `${sonarMM}mm${gated.hit ? " [STOP]" : ""}` : "clear";
-    const dTrue = Math.hypot(people[0].x - car.x, people[0].y - car.y);
-    document.getElementById("mDTrue").textContent = `${dTrue.toFixed(2)} m`;
+    const dTrue = people.length > 0 ? Math.hypot(people[0].x - car.x, people[0].y - car.y) : 0;
+    const vxStr = dec.velCX !== undefined ? `${dec.velCX >= 0 ? "+" : ""}${Math.round(dec.velCX)}px/s` : "0";
+    document.getElementById("mDTrue").textContent = `${dTrue.toFixed(2)}m · ${vxStr}`;
     const db = dec.dBox > 0 ? (dec.dBox / 1000).toFixed(2) : "--";
     const dp = dec.dPitch > 0 ? (dec.dPitch / 1000).toFixed(2) : "--";
     document.getElementById("mDEst").textContent = `${db}m / ${dp}m`;
@@ -920,11 +1023,11 @@
       turn: (data.cmd && data.cmd.turn) || 0,
       pitch: (data.cmd && data.cmd.pitch) || params.levelPitch
     };
-    car.pitchDeg = cmd.pitch;
+    tracker.pitch = cmd.pitch;
 
     // 根据 2D 检测框中心与单目估距反投影到 3D 世界坐标
     const fy = (fh * 0.5) / Math.tan(params.vfovDeg * Math.PI / 360);
-    const alpha = (car.pitchDeg - params.levelPitch) * params.pitchSign * Math.PI / 180;
+    const alpha = (tracker.pitch - params.levelPitch) * params.pitchSign * Math.PI / 180;
     const ca = Math.cos(alpha), sa = Math.sin(alpha);
     const cy = Math.cos(car.yaw), sy = Math.sin(car.yaw);
     const ox = car.x + 0.12 * cy, oy = car.y + 0.12 * sy;
@@ -938,14 +1041,14 @@
       const xb = ca * dM + sa * zc;
       const wx = ox + cy * xb - sy * yc;
       const wy = oy + sy * xb + cy * yc;
-      return { x: wx, y: wy, h: params.personHeightMM / 1000, w: 0.48, id: b.id, distractor: !isSel };
+      return { x: wx, y: wy, hMM: params.personHeightMM, wM: 0.48, id: b.id, color: isSel ? "#34d399" : "#38bdf8", trail: [] };
     });
     if (recon.length > 0) people = recon;
 
-    const sonarMM = measureSonarMM();
-    const gated = sonarForwardGate(cmd, sonarMM);
-    const wheels = arcadeMix(gated.throttle, gated.turn);
-    car.wheelL = wheels.l; car.wheelR = wheels.r;
+    const sonarMM = computeSonarMM();
+    const gated = gateDrive(cmd.throttle, cmd.turn, sonarMM, sonarMM >= 0, 350);
+    const [wl, wr] = arcadeMix(gated.throttle, gated.turn);
+    car.wheelL = wl; car.wheelR = wr;
     const maxV = 1.15, wb = 0.22;
     const vl = car.wheelL / 100 * maxV, vr = car.wheelR / 100 * maxV;
     const v = 0.5 * (vl + vr), om = (vr - vl) / wb;
@@ -964,9 +1067,16 @@
         state: d.state || "IDLE",
         selectedIndex: typeof d.selected_index === "number" ? d.selected_index : -1,
         locked: !!d.track_locked,
+        predBox: null,
+        hErr: d.horiz_err || 0,
+        vErr: d.vert_err || 0,
+        turnP: (d.horiz_err || 0) * params.turnGain,
+        turnD: 0,
+        velCX: 0,
         dBox: d.box_dist_mm || 0,
         dPitch: d.pitch_dist_mm || 0,
         clipped: !!d.bottom_clipped,
+        topClipped: false,
         disagree: !!d.dist_disagree
       },
       gated,
@@ -1012,19 +1122,21 @@
   // =========================================================================
   // 5. UI 绑定与主动画循环
   // =========================================================================
-  const bindSlider = (id, vid, key, scale = 1) => {
+  const bindSlider = (id, vid, key, scale = 1, suffix = "") => {
     const el = document.getElementById(id), vl = document.getElementById(vid);
     el.addEventListener("input", () => {
-      vl.textContent = el.value;
+      vl.textContent = el.value + suffix;
       params[key] = Number(el.value) * scale;
     });
   };
+  bindSlider("pFps", "vFps", "simVisionFPS", 1, " fps");
   bindSlider("pCamH", "vCamH", "camHeightMM");
   bindSlider("pPerH", "vPerH", "personHeightMM");
   bindSlider("pVfov", "vVfov", "vfovDeg");
   bindSlider("pMaxT", "vMaxT", "maxThrottle");
   bindSlider("pTurnG", "vTurnG", "turnGain");
-  bindSlider("pPStep", "vPStep", "pitchStep");
+  bindSlider("pTurnKd", "vTurnKd", "turnKd");
+  bindSlider("pPRate", "vPRate", "pitchMaxDegPerSec");
   bindSlider("pDis", "vDis", "disagreeRatio", 0.01);
 
   document.getElementById("scenarioSel").addEventListener("change", e => {
@@ -1051,6 +1163,7 @@ func DefaultParams(frameW, frameH float64) Params {
 \t\tMaxThrottle: ${Math.round(params.maxThrottle)},
 \t\tMaxTurn:     ${Math.round(params.maxTurn)},
 \t\tTurnGain:    ${params.turnGain.toFixed(1)},
+\t\tTurnKd:      ${params.turnKd.toFixed(1)},
 \t\tDeadzone:    ${params.deadzone.toFixed(2)},
 \t\tNearHeight:  ${params.nearHeight.toFixed(2)},
 \t\tFarHeight:   ${params.farHeight.toFixed(2)},
@@ -1058,9 +1171,10 @@ func DefaultParams(frameW, frameH float64) Params {
 \t\tMinScore:    ${params.minScore.toFixed(2)},
 \t\tLostAfter:   ${Math.round(params.lostAfterMs)} * time.Millisecond,
 
-\t\tForwardPitch:   ${Math.round(params.forwardPitch)},
-\t\tPitchStep:      ${Math.round(params.pitchStep)},
-\t\tPitchGain:      ${params.pitchGain.toFixed(1)},
+\t\tForwardPitch:      ${Math.round(params.forwardPitch)},
+\t\tPitchStep:         ${Math.round(params.pitchStep)},
+\t\tPitchMaxDegPerSec: ${params.pitchMaxDegPerSec.toFixed(1)},
+\t\tPitchGain:         ${params.pitchGain.toFixed(1)},
 \t\tVertDeadzone:   ${params.vertDeadzone.toFixed(2)},
 \t\tPitchHold:      ${Math.round(params.pitchHoldMs)} * time.Millisecond,
 \t\tLevelPitch:     ${Math.round(params.levelPitch)},

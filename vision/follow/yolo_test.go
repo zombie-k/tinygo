@@ -111,3 +111,38 @@ func TestFillInputBGRAndClipBox(t *testing.T) {
 		t.Fatalf("ClipBox got %+v", clipped)
 	}
 }
+
+func TestYOLOEdgeGuardsAnd256Layout(t *testing.T) {
+	// dst 过小或 dstSize<=0 不得 panic
+	if s, _, _ := FillInput(nil, nil, 320); s != 0 {
+		t.Fatalf("nil image scale=%v", s)
+	}
+	if s, _, _ := FillInputBGR(RawFrame{W: 2, H: 2, Stride: 6, Ch: 3, Pix: make([]byte, 12)}, make([]float32, 10), 320); s != 0 {
+		t.Fatalf("short dst scale=%v", s)
+	}
+	if got := ToChannelsFirst(nil, -1, 10); got != nil {
+		t.Fatalf("negative channels=%v", got)
+	}
+
+	// DecodeYOLOv8 拒绝 w<=0 / h<=0 / NaN，同时支持 256×256（1344 anchors）
+	const anchors256 = 1344 // 32*32 + 16*16 + 8*8
+	data := make([]float32, 84*anchors256)
+	// anchor 0: 合法 person
+	data[0*anchors256+0] = 128
+	data[1*anchors256+0] = 128
+	data[2*anchors256+0] = 40
+	data[3*anchors256+0] = 80
+	data[4*anchors256+0] = 0.85
+	// anchor 1: w=0 非法框
+	data[0*anchors256+1] = 100
+	data[1*anchors256+1] = 100
+	data[2*anchors256+1] = 0
+	data[3*anchors256+1] = 50
+	data[4*anchors256+1] = 0.95
+	// anchor 2: NaN 分数
+	data[4*anchors256+2] = float32(math.NaN())
+	boxes := DecodeYOLOv8(data, anchors256, 0.45)
+	if len(boxes) != 1 || boxes[0].W != 40 || boxes[0].H != 80 {
+		t.Fatalf("unexpected 256 boxes: %+v", boxes)
+	}
+}

@@ -244,6 +244,8 @@ type DriveFrame struct {
 type LineState struct {
 	LastError   int32 // 最近一次有效误差，丢线时用于保持搜索方向
 	LostSinceMs int64 // 开始丢线的时间戳（ms）
+	LastMs      int64 // 上一次循迹 PID 计算时间戳（ms）
+	HasLastMs   bool  // 是否已有有效的 LastMs
 	Lost        bool  // 当前是否处于丢线状态
 	Active      bool  // 当前是否看到线
 }

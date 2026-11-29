@@ -19,21 +19,21 @@ import (
 // BridgeFrame 是通过实时桥接服务推送给 3D 仿真器（sim3d.html / sim3d.py）的单帧 JSON 载荷。
 // 所有字段均与 vision/follow 生产控制律一一对应，便于浏览器和 Python 仿真器直接消费。
 type BridgeFrame struct {
-	TimestampMs int64           `json:"ts_ms"`
-	FrameW      int             `json:"frame_w"`
-	FrameH      int             `json:"frame_h"`
-	FPS         float64         `json:"fps"`
-	InferMs     float64         `json:"infer_ms"`
-	Cmd         BridgeCmd       `json:"cmd"`
-	Decision    BridgeDecision  `json:"decision"`
-	Boxes       []BridgeBox     `json:"boxes"`
-	Params      BridgeParams    `json:"params"`
+	TimestampMs int64          `json:"ts_ms"`
+	FrameW      int            `json:"frame_w"`
+	FrameH      int            `json:"frame_h"`
+	FPS         float64        `json:"fps"`
+	InferMs     float64        `json:"infer_ms"`
+	Cmd         BridgeCmd      `json:"cmd"`
+	Decision    BridgeDecision `json:"decision"`
+	Boxes       []BridgeBox    `json:"boxes"`
+	Params      BridgeParams   `json:"params"`
 }
 
 type BridgeCmd struct {
-	Throttle int8  `json:"throttle"`
-	Turn     int8  `json:"turn"`
-	Pitch    int   `json:"pitch"`
+	Throttle int8 `json:"throttle"`
+	Turn     int8 `json:"turn"`
+	Pitch    int  `json:"pitch"`
 }
 
 type BridgeBox struct {

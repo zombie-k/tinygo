@@ -255,14 +255,21 @@ func setSonarAngle(angle int16) {
 	if dispRun.Busy() {
 		return
 	}
-	if sonarAngleSet && angle == lastSonarAngle {
+	diff := angle - lastSonarAngle
+	if diff < 0 {
+		diff = -diff
+	}
+	// 2° 防抖死区（回到正中 90° 时除外），防止摇杆微抖频繁刷写 I2C1 并反复清空超声中值滤波。
+	if sonarAngleSet && (diff == 0 || (diff < 2 && angle != 90)) {
 		return
 	}
 	servos.SetAngle(SONAR_SERVO_CHANNEL, int(angle))
 	lastSonarAngle = angle
 	sonarAngleSet = true
-	// 声呐舵机转到新角度后清空旧角度的中值滤波样本，避免混叠。
-	sonarFlt.Reset()
+	// 声呐舵机转到新角度（>=5°）后清空旧角度的中值滤波样本，避免混叠。
+	if diff >= 5 {
+		sonarFlt.Reset()
+	}
 }
 
 func ApplyAction(a comm.Action) {

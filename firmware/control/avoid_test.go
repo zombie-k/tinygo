@@ -240,7 +240,7 @@ func TestAvoidChoosePrefers45(t *testing.T) {
 	}
 }
 
-// 验证全阻塞时转 180°：默认向左，仅右 IR 参与时改为向右。
+// 验证全阻塞时转 180°：默认向左，仅左 IR 触发时改为向右（远离障碍侧），仅右 IR 保持向左。
 func TestAvoidAllBlockedTurns180(t *testing.T) {
 	cfg := avoidTestConfig()
 
@@ -250,11 +250,18 @@ func TestAvoidAllBlockedTurns180(t *testing.T) {
 		t.Fatalf("default left: %+v", st)
 	}
 
-	// 只有右 IR 参与：改为向右转。
-	ir := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{100, 100, 100, 100}}
-	UpdateAvoid(&ir, AvoidInput{NowMs: 0, Armed: true, IRRight: true, Config: cfg})
-	if ir.Phase != AVOID_TURN || ir.TurnLeft || ir.TargetCentiDeg != 18000 || ir.TurnTimeoutMs != 4000 {
-		t.Fatalf("right only: %+v", ir)
+	// 仅左 IR 触发：向右转以远离左侧障碍。
+	leftIR := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{100, 100, 100, 100}}
+	UpdateAvoid(&leftIR, AvoidInput{NowMs: 0, Armed: true, IRLeft: true, Config: cfg})
+	if leftIR.Phase != AVOID_TURN || leftIR.TurnLeft || leftIR.TargetCentiDeg != 18000 || leftIR.TurnTimeoutMs != 4000 {
+		t.Fatalf("left only should turn right away from obstacle: %+v", leftIR)
+	}
+
+	// 仅右 IR 触发：保持向左转以远离右侧障碍。
+	rightIR := AvoidState{Phase: AVOID_CHOOSE, Dists: [4]int32{100, 100, 100, 100}}
+	UpdateAvoid(&rightIR, AvoidInput{NowMs: 0, Armed: true, IRRight: true, Config: cfg})
+	if rightIR.Phase != AVOID_TURN || !rightIR.TurnLeft || rightIR.TargetCentiDeg != 18000 || rightIR.TurnTimeoutMs != 4000 {
+		t.Fatalf("right only should turn left away from obstacle: %+v", rightIR)
 	}
 }
 

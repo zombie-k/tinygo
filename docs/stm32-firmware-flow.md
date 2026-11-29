@@ -111,8 +111,8 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    U1["1. UpdateSafety<br/>• Link: 超500ms无驱动→LinkLost退Manual<br/>• 非Link: 曾连过PS2且连丢3包→PS2Lost"] --> U2["2. handleButtons<br/>• SELECT(最高优先): 急停+退出Link<br/>• START: 切换武装并清锁存<br/>• L1/L2/□: 切Manual/Line/Auto(必解除武装)<br/>• △/×: Level ±10 (开机默认0!)"]
-    U2 --> U3["3. 模式分支计算<br/>• Manual: RY×Level/100, LX转向, LY舵机<br/>• Line: 5路加权误差 → 变步长PID<br/>• Auto: 避障FSM (扫描+坦克转)<br/>• Link: 消费上位机锁存 Drive/Wheel"]
+    U1["1. UpdateSafety<br/>• Link: 超500ms无驱动→LinkLost退Manual<br/>• 非Link: 曾连过PS2且连丢3包→PS2Lost"] --> U2["2. handleButtons<br/>• SELECT(最高优先): 急停+退出Link<br/>• START: 切换武装并清锁存<br/>• L1/L2/R1: 切Manual/Line/Auto(必解除武装)<br/>• △/×: Level ±10 (开机默认0!) / R2清零"]
+    U2 --> U3["3. 模式分支计算<br/>• Manual: LY×Level/100, LX转向, RY舵机<br/>• Line: 5路加权误差 → 真实dt变步长PID<br/>• Auto: 避障FSM (扫描+坦克转)<br/>• Link: 消费上位机锁存 Drive/Wheel"]
     U3 --> U4["4. ApplySafety 出口门<br/>若 !Armed || Failsafe:<br/>强制 Left=Right=PWM=0, 声呐=90°"]
     U4 --> U5["5. SpeedState 速度环 (50ms)<br/>• 闭环: 前馈 + 累计增量PID + 斜坡 + 死区<br/>• 开环(TT): 目标 + SlewLimit斜坡 + 死区"]
     U5 --> U6["6. 堵转检测 (仅闭环)<br/>高PWM低脉冲超20拍→<br/>FailsafeStall + 再次 ApplySafety 归零"]
@@ -125,10 +125,10 @@ flowchart LR
 | `START` | 武装 / 解除武装（并清除 Failsafe 锁存） | 上电默认 `DISARMED`，必须先按 `START` |
 | `SELECT` | **最高优先级急停**（立刻停车、解除武装、退出 Link） | 任何异常随时按 `SELECT` |
 | `△` / `×` | 速度档 `Level` +10 / -10（`0..90`） | **开机 `Level=0`！不按 `△` 加档，推右摇杆油门永远是 0** |
-| `R1` / `R2` | `Level` 一键归零 | — |
-| `L1` / `L2` / `□` | 切换 `Manual` / `Line` / `Auto`（切模式必解除武装） | `Auto` 遇障会自动扫舵机并原地坦克转 |
-| 右摇杆 `RY` | 手动油门（前推为正，乘以 `Level/100`） | 前向红外触发时前进限速 30%，倒车不限 |
-| 左摇杆 `LX` / `LY` | `LX`=转向（不乘 `Level`）；`LY`=声呐舵机 `0..180°` | 仅武装后生效；松手 `LY=0` 对应 90° 正前方 |
+| `R2` | `Level` 一键归零 | — |
+| `L1` / `L2` / `R1` | 切换 `Manual` / `Line` / `Auto`（切模式必解除武装） | `Auto` 遇障会自动扫舵机并原地坦克转 |
+| 左摇杆 `LY` / `LX` | `LY`=手动油门（前推为正，乘以 `Level/100`）；`LX`=转向（不乘 `Level`） | 前向红外触发时前进限速 30%，倒车不限 |
+| 右摇杆 `RY` | 声呐舵机 `0..180°` | 仅武装后生效；松手 `RY=0` 对应 90° 正前方 |
 
 ---
 

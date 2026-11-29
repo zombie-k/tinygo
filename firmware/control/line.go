@@ -91,11 +91,17 @@ func UpdateLine(st *LineState, pins [5]bool, order LineOrder, nowMs int64) (err 
 // 再按速度档限制转向权限：上限 = clamp(level*2, 30, 100)。
 // level 越高转弯权限越大，但下限 30 保证慢速也能回线。
 
-// LineTurn 将循迹误差转为转向命令 [-100,100]。
+// LineTurn 将循迹误差转为转向命令 [-100,100]（默认标称 10ms 周期）。
 // PID 输出按 ×1000 约定计算后除以 1000；转向权限随速度增长（level*2），
 // 但被限制在 [30,100]，最后把输出夹到 ±maxTurn。两车算法一致，无需 cfg。
 func LineTurn(err int32, level int16, pid *PID) int16 {
-	raw := pid.ComputeError(err) / 1000
+	return LineTurnDt(err, level, 10, pid)
+}
+
+// LineTurnDt 按实际控制步长 dtMs（标称 10ms，内部夹紧在 [5,100]ms）计算循迹转向命令，
+// 避免偶发超拍时 PID 积分/微分等效增益漂移。
+func LineTurnDt(err int32, level int16, dtMs int32, pid *PID) int16 {
+	raw := pid.ComputeErrorDt(err, dtMs) / 1000
 
 	maxTurn := int32(level) * 2
 	if maxTurn < 30 {

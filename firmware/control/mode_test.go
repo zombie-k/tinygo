@@ -8,12 +8,12 @@ import "testing"
 
 // 第一阶段的原始用例。
 
-// 验证手动映射：油门=RY*level/100=45，转向=LX*SteeringGainPct/100=100。
+// 验证手动映射：油门=LY*level/100=45，转向=LX*SteeringGainPct/100=100。
 func TestManualLevelAndTurn(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, SteeringGainPct: 100, IRThrottleLimit: 30, Servo: ServoConfig{}}
 	st := NewState(cfg)
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, RY: 90, LX: 100, LY: 0}, NowMs: 0}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, LY: 90, LX: 100, RY: 0}, NowMs: 0}
 	st.Level = 50
 	f := Update(&st, in, cfg, 0)
 	if f.Throttle != 45 || f.Turn != 100 {
@@ -79,14 +79,14 @@ func TestUpdateSELECTStops(t *testing.T) {
 // 手动模式。
 
 // 验证手动增益与 IR 限速：前进被限到 30，倒车不限；转向=LX*50/100；
-// LY=-90 映射声呐 9°；IR 触发置 FLAG_OBSTACLE。
+// RY=-90 映射声呐 9°；IR 触发置 FLAG_OBSTACLE。
 func TestManualGainAndIRClamp(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, SteeringGainPct: 50, IRThrottleLimit: 30}
 	st := NewState(cfg)
 	st.Armed = true
 	st.Level = 90
 
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, RY: 90, LX: 100, LY: -90}, IRLeft: true}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, LY: 90, LX: 100, RY: -90}, IRLeft: true}
 	f := Update(&st, in, cfg, 0)
 	if f.Throttle != 30 {
 		t.Fatalf("IR must clamp forward throttle to 30, got %d", f.Throttle)
@@ -98,7 +98,7 @@ func TestManualGainAndIRClamp(t *testing.T) {
 		t.Fatalf("steering=%d, want 50", f.Steering)
 	}
 	if f.SonarAngle != 9 {
-		t.Fatalf("sonar angle=%d, want 9 for LY=-90", f.SonarAngle)
+		t.Fatalf("sonar angle=%d, want 9 for RY=-90", f.SonarAngle)
 	}
 	if f.Flags&FLAG_OBSTACLE == 0 {
 		t.Fatal("IR trigger should set FLAG_OBSTACLE")
@@ -107,7 +107,7 @@ func TestManualGainAndIRClamp(t *testing.T) {
 	// 倒车不受前向 IR 限速影响。
 	in.IRLeft = false
 	in.IRRight = true
-	in.PS2.RY = -90
+	in.PS2.LY = -90
 	in.PS2.LX = 0
 	f = Update(&st, in, cfg, 10)
 	if f.Throttle != -81 {
@@ -115,11 +115,11 @@ func TestManualGainAndIRClamp(t *testing.T) {
 	}
 }
 
-// 验证 LY→声呐角分段线性：-100/-90/0/90/100 对应 0/9/90/171/180。
+// 验证 RY→声呐角分段线性：-100/-90/0/90/100 对应 0/9/90/171/180。
 func TestManualSonarAngleMapping(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, SteeringGainPct: 100}
 	cases := []struct {
-		ly   int16
+		ry   int16
 		want int16
 	}{
 		{-100, 0},
@@ -131,10 +131,10 @@ func TestManualSonarAngleMapping(t *testing.T) {
 	for _, c := range cases {
 		st := NewState(cfg)
 		st.Armed = true
-		in := Inputs{PS2: PS2Input{Attempted: true, Present: true, LY: c.ly}}
+		in := Inputs{PS2: PS2Input{Attempted: true, Present: true, RY: c.ry}}
 		f := Update(&st, in, cfg, 0)
 		if f.SonarAngle != c.want {
-			t.Errorf("LY=%d angle=%d, want %d", c.ly, f.SonarAngle, c.want)
+			t.Errorf("RY=%d angle=%d, want %d", c.ry, f.SonarAngle, c.want)
 		}
 	}
 }
@@ -345,7 +345,7 @@ func TestLinkStartIgnored(t *testing.T) {
 	}
 }
 
-// 验证 Link 下模式键退出并 disarm；未开 AllowAuto 时 Square 回退 Manual。
+// 验证 Link 下模式键退出并 disarm；未开 AllowAuto 时 R1 回退 Manual。
 func TestLinkModeKeyExits(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -355,8 +355,8 @@ func TestLinkModeKeyExits(t *testing.T) {
 	}{
 		{"L1 to manual", BTN_L1, false, MODE_MANUAL},
 		{"L2 to line", BTN_L2, false, MODE_LINE},
-		{"square to auto", BTN_SQUARE, true, MODE_AUTO},
-		{"square without auto falls back", BTN_SQUARE, false, MODE_MANUAL},
+		{"R1 to auto", BTN_R1, true, MODE_AUTO},
+		{"R1 without auto falls back", BTN_R1, false, MODE_MANUAL},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -455,7 +455,7 @@ func TestModeSwitchDisarms(t *testing.T) {
 	}{
 		{"manual to line", MODE_MANUAL, BTN_L2, MODE_LINE},
 		{"line to manual", MODE_LINE, BTN_L1, MODE_MANUAL},
-		{"manual to auto", MODE_MANUAL, BTN_SQUARE, MODE_AUTO},
+		{"manual to auto", MODE_MANUAL, BTN_R1, MODE_AUTO},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -494,22 +494,22 @@ func TestModeSwitchWinsOverSimultaneousStart(t *testing.T) {
 	}
 }
 
-// 验证未开 AllowAuto 时 Square 被忽略：模式不变且不影响武装状态。
-func TestSquareRequiresAllowAuto(t *testing.T) {
+// 验证未开 AllowAuto 时 R1 被忽略：模式不变且不影响武装状态。
+func TestR1RequiresAllowAuto(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
 	st.Armed = true
-	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_SQUARE}}
+	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_R1}}
 	Update(&st, in, cfg, 0)
 	if st.Mode != MODE_MANUAL {
-		t.Fatalf("Square without AllowAuto changed mode to %d", st.Mode)
+		t.Fatalf("R1 without AllowAuto changed mode to %d", st.Mode)
 	}
 	if !st.Armed {
-		t.Fatal("ignored Square must not disarm")
+		t.Fatal("ignored R1 must not disarm")
 	}
 }
 
-// 验证速度档：三角 +10、叉 -10、R1/R2 清零，并在 [0,MaxLevel] 内夹紧。
+// 验证速度档：三角 +10、叉 -10、R2 清零，并在 [0,MaxLevel] 内夹紧。
 func TestLevelButtons(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -534,9 +534,9 @@ func TestLevelButtons(t *testing.T) {
 	if st.Level != 10 {
 		t.Fatalf("level=%d, want 10", st.Level)
 	}
-	press(BTN_R1, 30)
+	press(BTN_R2, 30)
 	if st.Level != 0 {
-		t.Fatalf("level=%d, want 0 after R1", st.Level)
+		t.Fatalf("level=%d, want 0 after R2", st.Level)
 	}
 
 	st.Level = 90

@@ -320,9 +320,9 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 |------|---------|------|
 | SELECT（电平触发，最高优先级） | 立即 `Stop`：disarm、`FailsafeDisarmed` | `Stop` 后 `SetMode(Manual)`：退出 Link 并 disarm |
 | START（边沿） | 切换 arm：未 armed → arm 并清所有锁存；已 armed → 只 disarm | **忽略**（arm 由主机 `SetReady` 决定） |
-| L1 / L2 / Square（边沿） | 切 Manual / Line / Auto（Auto 需 `AllowAuto`）；切换一律 disarm、PID/Line/Avoid 复位 | 退出 Link 并切到对应模式；Auto 不支持时由 `SetMode` 回退 Manual |
+| L1 / L2 / R1（边沿） | 切 Manual / Line / Auto（Auto 需 `AllowAuto`）；切换一律 disarm、PID/Line/Avoid 复位 | 退出 Link 并切到对应模式；Auto 不支持时由 `SetMode` 回退 Manual |
 | Triangle / Cross | level +10 / -10，钳位 0..`MaxLevel(90)` | 同左（但通常无意义） |
-| R1 / R2 | level 归零 | 同左 |
+| R2 | level 归零 | 同左 |
 
 按键只在 `in.PS2.Present` 时处理；`Pressed` 是读包那一拍的脉冲，驱动在
 非读拍会清零，所以按住不会连续触发。按键处理在 START 之后运行模式键，
@@ -428,14 +428,14 @@ turn = 0      ：left = right = throttle
 `firmware/control/manual.go`
 
 ```go
-throttle = RY * level / 100
+throttle = LY * level / 100
 turn     = LX * SteeringGainPct / 100   // 不再乘 level
-sonar    = (LY + 100) * 180 / 200       // 钳位 0..180
+sonar    = (RY + 100) * 180 / 200       // 钳位 0..180
 若 IRLeft || IRRight 且 throttle > IRThrottleLimit(30)：
     throttle = 30                       // 只限前进，倒车不受限
 ```
 
-- `RY` 已在硬件层取反，前推为正；`LX` 右为正。
+- `LY` 与 `RY` 均已在 `apprun.PS2Reader` 硬件层取反，前推为正；`LX` 右为正。
 - 转向不乘 level：低速也能打满方向；`SteeringGainPct` 默认 100。
 - Manual 也经过 `ApplySafety`；未 arm/失联时无输出。
 - AkeMan 输出 `Steering=turn` 给 ch0；Arcade 不写转向舵机。
@@ -504,8 +504,8 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
   （右 45/右 90）置 0。IR 否决整侧，防止声呐锥角漏掉低矮/窄障碍。
 - **选向**：取最大距离。若最优是外侧 90° 扇区且相邻 45° 与它相差
   ≤`AvoidPrefer45HysteresisMM(100mm)`，优先 45°，减少过转。
-- **全阻塞**（四个方向都 <350mm）：180° 调头；默认向左；若只有右侧 IR
-  触发则向右。
+- **全阻塞**（四个方向都 <350mm）：180° 调头；默认向左；若仅左侧 IR
+  触发则向右（远离障碍侧）。
 - **转向**：
   - `Tank`（默认）：前轮中位，左右轮反向，`TankTurnSpeedPct=50`；
   - `Arc`：前轮打向目标方向，`ArcTurnThrottlePct=60`，Ackermann 混控。

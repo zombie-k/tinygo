@@ -8,4 +8,4 @@ cd "$(dirname "$0")/.."
 
 # tinygo flash 会先构建再下载，失败时 set -e 直接退出。
 env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH \
-  tinygo flash -target=bluepill ./firmware/app/arcade
+  tinygo flash -target=./targets/bluepill-4k.json ./firmware/app/arcade

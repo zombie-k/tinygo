@@ -1,6 +1,9 @@
 package follow
 
-import "image"
+import (
+	"image"
+	"math"
+)
 
 // 这一文件把一张图变成 YOLOv8 能吃的张量，再把输出变回原图上的人框。
 // 全程纯 Go：go test 不链接 ONNX Runtime，也不链接 OpenCV。
@@ -33,10 +36,19 @@ func LetterboxParams(srcW, srcH, dst int) (scale, padX, padY float64) {
 // FillInput 把 img letterbox 进 NCHW 的 dst（长度 3*dstSize*dstSize），像素除以 255。
 // 填充值是 114/255。返回与 LetterboxParams 相同的 scale、padX、padY。
 func FillInput(img image.Image, dst []float32, dstSize int) (scale, padX, padY float64) {
+	if dstSize <= 0 {
+		return 0, 0, 0
+	}
 	n := dstSize * dstSize
+	if len(dst) < 3*n {
+		return 0, 0, 0
+	}
 	pad := float32(114) / 255
-	for i := range dst {
+	for i := 0; i < 3*n; i++ {
 		dst[i] = pad
+	}
+	if img == nil {
+		return 0, 0, 0
 	}
 	b := img.Bounds()
 	srcW := b.Dx()
@@ -47,14 +59,20 @@ func FillInput(img image.Image, dst []float32, dstSize int) (scale, padX, padY f
 	}
 	for y := 0; y < dstSize; y++ {
 		sy := (float64(y) + 0.5 - padY) / scale
+		if sy < 0 {
+			continue
+		}
 		iy := int(sy)
-		if iy < 0 || iy >= srcH {
+		if iy >= srcH {
 			continue
 		}
 		for x := 0; x < dstSize; x++ {
 			sx := (float64(x) + 0.5 - padX) / scale
+			if sx < 0 {
+				continue
+			}
 			ix := int(sx)
-			if ix < 0 || ix >= srcW {
+			if ix >= srcW {
 				continue
 			}
 			r, g, bv, _ := img.At(b.Min.X+ix, b.Min.Y+iy).RGBA()
@@ -68,7 +86,7 @@ func FillInput(img image.Image, dst []float32, dstSize int) (scale, padX, padY f
 }
 
 // DecodeYOLOv8 读取通道优先的 YOLOv8 输出（前 4 通道 cx,cy,w,h，通道 4 是 person）。
-// 返回的框在模型输入坐标系，左上角加宽高。只保留分数不低于 minScore 的 person。
+// 返回的框在模型输入坐标系，左上角加宽高。只保留分数不低于 minScore 且几何有效的 person。
 func DecodeYOLOv8(data []float32, anchors int, minScore float64) []Box {
 	if anchors <= 0 || len(data) < 5*anchors {
 		return nil
@@ -76,13 +94,17 @@ func DecodeYOLOv8(data []float32, anchors int, minScore float64) []Box {
 	var boxes []Box
 	for i := 0; i < anchors; i++ {
 		score := float64(data[4*anchors+i])
-		if score < minScore {
+		if math.IsNaN(score) || math.IsInf(score, 0) || score < minScore {
 			continue
 		}
 		cx := float64(data[0*anchors+i])
 		cy := float64(data[1*anchors+i])
 		w := float64(data[2*anchors+i])
 		h := float64(data[3*anchors+i])
+		if w <= 0 || h <= 0 || math.IsNaN(cx) || math.IsNaN(cy) || math.IsNaN(w) || math.IsNaN(h) ||
+			math.IsInf(cx, 0) || math.IsInf(cy, 0) || math.IsInf(w, 0) || math.IsInf(h, 0) {
+			continue
+		}
 		boxes = append(boxes, Box{
 			X: cx - w/2, Y: cy - h/2, W: w, H: h, Score: score,
 		})
@@ -110,13 +132,14 @@ func NMS(boxes []Box, iouThresh float64) []Box {
 		kept[i] = true
 	}
 	var out []Box
-	for _, i := range order {
+	for p1, i := range order {
 		if !kept[i] {
 			continue
 		}
 		out = append(out, boxes[i])
-		for _, j := range order {
-			if i == j || !kept[j] {
+		for p2 := p1 + 1; p2 < len(order); p2++ {
+			j := order[p2]
+			if !kept[j] {
 				continue
 			}
 			if iou(boxes[i], boxes[j]) > iouThresh {
@@ -161,8 +184,12 @@ func iou(a, b Box) float64 {
 // [channel, anchor]。Ultralytics 有时把 84 放在最后一维；DecodeYOLOv8
 // 只吃通道优先，测试也只喂通道优先的切片。
 func ToChannelsFirst(src []float32, channels, anchors int) []float32 {
-	dst := make([]float32, channels*anchors)
-	if len(src) < channels*anchors || channels <= 0 || anchors <= 0 {
+	if channels <= 0 || anchors <= 0 {
+		return nil
+	}
+	total := channels * anchors
+	dst := make([]float32, total)
+	if len(src) < total {
 		return dst
 	}
 	for i := 0; i < anchors; i++ {
@@ -185,9 +212,15 @@ type RawFrame struct {
 // FillInputBGR 将原始 BGR/BGRA 帧按双线性插值 letterbox 进 NCHW 的 dst（RGB，0..1），
 // 灰边填充 114/255。直接索引字节切片，避免 image.Image.At().RGBA() 接口装箱开销。
 func FillInputBGR(frame RawFrame, dst []float32, dstSize int) (scale, padX, padY float64) {
+	if dstSize <= 0 {
+		return 0, 0, 0
+	}
 	n := dstSize * dstSize
+	if len(dst) < 3*n {
+		return 0, 0, 0
+	}
 	pad := float32(114) / 255
-	for i := range dst {
+	for i := 0; i < 3*n; i++ {
 		dst[i] = pad
 	}
 	if frame.W <= 0 || frame.H <= 0 || frame.Ch < 3 || frame.Stride < frame.W*frame.Ch || len(frame.Pix) < frame.H*frame.Stride {

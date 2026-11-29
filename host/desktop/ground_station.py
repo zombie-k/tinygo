@@ -131,6 +131,7 @@ class GroundStation:
         self.cmd_wheel_l: int = 0
         self.cmd_wheel_r: int = 0
         self.steer_angle: int = 90
+        self.steer_pulse: int = 1500
         self.sonar_angle: int = 90
         self.level: int = 40
         self.closed_loop: bool = True
@@ -151,6 +152,7 @@ class GroundStation:
         self.hist_dist: Deque[float] = deque(maxlen=600)
         self.hist_yaw: Deque[float] = deque(maxlen=600)
         self.logs: Deque[Dict] = deque(maxlen=200)
+        self._log_seq: int = 0
 
         # 统计计数（兼容 Demo 与串口模式）
         self.demo_tx: int = 0
@@ -229,7 +231,18 @@ class GroundStation:
         self.client.disconnect()
 
     def _append_log(self, tag: str, msg: str) -> None:
-        self.logs.append({"ts": round(time.monotonic() - self.t0, 2), "tag": tag, "msg": msg})
+        self._log_seq += 1
+        self.logs.append({"seq": self._log_seq, "ts": round(time.monotonic() - self.t0, 2), "tag": tag, "msg": msg})
+
+    def clear_logs(self) -> None:
+        with self._lock:
+            self.logs.clear()
+            self._log_seq += 1
+
+    def log(self, tag: str, msg: str) -> None:
+        """线程安全地追加一条日志（供 GUI 层报告本地错误/提示）。"""
+        with self._lock:
+            self._append_log(tag, msg)
 
     # ------------------------------------------------------------------ 指令下发
     def _send_cmd(self, dev: int, cmd: int, payload: bytes = b"", desc: str = "") -> None:
@@ -419,8 +432,24 @@ class GroundStation:
         ang = max(0, min(180, int(angle)))
         with self._lock:
             self.steer_angle = ang
+            self.steer_pulse = int(round(500 + ang * 2000.0 / 180.0))
         if self.connected:
             self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, struct.pack(">B", ang), f"SteerAngle({ang})")
+
+    def set_steering_pulse(self, us: int) -> None:
+        pulse = max(500, min(2500, int(us)))
+        with self._lock:
+            self.steer_pulse = pulse
+            self.steer_angle = int(round((pulse - 500) * 180.0 / 2000.0))
+        if self.connected:
+            self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_PULSE, struct.pack(">H", pulse), f"SteerPulse({pulse}us)")
+
+    def center_steering(self) -> None:
+        with self._lock:
+            self.steer_angle = 90
+            self.steer_pulse = 1500
+        if self.connected:
+            self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_CENTER, b"", "SteerCenter(90)")
 
     def set_sonar_angle(self, angle: int) -> None:
         ang = max(0, min(180, int(angle)))
@@ -516,19 +545,26 @@ class GroundStation:
 
     def build_go_config_snippet(self) -> str:
         with self._lock:
-            if self.autotune_result and self.autotune_result.get("go_snippet"):
-                return self.autotune_result["go_snippet"]
+            hkp, hki, hdb = self.heading_pi
+            lkp, lki, lkd = self.line_pid
             kp, ki, kd = self.speed_pid
             ml, mr = self.max_pulses
             cl = "true" if self.closed_loop else "false"
-        with self._lock:
-            hkp, hki, hdb = self.heading_pi
-        return (
+            auto_snip = self.autotune_result.get("go_snippet") if self.autotune_result else None
+        header = (
             f"HeadingHoldKp:               {hkp},\n"
             f"HeadingHoldKi:               {hki},\n"
             f"HeadingHoldDeadbandCentiDeg: {hdb},\n"
             "HeadingHoldMaxTurn:          25,\n\n"
-            "Speed: control.SpeedConfig{\n"
+            f"LineKp:                      {lkp},\n"
+            f"LineKi:                      {lki},\n"
+            f"LineKd:                      {lkd},\n\n"
+        )
+        if auto_snip:
+            return header + auto_snip
+        return (
+            header
+            + "Speed: control.SpeedConfig{\n"
             f"\tEnabled:         {cl},\n"
             f"\tMaxPulsesL:      {ml},\n"
             f"\tMaxPulsesR:      {mr},\n"
@@ -608,6 +644,8 @@ class GroundStation:
             if self._demo_armed:
                 flags |= 0x01
             flags |= 0x02  # PS2 OK
+            if self._demo_mode_id == 2 and dist_mm < 350:
+                flags |= 0x04  # Avoiding
             if dist_mm < 350:
                 flags |= 0x08  # Obstacle
             flags |= 0x10  # IMU OK
@@ -744,10 +782,14 @@ class GroundStation:
                 "wheel_mode": self.wheel_mode,
                 "cmd_throttle": self.cmd_throttle,
                 "cmd_turn": self.cmd_turn,
+                "cmd_wheel_l": self.cmd_wheel_l,
+                "cmd_wheel_r": self.cmd_wheel_r,
                 "steer_angle": self.steer_angle,
+                "steer_pulse": self.steer_pulse,
                 "sonar_angle": self.sonar_angle,
                 "level": self.level,
                 "closed_loop": self.closed_loop,
+                "telemetry_enabled": self.telemetry_enabled,
                 "line_pid": list(self.line_pid),
                 "speed_pid": list(self.speed_pid),
                 "max_pulses": list(self.max_pulses),
@@ -769,5 +811,6 @@ class GroundStation:
                     "curve_y": self.autotune_curve_y,
                     "curve_sp": self.autotune_curve_sp,
                 },
-                "logs": list(self.logs)[-30:],
+                "log_seq": self._log_seq,
+                "logs": list(self.logs),
             }

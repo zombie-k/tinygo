@@ -198,8 +198,9 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 			stop = cfg.LostLinePolicy != LOST_LINE_CONTINUE
 		}
 		if stop {
-			// 丢线停车时复位 PID，避免残留积分在重新寻回黑线时造成反向猛甩。
+			// 丢线停车时复位 PID 与时间基线，避免残留积分或过长 dt 在重新寻回黑线时造成反向猛甩。
 			st.PID.Reset()
+			st.Line.HasLastMs = false
 			return f
 		}
 	}
@@ -210,7 +211,20 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		throttle = st.Level / 2
 	}
 
-	turn := LineTurn(err, st.Level, &st.PID)
+	dtMs := int32(10)
+	if st.Line.HasLastMs {
+		if d := nowMs - st.Line.LastMs; d > 0 {
+			if d > 100 {
+				dtMs = 100
+			} else {
+				dtMs = int32(d)
+			}
+		}
+	}
+	st.Line.LastMs = nowMs
+	st.Line.HasLastMs = true
+
+	turn := LineTurnDt(err, st.Level, dtMs, &st.PID)
 	f.Throttle = Clamp100(int32(throttle))
 	f.Turn = turn
 	f.Steering = turn
