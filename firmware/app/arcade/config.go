@@ -31,7 +31,7 @@ var cfg = control.Config{
 	IRThrottleLimit: 30,  // 无 IR 探头，保留字段与 AkeMan 对齐；当前不会触发
 
 	ObstacleDistThresholdMM: 350, // 声呐 <350mm 视为障碍；等于阈值仍可通行
-	SonarValidWindowMs:      150, // 回波超过 150ms 未更新即无效
+	SonarValidWindowMs:      200, // 回波超过 200ms（约 3×60ms）未更新即无效
 
 	// Servo 留零值：Arcade 没有转向舵机，control 不会用 TurnPulseNs。
 	LineKp:          300,                                // ×1000 = 0.3
@@ -93,7 +93,7 @@ var motorCalib = motor.Calib{
 const (
 	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
 	PS2_READ_TICKS      uint32 = 5 // 50ms：PS2 快读
-	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：TryRead 上次回波，Trigger 下次
+	SONAR_TRIGGER_TICKS uint32 = 6 // 60ms：满足 HC-SR04 ≥60ms 周期并错开 50ms PS2 拍
 	ENCODER_READ_TICKS  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
 
 	PS2_RECONFIG_INTERVAL_MS int64 = 1000 // 缺失接收机最多每秒重握手一次

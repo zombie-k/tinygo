@@ -385,7 +385,33 @@ func (p *PlayStation) ReadGamepadFast() bool {
 	return p.ReadGamepad(false, 0)
 }
 
+// Probe 执行轻量级 0x42 探测（最多 2 次 9 字节读取，总计约 7ms，不做重配与长退避），
+// 用于离线恢复路径先确认接收机有有效模式 ID 应答，再决定是否运行完整的 ConfigGamepad。
+func (p *PlayStation) Probe() bool {
+	dword := [9]byte{0x01, COMMAND_READ, 0, 0, 0, 0, 0, 0, 0}
+	for attempt := 0; attempt < 2; attempt++ {
+		p.cmd.High()
+		p.clk.High()
+		p.att.Low()
+		dwt.DelayUs(CTRL_BYTE_DELAY)
+		for i := 0; i < 9; i++ {
+			p.ps2data[i] = p.gamepad_shiftinout(dword[i])
+		}
+		p.att.High()
+		id := p.ps2data[1]
+		if id == MODE_DIGITAL || id == 0x42 || id == MODE_ANALOG || id == MODE_PRESSURE {
+			return true
+		}
+		if attempt == 0 {
+			dwt.DelayUs(1000)
+		}
+	}
+	return false
+}
+
 // Reconfigure 再次握手到红灯模拟模式；返回码与 ConfigGamepad 相同。
+// 先复位 readDelayMs 为 1，避免此前离线累计的退避延迟拖长前两次探针。
 func (p *PlayStation) Reconfigure() int {
+	p.readDelayMs = 1
 	return p.ConfigGamepad(false, false)
 }

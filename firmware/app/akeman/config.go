@@ -39,7 +39,7 @@ var cfg = control.Config{
 	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
 	ObstacleDistThresholdMM:   350,                     // 声呐 <350mm 视为障碍；等于阈值仍可通行
-	SonarValidWindowMs:        150,                     // 回波超过 150ms 未更新即无效
+	SonarValidWindowMs:        200,                     // 回波超过 200ms（约 3×60ms）未更新即无效
 	ScanSettleMs:              250,                     // 扫描舵机到位后等待 250ms 再采样
 	AvoidCooldownMs:           300,                     // 转向结束后的冷却时间
 	AvoidPrefer45HysteresisMM: 100,                     // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
@@ -115,7 +115,7 @@ const (
 	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
 	PS2_READ_TICKS      uint32 = 5 // 50ms：PS2 快读
 	IR_READ_TICKS       uint32 = 5 // 50ms：IR 直接轮询 GPIO
-	SONAR_TRIGGER_TICKS uint32 = 5 // 50ms：TryRead 上次回波，Trigger 下次
+	SONAR_TRIGGER_TICKS uint32 = 6 // 60ms：满足 HC-SR04 ≥60ms 周期并错开 50ms PS2 拍
 	MPU_UPDATE_TICKS    uint32 = 2 // 20ms：MPU6050 采样与 yaw 积分
 	ENCODER_READ_TICKS  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
 

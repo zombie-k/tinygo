@@ -24,7 +24,7 @@ var cfg = control.Config{
 	IRThrottleLimit: 30,
 
 	ObstacleDistThresholdMM: 350, // 声呐 <350mm 停车；等于 350 仍可通行
-	SonarValidWindowMs:      150,
+	SonarValidWindowMs:      200,
 
 	Servo: control.ServoConfig{
 		MinPulseNs: 500_000,
@@ -68,7 +68,7 @@ const (
 	MOTOR_HAS_STBY = false
 
 	PS2_READ_TICKS           uint32 = 5
-	SONAR_TRIGGER_TICKS      uint32 = 5
+	SONAR_TRIGGER_TICKS      uint32 = 6
 	ENCODER_READ_TICKS       uint32 = 5
 	PS2_RECONFIG_INTERVAL_MS int64  = 1000
 	PS2_FAIL_LIMIT           uint8  = 3

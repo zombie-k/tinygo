@@ -142,6 +142,14 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	var in control.Inputs
 	in.NowMs = nowMs
 
+	if tick%SONAR_TRIGGER_TICKS == 0 {
+		if mm := sonar.TryRead(); mm >= 0 {
+			sonarFlt.Push(mm, nowMs)
+		}
+		sonar.Trigger()
+	}
+	in.SonarMM, in.SonarValid = sonarFlt.Reading(nowMs, cfg.SonarValidWindowMs)
+
 	ps2Rdr.ClearPressed()
 	if tick%PS2_READ_TICKS == 0 {
 		ps2Rdr.ReadFast(PS2_FAIL_LIMIT)
@@ -159,14 +167,6 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	}
 	in.IRLeft = irLeft
 	in.IRRight = irRight
-
-	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 {
-			sonarFlt.Push(mm, nowMs)
-		}
-		sonar.Trigger()
-	}
-	in.SonarMM, in.SonarValid = sonarFlt.Reading(nowMs, cfg.SonarValidWindowMs)
 
 	if mpu != nil && tick%MPU_UPDATE_TICKS == 0 && !dispRun.Busy() {
 		mpu.Update()

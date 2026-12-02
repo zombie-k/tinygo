@@ -108,10 +108,6 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	var in control.Inputs
 	in.NowMs = nowMs
 
-	ps2Rdr.ClearPressed()
-	if tick%PS2_READ_TICKS == 0 {
-		ps2Rdr.ReadFast(PS2_FAIL_LIMIT)
-	}
 	if tick%SONAR_TRIGGER_TICKS == 0 {
 		if mm := sonar.TryRead(); mm >= 0 {
 			sonarFlt.Push(mm, nowMs)
@@ -119,6 +115,11 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 		sonar.Trigger()
 	}
 	in.SonarMM, in.SonarValid = sonarFlt.Reading(nowMs, cfg.SonarValidWindowMs)
+
+	ps2Rdr.ClearPressed()
+	if tick%PS2_READ_TICKS == 0 {
+		ps2Rdr.ReadFast(PS2_FAIL_LIMIT)
+	}
 
 	if tick%ENCODER_READ_TICKS == 0 {
 		in.EncValid = encTrk.Read(int32(ENCODER_READ_TICKS * 10))

@@ -30,7 +30,7 @@ var cfg = control.Config{
 	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
 	ObstacleDistThresholdMM:   350,
-	SonarValidWindowMs:        150,
+	SonarValidWindowMs:        200,
 	ScanSettleMs:              250,
 	AvoidCooldownMs:           300,
 	AvoidPrefer45HysteresisMM: 100,
@@ -105,7 +105,7 @@ var motorCalib = motor.Calib{
 const (
 	PS2_READ_TICKS      uint32 = 5
 	IR_READ_TICKS       uint32 = 5
-	SONAR_TRIGGER_TICKS uint32 = 5
+	SONAR_TRIGGER_TICKS uint32 = 6
 	MPU_UPDATE_TICKS    uint32 = 2
 	ENCODER_READ_TICKS  uint32 = 5 // 仍按 50ms 调度速度环（开环直通）
 

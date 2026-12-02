@@ -135,14 +135,24 @@ func (r *PS2Reader) ClearPressed() {
 }
 
 // ReadFast 执行单次非阻塞 0x42 快读并更新按键与摇杆快照。
+// 接收机未在线（!Present）时直接跳过，避免离线时每 50ms 触发 5 次重试+重配把主循环拖慢到 >250ms；
+// 离线后的重连完全交由 Recover 每秒做轻量 Probe。
 func (r *PS2Reader) ReadFast(failLimit uint8) {
-	if r.Pad == nil || !r.Pad.ReadGamepadFast() {
+	if r.Pad == nil || !r.Present {
+		r.OK = false
+		r.Buttons, r.Pressed = 0, 0
+		r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
+		return
+	}
+	if !r.Pad.ReadGamepadFast() {
 		r.OK = false
 		if r.FailCount < failLimit {
 			r.FailCount++
 		}
 		if r.FailCount >= failLimit {
 			r.Present = false
+			r.Buttons, r.Pressed = 0, 0
+			r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
 		}
 		return
 	}
@@ -166,7 +176,9 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 	r.LY = -r.Pad.GetStick(ps2.PSS_LY)
 }
 
-// Recover 仅在未武装且接收机离线时，最多每 intervalMs 重跑一次握手。
+// Recover 仅在未武装且接收机离线时，最多每 intervalMs 做一次轻量 Probe（约 7ms）；
+// 确认接收机有应答后再跑完整 Reconfigure 握手，防止无手柄时每 1s 阻塞 ~500ms
+// 导致超声有效窗过期、Link 超时或看门狗风险。
 // 握手成功后清空断连前残留的按键/摇杆，待下一拍 ReadFast 确认后再置 OK。
 func (r *PS2Reader) Recover(nowMs, intervalMs int64, armed bool) {
 	if armed || r.Present || r.Pad == nil {
@@ -176,7 +188,7 @@ func (r *PS2Reader) Recover(nowMs, intervalMs int64, armed bool) {
 		return
 	}
 	r.lastConfigMs = nowMs
-	if r.Pad.Reconfigure() == 0 {
+	if r.Pad.Probe() && r.Pad.Reconfigure() == 0 {
 		r.Present = true
 		r.OK = false
 		r.FailCount = 0
