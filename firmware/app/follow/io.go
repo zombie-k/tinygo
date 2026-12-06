@@ -29,17 +29,33 @@ var (
 	pca    pca9685.Dev
 	servos *servo.Controller
 
-	// 云台俯仰/水平只来自上位机命令。没收到或退出 Link 时保持正前 90°。
-	pitchAngle   int = 90
+	// 二维云台状态（目标角 + 10ms 平滑当前角）；pitchPulse 仅用于上位机脉宽直测模式。
+	gimbal    = NewGimbal()
+	gimbalCfg = GimbalConfig{
+		PitchMin:        PITCH_MIN_DEG,
+		PitchMax:        PITCH_MAX_DEG,
+		PitchTrim:       PITCH_TRIM_DEG,
+		PitchInvert:     PITCH_INVERT,
+		YawMin:          YAW_MIN_DEG,
+		YawMax:          YAW_MAX_DEG,
+		YawTrim:         YAW_TRIM_DEG,
+		YawInvert:       YAW_INVERT,
+		SlewDegPerTick:  GIMBAL_SLEW_DEG_PER_TICK,
+		ManualStepTicks: GIMBAL_MANUAL_STEP_TICKS,
+	}
 	pitchPulse   bool
 	pitchPulseNs int32
 	pitchCached  bool
 	lastPitchKey int32
 
-	yawAngle   int = 90
 	yawCached  bool
 	lastYawKey int32
-	sonarHeld  bool
+
+	lastSonarAngle   int16 = control.SONAR_CENTER_DEG
+	sonarAngleSet    bool
+	sonarMuteUntilMs int64
+	hostSonarAngle   int16 = control.SONAR_CENTER_DEG
+	hostSonarActive  bool
 
 	irLeft, irRight bool
 
@@ -98,9 +114,10 @@ func setup() {
 	pca = pca9685.New(machine.I2C1, 0x40)
 	pca.Configure(pca9685.PWMConfig{Period: servo.PERIOD_NS})
 	servos = servo.New(&pca)
-	holdSonarForward()
-	setYawAngle(90)
-	setPitchAngle(90)
+	setSonarAngle(control.SONAR_CENTER_DEG)
+	pOut, yOut := gimbal.Step(gimbalCfg)
+	writePitchAngle(pOut)
+	writeYawAngle(yOut)
 
 	d := oled.New(machine.I2C1, 0x3C)
 	d.Init()
@@ -122,7 +139,7 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.NowMs = nowMs
 
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 {
+		if mm := sonar.TryRead(); mm >= 0 && nowMs >= sonarMuteUntilMs {
 			sonarFlt.Push(mm, nowMs)
 		}
 		sonar.Trigger()
@@ -163,7 +180,7 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	if st.Mode != lastMode ||
 		(st.Armed && !lastArmed && st.Mode != control.MODE_LINK) ||
 		(st.Failsafe && (!lastFailsafe || lastReason != st.Reason)) {
-		clearHostGimbal()
+		clearHostOverrides()
 	}
 	lastMode = st.Mode
 	lastArmed = st.Armed
@@ -173,26 +190,52 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	if servos == nil {
 		return
 	}
-	holdSonarForward()
-	if control.HostAllows(st, control.PERM_TUNE) {
-		if pitchPulse {
-			setPitchPulse(pitchPulseNs)
-		} else {
-			setPitchAngle(pitchAngle)
-		}
-		setYawAngle(yawAngle)
-	} else {
-		setPitchAngle(90)
-		setYawAngle(90)
+	hostTune := control.HostAllows(st, control.PERM_TUNE)
+	sonarAng := f.SonarAngle
+	if hostTune && hostSonarActive {
+		sonarAng = hostSonarAngle
 	}
+	if sonarAng >= 0 {
+		setSonarAngle(sonarAng)
+	}
+	switch {
+	case st.Failsafe:
+		pitchPulse = false
+		gimbal.Center()
+	case st.Mode == control.MODE_MANUAL:
+		// 手动模式允许用 PS2 十字键（Up/Down/Left/Right）与 Circle/R3 实时手摇测试二维云台，
+		// 即使未武装也可安全标定限位与排线余量；未按方向键时保留上位机调参目标。
+		if lastInputs.PS2.Present {
+			if lastInputs.PS2.Buttons&gimbalDPadMask != 0 ||
+				lastInputs.PS2.Pressed&gimbalCenterMask != 0 {
+				pitchPulse = false
+			}
+			gimbal.UpdateManual(lastInputs.PS2.Buttons, lastInputs.PS2.Pressed, gimbalCfg)
+		}
+	case st.Mode == control.MODE_LINK:
+		// Link 模式下由上位机 CMD_STEERING_ANGLE / CMD_STEERING_GIMBAL 更新目标角。
+	default:
+		pitchPulse = false
+		gimbal.Center()
+	}
+
+	pOut, yOut := gimbal.Step(gimbalCfg)
+	if pitchPulse && control.HostAllows(st, control.PERM_TUNE) {
+		writePitchPulse(pitchPulseNs)
+	} else {
+		writePitchAngle(pOut)
+	}
+	writeYawAngle(yOut)
 }
 
 func clearHostGimbal() {
 	pitchPulse = false
-	pitchAngle = 90
-	pitchCached = false
-	yawAngle = 90
-	yawCached = false
+	gimbal.Center()
+}
+
+func clearHostOverrides() {
+	hostSonarActive = false
+	clearHostGimbal()
 }
 
 func ApplyAction(a comm.Action) {
@@ -202,45 +245,32 @@ func ApplyAction(a comm.Action) {
 	switch a.Kind {
 	case comm.ACTION_STEERING_ANGLE:
 		pitchPulse = false
-		pitchAngle = int(a.A)
-		setPitchAngle(pitchAngle)
+		gimbal.SetTargetPitch(int(a.A), gimbalCfg)
 	case comm.ACTION_STEERING_PULSE:
 		pitchPulse = true
-		pitchPulseNs = a.A
-		setPitchPulse(pitchPulseNs)
+		pitchPulseNs = clampPitchPulse(a.A)
+		writePitchPulse(pitchPulseNs)
 	case comm.ACTION_STEERING_CENTER:
 		pitchPulse = false
-		pitchAngle = 90
-		yawAngle = 90
-		setPitchAngle(pitchAngle)
-		setYawAngle(yawAngle)
+		gimbal.Center()
 	case comm.ACTION_GIMBAL_ANGLE:
 		pitchPulse = false
-		pitchAngle = int(a.A)
-		yawAngle = int(a.B)
-		setPitchAngle(pitchAngle)
-		setYawAngle(yawAngle)
+		gimbal.SetTargetPitch(int(a.A), gimbalCfg)
+		gimbal.SetTargetYaw(int(a.B), gimbalCfg)
+	case comm.ACTION_SONAR_ANGLE:
+		hostSonarAngle = int16(clampInt(int(a.A), 0, 180))
+		hostSonarActive = true
+		setSonarAngle(hostSonarAngle)
 	}
 }
 
 // I2C1 统一策略（与 akeman/arcade/tt 一致）：OLED DMA 在途时跳过本拍舵机写入
 // 且不更新缓存，下一 10ms 拍自动补写；DMA 超过 DMA_ABORT_MS（100ms）由 DisplayRunner 强断。
-func clampYawAngle(angle int) int {
-	if angle < YAW_MIN_DEG {
-		return YAW_MIN_DEG
-	}
-	if angle > YAW_MAX_DEG {
-		return YAW_MAX_DEG
-	}
-	return angle
-}
-
-func setYawAngle(angle int) {
+func writeYawAngle(angle int) {
 	if servos == nil {
 		return
 	}
-	angle = clampYawAngle(angle)
-	yawAngle = angle
+	angle = clampInt(angle, 0, 180)
 	key := int32(angle)
 	if yawCached && key == lastYawKey {
 		return
@@ -253,29 +283,27 @@ func setYawAngle(angle int) {
 	yawCached = true
 }
 
-func holdSonarForward() {
-	if sonarHeld {
+func setSonarAngle(angle int16) {
+	if !HasSonarServoPWM || servos == nil || dispRun.Busy() {
 		return
 	}
-	if !HasSonarServoPWM {
-		sonarHeld = true
+	angle = int16(clampInt(int(angle), 0, 180))
+	diff := angle - lastSonarAngle
+	if diff < 0 {
+		diff = -diff
+	}
+	// 2° 防抖死区（回到正中 90° 时除外），防止摇杆微抖频繁刷写 I2C1 并反复清空超声中值滤波。
+	if sonarAngleSet && (diff == 0 || (diff < 2 && angle != control.SONAR_CENTER_DEG)) {
 		return
 	}
-	if servos == nil || dispRun.Busy() {
-		return
+	servos.SetAngle(sonarChannel, int(angle))
+	lastSonarAngle = angle
+	sonarAngleSet = true
+	// 声呐舵机转到新角度（>=5°）后清空旧角度中值滤波，并按转角线性屏蔽运动中回波。
+	if diff >= 5 {
+		sonarFlt.Reset()
+		sonarMuteUntilMs = lastInputs.NowMs + apprun.SonarMuteMs(diff, SONAR_SERVO_BASE_MS, SONAR_SERVO_MS_PER_DEG, SONAR_MUTE_MAX_MS)
 	}
-	servos.SetAngle(sonarChannel, 90)
-	sonarHeld = true
-}
-
-func clampPitchAngle(angle int) int {
-	if angle < PITCH_MIN_DEG {
-		return PITCH_MIN_DEG
-	}
-	if angle > PITCH_MAX_DEG {
-		return PITCH_MAX_DEG
-	}
-	return angle
 }
 
 func clampPitchPulse(pulseNs int32) int32 {
@@ -288,12 +316,11 @@ func clampPitchPulse(pulseNs int32) int32 {
 	return pulseNs
 }
 
-func setPitchAngle(angle int) {
+func writePitchAngle(angle int) {
 	if servos == nil {
 		return
 	}
-	angle = clampPitchAngle(angle)
-	pitchAngle = angle
+	angle = clampInt(angle, 0, 180)
 	key := int32(angle)
 	if pitchCached && !pitchPulse && key == lastPitchKey {
 		return
@@ -306,7 +333,7 @@ func setPitchAngle(angle int) {
 	pitchCached = true
 }
 
-func setPitchPulse(pulseNs int32) {
+func writePitchPulse(pulseNs int32) {
 	if servos == nil {
 		return
 	}

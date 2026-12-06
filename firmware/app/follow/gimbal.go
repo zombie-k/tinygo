@@ -1,0 +1,160 @@
+package main
+
+import "github.com/zombie-k/tinygo/firmware/control"
+
+// ============================================================================
+// 二维云台执行器状态机（纯 Go，可在主机 go test）
+// ============================================================================
+//
+// 职责边界：
+//   - 视觉侧（vision/follow）负责计算目标角；
+//   - 本文件运行在 STM32 10ms 主循环中，作为“安全执行器”负责四件事：
+//     1. 机械软限位：把目标角夹紧在 [PitchMin, PitchMax] / [YawMin, YawMax]；
+//     2. 10ms 斜坡平滑（Slew Rate）：每拍最多推进 SlewDegPerTick（默认 1° = 100°/s），
+//        防止失联/急停回 90° 时舵机猛甩撞限位或扯断排线；
+//     3. 机械中位微调（Trim）：写入 PCA9685 前叠加 PitchTrim / YawTrim 修正舵盘安装偏差；
+//     4. 手动模式（MODE_MANUAL）PS2 十字键手控 + Circle/R3 一键回中，方便脱离树莓派标定行程。
+
+const (
+	gimbalDPadMask   uint16 = control.BTN_PAD_UP | control.BTN_PAD_DOWN | control.BTN_PAD_LEFT | control.BTN_PAD_RIGHT
+	gimbalCenterMask uint16 = control.BTN_CIRCLE | control.BTN_R3
+)
+
+// GimbalConfig 是固件侧二维云台的机械限位、中位微调与平滑速率配置。
+type GimbalConfig struct {
+	PitchMin        int
+	PitchMax        int
+	PitchTrim       int
+	PitchInvert     bool // true 时输出到舵机的物理角为 180 - (CurPitch + PitchTrim)
+	YawMin          int
+	YawMax          int
+	YawTrim         int
+	YawInvert       bool  // true 时输出到舵机的物理角为 180 - (CurYaw + YawTrim)，屏蔽倒装方向
+	SlewDegPerTick  int   // 每 10ms 拍最大变化度数（默认 1° => 100°/s；<=0 表示不限速直达）
+	ManualStepTicks uint8 // 手柄按住十字键时每隔多少拍（×10ms）步进 1°（默认 2 => 50°/s）
+}
+
+// Gimbal 保存俯仰与水平两轴的目标角与当前平滑输出角（均处于逻辑坐标系，未叠加 Trim）。
+type Gimbal struct {
+	TargetPitch int
+	CurPitch    int
+	TargetYaw   int
+	CurYaw      int
+	manualDiv   uint8
+}
+
+// NewGimbal 创建初始居中（90°, 90°）的云台状态。
+func NewGimbal() Gimbal {
+	return Gimbal{
+		TargetPitch: 90,
+		CurPitch:    90,
+		TargetYaw:   90,
+		CurYaw:      90,
+	}
+}
+
+// SetTargetPitch 设置俯仰目标角并按机械限位夹紧。
+func (g *Gimbal) SetTargetPitch(angle int, cfg GimbalConfig) {
+	g.TargetPitch = clampInt(angle, cfg.PitchMin, cfg.PitchMax)
+}
+
+// SetTargetYaw 设置水平目标角并按机械限位夹紧。
+func (g *Gimbal) SetTargetYaw(angle int, cfg GimbalConfig) {
+	g.TargetYaw = clampInt(angle, cfg.YawMin, cfg.YawMax)
+}
+
+// Center 将俯仰与水平目标角均设为 90°（当前角会在后续 10ms 拍中经 Step 平滑回中，不猛甩）。
+func (g *Gimbal) Center() {
+	g.TargetPitch = 90
+	g.TargetYaw = 90
+}
+
+// UpdateManual 在 MODE_MANUAL 下响应 PS2 十字键与 Circle/R3 回中键：
+//   - 十字键 Up / Down  ：抬头（Pitch-） / 低头（Pitch+）
+//   - 十字键 Left / Right：左转（Yaw-）   / 右转（Yaw+）
+//   - Circle 或 R3 边沿  ：双轴目标一键回中 90°
+//
+// 未按下任何云台相关键时不改写 Target，确保未武装时上位机调参帧（PERM_TUNE）不被覆盖。
+func (g *Gimbal) UpdateManual(buttons, pressed uint16, cfg GimbalConfig) {
+	if pressed&gimbalCenterMask != 0 {
+		g.Center()
+		g.manualDiv = 0
+		return
+	}
+
+	if buttons&gimbalDPadMask == 0 {
+		g.manualDiv = 0
+		return
+	}
+
+	stepTicks := cfg.ManualStepTicks
+	if stepTicks == 0 {
+		stepTicks = 2
+	}
+	// 首拍按下立刻响应，持续按住时按 ManualStepTicks 分频步进，手感跟手且易于微调。
+	if pressed&gimbalDPadMask == 0 {
+		g.manualDiv++
+		if g.manualDiv < stepTicks {
+			return
+		}
+		g.manualDiv = 0
+	} else {
+		g.manualDiv = 0
+	}
+
+	if buttons&control.BTN_PAD_UP != 0 {
+		g.SetTargetPitch(g.TargetPitch-1, cfg)
+	} else if buttons&control.BTN_PAD_DOWN != 0 {
+		g.SetTargetPitch(g.TargetPitch+1, cfg)
+	}
+	if buttons&control.BTN_PAD_LEFT != 0 {
+		g.SetTargetYaw(g.TargetYaw-1, cfg)
+	} else if buttons&control.BTN_PAD_RIGHT != 0 {
+		g.SetTargetYaw(g.TargetYaw+1, cfg)
+	}
+}
+
+// Step 在每个 10ms 控制拍中推进当前角向目标角靠拢，并返回叠加 Trim、反装映射且夹在 [0, 180] 的舵机物理输出角。
+func (g *Gimbal) Step(cfg GimbalConfig) (pitchOut, yawOut int) {
+	g.TargetPitch = clampInt(g.TargetPitch, cfg.PitchMin, cfg.PitchMax)
+	g.TargetYaw = clampInt(g.TargetYaw, cfg.YawMin, cfg.YawMax)
+
+	g.CurPitch = stepTowardInt(g.CurPitch, g.TargetPitch, cfg.SlewDegPerTick)
+	g.CurYaw = stepTowardInt(g.CurYaw, g.TargetYaw, cfg.SlewDegPerTick)
+
+	pitchOut = mapServoAngle(g.CurPitch, cfg.PitchTrim, cfg.PitchInvert)
+	yawOut = mapServoAngle(g.CurYaw, cfg.YawTrim, cfg.YawInvert)
+	return pitchOut, yawOut
+}
+
+func mapServoAngle(logical, trim int, invert bool) int {
+	a := logical + trim
+	if invert {
+		a = 180 - a
+	}
+	return clampInt(a, 0, 180)
+}
+
+func stepTowardInt(cur, target, maxStep int) int {
+	if maxStep <= 0 {
+		return target
+	}
+	diff := target - cur
+	if diff > maxStep {
+		return cur + maxStep
+	}
+	if diff < -maxStep {
+		return cur - maxStep
+	}
+	return target
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

@@ -44,8 +44,17 @@ func drawDecisionOverlay(
 	cxImg, cyImg := w/2, h/2
 
 	// 1. 绘制水平/垂直死区矩形与图像中心十字线
-	dzW := int(math.Round(p.Deadzone * float64(w) / 2.0))
-	dzH := int(math.Round(p.VertDeadzone * float64(h) / 2.0))
+	hDZ, vDZ := p.Deadzone, p.VertDeadzone
+	if p.YawEnabled && p.GimbalDeadzone > 0 {
+		if p.GimbalDeadzone > hDZ {
+			hDZ = p.GimbalDeadzone
+		}
+		if p.GimbalDeadzone > vDZ {
+			vDZ = p.GimbalDeadzone
+		}
+	}
+	dzW := int(math.Round(hDZ * float64(w) / 2.0))
+	dzH := int(math.Round(vDZ * float64(h) / 2.0))
 	gocv.Rectangle(img, image.Rect(cxImg-dzW, cyImg-dzH, cxImg+dzW, cyImg+dzH), colDeadzone, 1)
 	gocv.Line(img, image.Pt(cxImg-14, cyImg), image.Pt(cxImg+14, cyImg), colCenter, 1)
 	gocv.Line(img, image.Pt(cxImg, cyImg-14), image.Pt(cxImg, cyImg+14), colCenter, 1)

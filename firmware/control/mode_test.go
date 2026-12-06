@@ -666,3 +666,19 @@ func TestLineActiveTracksInputInAllModes(t *testing.T) {
 		})
 	}
 }
+
+func TestAllPS2ButtonsCovers16Bits(t *testing.T) {
+	var seen uint16
+	for i, mask := range AllPS2Buttons {
+		if mask == 0 || mask&(mask-1) != 0 {
+			t.Fatalf("AllPS2Buttons[%d] = 0x%04X is not a single-bit mask", i, mask)
+		}
+		if seen&mask != 0 {
+			t.Fatalf("duplicate mask 0x%04X in AllPS2Buttons", mask)
+		}
+		seen |= mask
+	}
+	if seen != 0xFFFF {
+		t.Fatalf("AllPS2Buttons mask union = 0x%04X, want 0xFFFF", seen)
+	}
+}

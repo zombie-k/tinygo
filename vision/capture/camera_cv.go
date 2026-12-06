@@ -99,6 +99,8 @@ func CaptureLatestWithRotate(ctx context.Context, camera string, rotateDeg int, 
 		return err
 	}
 	defer cap.Close()
+	// 尽量压缩 V4L2/驱动内部帧队列到 1 帧，配合三缓冲 FrameSlot 降低闭环视觉延迟。
+	cap.Set(gocv.VideoCaptureBufferSize, 1)
 
 	frame := gocv.NewMat()
 	defer frame.Close()

@@ -39,10 +39,18 @@ type Tracker struct {
 	seen       bool
 
 	// 二维云台俯仰 / 水平状态（浮点累积 + 整数下发，保证跨 5–60fps 角速度精确一致）
-	pitch  int
-	pitchF float64
-	yaw    int
-	yawF   float64
+	pitch           int
+	pitchF          float64
+	yaw             int
+	yawF            float64
+	prevGimbalVErr  float64
+	dGimbalVErrFilt float64
+	hasPrevGimbalV  bool
+	prevGimbalHErr  float64
+	dGimbalHErrFilt float64
+	hasPrevGimbalH  bool
+	gimbalHorizHyst deadzoneHysteresis
+	gimbalVertHyst  deadzoneHysteresis
 
 	// 转向 PD 微分状态（TrackChassis 对图像水平误差微分；TrackCascade 对云台偏角微分）
 	prevErr       float64
@@ -141,9 +149,15 @@ func (tr *Tracker) resetControlMemory() {
 	tr.dErrFilt = 0
 	tr.hasPrevYawErr = false
 	tr.dYawFilt = 0
+	tr.hasPrevGimbalV = false
+	tr.dGimbalVErrFilt = 0
+	tr.hasPrevGimbalH = false
+	tr.dGimbalHErrFilt = 0
 	tr.boxFilter.reset()
 	tr.horizHyst.reset()
 	tr.vertHyst.reset()
+	tr.gimbalHorizHyst.reset()
+	tr.gimbalVertHyst.reset()
 	tr.chassisYawHyst.reset()
 }
 
@@ -208,14 +222,26 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 	rawVErr := verticalRawErr(p, b)
 	verr := tr.vertHyst.apply(rawVErr, p.VertDeadzone, p.DeadzoneHysteresis)
 
-	// 1. 云台俯仰（所有模式通用）
-	pitch, pitchMoved := tr.trackPitchErr(verr, dt)
+	// 云台专用死区（若配置了 GimbalDeadzone，优先防止 1° 整数舵机量化与回差引发中心抽搐）。
+	gPitchDZ := p.VertDeadzone
+	if p.YawEnabled && p.GimbalDeadzone > gPitchDZ {
+		gPitchDZ = p.GimbalDeadzone
+	}
+	gVErr := tr.gimbalVertHyst.apply(rawVErr, gPitchDZ, p.DeadzoneHysteresis)
+	gYawDZ := p.Deadzone
+	if p.GimbalDeadzone > gYawDZ {
+		gYawDZ = p.GimbalDeadzone
+	}
+	gHErr := tr.gimbalHorizHyst.apply(rawErr, gYawDZ, p.DeadzoneHysteresis)
 
-	// 2. 云台水平（TrackGimbal / TrackCascade 启用快内环）
+	// 1. 云台俯仰（所有模式通用，连续时间角速度 PD）
+	pitch, pitchMoved := tr.trackPitchErr(rawVErr, gVErr, dt, seenDt)
+
+	// 2. 云台水平（TrackGimbal / TrackCascade 启用快内环，连续时间角速度 PD）
 	yaw := tr.yaw
 	yawMoved := false
 	if p.YawEnabled {
-		yaw, yawMoved = tr.trackYawErr(err, dt)
+		yaw, yawMoved = tr.trackYawErr(rawErr, gHErr, dt, seenDt)
 	}
 	yawOffsetDeg := tr.currentYawOffsetDeg()
 
@@ -394,14 +420,59 @@ func (tr *Tracker) pitchMaxDeltaForDt(dt float64) float64 {
 	return step
 }
 
-func (tr *Tracker) trackPitchErr(verr, dt float64) (pitch int, moved bool) {
+// gimbalPDDelta 计算单轴云台的连续时间角速度 PD 位移（度）：
+//
+//	omega = kp * err + kd * d(rawErr)/dt   [°/s]
+//	delta = clamp(omega * dt * sign, -maxDelta, +maxDelta)
+//
+// 相比旧版直接用 err*gain 不乘 dt（高帧率下等效把增益放大 fps 倍，退化成满速邦邦开关），
+// 连续时间速度型 PD 在接近中心时按比例减速，并用微分阻尼提前抵消相机/串口/舵机传输延迟。
+// 因位置舵机本身无自由滑行惯性，微分项仅负责提前刹车至 0，不允许把同向误差反向推离目标。
+func gimbalPDDelta(
+	rawErr, err, prevErr, dFilt float64,
+	hasPrev bool,
+	dt, seenDt, kp, kd, maxStep, sign float64,
+) (delta, nextDFilt float64) {
+	nextDFilt = 0
+	if hasPrev && seenDt >= 0.005 && seenDt <= 0.5 {
+		const tau = 0.08
+		rawDeriv := (rawErr - prevErr) / seenDt
+		alpha := seenDt / (tau + seenDt)
+		nextDFilt = (1-alpha)*dFilt + alpha*rawDeriv
+	}
+	if err == 0 {
+		return 0, nextDFilt
+	}
+	omega := err * kp
+	if kd > 0 {
+		omega += nextDFilt * kd
+	}
+	// 防止微分阻尼在误差未过零时反推舵机，只刹车到 0°/s 让在途延迟自然收进死区。
+	if (err > 0 && omega < 0) || (err < 0 && omega > 0) {
+		omega = 0
+	}
+	dtEff := dt
+	if dtEff < 0.005 || dtEff > 0.5 {
+		// 首帧或 dt<5ms 的合成测试：按 100ms 标称周期缩放，并受 ±maxStep（PitchStep/YawStep）限幅。
+		dtEff = 0.1
+	}
+	return clamp(omega*dtEff*sign, -maxStep, maxStep), nextDFilt
+}
+
+func (tr *Tracker) trackPitchErr(rawVErr, verr, dt, seenDt float64) (pitch int, moved bool) {
 	p := tr.p
 	sign := p.PitchSign
 	if sign == 0 {
 		sign = 1
 	}
 	step := tr.pitchMaxDeltaForDt(dt)
-	delta := clamp(verr*p.PitchGain*sign, -step, step)
+	delta, nextDFilt := gimbalPDDelta(
+		rawVErr, verr, tr.prevGimbalVErr, tr.dGimbalVErrFilt,
+		tr.hasPrevGimbalV, dt, seenDt, p.PitchGain, p.PitchKd, step, sign,
+	)
+	tr.prevGimbalVErr = rawVErr
+	tr.dGimbalVErrFilt = nextDFilt
+	tr.hasPrevGimbalV = true
 	return tr.applyPitchDelta(delta)
 }
 
@@ -484,14 +555,20 @@ func (tr *Tracker) yawMaxDeltaForDt(dt float64) float64 {
 	return step
 }
 
-func (tr *Tracker) trackYawErr(horizErr, dt float64) (yaw int, moved bool) {
+func (tr *Tracker) trackYawErr(rawErr, horizErr, dt, seenDt float64) (yaw int, moved bool) {
 	p := tr.p
 	gain := p.YawGain
 	if gain <= 0 {
-		gain = 45
+		gain = 36
 	}
 	step := tr.yawMaxDeltaForDt(dt)
-	delta := clamp(horizErr*gain*tr.yawSign(), -step, step)
+	delta, nextDFilt := gimbalPDDelta(
+		rawErr, horizErr, tr.prevGimbalHErr, tr.dGimbalHErrFilt,
+		tr.hasPrevGimbalH, dt, seenDt, gain, p.YawKd, step, tr.yawSign(),
+	)
+	tr.prevGimbalHErr = rawErr
+	tr.dGimbalHErrFilt = nextDFilt
+	tr.hasPrevGimbalH = true
 	return tr.applyYawDelta(delta)
 }
 

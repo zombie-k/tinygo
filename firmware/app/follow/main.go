@@ -94,7 +94,9 @@ func main() {
 		}
 
 		stopped := appBatch.Stop || frame.Flags&control.FLAG_STOPPED != 0
-		if stopped || appState.Failsafe || appState.Mode != control.MODE_LINK {
+		if stopped {
+			clearHostOverrides()
+		} else if appState.Failsafe || (appState.Mode != control.MODE_LINK && appState.Mode != control.MODE_MANUAL) {
 			clearHostGimbal()
 		}
 		ApplyDrive(&appState, frame)

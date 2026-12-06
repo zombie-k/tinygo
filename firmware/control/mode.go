@@ -5,13 +5,26 @@ package control
 // 各模式输出分发，以及 Safety 门控。固定顺序为
 // UpdateSafety → 按键/模式/level → 模式输出 → ApplySafety。
 
-// PS2 按键掩码。Buttons/Pressed 使用接收机原始 16 位映射，置位表示按下
-// （驱动层的 Down/Pressed 已完成低有效线序取反）。
+// PS2 全部 16 个按键位掩码（控制层与应用层的唯一权威定义）。
+// Buttons/Pressed 使用接收机原始 16 位线序，置位表示按下
+// （驱动层的 Down/Pressed 已完成低有效取反）。
 const (
 	// BTN_SELECT SELECT：急停/停车，电平触发。
 	BTN_SELECT uint16 = 0x0001
+	// BTN_L3 L3：左摇杆按下。
+	BTN_L3 uint16 = 0x0002
+	// BTN_R3 R3：右摇杆按下（follow 手动模式一键云台回中）。
+	BTN_R3 uint16 = 0x0004
 	// BTN_START START：武装/解除武装，边沿触发。
 	BTN_START uint16 = 0x0008
+	// BTN_PAD_UP 十字键上（follow 手动模式云台抬头）。
+	BTN_PAD_UP uint16 = 0x0010
+	// BTN_PAD_RIGHT 十字键右（follow 手动模式云台右转）。
+	BTN_PAD_RIGHT uint16 = 0x0020
+	// BTN_PAD_DOWN 十字键下（follow 手动模式云台低头）。
+	BTN_PAD_DOWN uint16 = 0x0040
+	// BTN_PAD_LEFT 十字键左（follow 手动模式云台左转）。
+	BTN_PAD_LEFT uint16 = 0x0080
 	// BTN_L2 L2：切到循迹模式。
 	BTN_L2 uint16 = 0x0100
 	// BTN_R2 R2：速度档清零。
@@ -22,11 +35,34 @@ const (
 	BTN_R1 uint16 = 0x0800
 	// BTN_TRIANGLE 三角：速度档 +10。
 	BTN_TRIANGLE uint16 = 0x1000
+	// BTN_CIRCLE 圆圈（follow 手动模式一键云台回中）。
+	BTN_CIRCLE uint16 = 0x2000
 	// BTN_CROSS 叉：速度档 -10。
 	BTN_CROSS uint16 = 0x4000
 	// BTN_SQUARE 方块：切到自动避障模式别名（需 AllowAuto，与 R1 等效）。
 	BTN_SQUARE uint16 = 0x8000
 )
+
+// AllPS2Buttons 列出全部 16 个 PS2 按键位，供 apprun.PS2Reader 统一采样，
+// 避免各层各自维护一份残缺的按键表。
+var AllPS2Buttons = [16]uint16{
+	BTN_SELECT,
+	BTN_L3,
+	BTN_R3,
+	BTN_START,
+	BTN_PAD_UP,
+	BTN_PAD_RIGHT,
+	BTN_PAD_DOWN,
+	BTN_PAD_LEFT,
+	BTN_L2,
+	BTN_R2,
+	BTN_L1,
+	BTN_R1,
+	BTN_TRIANGLE,
+	BTN_CIRCLE,
+	BTN_CROSS,
+	BTN_SQUARE,
+}
 
 // LEVEL_STEP 是每次三角/叉键调整的速度档步长。
 const LEVEL_STEP int16 = 10

@@ -19,7 +19,7 @@ var cfg = control.Config{
 	HasSteeringServo: true,
 	HasIMU:           false,
 	HasEncoders:      true,
-	HasSonarServo:    HasSonarServoPWM,
+	HasSonarServo:    true,
 
 	MaxLevel:        90,
 	SteeringGainPct: 100,
@@ -59,26 +59,35 @@ var cfg = control.Config{
 var pins = board.Akeman
 
 const (
-	// pitchChannel 接云台俯仰。协议里的 Steering.SetAngle 写到这里。
-	pitchChannel uint8 = 0
-	// sonarChannel 接超声舵机。跟随期间锁在正前方，门控只信这一路。
-	// HasSonarServoPWM=false 时不对 PCA9685 写该通道（板上 ch1 未接线）。
+	// pitchChannel 接二维云台俯仰轴（实板 PCA9685 ch15；若俯仰与水平接反可与 yawChannel 互换）。
+	pitchChannel uint8 = 15
+	// sonarChannel 接超声扫描舵机（默认 PCA9685 ch1，需避免与云台 ch14/15 冲突）。
+	// Armed Manual 下由 PS2 右摇杆 RY 驱动，Link/未武装下支持上位机 CMD_SONAR_SET_SERVO。
 	sonarChannel uint8 = 1
-	// HasSonarServoPWM 为 false 时跳过 ch1 的 PCA9685 写；HC-SR04 仍用 PB10/11。
-	HasSonarServoPWM = false
-	// yawChannel 是两自由度云台的水平轴（PCA9685 ch2）。
+	// HasSonarServoPWM=true 时向 PCA9685 sonarChannel 输出 PWM；false 时仅跳过舵机写，HC-SR04 仍用 PB10/11。
+	HasSonarServoPWM = true
+	// yawChannel 接二维云台水平轴（实板 PCA9685 ch14）。
 	// 收到 CMD_STEERING_GIMBAL 时按 [YAW_MIN_DEG, YAW_MAX_DEG] 驱动；未收到或退出 Link 时回 90° 中位。
-	yawChannel uint8 = 2
+	yawChannel uint8 = 14
 
 	// 云台俯仰机械软硬限位（双端防护）：对应 [55°, 125°]，防 CSI 排线拉扯与舵机顶死。
-	PITCH_MIN_DEG      int   = 55
-	PITCH_MAX_DEG      int   = 125
+	PITCH_MIN_DEG      int   = 15
+	PITCH_MAX_DEG      int   = 175
 	PITCH_MIN_PULSE_NS int32 = 1_111_000
 	PITCH_MAX_PULSE_NS int32 = 1_889_000
+	PITCH_TRIM_DEG     int   = 0
+	PITCH_INVERT       bool  = false // 俯仰舵机反向安装时设为 true（物理角 = 180 - 逻辑角）
 
 	// 云台水平机械软硬限位（双端防护）：对应 [30°, 150°]，防水平旋转缠绕排线与顶死机械端点。
-	YAW_MIN_DEG int = 30
-	YAW_MAX_DEG int = 150
+	YAW_MIN_DEG  int  = 10
+	YAW_MAX_DEG  int  = 170
+	YAW_TRIM_DEG int  = 0
+	YAW_INVERT   bool = true // 本车水平舵机倒装：硬件输出层取反，使 PS2/上位机统一保持“>90° 向右、<90° 向左”
+
+	// 云台平滑与手动调试参数：10ms 主循环下每拍最多步进 1°（100°/s），防止失联回中猛甩；
+	// Manual 模式下按住 PS2 十字键每 20ms 步进 1°（50°/s），Circle / R3 一键回中。
+	GIMBAL_SLEW_DEG_PER_TICK int   = 1
+	GIMBAL_MANUAL_STEP_TICKS uint8 = 2
 
 	MOTOR_HAS_STBY = false
 
@@ -93,6 +102,10 @@ const (
 	FLUSH_INTERVAL_MS        int64  = 50
 	// 整帧 DMA 正常约 23ms。超过此时仍 Busy 视为卡死，必须 Abort，否则舵机写不进总线。
 	DMA_ABORT_MS int64 = 100
+	// 声呐舵机运动中回波屏蔽标定参数：muteMs = BASE + diffDeg * MS_PER_DEG（上限 MAX）。
+	SONAR_SERVO_BASE_MS    int64 = 20  // 50Hz PWM 帧对齐基准延迟
+	SONAR_SERVO_MS_PER_DEG int64 = 2   // SG90/MG90S 经验转速 ~2ms/°
+	SONAR_MUTE_MAX_MS      int64 = 220 // 单次屏蔽上限
 
 	// FIRMWARE_VERSION 显示在 OLED 最后一行。
 	FIRMWARE_VERSION = "follow"

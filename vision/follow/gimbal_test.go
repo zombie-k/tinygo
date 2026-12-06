@@ -102,10 +102,10 @@ func TestCascadeModeOuterLoopAndLargeYawSafety(t *testing.T) {
 		t.Fatalf("small yaw offset should keep chassis turn=0: cmd=%+v yawOff=%.1f", cmd0, dec0.YawOffsetDeg)
 	}
 
-	// 推进到约 400ms（偏角约 20°）：底盘必须开始向右转（Turn > 0），且油门受 cos 衰减低于 25
+	// 推进到约 700ms（偏角约 18°）：底盘必须开始向右转（Turn > 0），且油门受 cos 衰减低于 25
 	var midCmd Command
 	var midDec Decision
-	for i := 1; i <= 4; i++ {
+	for i := 1; i <= 7; i++ {
 		midCmd, midDec = tr.UpdateDebug(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{farRight})
 	}
 	if midDec.YawOffsetDeg < 15 || midDec.YawOffsetDeg >= p.ChassisTurnOnlyYawDeg {
@@ -118,10 +118,10 @@ func TestCascadeModeOuterLoopAndLargeYawSafety(t *testing.T) {
 		t.Fatalf("expected cosine-attenuated throttle in (0,%d) at yawOff=%.1f, got %d", p.MaxThrottle, midDec.YawOffsetDeg, midCmd.Throttle)
 	}
 
-	// 继续推进到 900ms（偏角 >= 35°）：必须触发 Turn-Only 安全策略，Throttle 立即归 0，Turn 保持 > 0
+	// 继续推进到 1700ms（偏角 >= 35°）：必须触发 Turn-Only 安全策略，Throttle 立即归 0，Turn 保持 > 0
 	var largeCmd Command
 	var largeDec Decision
-	for i := 5; i <= 9; i++ {
+	for i := 8; i <= 17; i++ {
 		largeCmd, largeDec = tr.UpdateDebug(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{farRight})
 	}
 	if largeDec.YawOffsetDeg < p.ChassisTurnOnlyYawDeg {
@@ -164,5 +164,125 @@ func TestGimbalReturnsBothPitchAndYawWhenTargetLost(t *testing.T) {
 	}
 	if retDec.State != "RETURN" || retCmd.Pitch != 90 || retCmd.Yaw != 90 {
 		t.Fatalf("expected both axes returned to 90: cmd=%+v dec=%+v", retCmd, retDec)
+	}
+}
+
+// TestGimbalClosedLoopStabilityWithDelay 模拟真实窄视场 USB 摄像头（VFOV=33.1°, HFOV=44°）+
+// 200ms 端到端链路延迟 + 1° 整数协议量化下，30fps 与 10fps 闭环阶跃响应均无反复横跳且快速收敛。
+func TestGimbalClosedLoopStabilityWithDelay(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		dtMs    int
+		delayMs int
+	}{
+		{"30fps_200ms_delay", 33, 200},
+		{"10fps_200ms_delay", 100, 200},
+		{"30fps_300ms_delay", 33, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := DefaultFaceParams(640, 480)
+			p.ApplyTrackMode(TrackGimbal)
+			tr := NewTracker(p)
+
+			const (
+				hfovHalf    = 22.0 // VFOV=33.1° 在 4:3 下约 HFOV=44°
+				vfovHalf    = 16.55
+				targetYaw   = 15.0 // 目标位于右偏 15°
+				targetPitch = 10.0 // 目标位于下偏 10°
+			)
+			delaySteps := tc.delayMs / tc.dtMs
+			if delaySteps < 1 {
+				delaySteps = 1
+			}
+			// 延迟队列：保存历史下发的整数云台命令（模拟相机采集 + 推理 + 串口 + 舵机响应延迟）
+			yawPipe := make([]float64, delaySteps)
+			pitchPipe := make([]float64, delaySteps)
+			for i := range yawPipe {
+				yawPipe[i] = 90
+				pitchPipe[i] = 90
+			}
+
+			t0 := time.Unix(0, 0)
+			totalSteps := 4000 / tc.dtMs // 模拟 4 秒
+			var maxYawOvershoot, maxPitchOvershoot float64
+			var lastCmd Command
+			lateChanges := 0
+
+			for step := 0; step < totalSteps; step++ {
+				now := t0.Add(time.Duration(step*tc.dtMs) * time.Millisecond)
+				physYaw := yawPipe[0]
+				physPitch := pitchPipe[0]
+
+				// 目标在当前相机画面中的归一化误差
+				hErr := (targetYaw - (physYaw - 90.0)) / hfovHalf
+				vErr := (targetPitch - (physPitch - 90.0)) / vfovHalf
+				cx := 320.0 + hErr*320.0
+				cy := 240.0 + vErr*240.0
+				box := Box{X: cx - 35, Y: cy - 35, W: 70, H: 70, Score: 0.92}
+
+				cmd := tr.Update(now, []Box{box})
+				// 推进延迟队列
+				copy(yawPipe, yawPipe[1:])
+				copy(pitchPipe, pitchPipe[1:])
+				yawPipe[len(yawPipe)-1] = float64(cmd.Yaw)
+				pitchPipe[len(pitchPipe)-1] = float64(cmd.Pitch)
+
+				if ov := (float64(cmd.Yaw) - 90.0) - targetYaw; ov > maxYawOvershoot {
+					maxYawOvershoot = ov
+				}
+				if ov := (float64(cmd.Pitch) - 90.0) - targetPitch; ov > maxPitchOvershoot {
+					maxPitchOvershoot = ov
+				}
+				// 2.5s 后应已稳态锁死，不应再反复横跳
+				if step*tc.dtMs >= 2500 && step > 0 {
+					if cmd.Yaw != lastCmd.Yaw || cmd.Pitch != lastCmd.Pitch {
+						lateChanges++
+					}
+				}
+				lastCmd = cmd
+			}
+
+			finalYawErr := (float64(lastCmd.Yaw) - 90.0) - targetYaw
+			finalPitchErr := (float64(lastCmd.Pitch) - 90.0) - targetPitch
+			if finalYawErr < -2.5 || finalYawErr > 2.5 {
+				t.Fatalf("final yaw did not converge: cmd.Yaw=%d (err=%.1f°)", lastCmd.Yaw, finalYawErr)
+			}
+			if finalPitchErr < -2.0 || finalPitchErr > 2.0 {
+				t.Fatalf("final pitch did not converge: cmd.Pitch=%d (err=%.1f°)", lastCmd.Pitch, finalPitchErr)
+			}
+			if maxYawOvershoot > 2.5 || maxPitchOvershoot > 2.5 {
+				t.Fatalf("excessive overshoot (hunting risk): yawOv=%.1f° pitchOv=%.1f°", maxYawOvershoot, maxPitchOvershoot)
+			}
+			if lateChanges > 0 {
+				t.Fatalf("limit-cycle oscillation after 2.5s: %d angle changes (final yaw=%d pitch=%d)", lateChanges, lastCmd.Yaw, lastCmd.Pitch)
+			}
+		})
+	}
+}
+
+func TestGimbalDerivativeDampingBrakesApproach(t *testing.T) {
+	pNoD := DefaultFaceParams(640, 480)
+	pNoD.ApplyTrackMode(TrackGimbal)
+	pNoD.BoxFilterMinCutoff = 0
+	pNoD.YawKd = 0
+
+	pWithD := pNoD
+	pWithD.YawKd = 5.0
+
+	trNoD := NewTracker(pNoD)
+	trWithD := NewTracker(pWithD)
+	t0 := time.Unix(0, 0)
+
+	// 第 1 帧目标在右侧较远（err=+0.5），第 2 帧 50ms 后快速逼近中心（err=+0.2）
+	b1 := Box{X: 480 - 30, Y: 210, W: 60, H: 60, Score: 0.9}
+	b2 := Box{X: 384 - 30, Y: 210, W: 60, H: 60, Score: 0.9}
+	trNoD.Update(t0, []Box{b1})
+	trWithD.Update(t0, []Box{b1})
+
+	trNoD.Update(t0.Add(50*time.Millisecond), []Box{b2})
+	trWithD.Update(t0.Add(50*time.Millisecond), []Box{b2})
+
+	if trWithD.yawF >= trNoD.yawF {
+		t.Fatalf("expected YawKd to brake approach: withD=%.3f >= noD=%.3f", trWithD.yawF, trNoD.yawF)
 	}
 }

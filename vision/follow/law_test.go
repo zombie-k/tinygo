@@ -241,6 +241,7 @@ func TestTrackerContinuousTimeTurnDamping(t *testing.T) {
 
 func TestTrackerPitchRateIndependentOfFPS(t *testing.T) {
 	p := DefaultParams(640, 480)
+	p.PitchMaxDegPerSec = 25 // 显式固定测试用角速度上限，验证跨帧率缩放精度
 	b := Box{X: 300, Y: 0, W: 40, H: 100, Score: 0.9}
 
 	// 5fps (dt=200ms)：25°/s × 0.2s = 5°/帧
@@ -310,6 +311,7 @@ func TestDefaultFaceParamsWithTracker(t *testing.T) {
 	// 场景：640x480 画面中，距离约 1.5m 处有一张人脸（脸高 220mm，VFOV=67° -> f≈363px -> 脸高约 53px）。
 	// 位于画面偏右（cx = 400 -> horizErr = +0.25），应产生正向油门和正向转向，且针孔估距落在合理区间。
 	p := DefaultParamsForTarget(TargetFace, 640, 480)
+	p.VFOVDeg = 67 // 显式固定测试用视场角，避免随实车镜头标定值改动而失效
 	if p.PersonHeightMM != 220 || p.MinScore != 0.65 {
 		t.Fatalf("unexpected DefaultFaceParams: %+v", p)
 	}

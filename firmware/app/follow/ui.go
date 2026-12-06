@@ -46,7 +46,7 @@ func Draw(d *oled.Device, st *control.State) {
 		line = textfmt.AppendItoa(line, int(pitchPulseNs/1000))
 		line = append(line, "us"...)
 	} else {
-		line = textfmt.AppendItoa(line, pitchAngle)
+		line = textfmt.AppendItoa(line, gimbal.CurPitch)
 	}
 	line = append(line, " Obs:"...)
 	line = apprun.AppendBit(line, frame.Flags&control.FLAG_OBSTACLE != 0)
@@ -77,6 +77,9 @@ func Draw(d *oled.Device, st *control.State) {
 	d.ShowLineBytes(6, line)
 
 	line = buf[:0]
-	line = append(line, "Yaw:mid Son:90"...)
+	line = append(line, "Yaw:"...)
+	line = textfmt.AppendItoa(line, gimbal.CurYaw)
+	line = append(line, " Son:"...)
+	line = textfmt.AppendItoa(line, int(lastSonarAngle))
 	d.ShowLineBytes(7, line)
 }

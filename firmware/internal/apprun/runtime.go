@@ -16,19 +16,6 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// ps2ButtonMasks 是控制层认识的全部 PS2 按键位。
-var ps2ButtonMasks = [...]uint16{
-	control.BTN_SELECT,
-	control.BTN_START,
-	control.BTN_L1,
-	control.BTN_L2,
-	control.BTN_R1,
-	control.BTN_R2,
-	control.BTN_TRIANGLE,
-	control.BTN_CROSS,
-	control.BTN_SQUARE,
-}
-
 // BootSequence 执行统一上电指示：等待 1s 电源稳定、LED 翻转 6 次、打印启动日志、
 // 启用 DWT 周期计数器。
 func BootSequence(uart *machine.UART, led machine.Pin, banner string) {
@@ -177,7 +164,7 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 
 	r.Buttons = 0
 	r.Pressed = 0
-	for _, mask := range ps2ButtonMasks {
+	for _, mask := range control.AllPS2Buttons {
 		if r.Pad.Down(mask) {
 			r.Buttons |= mask
 		}

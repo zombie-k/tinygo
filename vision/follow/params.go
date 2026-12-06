@@ -37,8 +37,9 @@ type Params struct {
 	MinPitch          int           // 俯仰机械下限（度），默认 55
 	MaxPitch          int           // 俯仰机械上限（度），默认 125
 	PitchStep         int           // 退化单拍最大步长（度，首帧或 dt<5ms 单测回退）
-	PitchMaxDegPerSec float64       // 俯仰最大角速度（°/s），默认 25°/s，帧率无关
-	PitchGain         float64       // 垂直误差 [-1, 1] 到俯仰期望转动量的增益（度）
+	PitchMaxDegPerSec float64       // 俯仰最大角速度（°/s），默认 60°/s，帧率无关
+	PitchGain         float64       // 垂直误差 [-1, 1] 到俯仰角速度的连续时间比例增益（°/s），默认 50
+	PitchKd           float64       // 垂直误差变化率的连续时间微分阻尼（°），提前减速抵消视觉+舵机延迟，默认 10.0
 	VertDeadzone      float64       // 垂直误差死区外门槛（[-1, 1]）
 	PitchHold         time.Duration // 油门归零后，俯仰/水平云台再保持最后角度的时长，之后平滑回中
 	LevelPitch        int           // 镜头水平对应的俯仰舵机角（度），默认 90
@@ -61,8 +62,10 @@ type Params struct {
 	MinYaw                int     // 水平云台机械软限位下限（度），默认 30（与固件 YAW_MIN_DEG 双端防护）
 	MaxYaw                int     // 水平云台机械软限位上限（度），默认 150（与固件 YAW_MAX_DEG 双端防护）
 	YawStep               int     // 退化单拍最大步长（度，首帧或 dt<5ms 合成单测回退），默认 3
-	YawMaxDegPerSec       float64 // 水平云台最大角速度（°/s），默认 50°/s（快于底盘以实现带宽分离）
-	YawGain               float64 // 水平误差 [-1, 1] 到水平舵机期望转角的增益（度），默认 45
+	YawMaxDegPerSec       float64 // 水平云台最大角速度（°/s），默认 80°/s（快于底盘以实现带宽分离，低于固件 100°/s 上限）
+	YawGain               float64 // 水平误差 [-1, 1] 到水平角速度的连续时间比例增益（°/s），默认 65
+	YawKd                 float64 // 水平误差变化率的连续时间微分阻尼（°），提前减速消除延迟过冲，默认 14.0
+	GimbalDeadzone        float64 // 云台双轴死区外门槛（[-1, 1]），默认 0.08（大于 1° 舵机量化步长，防中心微抖）
 	YawSign               float64 // 水平角度方向：+1 表示读数变大镜头向右转；-1 表示反向安装
 	ChassisYawDeadzoneDeg float64 // 串级外环底盘偏角死区外门槛（度），默认 8°（小幅转头不惊动底盘）
 	ChassisYawGain        float64 // 串级外环：每度云台偏角对应的底盘转向比例增益，默认 1.4
@@ -96,11 +99,12 @@ func DefaultParams(frameW, frameH float64) Params {
 		LostAfter:   300 * time.Millisecond,
 
 		ForwardPitch:      90,
-		MinPitch:          55,
-		MaxPitch:          125,
+		MinPitch:          15,
+		MaxPitch:          175,
 		PitchStep:         2,
-		PitchMaxDegPerSec: 25,
-		PitchGain:         40,
+		PitchMaxDegPerSec: 60,
+		PitchGain:         50,
+		PitchKd:           10.0,
 		VertDeadzone:      0.06,
 		PitchHold:         500 * time.Millisecond,
 		LevelPitch:        90,
@@ -115,11 +119,13 @@ func DefaultParams(frameW, frameH float64) Params {
 		YawEnabled:            false,
 		ChassisFollowEnabled:  true,
 		ForwardYaw:            90,
-		MinYaw:                30,
-		MaxYaw:                150,
+		MinYaw:                10,
+		MaxYaw:                170,
 		YawStep:               3,
-		YawMaxDegPerSec:       50,
-		YawGain:               45,
+		YawMaxDegPerSec:       80,
+		YawGain:               65,
+		YawKd:                 14.0,
+		GimbalDeadzone:        0.08,
 		YawSign:               1,
 		ChassisYawDeadzoneDeg: 8,
 		ChassisYawGain:        1.4,
