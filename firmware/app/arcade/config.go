@@ -25,6 +25,8 @@ var cfg = control.Config{
 	AllowLink:        true,
 	HasSteeringServo: false,
 	HasIMU:           false,
+	HasEncoders:      true,
+	HasSonarServo:    true,
 
 	MaxLevel:        90,  // 速度档上限 90%
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益
@@ -53,8 +55,8 @@ var cfg = control.Config{
 		EncoderSignL:    1,   // 前进时脉冲递增填 1，递减填 -1
 		EncoderSignR:    1,
 		MinPWM:          5,   // 电机死区补偿：非零目标至少给 5%
-		Kp:              500, // 增益 ×1000
-		Ki:              800, // 增量式积分项负责消除静差
+		Kp:              150, // 增益 ×1000（保守稳态默认值；避免 >=500 离散振荡）
+		Ki:              50,  // 条件积分项负责消除静差
 		Kd:              0,
 		SlewLimit:       30, // 每 50ms PWM 最多变化 30%
 		StallPWM:        60, // PWM≥60% 且
@@ -102,4 +104,8 @@ const (
 	DRAW_INTERVAL_MS         int64 = 250  // 整屏重绘周期
 	FLUSH_INTERVAL_MS        int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
 	DMA_ABORT_MS             int64 = 100  // DMA 超过 100ms 仍 Busy 视为卡死，强制 Abort
+	// 声呐舵机运动中回波屏蔽标定参数：muteMs = BASE + diffDeg * MS_PER_DEG（上限 MAX）。
+	SONAR_SERVO_BASE_MS    int64 = 20  // 50Hz PWM 帧对齐基准延迟
+	SONAR_SERVO_MS_PER_DEG int64 = 2   // SG90/MG90S 经验转速 ~2ms/°
+	SONAR_MUTE_MAX_MS      int64 = 220 // 单次屏蔽上限
 )

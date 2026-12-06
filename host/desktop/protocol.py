@@ -112,6 +112,7 @@ CMD_CHASSIS_SET_HEADING_PI = 0x08
 CMD_STEERING_SET_ANGLE = 0x01
 CMD_STEERING_SET_PULSE = 0x02
 CMD_STEERING_CENTER = 0x03
+CMD_STEERING_SET_GIMBAL = 0x04  # payload: [pitch u8, yaw u8] (0..180)
 
 # 超声波命令
 CMD_SONAR_READ = 0x01
@@ -203,10 +204,10 @@ def decode_telemetry(payload: bytes):
       yaw/speed_l/speed_r int16（有符号；yaw 单位为 0.01 度，
       speed_l/r 为 50ms 编码器增量换算的 counts/s）
     """
-    if len(payload) < 16:
+    if len(payload) != 16:
         return None
     mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r = struct.unpack(
-        ">BBbbHHHhhh", payload[:16]
+        ">BBbbHHHhhh", payload
     )
     return {
         "mode": mode,

@@ -1,0 +1,168 @@
+package follow
+
+import (
+	"testing"
+	"time"
+)
+
+func TestNormalizeAndApplyTrackMode(t *testing.T) {
+	cases := []struct {
+		raw      string
+		want     TrackMode
+		wantYaw  bool
+		wantChas bool
+		wantErr  bool
+	}{
+		{"", TrackChassis, false, true, false},
+		{"chassis", TrackChassis, false, true, false},
+		{"gimbal", TrackGimbal, true, false, false},
+		{"pan-tilt", TrackGimbal, true, false, false},
+		{"cascade", TrackCascade, true, true, false},
+		{"2d-follow", TrackCascade, true, true, false},
+		{"invalid", "", false, false, true},
+	}
+	for _, tc := range cases {
+		m, err := NormalizeTrackMode(tc.raw)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("NormalizeTrackMode(%q) err=%v wantErr=%v", tc.raw, err, tc.wantErr)
+		}
+		if tc.wantErr {
+			continue
+		}
+		if m != tc.want {
+			t.Fatalf("NormalizeTrackMode(%q) = %q, want %q", tc.raw, m, tc.want)
+		}
+		p := DefaultParams(640, 480)
+		p.ApplyTrackMode(m)
+		if p.YawEnabled != tc.wantYaw || p.ChassisFollowEnabled != tc.wantChas || p.TrackMode() != m {
+			t.Fatalf("ApplyTrackMode(%q) got yaw=%v chas=%v mode=%q", m, p.YawEnabled, p.ChassisFollowEnabled, p.TrackMode())
+		}
+	}
+}
+
+func TestPureGimbalModeTracksBothAxesWithZeroChassis(t *testing.T) {
+	p := DefaultFaceParams(640, 480)
+	p.ApplyTrackMode(TrackGimbal)
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+
+	// 人脸在画面右上方：俯仰应抬头（Pitch 减小），水平应右转（Yaw 增大），底盘油门与转向必须始终为 0。
+	topRightFace := Box{X: 460, Y: 60, W: 60, H: 60, Score: 0.92}
+	var lastCmd Command
+	var lastDec Decision
+	for i := 0; i < 15; i++ {
+		lastCmd, lastDec = tr.UpdateDebug(t0.Add(time.Duration(i*50)*time.Millisecond), []Box{topRightFace})
+		if lastCmd.Throttle != 0 || lastCmd.Turn != 0 {
+			t.Fatalf("step %d pure gimbal leaked chassis command: %+v", i, lastCmd)
+		}
+		if !lastCmd.PitchSet || !lastCmd.YawSet {
+			t.Fatalf("step %d missing PitchSet/YawSet: %+v", i, lastCmd)
+		}
+		if lastCmd.Yaw < p.MinYaw || lastCmd.Yaw > p.MaxYaw {
+			t.Fatalf("yaw %d outside [%d,%d]", lastCmd.Yaw, p.MinYaw, p.MaxYaw)
+		}
+	}
+	if lastCmd.Pitch >= p.ForwardPitch {
+		t.Fatalf("expected pitch to tilt up (<%d), got %d", p.ForwardPitch, lastCmd.Pitch)
+	}
+	if lastCmd.Yaw <= p.ForwardYaw {
+		t.Fatalf("expected yaw to pan right (>%d), got %d", p.ForwardYaw, lastCmd.Yaw)
+	}
+	if lastDec.Mode != TrackGimbal || lastDec.YawOffsetDeg <= 0 {
+		t.Fatalf("unexpected gimbal decision: %+v", lastDec)
+	}
+
+	// 验证 YawSign = -1（反向安装水平舵机）时，目标在右侧应使舵机角度减小，但 YawOffsetDeg 仍为正（右偏）。
+	pInv := p
+	pInv.YawSign = -1
+	trInv := NewTracker(pInv)
+	cmdInv, decInv := trInv.UpdateDebug(t0, []Box{topRightFace})
+	if cmdInv.Yaw >= pInv.ForwardYaw || decInv.YawOffsetDeg <= 0 {
+		t.Fatalf("YawSign=-1 mismatch: cmd=%+v dec=%+v", cmdInv, decInv)
+	}
+}
+
+func TestCascadeModeOuterLoopAndLargeYawSafety(t *testing.T) {
+	p := DefaultParams(640, 480)
+	p.ApplyTrackMode(TrackCascade)
+	p.BoxFilterMinCutoff = 0 // 关闭框滤波以便精确检验串级各阶段门槛
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+
+	// 目标一直在画面右侧远处（cx=520, h=0.18*480 -> 期望满油门 25）。
+	// 随时间推进，云台水平轴按 50°/s 向右转：
+	//   - 前期偏角 < 8°：底盘 Turn == 0（小幅转头不惊动底盘）
+	//   - 中期偏角 10°..30°：底盘 Turn > 0 追随回正，油门按 cos 衰减
+	//   - 后期偏角 >= 35°：安全策略触发 Turn-Only，油门强制归 0 先原地转正！
+	farRight := Box{X: 500, Y: 180, W: 40, H: 0.18 * 480, Score: 0.9}
+
+	// 第 1 帧（dt=0，YawStep=3° -> yaw=93°，偏角 3° < 8° 死区）：底盘转向必须为 0
+	cmd0, dec0 := tr.UpdateDebug(t0, []Box{farRight})
+	if cmd0.Turn != 0 || dec0.YawOffsetDeg <= 0 || dec0.YawOffsetDeg >= p.ChassisYawDeadzoneDeg {
+		t.Fatalf("small yaw offset should keep chassis turn=0: cmd=%+v yawOff=%.1f", cmd0, dec0.YawOffsetDeg)
+	}
+
+	// 推进到约 400ms（偏角约 20°）：底盘必须开始向右转（Turn > 0），且油门受 cos 衰减低于 25
+	var midCmd Command
+	var midDec Decision
+	for i := 1; i <= 4; i++ {
+		midCmd, midDec = tr.UpdateDebug(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{farRight})
+	}
+	if midDec.YawOffsetDeg < 15 || midDec.YawOffsetDeg >= p.ChassisTurnOnlyYawDeg {
+		t.Fatalf("mid yawOffset=%.1f not in [15,35)", midDec.YawOffsetDeg)
+	}
+	if midCmd.Turn <= 0 {
+		t.Fatalf("expected outer loop chassis turn > 0 at yawOff=%.1f, got %d", midDec.YawOffsetDeg, midCmd.Turn)
+	}
+	if midCmd.Throttle <= 0 || midCmd.Throttle >= p.MaxThrottle {
+		t.Fatalf("expected cosine-attenuated throttle in (0,%d) at yawOff=%.1f, got %d", p.MaxThrottle, midDec.YawOffsetDeg, midCmd.Throttle)
+	}
+
+	// 继续推进到 900ms（偏角 >= 35°）：必须触发 Turn-Only 安全策略，Throttle 立即归 0，Turn 保持 > 0
+	var largeCmd Command
+	var largeDec Decision
+	for i := 5; i <= 9; i++ {
+		largeCmd, largeDec = tr.UpdateDebug(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{farRight})
+	}
+	if largeDec.YawOffsetDeg < p.ChassisTurnOnlyYawDeg {
+		t.Fatalf("expected yawOffset >= %.1f, got %.1f", p.ChassisTurnOnlyYawDeg, largeDec.YawOffsetDeg)
+	}
+	if largeCmd.Throttle != 0 || largeCmd.Turn <= 0 {
+		t.Fatalf("large yaw safety violated (want turn-only throttle=0, turn>0): cmd=%+v yawOff=%.1f", largeCmd, largeDec.YawOffsetDeg)
+	}
+}
+
+func TestGimbalReturnsBothPitchAndYawWhenTargetLost(t *testing.T) {
+	p := DefaultParams(640, 480)
+	p.ApplyTrackMode(TrackCascade)
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+
+	// 先让 Pitch 和 Yaw 都离开 90°
+	topRight := Box{X: 500, Y: 20, W: 60, H: 120, Score: 0.9}
+	var seenCmd Command
+	for i := 0; i < 6; i++ {
+		seenCmd = tr.Update(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{topRight})
+	}
+	if seenCmd.Pitch == 90 || seenCmd.Yaw == 90 {
+		t.Fatalf("expected both axes away from 90, got %+v", seenCmd)
+	}
+
+	lastSeenAt := t0.Add(500 * time.Millisecond)
+	// 丢目标 500ms（在 LostAfter 300ms ~ LostAfter+PitchHold 800ms 之间）：车停，双轴云台保持最后角度
+	holdCmd, holdDec := tr.UpdateDebug(lastSeenAt.Add(500*time.Millisecond), nil)
+	if holdDec.State != "HOLD" || holdCmd.Throttle != 0 || holdCmd.Turn != 0 ||
+		holdCmd.Pitch != seenCmd.Pitch || holdCmd.Yaw != seenCmd.Yaw {
+		t.Fatalf("hold mismatch: cmd=%+v dec=%+v want pitch=%d yaw=%d", holdCmd, holdDec, seenCmd.Pitch, seenCmd.Yaw)
+	}
+
+	// 丢目标超过 800ms：进入 RETURN，Pitch 和 Yaw 同步平滑回 90°
+	var retCmd Command
+	var retDec Decision
+	for i := 9; i <= 25; i++ {
+		retCmd, retDec = tr.UpdateDebug(lastSeenAt.Add(time.Duration(i*100)*time.Millisecond), nil)
+	}
+	if retDec.State != "RETURN" || retCmd.Pitch != 90 || retCmd.Yaw != 90 {
+		t.Fatalf("expected both axes returned to 90: cmd=%+v dec=%+v", retCmd, retDec)
+	}
+}

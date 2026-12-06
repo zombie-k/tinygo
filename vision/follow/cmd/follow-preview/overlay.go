@@ -33,6 +33,7 @@ var (
 //  4. 顶部状态栏 + 底部油门/转向/俯仰实时仪表条与几何估距诊断。
 func drawDecisionOverlay(
 	img *gocv.Mat,
+	detName string,
 	p follow.Params,
 	boxes []follow.Box,
 	cmd follow.Command,
@@ -66,8 +67,12 @@ func drawDecisionOverlay(
 			gocv.FontHersheySimplex, 0.42, col, 1)
 	}
 
-	// 3. 高亮绘制最终选中的目标框、目标中心点与误差向量
+	// 3. 高亮绘制最终选中的目标框（浅细框为原始未滤波框，亮粗框为 One-Euro 滤波后的控制框）
 	if dec.HasSelected {
+		if dec.RawSelected.W > 0 && dec.RawSelected.H > 0 {
+			rawRect := boxToRect(dec.RawSelected, w, h)
+			gocv.Rectangle(img, rawRect, colCandidate, 1)
+		}
 		sel := dec.Selected
 		rect := boxToRect(sel, w, h)
 		col := colSelected
@@ -104,9 +109,9 @@ func drawDecisionOverlay(
 	case "IDLE":
 		stateCol = colCandidate
 	}
-	line1 := fmt.Sprintf("STATE:%-6s | THR:%+3d%%  TURN:%+4d  PITCH:%3d deg | FPS:%4.1f  INF:%4.1fms",
-		dec.State, cmd.Throttle, cmd.Turn, cmd.Pitch, fps, inferMs)
-	gocv.PutText(img, line1, image.Pt(10, 22), gocv.FontHersheySimplex, 0.52, stateCol, 1)
+	line1 := fmt.Sprintf("STATE:%-6s [%s] | THR:%+3d%%  TRN:%+4d  PIT:%3d  YAW:%3d | FPS:%4.1f  INF:%4.1fms",
+		dec.State, dec.Mode, cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Yaw, fps, inferMs)
+	gocv.PutText(img, line1, image.Pt(10, 22), gocv.FontHersheySimplex, 0.46, stateCol, 1)
 
 	dBox := "--"
 	if dec.BoxDistMM > 0 {
@@ -116,8 +121,8 @@ func drawDecisionOverlay(
 	if dec.PitchDistMM > 0 {
 		dPit = fmt.Sprintf("%.2fm", dec.PitchDistMM/1000.0)
 	}
-	line2 := fmt.Sprintf("BOXES:%d  d_box:%s  d_pitch:%s  clip:%v  disagree:%v  [Q]Quit [Space]Pause [R]Reset [S]Snap",
-		len(boxes), dBox, dPit, dec.BottomClipped, dec.DistDisagree)
+	line2 := fmt.Sprintf("DET:%s  BOXES:%d  d_box:%s  d_pit:%s  clip:%v  dis:%v  [Q]Quit [P]Pause [R]Reset [S]Snap",
+		detName, len(boxes), dBox, dPit, dec.BottomClipped, dec.DistDisagree)
 	gocv.PutText(img, line2, image.Pt(10, 48), gocv.FontHersheySimplex, 0.44, colText, 1)
 
 	// 5. 底部油门与转向可视化进度条
@@ -150,9 +155,9 @@ func drawDecisionOverlay(
 		}
 	}
 
-	// 俯仰角标尺（最右）
-	pitTxt := fmt.Sprintf("PITCH: %d deg", cmd.Pitch)
-	gocv.PutText(img, pitTxt, image.Pt(440, barY+8), gocv.FontHersheySimplex, 0.48, colText, 1)
+	// 俯仰与水平角标尺（最右）
+	pitTxt := fmt.Sprintf("P:%d Y:%d(%+.0f)", cmd.Pitch, cmd.Yaw, dec.YawOffsetDeg)
+	gocv.PutText(img, pitTxt, image.Pt(435, barY+8), gocv.FontHersheySimplex, 0.46, colText, 1)
 }
 
 func boxToRect(b follow.Box, w, h int) image.Rectangle {

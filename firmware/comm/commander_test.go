@@ -13,6 +13,7 @@ func cfg() control.Config {
 	return control.Config{
 		MaxLevel: 90, AllowLink: true,
 		HasSteeringServo: true, HasIMU: true,
+		HasEncoders: true, HasSonarServo: true,
 		Servo: control.ServoConfig{
 			MinPulseNs: 500_000,
 			MidPulseNs: 1_500_000,
@@ -832,8 +833,9 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 	}
 }
 
-// TestStopClearsEarlierDriveInSameBatch 是陈旧驾驶回归：同一批“驾驶→Stop→
-// 重新武装”结束后 Batch.Host 不得残留驾驶，后续无驾驶命令的批次也不得动。
+// TestStopClearsEarlierDriveInSameBatch 是 stop-wins 回归：同一批“驾驶→Stop→
+// 重新武装→驾驶”结束后，Stop 赢过整批（同批后续 SetReady(1)/Drive 均被拒绝且保持
+// disarm/无驾驶）；主机必须在下一批重新武装，且不得残留旧驾驶。
 func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -846,27 +848,53 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 60, 20),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 4),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 5, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 6, 80, 0),
 	}, &st, cfg(), 100)
-	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.RESULT_OK)
-	}
-	if !st.Armed || st.Mode != control.MODE_LINK {
-		t.Fatalf("re-arm failed: mode=%v armed=%v", st.Mode, st.Armed)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
+	wantResult(t, b, 2, protocol.RESULT_BUSY)
+	wantResult(t, b, 3, protocol.RESULT_NOT_ARMED)
+	if !b.Stop || st.Armed || st.Mode != control.MODE_LINK {
+		t.Fatalf("stop-wins violated: stop=%v mode=%v armed=%v", b.Stop, st.Mode, st.Armed)
 	}
 	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 || b.Host.Left != 0 || b.Host.Right != 0 {
 		t.Fatalf("stale drive survived stop: %+v", b.Host)
 	}
 
-	// 后续批次不含驾驶命令：不得产生驾驶，但持久化的链路时间戳仍保持连接。
+	// 下一批次显式重新武装，且不含驾驶命令：不得残留旧驾驶。
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 6),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 7, 1),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 8),
 	}, &st, cfg(), 200)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
+	if !st.Armed {
+		t.Fatal("next batch re-arm failed")
+	}
 	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 {
 		t.Fatalf("idle batch yielded drive: %+v", b.Host)
 	}
-	if b.Host.LastDriveMs != 100 {
-		t.Fatalf("LastDriveMs = %d, want 100", b.Host.LastDriveMs)
+	if b.Host.LastDriveMs != 200 {
+		t.Fatalf("LastDriveMs = %d, want 200", b.Host.LastDriveMs)
 	}
+}
+
+// TestCapabilityGuardsRejectUnsupported 验证无编码器/无 IMU/无超声舵机车型返回 RESULT_UNSUPPORTED。
+func TestCapabilityGuardsRejectUnsupported(t *testing.T) {
+	c := cfg()
+	c.HasEncoders = false
+	c.HasIMU = false
+	c.HasSonarServo = false
+	st := control.NewState(c)
+	h := NewHandler()
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 1, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_HEADING_PI, 2, 0, 100, 0, 10, 0, 50),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 3, 90),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
+	wantResult(t, b, 1, protocol.RESULT_UNSUPPORTED)
+	wantResult(t, b, 2, protocol.RESULT_UNSUPPORTED)
 }
 
 // TestChassisStopClearsEarlierWheelInSameBatch 覆盖 Chassis.Stop 调用点，
@@ -1301,4 +1329,37 @@ func TestSetHeadingPICommand(t *testing.T) {
 	if st.HeadingKp != 180 || st.HeadingKi != 25 || st.HeadingDeadband != 100 {
 		t.Fatalf("heading PI = (%d,%d,%d), want (180,25,100)", st.HeadingKp, st.HeadingKi, st.HeadingDeadband)
 	}
+}
+
+func TestSteeringGimbalCommand(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	h := NewHandler()
+
+	// 合法双轴角：pitch=80, yaw=115
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 1, 80, 115),
+	}, &st, c, 0)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_GIMBAL_ANGLE, A: 80, B: 115}) {
+		t.Fatalf("gimbal actions = %+v", b.Actions[:b.ActionN])
+	}
+
+	// 长度不足或越界 (>180) 均报 BadParam
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 2, 90),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 3, 181, 90),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 4, 90, 200),
+	}, &st, c, 10)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.RESULT_BAD_PARAM)
+	}
+
+	// 无舵机车型报 Unsupported
+	noServo := bareCfg()
+	st2 := control.NewState(noServo)
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 5, 90, 90),
+	}, &st2, noServo, 0)
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
 }

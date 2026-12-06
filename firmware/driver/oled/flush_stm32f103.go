@@ -84,7 +84,7 @@ func ensureDMAIRQ() {
 	dmaIntr = interrupt.New(stm32.IRQ_DMA1_Channel6, func(interrupt.Interrupt) {
 		dma1Channel6ISR()
 	})
-	dmaIntr.SetPriority(0x40) // 数值含义依 TinyGo/NVIC；显示完成不必最高优
+	dmaIntr.SetPriority(0xd0) // 低于 UART1 RX (0xc0) 与 TIM1 节拍 (0xc1)，防止刷屏收尾抢占串口收包
 	dmaIntr.Enable()
 }
 
@@ -93,23 +93,36 @@ func ensureDMAIRQ() {
 func dma1Channel6ISR() {
 	stm32.DMA1.IFCR.Set(0x0F << 20)
 
+	// 入口即检查：若已被 AbortDMA 掐断，不再等待 BTF 也不发二次 STOP，避免破坏后续 I2C 事务
+	if dmaActive == nil || dmaActive.busy.Get() == 0 {
+		return
+	}
+
 	ch := &stm32.DMA1.CH[5]
 	ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 	stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 
-	// BTF = Byte Transfer Finished：DR 与移位器都空，可以安全 STOP
-	for i := 0; i < 20000; i++ {
-		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_BTF) {
+	// BTF = Byte Transfer Finished：DR 与移位器都空，可以安全 STOP；遇 NACK/总线错立即退出
+	const errMask = stm32.I2C_SR1_AF | stm32.I2C_SR1_BERR | stm32.I2C_SR1_ARLO
+	for i := 0; i < 4000; i++ {
+		sr1 := stm32.I2C1.SR1.Get()
+		if sr1&(stm32.I2C_SR1_BTF|errMask) != 0 {
+			if sr1&errMask != 0 {
+				stm32.I2C1.SR1.ClearBits(errMask)
+			}
 			break
 		}
 	}
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
 
-	// AbortDMA 可能已经 busy=0 并 Unlock，避免二次 Unlock
-	if dmaActive != nil && dmaActive.busy.Get() != 0 {
-		dmaActive.busy.Set(0)
-		i2cbus.Unlock()
-	}
+	dmaActive.busy.Set(0)
+	i2cbus.Unlock()
+}
+
+func i2cAbortStop() {
+	const errMask = stm32.I2C_SR1_AF | stm32.I2C_SR1_BERR | stm32.I2C_SR1_ARLO
+	stm32.I2C1.SR1.ClearBits(errMask)
+	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
 }
 
 // i2cStartWrite：主机写事务的地址阶段（还没发 0x40）。
@@ -136,6 +149,7 @@ func i2cStartWrite(addr7 uint8) bool {
 			break
 		}
 		if i == 49999 {
+			i2cAbortStop()
 			return false
 		}
 	}
@@ -145,16 +159,16 @@ func i2cStartWrite(addr7 uint8) bool {
 	stm32.I2C1.DR.Set(uint32(addr7 << 1))
 
 	for i := 0; i < 50000; i++ {
-		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_AF) {
-			// NACK：从机没应答（没接好/地址错）
-			stm32.I2C1.SR1.ClearBits(stm32.I2C_SR1_AF)
-			stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
+		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_AF | stm32.I2C_SR1_BERR | stm32.I2C_SR1_ARLO) {
+			// NACK/总线错误：清标志并发 STOP
+			i2cAbortStop()
 			return false
 		}
 		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_ADDR) {
 			break
 		}
 		if i == 49999 {
+			i2cAbortStop()
 			return false
 		}
 	}
@@ -166,6 +180,11 @@ func i2cStartWrite(addr7 uint8) bool {
 		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_TxE) {
 			return true
 		}
+		if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_AF | stm32.I2C_SR1_BERR | stm32.I2C_SR1_ARLO) {
+			i2cAbortStop()
+			return false
+		}
 	}
+	i2cAbortStop()
 	return false
 }

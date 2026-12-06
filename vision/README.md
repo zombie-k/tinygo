@@ -1,8 +1,8 @@
 # 视觉跟随
 
-树莓派看见人，算出油门、转向和俯仰角，按已有串口协议发给 `firmware/app/follow`。这个目录只讲视觉这一侧：怎么设计、代码怎么接、几何原理、模型怎么导出，以及 PC 可视化调试与 3D 仿真入口。底盘门控、烧录和实车步骤在 [`docs/person-follow.md`](../docs/person-follow.md)，PC 调试与 3D 仿真详解见 [`docs/vision-preview-and-sim.md`](../docs/vision-preview-and-sim.md)。
+树莓派看见人（或人脸），算出油门、转向和俯仰角，按已有串口协议发给 `firmware/app/follow`。这个目录只讲视觉这一侧：怎么设计、代码怎么接、几何原理、模型怎么导出，以及 PC 可视化调试与 3D 仿真入口。底盘门控、烧录和实车步骤在 [`docs/person-follow.md`](../docs/person-follow.md)，PC 调试与 3D 仿真详解见 [`docs/vision-preview-and-sim.md`](../docs/vision-preview-and-sim.md)，可插拔检测器与 UltraFace 人脸模型移植详解见 [`docs/vision-pluggable-detectors.md`](../docs/vision-pluggable-detectors.md)。
 
-包在 `vision/follow`（`package follow`）。树莓派进程在 `vision/follow/cmd/follow`，Ubuntu PC 无串口可视化调试入口在 `vision/follow/cmd/follow-preview`，浏览器 3D 闭环仿真器在 `vision/sim/sim3d.html`。权重放在 `vision/follow/models/`，`*.onnx` 不进 git。
+视觉侧采用“感知 / 权重 / 采集 / 控制 / 仿真”清晰分层结构：独立可插拔检测引擎在 `vision/detect`（子包 `vision/detect/yolo`、`vision/detect/ultraface`），通用三缓冲采图与旋转在 `vision/capture`，纯粹的跟随控制算法库在 `vision/follow`（含树莓派串口子包 `vision/follow/vehicle` 与 PC 调试桥接子包 `vision/follow/bridge`），树莓派进程在 `vision/follow/cmd/follow`，Ubuntu PC 无串口可视化调试入口在 `vision/follow/cmd/follow-preview`，浏览器 3D 闭环仿真器在 `vision/sim/sim3d.html`。权重统一放在 `vision/models/{yolo,ultraface}/`，`*.onnx` 不进 git。二维云台串级控制详见 [`docs/vision-2d-gimbal-cascade.md`](../docs/vision-2d-gimbal-cascade.md)。
 
 ## 设计
 
@@ -10,6 +10,8 @@
 
 | 路径 | 跑在哪 | 包 |
 |------|--------|----|
+| `vision/detect` + `vision/detect/{yolo,ultraface}` | 笔记本 `go test`；也被树莓派和 PC 调试进程 import | `detect` / `yolo` / `ultraface` |
+| `vision/models/{yolo,ultraface}` | 本地 ONNX 权重目录（`*.onnx` 不进 git） | — |
 | `vision/follow` | 笔记本 `go test`，也被树莓派和 PC 调试进程 import | `follow` |
 | `vision/follow/cmd/follow` | 树莓派。OpenCV 采集，ONNX Runtime 推理，连串口 | `main`，构建标签 `ort` |
 | `vision/follow/cmd/follow-preview` | Ubuntu PC。OpenCV 采集/录像回放 + 叠加渲染，**无串口** | `main`，构建标签 `ort` |
@@ -71,17 +73,17 @@ runFollow                         CaptureLatest                RunLink
 
 | 文件 | 构建标签 | 职责 |
 |------|----------|------|
-| `law.go` | 无 | `Box`、`Command`、`Decision`、`Params`、`Tracker`（含 `UpdateDebug`、IoU 锁、底边裁切保护） |
-| `yolo.go` | 无 | 双线性 letterbox（`FillInput`/`FillInputBGR`）、解码、NMS、`MapBox`、`ClipBox` |
-| `slot.go` | 无 | 容量为 1 的最新值 + 原子帧序号 `LoadSeq` |
-| `sched.go` | 无 | 驾驶 / 俯仰 / PING 该不该发 |
-| `linkframes.go` | 无 | 启动三帧、停止四帧、俯仰帧 |
-| `linkrun.go` | 无 | `RunLink`、`RunBench`、读遥测、停机（基于 `time.NewTicker` 10ms 调度） |
-| `infer_ort.go` | `ort` | 加载 `libonnxruntime.so`，提供 `Detect` 与零拷贝 `DetectBGR` |
-| `camera_cv.go` | `ort` | GStreamer 或设备号。2 缓冲乒乓 `RawFrame` BGR 池，避免每帧分配 RGBA |
-| `cmd/follow/main.go` | `ort` | 树莓派生产入口（`-image` / `-bench` / 跟随） |
-| `cmd/follow-preview/{main,overlay}.go` | `ort` | Ubuntu PC 无串口可视化调试入口（实时绘制框、中心点、死区、误差向量与控制 HUD） |
-| `../sim/sim3d.html` | 无 | 浏览器 3D 闭环仿真器 |
+| `detect/detect.go`, `box.go`, `registry.go` | 无 | 独立检测契约（`Box`、`RawFrame`、`TargetProfile`、`Detector` 接口）、通用 `IoU`/`NMS`/`ClipBox`、纯 Go 插件匹配注册表 |
+| `detect/ort.go` | `ort` | ORT 共享库一次初始化、统一会话选项、工厂注册表与 `detect.Open` 自动路由入口 |
+| `detect/yolo/{yolo,ort}.go` | 无 / `ort` | YOLO 行人插件（双线性 Letterbox、解码、ORT 单输出推理，`init()` 自注册为 `yolo`） |
+| `detect/ultraface/{ultraface,ort}.go` | 无 / `ort` | UltraFace 人脸插件（双线性直接拉伸、双张量解码与 NMS、ORT 双输出推理，`init()` 自注册为 `ultraface`） |
+| `capture/{slot,rotate,camera_cv}.go` | 无 / `ort` | 通用 `Slot[T]` / 三缓冲 `FrameSlot`、图像旋转与 OpenCV 采图（输出 `detect.RawFrame`） |
+| `follow/{types,params,filter,geometry,tracker}.go` | 无 | 100% 纯控制律（零 OpenCV / 串口 / HTTP）：三模式（`chassis`/`gimbal`/`cascade`）、三层防抖滤波、双估距、二维云台内环与底盘串级外环 |
+| `follow/vehicle/{frames,sched,runner}.go` | 无 | 树莓派串口通信子包：启动/停机/单轴俯仰/双轴云台原子帧（`CMD_STEERING_GIMBAL`）、100ms 节拍与遥测掉线检测 |
+| `follow/bridge/server.go` | 无 | PC 调试专用 WebSocket/SSE/JSON 3D 仿真桥接服务 |
+| `follow/cmd/follow/main.go` | `ort` | 树莓派生产入口（`-detector` / `-track-mode` / `-yaw-sign` / `-image` / `-bench`） |
+| `follow/cmd/follow-preview/{main,overlay}.go` | `ort` | Ubuntu PC 无串口可视化调试入口（零串口依赖，实时绘制原始框 vs 滤波框与双轴云台 HUD） |
+| `sim/sim3d.html` | 无 | 浏览器 3D 闭环仿真器 |
 
 `DetectBGR` 的顺序：
 
@@ -157,7 +159,7 @@ TorsoCenterMM = PersonHeightMM / 2
 
 `PersonHeightMM` 是框的真实高度，给框高距离用。`TorsoCenterMM` 是这个框的中心离地高度，给俯仰距离用。`DefaultParams` 里身高 1700 mm，框中心是它的一半，850 mm。当人走近导致框底边贴近画面下沿（`b.Y + b.H >= 0.96 * FrameH`，即 `BottomClipped = true`）时，腿部已被画面裁掉，中心不再等于身高一半，控制律自动跳过本拍俯仰距离否决。
 
-框高距离不看云台。垂直视场默认 67°（Camera Module 3 Wide 的初值），画面高 480 时焦距约 363 px：
+框高距离不看云台。垂直视场默认 67°（Camera Module 3 Wide 的初值；若更换未知规格的 USB 摄像头或 OV5647，请按 [`docs/vision-2d-gimbal-cascade.md`](../docs/vision-2d-gimbal-cascade.md) §5 的 A4 纸 30 秒法实测 `VFOVDeg` 并更新 `params.go`），画面高 480 时焦距约 363 px：
 
 ```text
 框高距离 = 身高 × 焦距 / 框高像素
@@ -200,7 +202,7 @@ print(YOLO("/home/kekys/github/ultralytics/yolov8n.pt").export(
     half=False,
 ))
 PY
-cp /home/kekys/github/ultralytics/yolov8n.onnx vision/follow/models/yolov8n-320.onnx
+cp /home/kekys/github/ultralytics/yolov8n.onnx vision/models/yolo/yolov8n-320.onnx
 ```
 
 这几个参数各自卡住解码器的假设：
@@ -221,12 +223,12 @@ images   [1, 3, 320, 320]
 output0  [1, 84, 2100]
 ```
 
-`[1,2100,84]` 也能用，检测时会转成通道优先。84 的前 4 个通道是框，第 5 个是 person。文件约 13 MB，落在 `vision/follow/models/yolov8n-320.onnx`。
+`[1,2100,84]` 也能用，检测时会转成通道优先。84 的前 4 个通道是框，第 5 个是 person。文件约 13 MB，落在 `vision/models/yolo/yolov8n-320.onnx`。
 
 ### 测试、静态图与 PC 可视化调试
 
 ```bash
-go test ./vision/follow/ ./firmware/app/follow/ -count=1
+go test ./vision/detect/... ./vision/follow/ ./firmware/app/follow/ -count=1
 ```
 
 这条不链接 OpenCV，也不链接 ONNX Runtime。
@@ -244,13 +246,15 @@ go test ./vision/follow/ ./firmware/app/follow/ -count=1
 ```bash
 # 静态图测试
 go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
 
-# Ubuntu PC 实时可视化调试（摄像头或录像，不连串口）
+# Ubuntu PC 实时可视化调试（摄像头或录像，不连串口；默认 -detector auto 兼容 YOLO 与 UltraFace）
 go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
+go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
+  -model vision/models/ultraface/version-RFB-320.onnx
 go run -tags ort ./vision/follow/cmd/follow-preview -video walk.mp4 \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
 
 # 浏览器 3D 闭环仿真
 xdg-open vision/sim/sim3d.html
@@ -270,7 +274,7 @@ go run -tags ort ./vision/follow/cmd/follow -bench -port /dev/serial0 -baud 1152
 
 ```bash
 go run -tags ort ./vision/follow/cmd/follow -port /dev/serial0 -baud 115200 \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
 ```
 
 烧录只烧 `firmware/app/follow`。超声、红外门控和水平锁中不在这个目录里，见 `docs/person-follow.md`。

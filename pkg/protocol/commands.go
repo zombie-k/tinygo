@@ -49,6 +49,7 @@ const (
 	CMD_STEERING_ANGLE  uint8 = 0x01 // PAYLOAD[0]=角度 0..180 度
 	CMD_STEERING_PULSE  uint8 = 0x02 // PAYLOAD 两字节大端 uint16，线上单位 µs
 	CMD_STEERING_CENTER uint8 = 0x03 // 回中，无 PAYLOAD
+	CMD_STEERING_GIMBAL uint8 = 0x04 // 二维云台双轴原子角：PAYLOAD[0]=pitch 0..180, PAYLOAD[1]=yaw 0..180
 )
 
 // Sonar 命令。

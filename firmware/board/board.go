@@ -6,8 +6,8 @@
 // 定时器所有权（F103C8 仅 TIM1–TIM4，各只能有一个主人）：
 //
 //	TIM1  TinyGo 系统节拍（time.Sleep/Now）——须 scripts/patch-tinygo-f103-tick.sh
-//	TIM2  右编码器（PA0/PA1）
-//	TIM3  左编码器（PA6/PA7）
+//	TIM2  左编码器（PA0/PA1）
+//	TIM3  右编码器（PA6/PA7）
 //	TIM4  电机 PWM（PB8/PB9，默认 20kHz）
 //
 // 官方 TinyGo 默认节拍在 TIM4，会与电机冲突；补丁后节拍在 TIM1。
@@ -36,9 +36,11 @@ type Pins struct {
 	// GPIO，把 HasSTBY 置 true 即可使用 PB0。
 	STBY machine.Pin
 
-	// 增量编码器 A/B 相（正交解码）：左轮 TIM3（PA6/PA7），
-	// 右轮 TIM2（PA1/PA0）；驱动层按硬件定时器计数
+	// 增量编码器 A/B 相（正交解码）：定时器编号与引脚成对维护，
+	// 避免改引脚后各应用/示例漏改定时器号触发启动 panic。
+	EncLTimer    int
 	EncLA, EncLB machine.Pin
+	EncRTimer    int
 	EncRA, EncRB machine.Pin
 
 	// HC-SR04 超声波：Trig 输出触发脉冲，Echo 输入回波高电平宽度
@@ -65,16 +67,19 @@ var Akeman = Pins{
 
 	PWMA: machine.PB8,
 	PWMB: machine.PB9,
-	AIN1: machine.PB15,
-	AIN2: machine.PB14,
+	AIN1: machine.PB14,
+	AIN2: machine.PB15,
 	BIN1: machine.PB13,
 	BIN2: machine.PB12,
 	STBY: machine.PB0,
 
-	EncLA: machine.PA6,
-	EncLB: machine.PA7,
-	EncRA: machine.PA1,
-	EncRB: machine.PA0,
+	EncLTimer: 2,
+	EncLA:     machine.PA0,
+	EncLB:     machine.PA1,
+
+	EncRTimer: 3,
+	EncRA:     machine.PA6,
+	EncRB:     machine.PA7,
 
 	Trig: machine.PB10,
 	Echo: machine.PB11,
@@ -100,7 +105,9 @@ var Akeman = Pins{
 // Arcade 与 Akeman 使用同一块自研 PCB，引脚完全一致。
 var Arcade = Akeman
 
-// MotorPWMTimer 是双车电机 PWM 定时器：TIM4，通道映射到 PB8/PB9
-// （PWMA/PWMB）；PWM 周期由 TB6612 驱动配置，默认 20kHz。两车一致。
+// MotorPWMTimer 是双车电机 PWM 定时器指针：&TIM4，通道映射到 PB8/PB9
+// （PWMA/PWMB）；必须传指针以匹配 TinyGo machine.TIM 内部的指针身份判断。
+// 注意：TIM4.Channel 会写 AFIO_MAPR，调用方必须在构造电机之后再次调用
+// board.DisableJTAG()，防止 SWJ_CFG 被写回 000b 重开 JTAG。
 // 与 TinyGo 默认节拍定时器冲突，见 scripts/patch-tinygo-f103-tick.sh。
-var MotorPWMTimer = machine.TIM4
+var MotorPWMTimer = &machine.TIM4

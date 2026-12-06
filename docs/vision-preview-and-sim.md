@@ -33,8 +33,8 @@ vision/
 
 `vision/follow/law.go` 中的 `Decision` 快照与 `bridge.go` 广播的 `BridgeFrame` JSON 一一对应：
 
-- **控制指令 (`cmd`)**：`throttle`（油门 `0..25`）、`turn`（转向 `-55..55`）、`pitch`（云台俯仰角 `55..125°`）。
-- **决策诊断 (`decision`)**：`state`（`IDLE`/`TRACK`/`VETO`/`HOLD`/`LOST`）、`selected_index`、`track_locked`（IoU ≥ 0.20 锁存）、`horiz_err` / `vert_err`、`height_ratio`、`box_dist_mm`、`pitch_dist_mm`、`dist_disagree`、`bottom_clipped`（底边 ≥ 96% 画面高）、`pitch_moved`。
+- **控制指令 (`cmd`)**：`throttle`（油门 `0..25`）、`turn`（转向 `-55..55`）、`pitch`（云台俯仰角 `55..125°`，Go 端与 STM32 固件双端硬限位）。
+- **决策诊断 (`decision`)**：`state`（`IDLE`/`TRACK`/`VETO`/`HOLD`/`RETURN`）、`selected_index`、`track_locked`（IoU ≥ 0.20 锁存）、`horiz_err` / `vert_err`、`height_ratio`、`box_dist_mm`、`pitch_dist_mm`（含像素纵向残差角）、`dist_disagree`、`bottom_clipped`（底边 ≥ 96% 画面高）、`top_clipped`（顶边 ≤ 4% 画面高）、`pitch_moved`。
 - **检测框与物理参数 (`boxes`, `params`)**：所有检测框原图像素坐标及当前 `cam_height_mm`、`person_height_mm`、`vfov_deg` 等参数。
 
 慢消费者自动丢弃积压旧帧，永不阻塞 `follow-preview` 的 YOLO 检测主循环。
@@ -46,7 +46,7 @@ vision/
 ```bash
 go run -tags ort ./vision/follow/cmd/follow-preview \
   -camera 0 \
-  -model vision/follow/models/yolov8n-320.onnx \
+  -model vision/models/yolo/yolov8n-320.onnx \
   -ws :8765
 ```
 

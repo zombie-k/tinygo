@@ -87,13 +87,13 @@ func TestUpdateStallLatchesFailsafe(t *testing.T) {
 	// 关闭 PID 修正，让输出等于前馈目标 50，便于精确断言首拍 PWM。
 	c.Speed.Kp, c.Speed.Ki, c.Speed.Kd = 0, 0, 0
 	c.Speed.StallPWM = 10
-	c.Speed.StallCycles = 1
+	c.Speed.StallCycles = 2
 	st := armedLinkState(c)
 	in := Inputs{
 		Host:     HostInput{WheelSet: true, Left: 50, Right: 50},
 		EncValid: true,
 	}
-	// 第一拍：PWM=50，堵转计数 1，不超过阈值。
+	// 第一拍：PWM=50，堵转计数 1 < 2，不锁存。
 	f := Update(&st, in, c, 0)
 	if st.Failsafe || !st.Armed {
 		t.Fatalf("stall latched too early: %+v", st.Safety)
@@ -101,7 +101,7 @@ func TestUpdateStallLatchesFailsafe(t *testing.T) {
 	if f.PWML != 50 {
 		t.Fatalf("first PWM = %d, want 50", f.PWML)
 	}
-	// 第二拍：计数 2 > 1，锁存并撤销武装。
+	// 第二拍：计数 2 >= 2，锁存并撤销武装。
 	f = Update(&st, in, c, 10)
 	if !st.Failsafe || st.Armed || st.Reason != FAILSAFE_STALL {
 		t.Fatalf("stall not latched: armed=%v failsafe=%v reason=%v", st.Armed, st.Failsafe, st.Reason)

@@ -29,24 +29,28 @@ func TestPIDIntegralClamp(t *testing.T) {
 	}
 }
 
-// 验证 D 项：首步 e-prev 产生微分冲击，误差稳定后差分为 0。
+// 验证 D 项：首步无历史不产生微分冲击，误差阶跃时产出微分项，误差稳定后差分为 0。
 func TestPIDDerivative(t *testing.T) {
 	p := NewPID(300, 0, 800, 100000)
-	if got := p.ComputeError(10); got != 11000 {
-		t.Fatalf("first got %d", got)
-	}
 	if got := p.ComputeError(10); got != 3000 {
-		t.Fatalf("steady got %d", got)
+		t.Fatalf("first got %d, want 3000 (no derivative kick)", got)
+	}
+	if got := p.ComputeError(20); got != 14000 {
+		t.Fatalf("step got %d, want 14000", got)
+	}
+	if got := p.ComputeError(20); got != 6000 {
+		t.Fatalf("steady got %d, want 6000", got)
 	}
 }
 
-// 验证 SetPID 更新增益的同时清空历史，旧积分不得残留。
+// 验证 SetPID 更新增益的同时清空历史，旧积分不得残留且首拍无微分冲击。
 func TestSetPIDResets(t *testing.T) {
 	p := NewPID(300, 0, 800, 100000)
 	p.ComputeError(100)
 	SetPID(&p, 10, 20, 30)
-	if got := p.ComputeError(1); got != 60 {
-		t.Fatalf("got %d", got)
+	// 首拍仅 P(10*1) + I(20*1) = 30，不发生微分冲击
+	if got := p.ComputeError(1); got != 30 {
+		t.Fatalf("got %d, want 30", got)
 	}
 }
 

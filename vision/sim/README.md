@@ -30,7 +30,7 @@ python3 vision/sim/sim3d.py --scenario approach --steps 45 --save-preview /tmp/s
 ```bash
 go run -tags ort ./vision/follow/cmd/follow-preview \
   -camera 0 \
-  -model vision/follow/models/yolov8n-320.onnx \
+  -model vision/models/yolo/yolov8n-320.onnx \
   -ws :8765
 ```
 

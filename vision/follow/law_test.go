@@ -1,6 +1,7 @@
 package follow
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -276,5 +277,52 @@ func TestTrackerVelocityPredictionKeepsFastMovingTarget(t *testing.T) {
 	cmd, dec := tr.UpdateDebug(t0.Add(150*time.Millisecond), []Box{passerbyB, personA3})
 	if !dec.TrackLocked || dec.SelectedIndex != 1 || cmd.Turn <= 0 {
 		t.Fatalf("velocity prediction failed to keep lock on moving target: cmd=%+v dec=%+v", cmd, dec)
+	}
+}
+
+func TestTrackerEnforcesMechanicalPitchLimits(t *testing.T) {
+	p := DefaultParams(640, 480)
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+	topBox := Box{X: 280, Y: 0, W: 80, H: 120, Score: 0.9}
+	for i := 0; i < 60; i++ {
+		cmd := tr.Update(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{topBox})
+		if cmd.Pitch < p.MinPitch || cmd.Pitch > p.MaxPitch {
+			t.Fatalf("pitch %d outside mechanical limits [%d, %d]", cmd.Pitch, p.MinPitch, p.MaxPitch)
+		}
+	}
+}
+
+func TestPitchDistanceIncludesPixelVerticalResidual(t *testing.T) {
+	p := DefaultParams(640, 480)
+	focal := (p.FrameH / 2) / math.Tan(p.VFOVDeg*math.Pi/180/2)
+	cy := p.FrameH/2 - focal*math.Tan(2.0*math.Pi/180)
+	dp, ok := pitchDistanceMMWithCenterY(p, 85, cy)
+	if !ok {
+		t.Fatal("expected valid pitch distance")
+	}
+	if dp < 4500 || dp > 6000 {
+		t.Fatalf("pitch distance with pixel residual = %.0fmm, want ~5200mm", dp)
+	}
+}
+
+func TestDefaultFaceParamsWithTracker(t *testing.T) {
+	// 场景：640x480 画面中，距离约 1.5m 处有一张人脸（脸高 220mm，VFOV=67° -> f≈363px -> 脸高约 53px）。
+	// 位于画面偏右（cx = 400 -> horizErr = +0.25），应产生正向油门和正向转向，且针孔估距落在合理区间。
+	p := DefaultParamsForTarget(TargetFace, 640, 480)
+	if p.PersonHeightMM != 220 || p.MinScore != 0.65 {
+		t.Fatalf("unexpected DefaultFaceParams: %+v", p)
+	}
+	tr := NewTracker(p)
+	faceBox := Box{X: 375, Y: 210, W: 50, H: 54, Score: 0.91}
+	cmd, dec := tr.UpdateDebug(time.Unix(100, 0), []Box{faceBox})
+	if !dec.HasSelected || dec.State != "TRACK" {
+		t.Fatalf("face track state=%s hasSel=%v", dec.State, dec.HasSelected)
+	}
+	if cmd.Throttle <= 0 || cmd.Turn <= 0 {
+		t.Fatalf("expected positive throttle & right turn for face on right at 1.5m, got %+v", cmd)
+	}
+	if dec.BoxDistMM < 1300 || dec.BoxDistMM > 1700 {
+		t.Fatalf("face box distance = %.0fmm, want ~1480mm", dec.BoxDistMM)
 	}
 }

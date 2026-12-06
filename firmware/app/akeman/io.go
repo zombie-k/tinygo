@@ -39,10 +39,11 @@ var (
 	mpuCalibrated bool
 	yawCentiDeg   int32
 
-	lastSteerPulse int32
-	steerPulseSet  bool
-	lastSonarAngle int16
-	sonarAngleSet  bool
+	lastSteerPulse   int32
+	steerPulseSet    bool
+	lastSonarAngle   int16
+	sonarAngleSet    bool
+	sonarMuteUntilMs int64 // 声呐舵机转动到位前的回波屏蔽截止时间，防止运动中回波污染中值滤波
 
 	hostSteerPulseNs int32
 	hostSteerActive  bool
@@ -77,13 +78,18 @@ func setup() {
 		Calib:    motorCalib,
 	})
 	drive.Stop()
+	// TIM4.Channel 会读写 AFIO_MAPR（SWJ_CFG 只写），必须在电机初始化后再次关闭 JTAG 以保护 PA15/PB3/PB4 循迹脚。
+	board.DisableJTAG()
 
 	lineSensor = line.NewSensor(
 		pins.Tracking1, pins.Tracking2, pins.Tracking3,
 		pins.Tracking4, pins.Tracking5)
 
-	encTrk.Left = encoder.NewHardwareEncoder(3, pins.EncLA, pins.EncLB)
-	encTrk.Right = encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
+	encTrk.Left = encoder.NewHardwareEncoder(pins.EncLTimer, pins.EncLA, pins.EncLB)
+	encTrk.Right = encoder.NewHardwareEncoder(pins.EncRTimer, pins.EncRA, pins.EncRB)
+	encTrk.SignL = int32(cfg.Speed.EncoderSignL)
+	encTrk.SignR = int32(cfg.Speed.EncoderSignR)
+	sonarFlt.MaxGapMs = cfg.SonarValidWindowMs
 
 	sonar.Register(pins.Trig, pins.Echo)
 	sonar.EnableIRQ()
@@ -152,8 +158,9 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.NowMs = nowMs
 
 	// 先采样超声波，确保 sonarFlt 使用刚进入本拍的新鲜 nowMs，不被后续 PS2 读写延迟拉偏时间戳。
+	// 舵机刚大角度转动（>=5°）后 200ms 内丢弃运动中回波，防止正前方旧障碍污染目标扇区中值滤波。
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 {
+		if mm := sonar.TryRead(); mm >= 0 && nowMs >= sonarMuteUntilMs {
 			sonarFlt.Push(mm, nowMs)
 		}
 		sonar.Trigger()
@@ -202,7 +209,11 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	lastFrame = f
 
 	if st.Armed && !st.Failsafe {
-		drive.SetSpeed(f.PWML, f.PWMR)
+		if f.Flags&control.FLAG_BRAKE != 0 {
+			drive.Brake()
+		} else {
+			drive.SetSpeed(f.PWML, f.PWMR)
+		}
 	} else {
 		drive.Stop()
 	}
@@ -267,9 +278,10 @@ func setSonarAngle(angle int16) {
 	servos.SetAngle(SONAR_SERVO_CHANNEL, int(angle))
 	lastSonarAngle = angle
 	sonarAngleSet = true
-	// 声呐舵机转到新角度（>=5°）后清空旧角度的中值滤波样本，避免混叠。
+	// 声呐舵机转到新角度（>=5°）后清空旧角度中值滤波，并按转角线性屏蔽运动中回波。
 	if diff >= 5 {
 		sonarFlt.Reset()
+		sonarMuteUntilMs = lastInputs.NowMs + apprun.SonarMuteMs(diff, SONAR_SERVO_BASE_MS, SONAR_SERVO_MS_PER_DEG, SONAR_MUTE_MAX_MS)
 	}
 }
 
@@ -326,6 +338,10 @@ func writeFrame(f protocol.Frame) {
 }
 
 func ServiceDisplay(nowMs int64, st *control.State) {
+	// 避障扫描/转向关键期暂停启动新 OLED 刷新，避免与 MPU6050 航向积分及扫描舵机争抢 I2C1。
+	if st.Avoid.Phase != control.AVOID_IDLE {
+		return
+	}
 	dispRun.Service(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, func(d *oled.Device) {
 		Draw(d, st)
 	})

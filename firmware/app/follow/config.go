@@ -18,18 +18,22 @@ var cfg = control.Config{
 	AllowLink:        true,
 	HasSteeringServo: true,
 	HasIMU:           false,
+	HasEncoders:      true,
+	HasSonarServo:    HasSonarServoPWM,
 
 	MaxLevel:        90,
 	SteeringGainPct: 100,
-	IRThrottleLimit: 30,
+	// 跟随模式视觉最大油门为 25；前向红外设为 0（直接停车），避免原 30>25 导致 IR 保护形同虚设。
+	IRThrottleLimit: 0,
 
 	ObstacleDistThresholdMM: 350, // 声呐 <350mm 停车；等于 350 仍可通行
 	SonarValidWindowMs:      200,
 
+	// 云台俯仰安全行程硬限位（55°..125° 对应约 1.111ms..1.889ms），保护短 CSI 排线与机械端点。
 	Servo: control.ServoConfig{
-		MinPulseNs: 500_000,
+		MinPulseNs: PITCH_MIN_PULSE_NS,
 		MidPulseNs: 1_500_000,
-		MaxPulseNs: 2_500_000,
+		MaxPulseNs: PITCH_MAX_PULSE_NS,
 	},
 
 	Speed: control.SpeedConfig{
@@ -39,8 +43,8 @@ var cfg = control.Config{
 		EncoderSignL:    1,
 		EncoderSignR:    1,
 		MinPWM:          5,
-		Kp:              500,
-		Ki:              800,
+		Kp:              150,
+		Ki:              50,
 		Kd:              0,
 		SlewLimit:       30,
 		StallPWM:        60,
@@ -62,12 +66,24 @@ const (
 	sonarChannel uint8 = 1
 	// HasSonarServoPWM 为 false 时跳过 ch1 的 PCA9685 写；HC-SR04 仍用 PB10/11。
 	HasSonarServoPWM = false
-	// yawChannel 是两自由度云台的水平轴。通道留着，本期只发中位脉宽。
+	// yawChannel 是两自由度云台的水平轴（PCA9685 ch2）。
+	// 收到 CMD_STEERING_GIMBAL 时按 [YAW_MIN_DEG, YAW_MAX_DEG] 驱动；未收到或退出 Link 时回 90° 中位。
 	yawChannel uint8 = 2
+
+	// 云台俯仰机械软硬限位（双端防护）：对应 [55°, 125°]，防 CSI 排线拉扯与舵机顶死。
+	PITCH_MIN_DEG      int   = 55
+	PITCH_MAX_DEG      int   = 125
+	PITCH_MIN_PULSE_NS int32 = 1_111_000
+	PITCH_MAX_PULSE_NS int32 = 1_889_000
+
+	// 云台水平机械软硬限位（双端防护）：对应 [30°, 150°]，防水平旋转缠绕排线与顶死机械端点。
+	YAW_MIN_DEG int = 30
+	YAW_MAX_DEG int = 150
 
 	MOTOR_HAS_STBY = false
 
 	PS2_READ_TICKS           uint32 = 5
+	IR_READ_TICKS            uint32 = 5 // 与 akeman/tt 对齐 50ms 轮询
 	SONAR_TRIGGER_TICKS      uint32 = 6
 	ENCODER_READ_TICKS       uint32 = 5
 	PS2_RECONFIG_INTERVAL_MS int64  = 1000

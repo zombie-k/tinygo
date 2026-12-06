@@ -64,12 +64,26 @@ class SerialClient:
         self._thread: threading.Thread | None = None
         self._seq = 0
         self._raw_line = bytearray()  # 非协议字节按行拼到 \n 再上报
-        self.events: queue.Queue[FrameEvent] = queue.Queue()
+        self.events: queue.Queue[FrameEvent] = queue.Queue(maxsize=1024)
         self.port = ""
         self.baud = 115200
         self.tx_count = 0
         self.rx_count = 0
         self.error_count = 0
+
+    def _put_event(self, ev: FrameEvent) -> None:
+        """有界入队：队列满时丢弃最旧事件，避免高频噪声耗尽内存。"""
+        try:
+            self.events.put_nowait(ev)
+        except queue.Full:
+            try:
+                self.events.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self.events.put_nowait(ev)
+            except queue.Full:
+                pass
 
     # ------------------------------------------------------------------ 端口
     @staticmethod
@@ -92,7 +106,8 @@ class SerialClient:
 
     @property
     def connected(self) -> bool:
-        return self._ser is not None and getattr(self._ser, "is_open", False)
+        with self._lock:
+            return self._ser is not None and getattr(self._ser, "is_open", False)
 
     # ------------------------------------------------------------ 连接/断开
     def connect(self, port: str, baud: int = 115200) -> None:
@@ -100,64 +115,79 @@ class SerialClient:
         if not _HAS_PYSERIAL:
             raise RuntimeError("未安装 pyserial，请执行: python3 -m pip install pyserial")
         self.disconnect()
-        self._ser = serial.Serial(port, baud, timeout=0.05)
-        self.port = port
-        self.baud = baud
-        self._parser = proto.Parser()
-        self._raw_line.clear()
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._reader, daemon=True, name="serial-reader")
-        self._thread.start()
+        # 显式设置 write_timeout=0.2s，防止 /dev/rfcomm0 卡顿时持锁永久阻塞 GUI 与急停
+        ser = serial.Serial(port, baud, timeout=0.05, write_timeout=0.2)
+        stop_evt = threading.Event()
+        parser = proto.Parser()
+        with self._lock:
+            self._ser = ser
+            self._stop = stop_evt
+            self._parser = parser
+            self._raw_line.clear()
+            self.port = port
+            self.baud = baud
+            t = threading.Thread(
+                target=self._reader,
+                args=(ser, stop_evt, parser),
+                daemon=True,
+                name="serial-reader",
+            )
+            self._thread = t
+        t.start()
 
     def disconnect(self) -> None:
         """停止读线程并关闭串口；幂等，可在任意线程调用。"""
-        self._stop.set()
-        ser, self._ser = self._ser, None
+        with self._lock:
+            stop_evt = self._stop
+            stop_evt.set()
+            ser, self._ser = self._ser, None
+            t, self._thread = self._thread, None
         if ser is not None:
             try:
                 ser.close()
             except Exception:
                 pass
-        self._thread = None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=0.5)
         self._emit_raw_lines(flush=True)
 
     # ------------------------------------------------------------------ 读
     def _emit_raw_lines(self, data: bytes = b"", flush: bool = False) -> None:
         """把非协议字节按行（\\n）切成 raw 事件；无换行过长时整段刷出。"""
-        if data:
-            self._raw_line.extend(data)
-        while True:
-            nl = self._raw_line.find(b"\n")
-            if nl < 0:
-                break
-            chunk = bytes(self._raw_line[: nl + 1])
-            del self._raw_line[: nl + 1]
-            text = chunk.decode("utf-8", errors="replace").rstrip("\r\n")
-            if text:
-                self.events.put(FrameEvent("raw", {"text": text}, time.time(), chunk))
-        if flush and self._raw_line:
-            text = bytes(self._raw_line).decode("utf-8", errors="replace").rstrip("\r\n")
-            self._raw_line.clear()
-            if text:
-                self.events.put(FrameEvent("raw", {"text": text}, time.time()))
-        elif len(self._raw_line) >= 200:
-            # 长时间无换行的噪声：避免缓冲区无限涨，整段刷一次。
-            text = bytes(self._raw_line).decode("utf-8", errors="replace")
-            self._raw_line.clear()
-            if text:
-                self.events.put(FrameEvent("raw", {"text": text}, time.time()))
+        out: list[FrameEvent] = []
+        with self._lock:
+            if data:
+                self._raw_line.extend(data)
+            while True:
+                nl = self._raw_line.find(b"\n")
+                if nl < 0:
+                    break
+                chunk = bytes(self._raw_line[: nl + 1])
+                del self._raw_line[: nl + 1]
+                text = chunk.decode("utf-8", errors="replace").rstrip("\r\n")
+                if text:
+                    out.append(FrameEvent("raw", {"text": text}, time.time(), chunk))
+            if flush and self._raw_line:
+                text = bytes(self._raw_line).decode("utf-8", errors="replace").rstrip("\r\n")
+                self._raw_line.clear()
+                if text:
+                    out.append(FrameEvent("raw", {"text": text}, time.time()))
+            elif len(self._raw_line) >= 200:
+                text = bytes(self._raw_line).decode("utf-8", errors="replace")
+                self._raw_line.clear()
+                if text:
+                    out.append(FrameEvent("raw", {"text": text}, time.time()))
+        for ev in out:
+            self._put_event(ev)
 
-    def _reader(self) -> None:
+    def _reader(self, ser, stop_evt: threading.Event, parser: proto.Parser) -> None:
         consec_err = 0
-        while not self._stop.is_set():
-            ser = self._ser
-            if ser is None:
-                return
+        while not stop_evt.is_set():
             try:
                 chunk = ser.read(64)
                 consec_err = 0
             except Exception as exc:  # 串口拔出、rfcomm 瞬断、多进程抢占等
-                if self._stop.is_set():
+                if stop_evt.is_set():
                     return
                 consec_err += 1
                 self.error_count += 1
@@ -165,23 +195,25 @@ class SerialClient:
                 # /dev/rfcomm0 刚建链或短暂抖动时 pyserial 常抛 "readiness to read"，容忍前 5 次短暂重试
                 if "readiness to read" in msg and consec_err <= 5:
                     if consec_err == 1:
-                        self.events.put(FrameEvent("err", {"error": f"{msg} (retrying...)"}, time.time()))
-                    time.sleep(0.15)
+                        self._put_event(FrameEvent("err", {"error": f"{msg} (retrying...)"}, time.time()))
+                    stop_evt.wait(0.15)
                     continue
-                self.events.put(FrameEvent("err", {"error": msg}, time.time()))
+                self._put_event(FrameEvent("err", {"error": msg}, time.time()))
                 try:
                     ser.close()
                 except Exception:
                     pass
-                self._ser = None
+                with self._lock:
+                    if self._ser is ser:
+                        self._ser = None
                 return
             if not chunk:
                 continue
             # 完整协议帧走 rx；同步头之外的字节（固件 printf 等）走 raw。
-            packets, noise = self._parser.feed_ex(chunk)
+            packets, noise = parser.feed_ex(chunk)
             for pkt in packets:
                 self.rx_count += 1
-                self.events.put(FrameEvent("rx", pkt, time.time()))
+                self._put_event(FrameEvent("rx", pkt, time.time()))
             if noise:
                 self._emit_raw_lines(noise)
 
@@ -197,20 +229,23 @@ class SerialClient:
 
     # ------------------------------------------------------------------ 写
     def next_seq(self) -> int:
-        self._seq = (self._seq + 1) & 0xFF
-        return self._seq
+        with self._lock:
+            self._seq = (self._seq + 1) & 0xFF
+            return self._seq
 
     def send(self, dev: int, cmd: int, payload: bytes = b"") -> int:
         """发送一条 REQ 帧；返回序号。未连接或短写时抛 RuntimeError。"""
-        if not self.connected:
-            raise RuntimeError("串口未连接")
-        seq = self.next_seq()
-        frame = proto.encode_request(dev, cmd, seq, payload)
         with self._lock:
-            written = self._ser.write(frame)
-        if written != len(frame):
-            raise RuntimeError(f"串口短写: {written}/{len(frame)}")
-        self.tx_count += 1
+            ser = self._ser
+            if ser is None or not getattr(ser, "is_open", False):
+                raise RuntimeError("串口未连接")
+            self._seq = (self._seq + 1) & 0xFF
+            seq = self._seq
+            frame = proto.encode_request(dev, cmd, seq, payload)
+            written = ser.write(frame)
+            if written != len(frame):
+                raise RuntimeError(f"串口短写: {written}/{len(frame)}")
+            self.tx_count += 1
         pkt = {"type": proto.TYPE_REQ, "dev": dev, "cmd": cmd, "seq": seq, "payload": bytes(payload)}
-        self.events.put(FrameEvent("tx", pkt, time.time(), frame))
+        self._put_event(FrameEvent("tx", pkt, time.time(), frame))
         return seq

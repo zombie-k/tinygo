@@ -139,23 +139,28 @@ func TestRequestQueuesNonMatchingFrames(t *testing.T) {
 	}
 }
 
-// TestRequestTakesPendingResponseBeforeSending 验证待取队列里已有匹配响应时，
-// Request 直接返回该响应，不再写信令帧、也不读串口。
-func TestRequestTakesPendingResponseBeforeSending(t *testing.T) {
-	port := &fakePort{}
+// TestRequestPurgesStalePendingAndPreservesTrailing 验证 Request 发送前清掉陈旧同序号
+// 应答、真实发送请求帧，并且同一次 Read 粘包中紧随匹配 RSP 之后的遥测帧不会丢失。
+func TestRequestPurgesStalePendingAndPreservesTrailing(t *testing.T) {
+	freshRsp := protocol.NewFrame(protocol.TYPE_RSP, protocol.DEV_SYSTEM,
+		protocol.CMD_SYSTEM_STATUS, 9, []byte{protocol.RESULT_OK, 3, 1, 50, 0x01})
+	trailingTel := telemetryFrame(42)
+	port := &fakePort{chunks: [][]byte{concat(frameBytes(t, freshRsp), frameBytes(t, trailingTel))}}
 	c := &Conn{port: port, timeout: time.Second}
+	// 预先放一条旧的陈旧应答：绝不能跳过 Send 直接返回它
 	c.queueFrame(protocol.NewFrame(protocol.TYPE_RSP, protocol.DEV_SYSTEM,
-		protocol.CMD_SYSTEM_STATUS, 9, []byte{protocol.RESULT_OK}))
+		protocol.CMD_SYSTEM_STATUS, 9, []byte{protocol.RESULT_BUSY}))
 
 	got, err := c.Request(StatusFrame(9))
 	if err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if got.Cmd != protocol.CMD_SYSTEM_STATUS || got.Seq != 9 {
-		t.Fatalf("got cmd=%#x seq=%d, want status rsp seq=9", got.Cmd, got.Seq)
+	if got.Payload[0] != protocol.RESULT_OK || port.writes != 1 {
+		t.Fatalf("got result=%d writes=%d, want RESULT_OK and writes=1", got.Payload[0], port.writes)
 	}
-	if port.writes != 0 || port.reads != 0 {
-		t.Fatalf("port writes=%d reads=%d, want both 0", port.writes, port.reads)
+	ev, ok, err := c.Poll(50 * time.Millisecond)
+	if err != nil || !ok || ev.Cmd != protocol.CMD_EVT_TELEMETRY || ev.Seq != 42 {
+		t.Fatalf("trailing telemetry lost: ok=%v err=%v ev=%+v", ok, err, ev)
 	}
 }
 

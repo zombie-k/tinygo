@@ -25,6 +25,8 @@ var cfg = control.Config{
 	AllowLink:        true,
 	HasSteeringServo: true,
 	HasIMU:           true,
+	HasEncoders:      true,
+	HasSonarServo:    true,
 
 	MaxLevel:        90,  // 速度档上限 90%
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益 100%
@@ -66,15 +68,15 @@ var cfg = control.Config{
 	// 速度稳定；首次烧录应架起车轮或先 closedloop 0。
 	Speed: control.SpeedConfig{
 		Enabled:         true,
-		MaxPulsesL:      370, // 必须实测：满速直行 50ms 的左轮脉冲数
-		MaxPulsesR:      370, // 必须实测：满速直行 50ms 的右轮脉冲数
-		EncoderSignL:    1,   // 前进时脉冲递增填 1，递减填 -1
+		MaxPulsesL:      422, // 实车标定（speed_pid_tune 50ms 满速脉冲）
+		MaxPulsesR:      418,
+		EncoderSignL:    1, // 前进时脉冲递增填 1，递减填 -1
 		EncoderSignR:    1,
 		MinPWM:          5,   // 电机死区补偿：非零目标至少给 5%
-		Kp:              500, // 增益 ×1000
-		Ki:              800, // 增量式积分项负责消除静差
+		Kp:              180, // 增益 ×1000（实测 kp=100..200 最稳；>=500 环路增益 >2 会剧烈振荡）
+		Ki:              50,  // 条件积分项负责消除静差
 		Kd:              0,
-		SlewLimit:       30, // 每 50ms PWM 最多变化 30%
+		SlewLimit:       25, // 每 50ms PWM 最多变化 25%
 		StallPWM:        60, // PWM≥60% 且
 		StallCycles:     20, // 连续 20 周期（1s）脉冲<MaxPulses/10 判堵转
 		ControlPeriodMs: 50, // 调度器 tick%5 = 50ms
@@ -105,7 +107,7 @@ const (
 // motorCalib 只改接线极性，不改控制层混控符号。实车步骤见
 // docs/motor-calibration.md。
 var motorCalib = motor.Calib{
-	InvertLeft:  false,
+	InvertLeft:  true,
 	InvertRight: false,
 	SwapLR:      false,
 	Deadzone:    0,
@@ -126,4 +128,9 @@ const (
 	FLUSH_INTERVAL_MS        int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
 	DMA_ABORT_MS             int64 = 100  // DMA 超过 100ms 仍 Busy 视为卡死，强制 Abort
 	MPU_CALIBRATE_DELAY_MS   int64 = 2000 // 校准前的静止提示时间
+	// 声呐舵机运动中回波屏蔽标定参数：muteMs = BASE + diffDeg * MS_PER_DEG（上限 MAX）。
+	// 实车请用慢动作实测 90°→180° 停稳耗时 T90 后微调 MS_PER_DEG = T90/90 与 ScanSettleMs。
+	SONAR_SERVO_BASE_MS    int64 = 20  // 50Hz PWM 帧对齐基准延迟
+	SONAR_SERVO_MS_PER_DEG int64 = 2   // SG90/MG90S 经验转速 ~2ms/°
+	SONAR_MUTE_MAX_MS      int64 = 220 // 单次屏蔽上限，避免过长侵占稳定窗
 )

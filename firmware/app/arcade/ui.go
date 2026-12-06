@@ -61,7 +61,7 @@ func Draw(d *oled.Device, st *control.State) {
 
 	line = buf[:0]
 	line = append(line, "PS2:"...)
-	line = apprun.AppendBit(line, ps2Rdr.Present)
+	line = apprun.AppendBit(line, ps2Rdr.OK)
 	line = append(line, " Link:"...)
 	line = apprun.AppendBit(line, st.Mode == control.MODE_LINK)
 	line = append(line, " FS:"...)

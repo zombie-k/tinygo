@@ -1,0 +1,203 @@
+package follow
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Params 是视觉跟随控制律的全部可调常数。
+// 分成四大块：底盘油门/转向、云台俯仰与双估距、二维水平云台与串级外环、三层防抖滤波。
+type Params struct {
+	// ---- 画面与底盘基础控制 ----
+	// FrameW、FrameH 是采集画面的宽和高（像素）。误差归一化到 [-1, 1]，与模型输入尺寸无关。
+	FrameW, FrameH float64
+	// MaxThrottle 是跟随油门上限（协议 int8，0..MaxThrottle，不发倒车）。
+	MaxThrottle int8
+	// MaxTurn 是转向绝对值上限（右为正：人在画面右边或云台向右偏时 Turn > 0，左轮更快）。
+	MaxTurn int8
+	// TurnGain 是单轴模式（YawEnabled=false）下水平误差到转向刻度的比例增益。
+	TurnGain float64
+	// TurnKd 是连续时间水平误差微分阻尼增益（转向刻度·秒），跨 5–60fps 按真实 dt 归一化。
+	TurnKd float64
+	// Deadzone 是水平误差死区外门槛（[-1, 1]）。
+	Deadzone float64
+	// NearHeight / FarHeight / MinHeight 是框高占画面高比例 (0..1)：
+	//   >= NearHeight：太近，油门 0；<= FarHeight：封顶 MaxThrottle；< MinHeight：过矮噪点丢弃。
+	NearHeight float64
+	FarHeight  float64
+	MinHeight  float64
+	// MinScore 是目标检测置信度下限。
+	MinScore float64
+	// LostAfter 是丢目标后的油门/转向保持时长，用于跨过单帧漏检；满此时间后油门与转向归零。
+	LostAfter time.Duration
+
+	// ---- 云台俯仰（Pitch）与单目双估距 ----
+	ForwardPitch      int           // 前视俯仰角（度），默认 90
+	MinPitch          int           // 俯仰机械下限（度），默认 55
+	MaxPitch          int           // 俯仰机械上限（度），默认 125
+	PitchStep         int           // 退化单拍最大步长（度，首帧或 dt<5ms 单测回退）
+	PitchMaxDegPerSec float64       // 俯仰最大角速度（°/s），默认 25°/s，帧率无关
+	PitchGain         float64       // 垂直误差 [-1, 1] 到俯仰期望转动量的增益（度）
+	VertDeadzone      float64       // 垂直误差死区外门槛（[-1, 1]）
+	PitchHold         time.Duration // 油门归零后，俯仰/水平云台再保持最后角度的时长，之后平滑回中
+	LevelPitch        int           // 镜头水平对应的俯仰舵机角（度），默认 90
+	PitchSign         float64       // 俯仰角度增大方向：+1 表示读数变大为低头
+	CamHeightMM       float64       // 镜头离地高度（mm）
+	TorsoCenterMM     float64       // 目标框中心离地高度（mm）：全身框约身高一半，人脸框约 1550mm
+	PersonHeightMM    float64       // 目标框对应的真实物理高度（mm）：全身 1700mm，人脸 220mm
+	VFOVDeg           float64       // 镜头垂直视场角（度），默认 67°（Camera Module 3 Wide）
+	DisagreeRatio     float64       // |俯仰估距 - 框高估距| / 框高估距 超过此值触发 VETO 锁油门为 0
+	MinPitchDeg       float64       // 俯角绝对值小于此值时 tan 不可靠，跳过俯仰估距核对
+
+	// ---- 二维云台水平轴（Yaw）与底盘串级外环 ----
+	// 两种开关正交组合出三种模式：
+	//   - YawEnabled=false, ChassisFollowEnabled=true  -> TrackChassis（单轴俯仰 + 底盘直追 horizErr）
+	//   - YawEnabled=true,  ChassisFollowEnabled=false -> TrackGimbal （纯二维云台，底盘静止）
+	//   - YawEnabled=true,  ChassisFollowEnabled=true  -> TrackCascade（云台快内环 + 底盘追云台偏角慢外环）
+	YawEnabled            bool    // 是否启用水平云台轴（PCA9685 ch2，走 CMD_STEERING_GIMBAL）
+	ChassisFollowEnabled  bool    // 是否允许底盘输出油门/转向（设为 false 即为纯桌面二维云台模式）
+	ForwardYaw            int     // 云台正前方中位角（度），默认 90
+	MinYaw                int     // 水平云台机械软限位下限（度），默认 30（与固件 YAW_MIN_DEG 双端防护）
+	MaxYaw                int     // 水平云台机械软限位上限（度），默认 150（与固件 YAW_MAX_DEG 双端防护）
+	YawStep               int     // 退化单拍最大步长（度，首帧或 dt<5ms 合成单测回退），默认 3
+	YawMaxDegPerSec       float64 // 水平云台最大角速度（°/s），默认 50°/s（快于底盘以实现带宽分离）
+	YawGain               float64 // 水平误差 [-1, 1] 到水平舵机期望转角的增益（度），默认 45
+	YawSign               float64 // 水平角度方向：+1 表示读数变大镜头向右转；-1 表示反向安装
+	ChassisYawDeadzoneDeg float64 // 串级外环底盘偏角死区外门槛（度），默认 8°（小幅转头不惊动底盘）
+	ChassisYawGain        float64 // 串级外环：每度云台偏角对应的底盘转向比例增益，默认 1.4
+	ChassisYawKd          float64 // 串级外环：云台偏角变化率的连续时间微分阻尼（转向刻度·秒/度），默认 0.20
+	ChassisTurnOnlyYawDeg float64 // 安全保护：|云台偏角| >= 此值（度，默认 35°）时油门归零，先原地转正车头
+
+	// ---- 三层连续时间防抖滤波 ----
+	BoxFilterMinCutoff     float64 // One-Euro 静止最小截止频率（Hz），默认 1.2；<=0 关闭框滤波
+	BoxFilterBeta          float64 // One-Euro 归一化速度响应斜率，默认 5.0
+	BoxFilterDCutoff       float64 // One-Euro 导数低通截止频率（Hz），默认 1.0
+	DeadzoneHysteresis     float64 // 施密特死区退出滞回比 (0,1)，默认 0.5（内门槛 = 外门槛 × 0.5）
+	ThrottleMaxAccelPerSec float64 // 油门最大加速爬坡率（刻度/秒），默认 35.0；<=0 不限
+	ThrottleMaxDecelPerSec float64 // 非零目标下的油门减速变化率（刻度/秒），默认 120.0；目标为 0 立即急停
+}
+
+// DefaultParams 返回全身行人跟随（YOLO）的默认控制律参数。
+// 默认保持 YawEnabled=false, ChassisFollowEnabled=true（TrackChassis），完全向后兼容。
+func DefaultParams(frameW, frameH float64) Params {
+	const personMM = 1700
+	return Params{
+		FrameW: frameW, FrameH: frameH,
+		MaxThrottle: 25,
+		MaxTurn:     55,
+		TurnGain:    70,
+		TurnKd:      8,
+		Deadzone:    0.06,
+		NearHeight:  0.55,
+		FarHeight:   0.18,
+		MinHeight:   0.08,
+		MinScore:    0.45,
+		LostAfter:   300 * time.Millisecond,
+
+		ForwardPitch:      90,
+		MinPitch:          55,
+		MaxPitch:          125,
+		PitchStep:         2,
+		PitchMaxDegPerSec: 25,
+		PitchGain:         40,
+		VertDeadzone:      0.06,
+		PitchHold:         500 * time.Millisecond,
+		LevelPitch:        90,
+		PitchSign:         1,
+		CamHeightMM:       200,
+		TorsoCenterMM:     personMM / 2,
+		PersonHeightMM:    personMM,
+		VFOVDeg:           33.1,
+		DisagreeRatio:     0.40,
+		MinPitchDeg:       5,
+
+		YawEnabled:            false,
+		ChassisFollowEnabled:  true,
+		ForwardYaw:            90,
+		MinYaw:                30,
+		MaxYaw:                150,
+		YawStep:               3,
+		YawMaxDegPerSec:       50,
+		YawGain:               45,
+		YawSign:               1,
+		ChassisYawDeadzoneDeg: 8,
+		ChassisYawGain:        1.4,
+		ChassisYawKd:          0.20,
+		ChassisTurnOnlyYawDeg: 35,
+
+		BoxFilterMinCutoff:     1.2,
+		BoxFilterBeta:          5.0,
+		BoxFilterDCutoff:       1.0,
+		DeadzoneHysteresis:     0.5,
+		ThrottleMaxAccelPerSec: 35.0,
+		ThrottleMaxDecelPerSec: 120.0,
+	}
+}
+
+// DefaultFaceParams 是人脸检测模型（如 UltraFace）专用的控制律预设。
+// 按真实成年人脸高 220mm、站立脸中心 1550mm、VFOV=67° 标定框高阈值与置信度，
+// 避免套用全身参数导致双估距误判 VETO。
+func DefaultFaceParams(frameW, frameH float64) Params {
+	p := DefaultParams(frameW, frameH)
+	p.NearHeight = 0.28
+	p.FarHeight = 0.08
+	p.MinHeight = 0.04
+	p.MinScore = 0.65
+	p.PersonHeightMM = 220
+	p.TorsoCenterMM = 1550
+	return p
+}
+
+// DefaultParamsForTarget 根据检测器声明的目标语义返回对应的默认控制律参数。
+func DefaultParamsForTarget(target TargetProfile, frameW, frameH float64) Params {
+	switch target {
+	case TargetFace:
+		return DefaultFaceParams(frameW, frameH)
+	default:
+		return DefaultParams(frameW, frameH)
+	}
+}
+
+// NormalizeTrackMode 解析并校验跟踪模式字符串（不区分大小写）：
+//   - "" / "chassis" / "1d" -> TrackChassis
+//   - "gimbal" / "pan-tilt" / "2d" -> TrackGimbal
+//   - "cascade" / "follow" / "2d-follow" -> TrackCascade
+func NormalizeTrackMode(raw string) (TrackMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "chassis", "1d":
+		return TrackChassis, nil
+	case "gimbal", "pan-tilt", "pantilt", "2d":
+		return TrackGimbal, nil
+	case "cascade", "follow", "2d-follow":
+		return TrackCascade, nil
+	default:
+		return "", fmt.Errorf("unsupported track mode %q (want chassis, gimbal, or cascade)", raw)
+	}
+}
+
+// ApplyTrackMode 将 TrackMode 映射到 Params 的 YawEnabled 与 ChassisFollowEnabled 开关。
+func (p *Params) ApplyTrackMode(mode TrackMode) {
+	switch mode {
+	case TrackGimbal:
+		p.YawEnabled = true
+		p.ChassisFollowEnabled = false
+	case TrackCascade:
+		p.YawEnabled = true
+		p.ChassisFollowEnabled = true
+	default:
+		p.YawEnabled = false
+		p.ChassisFollowEnabled = true
+	}
+}
+
+// TrackMode 返回当前 Params 开关组合对应的规范 TrackMode。
+func (p Params) TrackMode() TrackMode {
+	if !p.YawEnabled {
+		return TrackChassis
+	}
+	if !p.ChassisFollowEnabled {
+		return TrackGimbal
+	}
+	return TrackCascade
+}

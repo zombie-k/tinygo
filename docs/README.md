@@ -29,6 +29,9 @@
 | [`speed-pid-tuning.md`](speed-pid-tuning.md) | ✅ 当前 | 速度环标定、`examples/speed_pid_tune` 与 `host/desktop/autotune.py` 联动自动调参 |
 | [`person-follow.md`](person-follow.md) | ✅ 当前（未实车） | 树莓派行人跟随：差速固件、俯仰云台、OpenCV/ORT 优化管线、IoU 锁与 PC 调试/仿真入口 |
 | [`vision-preview-and-sim.md`](vision-preview-and-sim.md) | ✅ 当前 | Ubuntu PC 实时视频可视化跟踪 Demo（`follow-preview`）、`UpdateDebug` 契约与双端 3D 闭环仿真器（`sim3d.py`/`sim3d.html`） |
+| [`vision-pluggable-detectors.md`](vision-pluggable-detectors.md) | ✅ 当前 | `vision/detect` 三柱可插拔检测架构（Go 驱动自注册 + `vision/models/` 权重组织）、UltraFace 移植原理与人脸控制律几何适配 |
+| [`vision-tracking-filter.md`](vision-tracking-filter.md) | ✅ 当前 | 视觉跟踪三层防抖滤波（One-Euro 框滤波、施密特死区滞回、油门斜率限幅与急停旁路）与连续时间 PD 原理及调参指南 |
+| [`vision-2d-gimbal-cascade.md`](vision-2d-gimbal-cascade.md) | ✅ 当前 | `vision/` 四柱分层目录重构、二维云台（Pitch+Yaw）快内环 + 差速底盘串级慢外环原理、`CMD_STEERING_GIMBAL` 协议、USB/OV5647 选型与 `VFOVDeg` 30 秒标定 |
 | [`yolo-optimization-plan.md`](yolo-optimization-plan.md) | ✅ 当前 | YOLOv8n 静态 INT8 量化、256 分辨率瘦身、YOLO11n/NCNN 评估方案与 `scripts/quantize-yolo-int8.py` |
 | [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
 | [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |

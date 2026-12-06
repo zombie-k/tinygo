@@ -45,6 +45,13 @@ func run() int {
 	fmt.Printf("connected to %s @ %d\n", *port, *baud)
 	fmt.Println("type 'help' for commands, 'q' to quit")
 
+	armedOrDrove := false
+	defer func() {
+		if armedOrDrove {
+			_ = conn.Send(link.StopFrame(conn.NextSeq()))
+		}
+	}()
+
 	scanner := bufio.NewScanner(os.Stdin)
 	for {
 		fmt.Print("> ")
@@ -70,13 +77,17 @@ func run() int {
 			fmt.Println("pi4b:", err)
 			continue
 		}
+		if (frame.Dev == protocol.DEV_SYSTEM && frame.Cmd == protocol.CMD_SYSTEM_SET_READY) ||
+			(frame.Dev == protocol.DEV_CHASSIS && (frame.Cmd == protocol.CMD_CHASSIS_DRIVE || frame.Cmd == protocol.CMD_CHASSIS_WHEEL)) {
+			armedOrDrove = true
+		}
 		resp, err := conn.Request(frame)
 		if err != nil {
 			fmt.Println("pi4b:", err)
 			continue
 		}
 		fmt.Println(link.FormatReply(resp))
-		if resp.Cmd == protocol.CMD_SYSTEM_STATUS {
+		if resp.Dev == protocol.DEV_SYSTEM && resp.Cmd == protocol.CMD_SYSTEM_STATUS {
 			if st, ok := link.DecodeStatus(resp); ok {
 				// Status bit4 是能力位 HasIMU → imu_cap；遥测 bit4 是
 				// IMU 健康 → imu（printEvent 仍用 FlagNames）。
@@ -85,9 +96,8 @@ func run() int {
 			}
 		}
 
-		// 把随响应一起到达的遥测事件打印出来再回到提示符；30ms 短窗口
-		// 保证控制台不会因等待遥测而显得卡顿。
-		for {
+		// 把随响应一起到达的遥测事件打印出来再回到提示符；上限 8 帧防高频事件卡死 REPL。
+		for drained := 0; drained < 8; drained++ {
 			ev, ok, err := conn.Poll(30 * time.Millisecond)
 			if err != nil || !ok {
 				break
@@ -102,11 +112,9 @@ func run() int {
 	return 0
 }
 
-// printEvent 把主动上报的遥测事件渲染成一行紧凑文本。过滤只检查 TYPE_EVT +
-// CMD_EVT_TELEMETRY，未校验 DEV 是否为 DEV_SYSTEM：其他设备同 Cmd 号的 16 字节
-// 事件也会被按遥测解析打印。距离 0xFFFF 是固件的“本次读数无效”约定。
+// printEvent 把主动上报的遥测事件渲染成一行紧凑文本。
 func printEvent(f protocol.Frame) {
-	if f.Type != protocol.TYPE_EVT || f.Cmd != protocol.CMD_EVT_TELEMETRY {
+	if f.Type != protocol.TYPE_EVT || f.Dev != protocol.DEV_SYSTEM || f.Cmd != protocol.CMD_EVT_TELEMETRY {
 		return
 	}
 	t, ok := protocol.DecodeTelemetry(f)

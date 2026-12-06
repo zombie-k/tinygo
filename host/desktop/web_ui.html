@@ -63,9 +63,9 @@
       <h2>驾驶、档位与云台</h2>
       <div class="row"><span>油门 (%)</span><input id="sThr" type="range" min="-100" max="100" value="0" oninput="sendDrive()"><span id="vThr">0</span></div>
       <div class="row"><span>转向</span><input id="sTrn" type="range" min="-100" max="100" value="0" oninput="sendDrive()"><span id="vTrn">0</span></div>
-      <div class="row"><span>速度档 Lv</span><input id="sLvl" type="range" min="0" max="90" step="5" value="40" oninput="vLvl.textContent=this.value;cmd({action:'level',level:+this.value})"><span id="vLvl">40</span></div>
-      <div class="row"><span>转向舵机°</span><input id="sStr" type="range" min="0" max="180" value="90" oninput="vStr.textContent=this.value;cmd({action:'steer',angle:+this.value})"><span id="vStr">90</span></div>
-      <div class="row"><span>声呐云台°</span><input id="sSon" type="range" min="0" max="180" value="90" oninput="vSon.textContent=this.value;cmd({action:'sonar',angle:+this.value})"><span id="vSon">90</span></div>
+      <div class="row"><span>速度档 Lv</span><input id="sLvl" type="range" min="0" max="90" step="5" value="40" oninput="vLvl.textContent=this.value;sendThrottled('lvl',{action:'level',level:+this.value})"><span id="vLvl">40</span></div>
+      <div class="row"><span>转向舵机°</span><input id="sStr" type="range" min="0" max="180" value="90" oninput="vStr.textContent=this.value;sendThrottled('str',{action:'steer',angle:+this.value})"><span id="vStr">90</span></div>
+      <div class="row"><span>声呐云台°</span><input id="sSon" type="range" min="0" max="180" value="90" oninput="vSon.textContent=this.value;sendThrottled('son',{action:'sonar',angle:+this.value})"><span id="vSon">90</span></div>
       <div class="bar" style="margin-top:8px">
         <button onclick="cmd({action:'reset_yaw'})">偏航清零</button>
         <button onclick="cmd({action:'ping'})">Ping</button>
@@ -124,22 +124,41 @@ const sThr = document.getElementById("sThr"), sTrn = document.getElementById("sT
 const vThr = document.getElementById("vThr"), vTrn = document.getElementById("vTrn");
 const vLvl = document.getElementById("vLvl"), vStr = document.getElementById("vStr"), vSon = document.getElementById("vSon");
 
+const AUTH_TOKEN = "__AUTH_TOKEN__";
+const _throttleTimers = {};
+
 async function cmd(body) {
   try {
-    await fetch("/api/cmd", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+    await fetch("/api/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Auth-Token": AUTH_TOKEN },
+      body: JSON.stringify(body),
+    });
   } catch (_) {}
+}
+function sendThrottled(key, body, delayMs = 60) {
+  _throttleTimers[key] = body;
+  if (_throttleTimers[key + "_t"]) return;
+  _throttleTimers[key + "_t"] = setTimeout(() => {
+    const latest = _throttleTimers[key];
+    delete _throttleTimers[key + "_t"];
+    if (latest) cmd(latest);
+  }, delayMs);
 }
 function sendDrive() {
   vThr.textContent = sThr.value; vTrn.textContent = sTrn.value;
-  cmd({ action:"drive", throttle:+sThr.value, turn:+sTrn.value });
+  sendThrottled("drive", { action:"drive", throttle:+sThr.value, turn:+sTrn.value });
 }
 async function exportGo() {
   const r = await fetch("/api/export/go"); const d = await r.json();
   if (d.code) window.prompt("复制以下配置到 config.go：", d.code);
 }
 window.addEventListener("keydown", e => {
-  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
-  if (e.code === "Space") { e.preventDefault(); sThr.value = 0; sTrn.value = 0; sendDrive(); cmd({action:"stop"}); }
+  // 拖动 range 滑块时仍必须响应空格急停，仅在输入文本/数字框时豁免
+  const t = e.target;
+  const typing = t && (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && ["text", "number", "password", "search"].includes(t.type)));
+  if (typing) return;
+  if (e.code === "Space") { e.preventDefault(); sThr.value = 0; sTrn.value = 0; vThr.textContent = "0"; vTrn.textContent = "0"; cmd({action:"stop"}); }
 });
 
 function drawCar(snap) {
@@ -207,7 +226,9 @@ function render(snap) {
   document.getElementById("kSpd").textContent = `${tel.speed_l} / ${tel.speed_r}`;
   document.getElementById("kDist").textContent = `${tel.distance_mm === 0xFFFF ? "--" : tel.distance_mm + "mm"} / ${tel.yaw_deg}°`;
   document.getElementById("statsLbl").textContent = `TX ${snap.stats.tx} / RX ${snap.stats.rx} / TEL ${snap.telemetry_rx_count || 0}`;
-  document.getElementById("logBox").innerHTML = snap.logs.slice().reverse().map(l => `[${l.ts}s][${l.tag}] ${l.msg}`).join("<br>");
+  const logBox = document.getElementById("logBox");
+  logBox.textContent = snap.logs.slice().reverse().map(l => `[${l.ts}s][${l.tag}] ${l.msg}`).join("\n");
+  logBox.style.whiteSpace = "pre-wrap";
   drawCar(snap); drawCharts(snap); drawTune(snap);
 }
 

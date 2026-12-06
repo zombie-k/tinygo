@@ -1,4 +1,4 @@
-package follow
+package vehicle
 
 import (
 	"testing"

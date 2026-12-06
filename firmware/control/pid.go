@@ -14,6 +14,7 @@ type PID struct {
 	integral    int32 // 误差累加和 Σe
 	maxIntegral int32 // 积分项绝对值限幅
 	prevError   int32 // 上一次 ComputeError 的误差
+	hasPrev     bool  // 首拍/Reset 后为 false，避免首拍微分冲击
 }
 
 // NewPID 构造 PID 控制器。增益 ×1000；maxIntegral 是积分累加和的绝对值
@@ -39,6 +40,13 @@ func SetPID(p *PID, kp, ki, kd int32) {
 func (p *PID) Reset() {
 	p.integral = 0
 	p.prevError = 0
+	p.hasPrev = false
+}
+
+// ClearDerivative 仅清除上拍误差基线（保留积分），用于丢线跳变 ±300 时抑制微分尖峰。
+func (p *PID) ClearDerivative() {
+	p.prevError = 0
+	p.hasPrev = false
 }
 
 // ComputeError 对已算好的误差执行一步 PID（调用方已完成 target-current，
@@ -64,8 +72,12 @@ func (p *PID) ComputeErrorDt(err, dtMs int32) int32 {
 		p.integral = -p.maxIntegral
 	}
 
-	derivative := (err - p.prevError) * 10 / dtMs
+	var derivative int32
+	if p.hasPrev {
+		derivative = (err - p.prevError) * 10 / dtMs
+	}
 	p.prevError = err
+	p.hasPrev = true
 
 	return p.Kp*err + p.Ki*p.integral + p.Kd*derivative
 }

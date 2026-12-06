@@ -6,6 +6,7 @@ import (
 	"machine"
 	"time"
 
+	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/comm"
 	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
@@ -37,6 +38,9 @@ func BootSequence(uart *machine.UART, led machine.Pin, banner string) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	uart.Write([]byte(banner))
+	uart.Write([]byte("[STM32] reset="))
+	uart.Write([]byte(board.TakeResetReason()))
+	uart.Write([]byte("\r\n"))
 	if dwt.Enable() {
 		uart.Write([]byte("[STM32] DWT enabled\r\n"))
 	}
@@ -62,7 +66,8 @@ func (g *TickGrid) Next() int64 {
 	if d := g.next.Sub(time.Now()); d > 0 {
 		time.Sleep(d)
 	} else if d <= -g.period {
-		g.next = time.Now().Add(g.period)
+		// 对齐到当前时刻，避免下一次 Next 再加一拍造成 2×period 双倍休眠。
+		g.next = time.Now()
 	}
 	return time.Now().Sub(g.start).Milliseconds()
 }
@@ -88,6 +93,7 @@ func UARTReceiverTask(uart *machine.UART, mailbox *protocol.Mailbox) {
 }
 
 // DrainMailbox 从邮箱弹出最多 MAX_BATCH 帧到调用方栈数组，返回弹出数量。
+// 若满队期间发生过带外紧急 Stop，保证在当拍批次末尾注入一条 System.Stop，绝不丢失急停。
 func DrainMailbox(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame) int {
 	n := 0
 	for n < len(dst) {
@@ -97,6 +103,15 @@ func DrainMailbox(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame
 		}
 		dst[n] = f
 		n++
+	}
+	if mailbox.TakeEmergencyStop() {
+		stopFrame := protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 0, nil)
+		if n < len(dst) {
+			dst[n] = stopFrame
+			n++
+		} else {
+			dst[len(dst)-1] = stopFrame
+		}
 	}
 	return n
 }
@@ -212,8 +227,10 @@ func (r *PS2Reader) Input(attempted bool) control.PS2Input {
 }
 
 // EncoderTracker 封装双轮编码器 50ms 采样（丢弃首个不完整窗口，并输出 counts/s）。
+// SignL/SignR 用于遥测/UI 方向归一化（0 视为 +1）；DeltaL/DeltaR 保持原始计数供 SpeedState 使用。
 type EncoderTracker struct {
 	Left, Right    *encoder.HardwareEncoder
+	SignL, SignR   int32
 	DeltaL, DeltaR int32
 	CPSL, CPSR     int16
 	primed         bool
@@ -243,8 +260,15 @@ func (e *EncoderTracker) Read(periodMs int32) bool {
 	} else {
 		e.DeltaR = 0
 	}
-	e.CPSL = CountsPerSec(e.DeltaL, periodMs)
-	e.CPSR = CountsPerSec(e.DeltaR, periodMs)
+	signL, signR := e.SignL, e.SignR
+	if signL == 0 {
+		signL = 1
+	}
+	if signR == 0 {
+		signR = 1
+	}
+	e.CPSL = CountsPerSec(e.DeltaL*signL, periodMs)
+	e.CPSR = CountsPerSec(e.DeltaR*signR, periodMs)
 	return true
 }
 
@@ -254,6 +278,7 @@ type DisplayRunner struct {
 	OK          bool
 	fails       uint8
 	dirty       bool
+	dmaInFlight bool
 	lastDrawMs  int64
 	lastFlushMs int64
 	dmaStartMs  int64
@@ -263,6 +288,8 @@ type DisplayRunner struct {
 func (r *DisplayRunner) Init(dev *oled.Device, drawIntervalMs, flushIntervalMs int64) {
 	r.Dev = dev
 	r.OK = dev != nil
+	r.fails = 0
+	r.dmaInFlight = false
 	r.lastDrawMs = -drawIntervalMs
 	r.lastFlushMs = -flushIntervalMs
 	r.dmaStartMs = 0
@@ -273,14 +300,24 @@ func (r *DisplayRunner) Busy() bool {
 	return r.Dev != nil && r.Dev.Busy()
 }
 
-// Service 推进一拍显示调度：超时强断 → 定时重绘 → 非阻塞启动 DMA → 5 次失败降级关闭。
+// Service 推进一拍显示调度：超时强断 → 定时重绘 → 非阻塞启动 DMA → 5 次失败/超时降级关闭。
 func (r *DisplayRunner) Service(nowMs, drawIntervalMs, flushIntervalMs, dmaAbortMs int64, draw func(*oled.Device)) {
 	if !r.OK || r.Dev == nil {
 		return
 	}
-	if r.Dev.Busy() && r.dmaStartMs != 0 && nowMs-r.dmaStartMs >= dmaAbortMs {
-		oled.AbortDMA()
-		r.dmaStartMs = 0
+	if r.dmaInFlight {
+		if !r.Dev.Busy() {
+			// 上一帧 DMA 干净完成，清零失败计数
+			r.dmaInFlight = false
+			r.fails = 0
+		} else if nowMs-r.dmaStartMs >= dmaAbortMs {
+			oled.AbortDMA()
+			r.dmaInFlight = false
+			r.recordFail()
+			if !r.OK {
+				return
+			}
+		}
 	}
 	if nowMs-r.lastDrawMs >= drawIntervalMs {
 		r.lastDrawMs = nowMs
@@ -293,14 +330,18 @@ func (r *DisplayRunner) Service(nowMs, drawIntervalMs, flushIntervalMs, dmaAbort
 	r.lastFlushMs = nowMs
 	if r.Dev.FlushAsync() {
 		r.dmaStartMs = nowMs
+		r.dmaInFlight = true
 		r.dirty = false
-		r.fails = 0
 		return
 	}
 	if r.Dev.Busy() {
 		return
 	}
-	r.dmaStartMs = 0
+	r.dmaInFlight = false
+	r.recordFail()
+}
+
+func (r *DisplayRunner) recordFail() {
 	if r.fails < 255 {
 		r.fails++
 		if r.fails >= 5 {
@@ -367,7 +408,7 @@ func SendTelemetry(
 			t.LineMask |= 1 << uint(i)
 		}
 	}
-	t.YawCenti = ClampInt16(in.YawCentiDeg)
+	t.YawCenti = WrapYawCenti(in.YawCentiDeg)
 	t.EncL = encL
 	t.EncR = encR
 

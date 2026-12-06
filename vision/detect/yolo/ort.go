@@ -1,0 +1,200 @@
+//go:build ort
+
+package yolo
+
+import (
+	"fmt"
+	"image"
+
+	ort "github.com/yalue/onnxruntime_go"
+	"github.com/zombie-k/tinygo/vision/detect"
+)
+
+// 编译期接口断言：确保 *Detector 完整实现 detect.Detector。
+var _ detect.Detector = (*Detector)(nil)
+
+func init() {
+	// 将 YOLO ORT 推理工厂注册到 detect 注册表。
+	detect.RegisterFactory(Kind, func(modelPath string, inputs, outputs []ort.InputOutputInfo) (detect.Detector, error) {
+		return newFromIO(modelPath, inputs, outputs)
+	})
+}
+
+// Detector 是基于 ONNX Runtime 的 YOLOv8n / YOLO11n 行人检测器实现。
+type Detector struct {
+	sess         *ort.AdvancedSession
+	opts         *ort.SessionOptions
+	input        *ort.Tensor[float32]
+	output       *ort.Tensor[float32]
+	inputSize    int
+	channels     int
+	anchors      int
+	channelMajor bool
+	minScore     float64
+	transposeBuf []float32 // 复用转置缓冲，避免 !channelMajor 时每帧分配大块内存
+}
+
+// New 直接加载 YOLO ONNX 模型并创建检测器（不经过自动路由）。
+func New(modelPath, sharedLib string) (*Detector, error) {
+	if err := detect.EnsureORT(sharedLib); err != nil {
+		return nil, err
+	}
+	inputs, outputs, err := detect.InspectModelIO(modelPath)
+	if err != nil {
+		return nil, err
+	}
+	return newFromIO(modelPath, inputs, outputs)
+}
+
+func newFromIO(modelPath string, inputs, outputs []ort.InputOutputInfo) (*Detector, error) {
+	layout, err := ParseLayout(detect.ToTensorIOs(inputs), detect.ToTensorIOs(outputs))
+	if err != nil {
+		return nil, fmt.Errorf("yolo: %w", err)
+	}
+	inName, outName := inputs[0].Name, outputs[0].Name
+	if inName == "" {
+		inName = "images"
+	}
+	if outName == "" {
+		outName = "output0"
+	}
+
+	inTensor, err := ort.NewEmptyTensor[float32](ort.NewShape(1, 3, int64(layout.InputSize), int64(layout.InputSize)))
+	if err != nil {
+		return nil, fmt.Errorf("yolo: create input tensor: %w", err)
+	}
+	outTensor, err := ort.NewEmptyTensor[float32](outputs[0].Dimensions)
+	if err != nil {
+		_ = inTensor.Destroy()
+		return nil, fmt.Errorf("yolo: create output tensor: %w", err)
+	}
+	opts, err := detect.NewDefaultSessionOptions()
+	if err != nil {
+		_ = inTensor.Destroy()
+		_ = outTensor.Destroy()
+		return nil, fmt.Errorf("yolo: create session options: %w", err)
+	}
+	sess, err := ort.NewAdvancedSession(modelPath,
+		[]string{inName}, []string{outName},
+		[]ort.Value{inTensor}, []ort.Value{outTensor}, opts)
+	if err != nil {
+		_ = opts.Destroy()
+		_ = inTensor.Destroy()
+		_ = outTensor.Destroy()
+		return nil, fmt.Errorf("yolo: create session: %w", err)
+	}
+
+	var tbuf []float32
+	if !layout.ChannelMajor {
+		tbuf = make([]float32, layout.Channels*layout.Anchors)
+	}
+	return &Detector{
+		sess:         sess,
+		opts:         opts,
+		input:        inTensor,
+		output:       outTensor,
+		inputSize:    layout.InputSize,
+		channels:     layout.Channels,
+		anchors:      layout.Anchors,
+		channelMajor: layout.ChannelMajor,
+		minScore:     DefaultDecodeMinScore,
+		transposeBuf: tbuf,
+	}, nil
+}
+
+// Name 返回模型可读名称，如 "yolo(320x320)"。
+func (d *Detector) Name() string {
+	return fmt.Sprintf("yolo(%dx%d)", d.inputSize, d.inputSize)
+}
+
+// Kind 返回 yolo.Kind。
+func (d *Detector) Kind() detect.Kind {
+	return Kind
+}
+
+// Target 返回 detect.TargetPerson。
+func (d *Detector) Target() detect.TargetProfile {
+	return detect.TargetPerson
+}
+
+// SetMinScore 设置解码置信度预筛下限，范围 (0, 1)。
+func (d *Detector) SetMinScore(score float64) {
+	if score > 0 && score < 1 {
+		d.minScore = score
+	}
+}
+
+// Detect 对标准库 image.Image 执行前处理、推理与解码。
+func (d *Detector) Detect(img image.Image) ([]detect.Box, error) {
+	if img == nil {
+		return nil, nil
+	}
+	b := img.Bounds()
+	scale, padX, padY := FillInput(img, d.input.GetData(), d.inputSize)
+	return d.runAndDecode(scale, padX, padY, float64(b.Dx()), float64(b.Dy()))
+}
+
+// DetectBGR 直接对连续 BGR/BGRA 帧执行零分配双线性 letterbox 与推理。
+func (d *Detector) DetectBGR(frame detect.RawFrame) ([]detect.Box, error) {
+	scale, padX, padY := FillInputBGR(frame, d.input.GetData(), d.inputSize)
+	return d.runAndDecode(scale, padX, padY, float64(frame.W), float64(frame.H))
+}
+
+func (d *Detector) runAndDecode(scale, padX, padY, frameW, frameH float64) ([]detect.Box, error) {
+	if scale <= 0 {
+		return nil, nil
+	}
+	if err := d.sess.Run(); err != nil {
+		return nil, err
+	}
+	raw := d.output.GetData()
+	data := raw
+	if !d.channelMajor {
+		if len(d.transposeBuf) == d.channels*d.anchors {
+			for a := 0; a < d.anchors; a++ {
+				base := a * d.channels
+				for c := 0; c < d.channels; c++ {
+					d.transposeBuf[c*d.anchors+a] = raw[base+c]
+				}
+			}
+			data = d.transposeBuf
+		} else {
+			data = ToChannelsFirst(raw, d.channels, d.anchors)
+		}
+	}
+	minSc := d.minScore
+	if minSc <= 0 {
+		minSc = DefaultDecodeMinScore
+	}
+	boxes := Decode(data, d.anchors, minSc)
+	boxes = detect.NMS(boxes, DefaultNMSIoU)
+	for i := range boxes {
+		boxes[i] = detect.ClipBox(MapBox(boxes[i], scale, padX, padY), frameW, frameH)
+	}
+	return boxes, nil
+}
+
+// Close 幂等释放推理会话与张量资源。
+func (d *Detector) Close() error {
+	if d == nil {
+		return nil
+	}
+	var err error
+	if d.sess != nil {
+		err = d.sess.Destroy()
+		d.sess = nil
+	}
+	if d.opts != nil {
+		_ = d.opts.Destroy()
+		d.opts = nil
+	}
+	if d.input != nil {
+		_ = d.input.Destroy()
+		d.input = nil
+	}
+	if d.output != nil {
+		_ = d.output.Destroy()
+		d.output = nil
+	}
+	return err
+}

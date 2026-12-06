@@ -1,8 +1,10 @@
-package follow
+package vehicle
 
 import (
 	"testing"
 	"time"
+
+	"github.com/zombie-k/tinygo/vision/follow"
 )
 
 func TestDrivePeriodLeavesFourMisses(t *testing.T) {
@@ -15,42 +17,41 @@ func TestDrivePeriodLeavesFourMisses(t *testing.T) {
 }
 
 func TestShouldSendDrive(t *testing.T) {
-	same := Command{Throttle: 25}
+	same := follow.Command{Throttle: 25}
 	if ShouldSendDrive(same, same, 99*time.Millisecond) {
 		t.Fatal("99ms")
 	}
 	if !ShouldSendDrive(same, same, 100*time.Millisecond) {
 		t.Fatal("100ms")
 	}
-	if !ShouldSendDrive(Command{Throttle: 25}, Command{}, time.Millisecond) {
+	if !ShouldSendDrive(follow.Command{Throttle: 25}, follow.Command{}, time.Millisecond) {
 		t.Fatal("change")
 	}
-	// 只改俯仰不能提前发驾驶帧，否则会把“舵机在动”误当成新的底盘指令。
-	pitchOnly := Command{Throttle: 25, PitchSet: true, Pitch: 88}
-	if ShouldSendDrive(same, pitchOnly, time.Millisecond) {
-		t.Fatal("pitch must not force a drive frame")
+	gimbalOnly := follow.Command{Throttle: 25, PitchSet: true, Pitch: 88, YawSet: true, Yaw: 95}
+	if ShouldSendDrive(same, gimbalOnly, time.Millisecond) {
+		t.Fatal("gimbal must not force a drive frame")
 	}
 }
 
-func TestShouldSendPitch(t *testing.T) {
-	none := Command{Throttle: 25}
-	aimed := Command{Throttle: 25, PitchSet: true, Pitch: 88}
-	if ShouldSendPitch(none, none, DrivePeriod) {
+func TestShouldSendGimbal(t *testing.T) {
+	none := follow.Command{Throttle: 25}
+	aimed := follow.Command{Throttle: 25, PitchSet: true, Pitch: 88, YawSet: true, Yaw: 96}
+	if ShouldSendGimbal(none, none, DrivePeriod) {
 		t.Fatal("unset")
 	}
-	if !ShouldSendPitch(none, aimed, time.Millisecond) {
+	if !ShouldSendGimbal(none, aimed, time.Millisecond) {
 		t.Fatal("first angle")
 	}
-	if ShouldSendPitch(aimed, aimed, 99*time.Millisecond) {
+	if ShouldSendGimbal(aimed, aimed, 99*time.Millisecond) {
 		t.Fatal("99ms")
 	}
-	if !ShouldSendPitch(aimed, aimed, DrivePeriod) {
+	if !ShouldSendGimbal(aimed, aimed, DrivePeriod) {
 		t.Fatal("100ms")
 	}
-	moved := aimed
-	moved.Pitch = 86
-	if !ShouldSendPitch(aimed, moved, time.Millisecond) {
-		t.Fatal("angle changed")
+	yawMoved := aimed
+	yawMoved.Yaw = 100
+	if !ShouldSendGimbal(aimed, yawMoved, time.Millisecond) {
+		t.Fatal("yaw changed")
 	}
 }
 

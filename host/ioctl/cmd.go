@@ -80,7 +80,7 @@ func run(argv []string) int {
 	// Status 的 bit4 是能力位 HasIMU，用 StatusFlagNames 渲染成 imu_cap；
 	// 遥测同名位是 IMU 健康，仍用 FlagNames 渲染成 imu。
 	fmt.Println(link.FormatReply(resp))
-	if resp.Cmd == protocol.CMD_SYSTEM_STATUS {
+	if resp.Dev == protocol.DEV_SYSTEM && resp.Cmd == protocol.CMD_SYSTEM_STATUS {
 		if st, ok := link.DecodeStatus(resp); ok {
 			fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
 				link.ModeName(st.Mode), st.Armed, st.Level, link.StatusFlagNames(st.Flags))

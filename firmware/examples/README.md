@@ -18,10 +18,12 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612 + PS2 + OLED | TIM4 20kHz PWM；PS2 PA5..PA2；OLED 0x3C；须 TIM1 节拍补丁 | START 解锁；十字键↑↓油门 ←→差速；○ 上锁；× 刹车 |
+| `motor_lr` | TB6612 + 编码器 + PS2 + OLED（左右轮独立） | TIM4 20kHz + TIM3/TIM2 编码器（50ms）；不做混控 | START 解锁；左 ↑/↓/LY、右 △/□/RY；L1/R1 调档、L2 清零；自动判编码器通断/左右反接/相序 |
 | `manual_ps2` | motor + servo_ps2 合并 | 电机 + PCA9685 ch0/ch15 + PS2 + OLED；须 TIM1 节拍 | 十字键开车、RY 云台；START 解锁；○ 停+回中 |
 | `manual_motor_sonar` | manual_ps2 + 超声 + 编码闭环 | 同上 + PB10/PB11；TIM3/TIM2 正交解码；follow 同一组 SpeedConfig | 开车方式同 manual_ps2；OLED 出 mm 和速度环 PWM |
 | `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
+| `turn_calib` | 差速原地转向 + MPU6050 角度标定 | TIM4 电机 + I2C1 MPU6050/OLED + PS2/串口单键 | 复现 `avoid.go` 转向判据；输出切停角、停稳角、过冲角与耗时，支持动态调容差/转速/刹车方式 |
 | `speed_pid_tune` | 速度环自动调参 | 电机+编码器+OLED；须架起车轮；TIM1 节拍补丁 | Sign/MaxPulses/MinPWM → Kp/Ki 扫描；UART 出 SpeedConfig |
 | `sonar` | HC-SR04 + PS2 + 云台 + OLED | Trig/Echo=PB10/PB11；PCA9685 ch15；PS2 PA5..PA2；OLED 0x3C | RY 云台；○/START 回中；OLED/串口出 mm |
 | `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |

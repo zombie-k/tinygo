@@ -1,7 +1,9 @@
-# 当前状态分析（2026-11-24 扁平重构后）
+# 当前状态分析（2026-12-03 全栈安全与控制审计修复后）
 
-- 基线：扁平共享落地后的工作树（`firmware/{akeman,arcade,board,control,comm,driver,examples}`
-  + `pkg/protocol` + `pkg/textfmt` + `host/*`）；旧 `pkg/*`、`sensor/*` 在 `legacy/`。
+> **2026-12-03 同步说明**：当前生产入口已扩展为四车（`firmware/app/{akeman,arcade,tt,follow}`）并收敛至共享运行时 `firmware/internal/apprun`；已接入 STM32F103 IWDG 独立看门狗（标称 1500ms、先启动 LSI 后写分频/重装）、`AVOID_MAX_TOTAL_MS=10s` 避障总超时与 100ms 停稳短路刹车、速度环重构为“前馈+位置式 P/D+条件积分（消除 `corr` 饱和中毒反向急刹）”、PS2 真单次快读与有界恢复、OLED DMA NVIC/开漏恢复加固、`Decoder` 回退重同步与 `Mailbox` 带外急停，以及视觉跟随 `FrameSlot` 加锁、`[55°,125°]` 双端俯仰限位、采图时间戳与上位机 Auto-Tune 急停/Web 鉴权修复。下表其余历史修复记录保留供追溯。
+
+- 基线：扁平共享落地后的工作树（`firmware/app/{akeman,arcade,tt,follow}` + `firmware/{board,control,comm,driver,internal/apprun}`
+  + `pkg/protocol` + `pkg/textfmt` + `host/*` + `vision/{follow,sim}`）；旧 `pkg/*`、`sensor/*` 在 `legacy/`。
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2。
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`。
 - 本文只描述**当前代码事实**；需求条目见 [`requirements.md`](requirements.md)，实现细节见 `implementation.md`。

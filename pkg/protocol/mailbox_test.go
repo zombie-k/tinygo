@@ -85,3 +85,29 @@ func TestMailboxConcurrentSPSC(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestMailboxFullPreservesEmergencyStop(t *testing.T) {
+	var m Mailbox
+	for i := 0; i < MAILBOX_CAP; i++ {
+		if !m.Push(NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_DRIVE, uint8(i), []byte{50, 0})) {
+			t.Fatalf("push %d failed", i)
+		}
+	}
+	// 满队后再推急停帧：虽然环形槽位满返回 false，但带外 stopLatched 与 overflow 必须置位。
+	stop := NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_STOP, 99, nil)
+	if m.Push(stop) {
+		t.Fatal("expected Push to return false when full")
+	}
+	if !m.TakeOverflow() {
+		t.Fatal("expected TakeOverflow true")
+	}
+	if m.TakeOverflow() {
+		t.Fatal("expected second TakeOverflow false")
+	}
+	if !m.TakeEmergencyStop() {
+		t.Fatal("expected TakeEmergencyStop true after full-ring stop")
+	}
+	if m.TakeEmergencyStop() {
+		t.Fatal("expected second TakeEmergencyStop false")
+	}
+}

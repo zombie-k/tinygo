@@ -18,15 +18,15 @@ import (
 // 该函数只操作 SCL/SDA 两根 GPIO；结束后两脚保持高电平，随后 Configure
 // 会把它们切回复用开漏。不要在正常刷屏过程中调用。
 func RecoverI2C(scl, sda machine.Pin) {
-	// 调用方必须在 I2C Configure 之前调用；GPIO 模式会覆盖复用功能。
-	// 不直接写 I2C1 寄存器，避免在 I2C 时钟尚未使能时访问外设。
-	scl.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	scl.Low()
-	sda.Low()
+	// 调用方必须在 I2C Configure 之前调用；使用开漏输出避免从机拉低 SDA/SCL 时形成推挽短路。
+	const openDrain = machine.PinOutput | machine.PinOutputModeGPOpenDrain
+	scl.Configure(machine.PinConfig{Mode: openDrain})
+	sda.Configure(machine.PinConfig{Mode: openDrain})
+	// 先释放两条线（开漏输出高 = 释放给上拉电阻），再以输入读回 SDA 电平。
+	scl.High()
+	sda.High()
 	time.Sleep(5 * time.Microsecond)
 
-	// 先释放 SDA（上拉输入），SCL 输出高；若 SDA 已高则无需恢复。
-	scl.High()
 	sda.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
 	time.Sleep(5 * time.Microsecond)
 
@@ -41,10 +41,10 @@ func RecoverI2C(scl, sda machine.Pin) {
 		time.Sleep(5 * time.Microsecond)
 	}
 
-	// 生成 STOP：SCL 低时拉低 SDA，SCL 高时释放 SDA。
+	// 生成 STOP：SCL 低时拉低 SDA，SCL 高时释放 SDA（全程开漏）。
 	scl.Low()
 	time.Sleep(5 * time.Microsecond)
-	sda.Configure(machine.PinConfig{Mode: machine.PinOutput})
+	sda.Configure(machine.PinConfig{Mode: openDrain})
 	sda.Low()
 	time.Sleep(5 * time.Microsecond)
 	scl.High()

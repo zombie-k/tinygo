@@ -120,11 +120,18 @@ func TestAvoidIdleCruiseAndTrigger(t *testing.T) {
 		t.Fatalf("invalid phase=%d", bad.Phase)
 	}
 
-	// 即使声呐无读数，任一 IR 见障碍也应触发。
+	// 即使声呐无读数，任一 IR 见障碍（且处于巡航速度 >0）也应触发。
 	var ir AvoidState
-	UpdateAvoid(&ir, AvoidInput{NowMs: 0, DistValid: false, IRLeft: true, Armed: true, Config: cfg})
+	UpdateAvoid(&ir, AvoidInput{NowMs: 0, DistValid: false, IRLeft: true, Armed: true, CruiseThrottle: 40, Config: cfg})
 	if ir.Phase != AVOID_STOPPING {
 		t.Fatalf("ir phase=%d", ir.Phase)
+	}
+
+	// Level==0 静止武装时，即使有 IR/声呐障碍也不应原地触发 50% 避障转向。
+	var idle AvoidState
+	UpdateAvoid(&idle, AvoidInput{NowMs: 0, DistValid: true, DistMM: 100, IRLeft: true, Armed: true, CruiseThrottle: 0, Config: cfg})
+	if idle.Phase != AVOID_IDLE {
+		t.Fatalf("zero-cruise should not trigger avoid, phase=%d", idle.Phase)
 	}
 }
 
@@ -336,8 +343,14 @@ func TestAvoidCooldownReturnsToIdle(t *testing.T) {
 	st := AvoidState{Phase: AVOID_COOLDOWN, CooldownStartMs: 1000, PhaseStartMs: 1000}
 
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 1299, Armed: true, CruiseThrottle: 40, Config: cfg})
-	if st.Phase != AVOID_COOLDOWN || !out.Avoiding || out.Left != 0 || out.Right != 0 {
-		t.Fatalf("cooldown phase=%d out=%+v", st.Phase, out)
+	if st.Phase != AVOID_COOLDOWN || !out.Avoiding || out.Left != 0 || out.Right != 0 || out.Brake {
+		t.Fatalf("cooldown late phase=%d out=%+v", st.Phase, out)
+	}
+
+	// 刚进入 Cooldown 前 AVOID_TURN_BRAKE_MS 内应保持短路刹车，压低转向惯性过冲。
+	early := UpdateAvoid(&st, AvoidInput{NowMs: 1000 + AVOID_TURN_BRAKE_MS - 1, Armed: true, CruiseThrottle: 40, Config: cfg})
+	if !early.Brake || !early.Avoiding {
+		t.Fatalf("cooldown early brake want true: %+v", early)
 	}
 
 	out = UpdateAvoid(&st, AvoidInput{NowMs: 1300, Armed: true, DistMM: 999, DistValid: true, CruiseThrottle: 40, Config: cfg})

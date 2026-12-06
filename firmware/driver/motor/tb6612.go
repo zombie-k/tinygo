@@ -21,7 +21,7 @@ type TB6612 struct {
 	ain1, ain2 machine.Pin // 左电机方向
 	bin1, bin2 machine.Pin // 右电机方向
 
-	pwm      machine.TIM
+	pwm      *machine.TIM
 	chA, chB uint8  // 左、右 PWM 通道号
 	top      uint32 // 构造时缓存的周期计数上限
 	calib    Calib
@@ -31,7 +31,7 @@ type TB6612 struct {
 // HasSTBY=false 时 STBY 引脚不会被配置或驱动，适用于 STBY 焊死接 3.3V 的
 // 模块；若模块把 STBY 引出到 GPIO，必须置 true，否则电机不会转。
 type Config struct {
-	PWM      machine.TIM
+	PWM      *machine.TIM
 	PWMA     machine.Pin
 	PWMB     machine.Pin
 	AIN1     machine.Pin
@@ -57,6 +57,9 @@ func NewTB6612(cfg Config) *TB6612 {
 		cfg.STBY.High() // STBY 低电平会让 H 桥进入待机，电机不转
 	}
 
+	if cfg.PWM == nil {
+		panic("motor: nil PWM timer")
+	}
 	period := cfg.PeriodNs
 	if period == 0 {
 		period = PERIOD_20KHZ

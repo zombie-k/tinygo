@@ -143,15 +143,17 @@ const (
 	ST_TAIL
 )
 
-// Decoder 是逐字节帧解码器（状态机）。任何校验失败后都会回到搜索 AA 55
-// 同步头的状态，因此噪声或截断的字节流不会把它卡住。零值即可使用；每个
-// 解码器只允许单个 goroutine 使用。crc 是 VER..已收 PAYLOAD 的运行 CRC，
-// n 是当前帧已收的载荷字节数。
+// Decoder 是带零分配回退重同步缓冲的逐字节帧解码器。
+// 任意校验失败（VER/TYPE/LEN/CRC/TAIL）时，从候选缓冲下标 1 起重新扫描下一组
+// AA 55 并回放已缓冲字节，避免截断或噪声帧吞掉紧随其后的合法帧（例如紧急 Stop）。
+// 零值即可使用；每个解码器只允许单个 goroutine 使用。
 type Decoder struct {
 	state uint8
 	f     Frame
 	n     uint8 // payload bytes received so far
 	crc   byte  // running CRC over VER..received payload
+	raw   [MAX_FRAME]byte
+	rawN  uint8
 }
 
 // NewDecoder 返回一个可立即喂字节的解码器（等价于零值）。
@@ -163,50 +165,79 @@ func NewDecoder() Decoder {
 // (Frame{}, false)。对任意字节值都不会 panic、不会分配内存。调用方应在
 // UART 接收循环中对每个字节调用一次。
 func (d *Decoder) Feed(b byte) (Frame, bool) {
+	if f, ok, failed := d.step(b); ok {
+		return f, true
+	} else if !failed {
+		return Frame{}, false
+	}
+	return d.resyncFromRaw()
+}
+
+func (d *Decoder) pushRaw(b byte) {
+	if int(d.rawN) < len(d.raw) {
+		d.raw[d.rawN] = b
+		d.rawN++
+	}
+}
+
+func (d *Decoder) step(b byte) (Frame, bool, bool) {
 	switch d.state {
 	case ST_SYNC0:
 		if b == SYNC0 {
+			d.raw[0] = b
+			d.rawN = 1
 			d.state = ST_SYNC1
 		}
 	case ST_SYNC1:
 		switch b {
 		case SYNC1:
+			d.raw[1] = b
+			d.rawN = 2
 			d.crc = 0
 			d.state = ST_VER
 		case SYNC0:
 			// 保持武装：处理 AA AA 55 这类重叠同步序列。
+			d.raw[0] = b
+			d.rawN = 1
 		default:
+			d.rawN = 0
 			d.state = ST_SYNC0
 		}
 	case ST_VER:
+		d.pushRaw(b)
 		if b != VERSION {
-			// 版本不符：整帧作废并重新同步。
-			d.resync(b)
-			return Frame{}, false
+			return Frame{}, false, true
 		}
 		d.crc = crc8Update(d.crc, b)
 		d.state = ST_TYPE
 	case ST_TYPE:
+		d.pushRaw(b)
+		if b != TYPE_REQ && b != TYPE_RSP && b != TYPE_EVT {
+			return Frame{}, false, true
+		}
 		d.f.Type = b
 		d.crc = crc8Update(d.crc, b)
 		d.state = ST_DEV
 	case ST_DEV:
+		d.pushRaw(b)
 		d.f.Dev = b
 		d.crc = crc8Update(d.crc, b)
 		d.state = ST_CMD
 	case ST_CMD:
+		d.pushRaw(b)
 		d.f.Cmd = b
 		d.crc = crc8Update(d.crc, b)
 		d.state = ST_SEQ
 	case ST_SEQ:
+		d.pushRaw(b)
 		d.f.Seq = b
 		d.crc = crc8Update(d.crc, b)
 		d.state = ST_LEN
 	case ST_LEN:
+		d.pushRaw(b)
 		// LEN 超过 32 直接判坏帧，不能把它当长度去吞后续噪声。
 		if b > MAX_PAYLOAD {
-			d.resync(b)
-			return Frame{}, false
+			return Frame{}, false, true
 		}
 		d.f.Len = b
 		d.n = 0
@@ -217,6 +248,7 @@ func (d *Decoder) Feed(b byte) (Frame, bool) {
 			d.state = ST_PAYLOAD
 		}
 	case ST_PAYLOAD:
+		d.pushRaw(b)
 		d.f.Payload[d.n] = b
 		d.n++
 		d.crc = crc8Update(d.crc, b)
@@ -224,32 +256,59 @@ func (d *Decoder) Feed(b byte) (Frame, bool) {
 			d.state = ST_CRC
 		}
 	case ST_CRC:
-		// CRC 不匹配：丢弃整帧并重新同步。
+		d.pushRaw(b)
 		if b != d.crc {
-			d.resync(b)
-			return Frame{}, false
+			return Frame{}, false, true
 		}
 		d.state = ST_TAIL
 	case ST_TAIL:
-		// 帧尾必须是 0xED，否则整帧作废。
+		d.pushRaw(b)
 		if b != TAIL {
-			d.resync(b)
-			return Frame{}, false
+			return Frame{}, false, true
 		}
 		f := d.f
 		d.state = ST_SYNC0
-		return f, true
+		d.rawN = 0
+		return f, true, false
 	}
-	return Frame{}, false
+	return Frame{}, false, false
 }
 
-// resync 在校验失败后回到同步头搜索。若失败字节恰好是 SYNC0，它可能是
-// 下一帧的起始字节，因此保留为潜在帧头而不是丢弃（否则 AA AA 55 中的
-// 第二对会丢一个字节）；否则回到初始状态重新找 AA。
-func (d *Decoder) resync(b byte) {
-	if b == SYNC0 {
-		d.state = ST_SYNC1
-	} else {
+// resyncFromRaw 在当前候选帧失败后，丢弃 raw[0] 并重放剩余候选字节，
+// 确保嵌在坏帧/截断帧内部的合法帧（如紧随其后的紧急 Stop）不会被吞掉。
+func (d *Decoder) resyncFromRaw() (Frame, bool) {
+	var scratch [MAX_FRAME]byte
+	n := int(d.rawN)
+	copy(scratch[:n], d.raw[:n])
+	start := 1
+	for start < n {
+		// 跳到下一个 SYNC0
+		for start < n && scratch[start] != SYNC0 {
+			start++
+		}
+		if start >= n {
+			break
+		}
 		d.state = ST_SYNC0
+		d.rawN = 0
+		failed := false
+		for i := start; i < n; i++ {
+			f, ok, bad := d.step(scratch[i])
+			if ok {
+				return f, true
+			}
+			if bad {
+				failed = true
+				break
+			}
+		}
+		if !failed {
+			// 已停在某个合法前缀状态，等待后续新字节
+			return Frame{}, false
+		}
+		start++
 	}
+	d.state = ST_SYNC0
+	d.rawN = 0
+	return Frame{}, false
 }

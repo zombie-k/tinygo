@@ -49,8 +49,8 @@ func Draw(d *oled.Device, st *control.State) {
 	line = buf[:0]
 	line = append(line, "E:"...)
 	line = textfmt.AppendItoa(line, int(st.Line.LastError))
-	line = append(line, " Raw:"...)
-	line = textfmt.AppendItoa(line, int(frame.Turn))
+	line = append(line, " A:"...)
+	line = apprun.AppendBit(line, st.Line.Active)
 	d.ShowLineBytes(4, line)
 
 	line = buf[:0]

@@ -46,9 +46,9 @@ func TryLock() bool {
 	return atomic.CompareAndSwapUint32(&locked, 0, 1)
 }
 
-// Lock：自旋。Init/Flush 首帧等必须完成的路径用；控制路径也会在抢占后再 Lock。
+// Lock：有界自旋（72MHz 下约 30~50ms 上限，远小于 IWDG 看门狗超时）。
 func Lock() bool {
-	for i := 0; i < 5_000_000; i++ {
+	for i := 0; i < 200_000; i++ {
 		if TryLock() {
 			return true
 		}

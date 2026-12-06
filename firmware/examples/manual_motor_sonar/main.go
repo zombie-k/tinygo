@@ -133,8 +133,8 @@ func main() {
 	})
 	m.Stop()
 
-	encLeft := encoder.NewHardwareEncoder(3, pins.EncLA, pins.EncLB)
-	encRight := encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
+	encLeft := encoder.NewHardwareEncoder(pins.EncLTimer, pins.EncLA, pins.EncLB)
+	encRight := encoder.NewHardwareEncoder(pins.EncRTimer, pins.EncRA, pins.EncRB)
 	speed := control.NewSpeedState(speedCfg)
 
 	pca := pca9685.New(i2c, 0x40)

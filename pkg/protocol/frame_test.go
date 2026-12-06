@@ -407,3 +407,39 @@ func TestFrameConstants(t *testing.T) {
 		t.Fatalf("size constants wrong: %d %d", MAX_PAYLOAD, MAX_FRAME)
 	}
 }
+
+// 回归测试：截断或噪声假头后紧跟合法 Stop 帧时，Decoder 必须从候选缓冲重同步恢复出 Stop 帧。
+func TestDecoderResyncRecoversEmbeddedStop(t *testing.T) {
+	stop := NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_STOP, 9, nil)
+	var stopWire [MAX_FRAME]byte
+	n := Encode(stop, stopWire[:])
+
+	// 伪造一个被截断的合法前缀（声称 LEN=12），紧随其后是真正的 10 字节 Stop 帧
+	stream := []byte{SYNC0, SYNC1, VERSION, TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_DRIVE, 1, 12, 0x11, 0x22}
+	stream = append(stream, stopWire[:n]...)
+	stream = append(stream, 0x00, 0x00, 0x00) // 触发假帧尾部 CRC/TAIL 校验失败
+
+	var d Decoder
+	var got Frame
+	var ok bool
+	for _, b := range stream {
+		if f, matched := d.Feed(b); matched {
+			got = f
+			ok = true
+			break
+		}
+	}
+	if !ok || got.Dev != DEV_SYSTEM || got.Cmd != CMD_SYSTEM_STOP || got.Seq != 9 {
+		t.Fatalf("embedded Stop lost after truncated frame: ok=%v got=%+v", ok, got)
+	}
+}
+
+func TestDecodeTelemetryChecksHeader(t *testing.T) {
+	var p [MAX_PAYLOAD]byte
+	if _, ok := DecodeTelemetry(Frame{Type: TYPE_RSP, Dev: DEV_SYSTEM, Cmd: CMD_EVT_TELEMETRY, Len: TELEMETRY_LEN, Payload: p}); ok {
+		t.Fatal("DecodeTelemetry accepted non-EVT frame")
+	}
+	if _, ok := DecodeTelemetry(Frame{Type: TYPE_EVT, Dev: DEV_CHASSIS, Cmd: CMD_EVT_TELEMETRY, Len: TELEMETRY_LEN, Payload: p}); ok {
+		t.Fatal("DecodeTelemetry accepted non-DEV_SYSTEM frame")
+	}
+}

@@ -100,6 +100,8 @@ type Config struct {
 	AllowLink        bool        // 是否允许进入 Link
 	HasSteeringServo bool        // 是否有转向舵机
 	HasIMU           bool        // 是否有 MPU6050
+	HasEncoders      bool        // 是否有正交编码器（无编码器车型禁止上位机开启速度闭环）
+	HasSonarServo    bool        // 是否有超声扫描舵机（无扫描舵机车型拒绝 CMD_SONAR_SET_SERVO）
 
 	MaxLevel        int16 // 手动/循迹/巡航的最大速度档 [0,100]
 	SteeringGainPct int16 // 手动转向增益百分比
@@ -158,8 +160,8 @@ type Safety struct {
 // 上一帧以来新按下的按钮，二者都是逻辑高有效的掩码，使用 Btn* 常量。
 // Pressed 是边沿数据，必须是单 tick 脉冲：硬件层在未读到新帧的 tick 上清零。
 //
-// 摇杆值已归一化：RY 前向为正（硬件层已反转原始 Y 轴），LX 右向为正，
-// 名义范围 [-100,100]。手动模式下 LY 驱动声呐舵机。
+// 摇杆值已归一化：LY 前向为正（硬件层已反转原始 Y 轴），LX 右向为正，
+// 名义范围 [-100,100]。手动模式下 RY 驱动声呐舵机。
 type PS2Input struct {
 	Attempted bool   // 本 tick 是否尝试读取
 	Present   bool   // 是否读到有效帧
@@ -222,6 +224,9 @@ const (
 	// FLAG_STOPPED 本 tick 的 SELECT 触发了 Stop；重复 SELECT（已 disarm）仍置位，
 	// 应用层据此在每个 SELECT tick 清除主机舵机覆盖。
 	FLAG_STOPPED
+	// FLAG_BRAKE 建议执行器本拍施加短路制动（例如避障 Stopping 100ms 停稳阶段），
+	// 缩短惯性滑行距离；静态未武装保持期不得置位，仍走自由滑行 Stop()。
+	FLAG_BRAKE
 )
 
 // DriveFrame 是一个控制 tick 的硬件无关输出。
@@ -276,17 +281,20 @@ const (
 type AvoidState struct {
 	Phase           AvoidPhase // 当前相位
 	AngleIndex      int        // 当前扫描扇区索引 0..3
-	Dists           [4]int32   // 四个扫描扇区的距离（mm），无效读数记 999
+	Dists           [4]int32   // 四个扫描扇区的距离（mm），无效读数记 0（视为不可通行）
 	TurnLeft        bool       // 本次转向方向
 	TargetCentiDeg  int32      // 转向目标角（0.01°）
 	TurnTimeoutMs   int64      // 本次转向的时间兜底（ms）
 	AvoidStartMs    int64      // 本次避障总启动时间（ms），用于 10s 硬超时兜底
+	HasAvoidStart   bool       // AvoidStartMs 是否已记录（避免 NowMs==0 时失效）
 	PhaseStartMs    int64      // 当前相位开始时间（ms）
 	StartYaw        int32      // 转向起始 yaw（0.01°）
 	CooldownStartMs int64      // 冷却开始时间（ms）
 	CruiseYawSet    bool       // Idle 巡航阶段是否已锁定目标航向
 	CruiseYaw       int32      // Idle 巡航锁定的目标偏航角（0.01°）
-	CruiseIntegral  int64      // 航向保持积分累加器（0.01°·tick），带抗饱和限幅
+	CruiseIntegral  int64      // 航向保持积分累加器（0.01°·10ms），带抗饱和限幅
+	CruiseLastMs    int64      // 上一次航向保持计算时间戳（ms）
+	HasCruiseLastMs bool       // CruiseLastMs 是否有效
 }
 
 // State 是控制器的完整状态。Safety 内嵌，调用方可直接使用 st.Armed、

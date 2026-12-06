@@ -2,3 +2,6 @@
 __pycache__/
 *.pyc
 host/desktop/_pydeps/
+pcb/*
+lib/*
+vision/models/*

@@ -37,8 +37,9 @@ var (
 	mpuCalibrated bool
 	yawCentiDeg   int32
 
-	lastSonarAngle int16
-	sonarAngleSet  bool
+	lastSonarAngle   int16
+	sonarAngleSet    bool
+	sonarMuteUntilMs int64
 
 	hostSonarAngle  int16
 	hostSonarActive bool
@@ -71,6 +72,9 @@ func setup() {
 		Calib:    motorCalib,
 	})
 	drive.Stop()
+	// TIM4.Channel 会读写 AFIO_MAPR，必须在电机初始化后再次关闭 JTAG 以保护 PA15/PB3/PB4 循迹脚。
+	board.DisableJTAG()
+	sonarFlt.MaxGapMs = cfg.SonarValidWindowMs
 
 	lineSensor = line.NewSensor(
 		pins.Tracking1, pins.Tracking2, pins.Tracking3,
@@ -143,7 +147,7 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.NowMs = nowMs
 
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 {
+		if mm := sonar.TryRead(); mm >= 0 && nowMs >= sonarMuteUntilMs {
 			sonarFlt.Push(mm, nowMs)
 		}
 		sonar.Trigger()
@@ -190,7 +194,11 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	lastFrame = f
 
 	if st.Armed && !st.Failsafe {
-		drive.SetSpeed(f.PWML, f.PWMR)
+		if f.Flags&control.FLAG_BRAKE != 0 {
+			drive.Brake()
+		} else {
+			drive.SetSpeed(f.PWML, f.PWMR)
+		}
 	} else {
 		drive.Stop()
 	}
@@ -238,6 +246,7 @@ func setSonarAngle(angle int16) {
 	sonarAngleSet = true
 	if diff >= 5 {
 		sonarFlt.Reset()
+		sonarMuteUntilMs = lastInputs.NowMs + apprun.SonarMuteMs(diff, SONAR_SERVO_BASE_MS, SONAR_SERVO_MS_PER_DEG, SONAR_MUTE_MAX_MS)
 	}
 }
 
@@ -275,6 +284,10 @@ func writeFrame(f protocol.Frame) {
 }
 
 func ServiceDisplay(nowMs int64, st *control.State) {
+	// 避障扫描/转向关键期暂停启动新 OLED 刷新，避免与 MPU6050 及扫描舵机争抢 I2C1。
+	if st.Avoid.Phase != control.AVOID_IDLE {
+		return
+	}
 	dispRun.Service(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, func(d *oled.Device) {
 		Draw(d, st)
 	})

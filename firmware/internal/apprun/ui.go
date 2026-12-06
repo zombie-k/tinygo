@@ -116,6 +116,19 @@ func ClampInt16(v int32) int16 {
 	return int16(v)
 }
 
+// WrapYawCenti 将累计偏航角（0.01°）环绕映射到 [-18000, +18000)，
+// 避免旋转超过 327.67° 后 int16 遥测字段永久饱和锁死。
+func WrapYawCenti(v int32) int16 {
+	const full = 36000
+	m := v % full
+	if m >= 18000 {
+		m -= full
+	} else if m < -18000 {
+		m += full
+	}
+	return int16(m)
+}
+
 // CountsPerSec 把单个采样周期（periodMs）的编码器增量换算成 counts/s 并饱和到 int16。
 func CountsPerSec(delta, periodMs int32) int16 {
 	if periodMs <= 0 {

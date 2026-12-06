@@ -391,7 +391,7 @@
         }
         const maxStep = this.pitchStepForDt(dtS);
         const delta = clamp(p.forwardPitch - this.pitch, -maxStep, maxStep);
-        this.pitch = clamp(this.pitch + delta, 35, 145);
+        this.pitch = clamp(this.pitch + delta, 55, 125);
         return { cmd: { throttle: 0, turn: 0, seen: false, pitch: this.pitch }, dec: emptyDec("RETURN") };
       }
 
@@ -434,16 +434,17 @@
 
       const maxStep = this.pitchStepForDt(dtS);
       const pDelta = clamp(Math.round(vErr * p.pitchGain * p.pitchSign), -maxStep, maxStep);
-      const nextPitch = clamp(this.pitch + pDelta, 35, 145);
+      const nextPitch = clamp(this.pitch + pDelta, 55, 125);
       const moved = nextPitch !== this.pitch;
       this.pitch = nextPitch;
 
       const focal = (p.frameH / 2) / Math.tan((p.vfovDeg * Math.PI / 180) / 2);
       const dBox = sel.h > 1 ? (p.personHeightMM * focal / sel.h) : 0;
-      const depDeg = (this.pitch - p.levelPitch) * p.pitchSign;
+      const depRad = (this.pitch - p.levelPitch) * p.pitchSign * Math.PI / 180 +
+        Math.atan2((sel.y + sel.h / 2) - p.frameH / 2, focal);
       let dPitch = 0;
-      if (Math.abs(depDeg) >= p.minPitchDeg) {
-        const dp = (p.camHeightMM - p.personHeightMM / 2) / Math.tan(depDeg * Math.PI / 180);
+      if (Math.abs(depRad * 180 / Math.PI) >= p.minPitchDeg) {
+        const dp = (p.camHeightMM - p.personHeightMM / 2) / Math.tan(depRad);
         if (dp > 0 && Number.isFinite(dp)) dPitch = dp;
       }
       const disagree = dBox > 0 && dPitch > 0 && Math.abs(dPitch - dBox) / dBox > p.disagreeRatio;
@@ -892,12 +893,12 @@
 
     ctx3.restore();
 
-    // 左上角 3D 状态浮层
-    const dTrue0 = Math.hypot(people[0].x - car.x, people[0].y - car.y);
+    // 左上角 3D 状态浮层（防止 live 丢人时 people 为空抛 TypeError）
+    const dTrue0 = people.length > 0 ? Math.hypot(people[0].x - car.x, people[0].y - car.y) : 0;
     document.getElementById("worldHud").innerHTML =
       `<div><b>Car</b> x=${car.x.toFixed(2)}m y=${car.y.toFixed(2)}m yaw=${(car.yaw * 180 / Math.PI).toFixed(0)}°</div>` +
       `<div><b>Gimbal</b> Pitch=${tracker.pitch}° (α=${((tracker.pitch - params.levelPitch) * params.pitchSign).toFixed(0)}°) · h_cam=${params.camHeightMM}mm</div>` +
-      `<div><b>Person</b> d_true=${dTrue0.toFixed(2)}m · H=${params.personHeightMM}mm</div>` +
+      `<div><b>Person</b> d_true=${people.length > 0 ? dTrue0.toFixed(2) + "m" : "--"} · H=${params.personHeightMM}mm</div>` +
       (cameraFrozen ? `<div style="color:#f87171"><b>[CAMERA FROZEN]</b> 超 300ms 已自动归零油门</div>` : "");
   }
 
@@ -1043,7 +1044,7 @@
       const wy = oy + sy * xb + cy * yc;
       return { x: wx, y: wy, hMM: params.personHeightMM, wM: 0.48, id: b.id, color: isSel ? "#34d399" : "#38bdf8", trail: [] };
     });
-    if (recon.length > 0) people = recon;
+    people = recon;
 
     const sonarMM = computeSonarMM();
     const gated = gateDrive(cmd.throttle, cmd.turn, sonarMM, sonarMM >= 0, 350);
@@ -1076,7 +1077,7 @@
         dBox: d.box_dist_mm || 0,
         dPitch: d.pitch_dist_mm || 0,
         clipped: !!d.bottom_clipped,
-        topClipped: false,
+        topClipped: !!d.top_clipped,
         disagree: !!d.dist_disagree
       },
       gated,
@@ -1106,7 +1107,10 @@
         btn.classList.add("active");
       };
       bridgeWS.onmessage = (ev) => {
-        try { lastBridgeFrame = JSON.parse(ev.data); } catch (_) {}
+        try {
+          lastBridgeFrame = JSON.parse(ev.data);
+          lastBridgeRxMs = performance.now();
+        } catch (_) {}
       };
       bridgeWS.onclose = bridgeWS.onerror = () => {
         bridgeConnected = false;
@@ -1210,12 +1214,16 @@ func DefaultParams(frameW, frameH float64) Params {
 
   resetSim();
   let lastTs = performance.now();
+  let lastBridgeRxMs = 0;
   function loop(ts) {
     const dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
     if (!paused) {
       if (scenario === "live") {
-        if (bridgeConnected && lastBridgeFrame) applyBridgeFrame(lastBridgeFrame, dt);
+        // 桥接帧超过 500ms 未更新时停止继续积分，避免断帧/暂停后车辆无限滑出网格
+        if (bridgeConnected && lastBridgeFrame && (ts - lastBridgeRxMs) < 500) {
+          applyBridgeFrame(lastBridgeFrame, dt);
+        }
       } else {
         stepSim(dt);
       }

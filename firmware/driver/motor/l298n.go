@@ -22,7 +22,7 @@ type L298N struct {
 	in1, in2 machine.Pin // 左电机方向
 	in3, in4 machine.Pin // 右电机方向
 
-	pwm      machine.TIM
+	pwm      *machine.TIM
 	chA, chB uint8  // 左、右 PWM 通道号（ENA/ENB）
 	top      uint32 // 构造时缓存的周期计数上限
 	calib    Calib
@@ -30,7 +30,7 @@ type L298N struct {
 
 // L298NConfig 是 L298N 的板级连接。PeriodNs 单位纳秒，0 表示默认 1 kHz。
 type L298NConfig struct {
-	PWM      machine.TIM
+	PWM      *machine.TIM
 	ENA      machine.Pin // 左电机 PWM 使能
 	ENB      machine.Pin // 右电机 PWM 使能
 	IN1      machine.Pin
@@ -49,6 +49,9 @@ func NewL298N(cfg L298NConfig) *L298N {
 		p.Low()
 	}
 
+	if cfg.PWM == nil {
+		panic("motor: L298N nil PWM timer")
+	}
 	period := cfg.PeriodNs
 	if period == 0 {
 		period = PERIOD_1KHZ

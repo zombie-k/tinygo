@@ -17,7 +17,7 @@ class BtctlTest(unittest.TestCase):
 
     def test_rfcomm_plan_order(self):
         plan = btctl.rfcomm_plan("AA:BB:CC:DD:EE:FF", device=0, channel=1)
-        self.assertEqual(plan[0], ["rfcomm", "release", "0", "AA:BB:CC:DD:EE:FF", "1"])
+        self.assertEqual(plan[0], ["rfcomm", "release", "0"])
         self.assertEqual(plan[1], ["rfcomm", "bind", "0", "AA:BB:CC:DD:EE:FF", "1"])
         self.assertEqual(btctl.format_command(plan[1]),
                          "rfcomm bind 0 AA:BB:CC:DD:EE:FF 1")

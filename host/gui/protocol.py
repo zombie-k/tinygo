@@ -74,6 +74,7 @@ CMD_CHASSIS_SET_HEADING_PI = 0x08  # payload: >HH，左右满速 50ms 脉冲数
 CMD_STEERING_ANGLE = 0x01
 CMD_STEERING_PULSE = 0x02  # payload u16, MICROSECONDS
 CMD_STEERING_CENTER = 0x03
+CMD_STEERING_GIMBAL = 0x04  # payload: [pitch u8, yaw u8] (0..180)
 
 # Sonar / line / IMU 命令。
 CMD_SONAR_READ = 0x01

@@ -57,7 +57,7 @@ python3 host/desktop/autotune.py --simulate
 
 # Ubuntu PC 视觉跟踪可视化调试（不连串口；加 -ws :8765 可实时桥接到 3D 仿真）
 go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
-  -model vision/follow/models/yolov8n-320.onnx -ws :8765
+  -model vision/models/yolo/yolov8n-320.onnx -ws :8765
 
 # Python 版 3D 闭环仿真（离线或 --bridge 实时联动）
 python3 vision/sim/sim3d.py

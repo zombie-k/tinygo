@@ -110,14 +110,18 @@ func IsEnabled() bool {
 	return enabled
 }
 
-// CyclesToNanos 将周期数转换为纳秒
+// CyclesToNanos 将周期数转换为纳秒（饱和到 uint32 上限，防止 >4.29s 时静默回绕为极短时间）
 // 公式: ns = cycles * 1,000,000,000 / Freq
 func CyclesToNanos(cycles uint32) uint32 {
 	if cpuFreq == 0 {
 		return 0
 	}
-	// 使用 uint64 防止乘法溢出
-	return uint32((uint64(cycles) * 1_000_000_000) / uint64(cpuFreq))
+	// 使用 uint64 防止乘法溢出，并饱和保护防止回绕
+	v := (uint64(cycles) * 1_000_000_000) / uint64(cpuFreq)
+	if v > 0xffff_ffff {
+		return 0xffff_ffff
+	}
+	return uint32(v)
 }
 
 // NanosToCycles 将纳秒转换为周期数
@@ -140,8 +144,9 @@ func DelayNs(ns uint32) {
 
 func MicrosToCycles(us uint32) uint32 {
 	v := uint64(us) * uint64(cyclesPerMicros)
-	if v > 0xffff_ffff {
-		return 0xffff_ffff
+	// 上限夹在 0x7fff_ffff，避免 DelayUs 中 Get()-start 越过 0xffff_ffff 后死循环
+	if v > 0x7fff_ffff {
+		return 0x7fff_ffff
 	}
 	return uint32(v)
 }

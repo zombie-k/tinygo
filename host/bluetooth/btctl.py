@@ -73,7 +73,7 @@ def rfcomm_plan(mac: str, device: int = 0, channel: int = 1) -> list[list[str]]:
     if not 1 <= channel <= 30:
         raise ValueError("channel 必须在 1..30")
     return [
-        ["rfcomm", "release", str(device), mac, str(channel)],
+        ["rfcomm", "release", str(device)],
         ["rfcomm", "bind", str(device), mac, str(channel)],
     ]
 
@@ -289,6 +289,14 @@ def cmd_configure(args) -> int:
         print(f"错误: {exc}")
         return 1
 
+    # 校验参数，防止 --name/--pin 含 \r\n 造成 AT 命令注入或非法模块配置
+    if not args.name or len(args.name) > 32 or any(ord(c) < 32 or ord(c) > 126 for c in args.name):
+        raise ValueError("--name 必须为 1..32 位可见 ASCII 字符且不含控制符")
+    if not (len(args.pin) == 4 and args.pin.isdigit()):
+        raise ValueError("--pin 必须为 4 位数字")
+    if args.target_baud <= 0:
+        raise ValueError("--target-baud 必须 > 0")
+
     ok = True
     try:
         resp = at_send(ser, "AT")
@@ -314,15 +322,20 @@ def cmd_configure(args) -> int:
     return 0 if ok else 1
 
 
-def run_rfcomm(commands: list[list[str]], apply: bool) -> int:
+def run_rfcomm(commands: list[list[str]], apply: bool, ignore_first_failure: bool = False) -> int:
     for cmd in commands:
         print("$ sudo " + format_command(cmd))
     if not apply:
         print("dry-run：未执行。确认后加 --apply（需要 root/sudo）。")
         return 0
-    for cmd in commands:
+    for idx, cmd in enumerate(commands):
         try:
-            subprocess.run(["sudo", *cmd], check=True)
+            res = subprocess.run(["sudo", *cmd], check=False)
+            if res.returncode != 0:
+                if idx == 0 and ignore_first_failure:
+                    continue
+                print(f"执行失败: exit {res.returncode}")
+                return 1
         except Exception as exc:
             print(f"执行失败: {exc}")
             return 1
@@ -331,7 +344,8 @@ def run_rfcomm(commands: list[list[str]], apply: bool) -> int:
 
 
 def cmd_bind(args) -> int:
-    return run_rfcomm(rfcomm_plan(args.mac, args.device, args.channel), args.apply)
+    # 干净系统上预先 release 可能报 "No such device"，允许忽略后继续 bind
+    return run_rfcomm(rfcomm_plan(args.mac, args.device, args.channel), args.apply, ignore_first_failure=True)
 
 
 def cmd_unbind(args) -> int:
@@ -353,11 +367,25 @@ def cmd_link_test(args) -> int:
     deadline = time.monotonic() + args.timeout
     raw_total = 0
     raw_sample = bytearray()
+    last_tx = 0.0
     try:
         ser.reset_input_buffer()
-        ser.write(frame)
         while time.monotonic() < deadline:
-            chunk = ser.read(64)
+            now = time.monotonic()
+            if now - last_tx >= 0.4:
+                try:
+                    ser.write(frame)
+                    last_tx = now
+                except Exception:
+                    time.sleep(0.1)
+                    continue
+            try:
+                chunk = ser.read(64)
+            except Exception as exc:
+                if "readiness to read" in str(exc):
+                    time.sleep(0.1)
+                    continue
+                raise
             if not chunk:
                 continue
             raw_total += len(chunk)

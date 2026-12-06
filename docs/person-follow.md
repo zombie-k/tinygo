@@ -110,11 +110,11 @@ go test ./vision/follow/ ./firmware/app/follow/ -count=1
 ```bash
 # 静态图测试
 go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
 
 # Ubuntu PC 实时视频流可视化跟踪调试（无串口、无 STM32 命令）
 go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
 
 # 浏览器 3D 闭环仿真
 xdg-open vision/sim/sim3d.html
@@ -148,7 +148,7 @@ go run -tags ort ./vision/follow/cmd/follow -bench -port /dev/serial0 -baud 1152
 
 ```bash
 go run -tags ort ./vision/follow/cmd/follow -port /dev/serial0 -baud 115200 \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
 ```
 
 烧录只烧新固件：

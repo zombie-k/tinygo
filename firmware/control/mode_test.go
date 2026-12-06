@@ -345,18 +345,21 @@ func TestLinkStartIgnored(t *testing.T) {
 	}
 }
 
-// 验证 Link 下模式键退出并 disarm；未开 AllowAuto 时 R1 回退 Manual。
+// 验证 Link 下模式键退出并 disarm；未开 AllowAuto 时 R1/Square 被忽略以防误退 Link。
 func TestLinkModeKeyExits(t *testing.T) {
 	cases := []struct {
 		name      string
 		key       uint16
 		allowAuto bool
 		want      Mode
+		wantArmed bool
 	}{
-		{"L1 to manual", BTN_L1, false, MODE_MANUAL},
-		{"L2 to line", BTN_L2, false, MODE_LINE},
-		{"R1 to auto", BTN_R1, true, MODE_AUTO},
-		{"R1 without auto falls back", BTN_R1, false, MODE_MANUAL},
+		{"L1 to manual", BTN_L1, false, MODE_MANUAL, false},
+		{"L2 to line", BTN_L2, false, MODE_LINE, false},
+		{"R1 to auto", BTN_R1, true, MODE_AUTO, false},
+		{"Square to auto", BTN_SQUARE, true, MODE_AUTO, false},
+		{"R1 without auto stays in link", BTN_R1, false, MODE_LINK, true},
+		{"Square without auto stays in link", BTN_SQUARE, false, MODE_LINK, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -367,10 +370,33 @@ func TestLinkModeKeyExits(t *testing.T) {
 			st.LinkStartMs = 0
 			in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: c.key}}
 			Update(&st, in, cfg, 0)
-			if st.Mode != c.want || st.Armed {
-				t.Fatalf("mode=%d armed=%v, want mode=%d disarmed", st.Mode, st.Armed, c.want)
+			if st.Mode != c.want || st.Armed != c.wantArmed {
+				t.Fatalf("mode=%d armed=%v, want mode=%d armed=%v", st.Mode, st.Armed, c.want, c.wantArmed)
 			}
 		})
+	}
+}
+
+// 验证未武装状态下循迹不会积累 PID 积分或提前耗尽丢线窗口。
+func TestUpdateLineDisarmedDoesNotWindUp(t *testing.T) {
+	cfg := Config{
+		DefaultMode:     MODE_LINE,
+		MaxLevel:        90,
+		LineKp:          300,
+		LineKi:          100,
+		LineKd:          800,
+		LineMaxIntegral: 100000,
+		LineLostMs:      200,
+		LostLinePolicy:  LOST_LINE_SEARCH_THEN_STOP,
+	}
+	st := NewState(cfg)
+	st.Level = 50
+	// 未武装、无黑线静置 500ms（超过 LineLostMs=200ms）
+	for ms := int64(0); ms <= 500; ms += 10 {
+		Update(&st, Inputs{}, cfg, ms)
+	}
+	if st.PID.integral != 0 || st.Line.Lost {
+		t.Fatalf("disarmed line state polluted: integral=%d lost=%v", st.PID.integral, st.Line.Lost)
 	}
 }
 

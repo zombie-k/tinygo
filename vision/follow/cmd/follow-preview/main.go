@@ -1,32 +1,35 @@
 //go:build ort
 
-// Command follow-preview 是 Ubuntu PC 端的视觉跟踪实时可视化调试工具。
-//
-// 它复用与树莓派完全一致的 YOLOv8n 检测器（Detector.DetectBGR）和跟踪控制律
-// （Tracker.UpdateDebug），但不打开串口、不向 STM32 发送任何控制指令，专门用于：
-//   - 在 Ubuntu 桌面实时观看摄像头或视频文件回放中的人框检测与目标选择；
-//   - 高亮展示最终选中的目标框、图像中心与死区、目标中心误差连线；
-//   - 实时渲染油门、转向、云台俯仰角、针孔估距 vs 俯仰估距、IoU 锁存与否决状态；
-//   - 可选通过 -ws :8765 实时向 3D 仿真器（sim3d.html / sim3d.py）推送检测框与控制决策。
+// Command follow-preview 是 Ubuntu PC 端的视觉跟踪实时可视化调试工具（零串口依赖）。
+// 组装检测插件（vision/detect）、旋转工具（vision/capture）、纯控制律（vision/follow）
+// 与可选 3D 桥接服务（vision/follow/bridge）。
 //
 // 快捷键：
 //
 //	q / ESC  退出
 //	Space/p  暂停 / 继续
-//	r        重置 Tracker 状态（俯仰回 90°、清目标锁存）
+//	r        重置 Tracker 状态（俯仰/水平回 90°、清目标锁存与滤波器）
 //	s        保存当前带决策叠加层的截图（PNG）
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"syscall"
 	"time"
 
+	"github.com/zombie-k/tinygo/vision/capture"
+	"github.com/zombie-k/tinygo/vision/detect"
+	_ "github.com/zombie-k/tinygo/vision/detect/ultraface"
+	_ "github.com/zombie-k/tinygo/vision/detect/yolo"
 	"github.com/zombie-k/tinygo/vision/follow"
+	"github.com/zombie-k/tinygo/vision/follow/bridge"
 	"gocv.io/x/gocv"
 )
 
@@ -48,32 +51,57 @@ func defaultORT() string {
 func main() {
 	camera := flag.String("camera", "0", "摄像头设备号（如 0）或 GStreamer 管道")
 	video := flag.String("video", "", "离线视频文件路径（设置后优先于 -camera，适合复现调参）")
-	modelPath := flag.String("model", "vision/follow/models/yolov8n-320.onnx", "YOLOv8n ONNX 模型路径（输入 320）")
+	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270（摄像头倒装填 180）")
+	detectorKind := flag.String("detector", "auto", "检测器插件：auto（按 ONNX 形状自动识别）/ yolo / ultraface")
+	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径（如 vision/models/yolo/yolov8n-320.onnx 或 vision/models/ultraface/version-RFB-320.onnx）")
 	ortLib := flag.String("ort", defaultORT(), "libonnxruntime.so 路径")
+	trackModeFlag := flag.String("track-mode", "chassis", "跟踪模式：chassis（单轴俯仰+底盘直追）/ gimbal（纯二维云台，底盘静止）/ cascade（二维云台内环+底盘串级外环）")
+	yawSign := flag.Float64("yaw-sign", 1, "水平云台舵机方向符号：+1 或 -1")
 	saveDir := flag.String("save-dir", ".", "按 s 保存决策截图的输出目录")
 	headless := flag.Bool("headless", false, "无窗口模式：只向终端打印逐帧决策日志")
 	wsAddr := flag.String("ws", "", "实时桥接监听地址（如 :8765），同时提供 /ws (WebSocket)、/events (SSE)、/state 与 3D 仿真页面")
 	simHTML := flag.String("sim-html", "vision/sim/sim3d.html", "桥接服务根路径托管的 3D 仿真 HTML 路径")
 	flag.Parse()
 
-	var bridge *follow.BridgeServer
+	rot, err := capture.NormalizeRotateDeg(*rotateDeg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	kind, err := detect.NormalizeKind(*detectorKind)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	mode, err := follow.NormalizeTrackMode(*trackModeFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if *yawSign != 1 && *yawSign != -1 {
+		fmt.Fprintln(os.Stderr, "yaw-sign must be 1 or -1")
+		os.Exit(2)
+	}
+
+	var bridgeSrv *bridge.Server
 	if *wsAddr != "" {
-		bridge = follow.NewBridgeServer(*simHTML)
-		actualAddr, err := bridge.Start(*wsAddr)
+		bridgeSrv = bridge.NewServer(*simHTML)
+		actualAddr, err := bridgeSrv.Start(*wsAddr)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "follow-preview: start bridge on %s: %v\n", *wsAddr, err)
 			os.Exit(1)
 		}
-		defer bridge.Close()
+		defer bridgeSrv.Close()
 		fmt.Printf("follow-preview: 3D bridge listening on http://%s (WS: /ws, SSE: /events, JSON: /state)\n", actualAddr)
 	}
 
-	det, err := follow.NewDetector(*modelPath, *ortLib)
+	det, err := detect.Open(kind, *modelPath, *ortLib)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "follow-preview: load detector: %v\n", err)
 		os.Exit(1)
 	}
 	defer det.Close()
+	fmt.Printf("follow-preview: loaded detector=%s target=%s mode=%s model=%s\n", det.Name(), det.Target(), mode, *modelPath)
 
 	var src interface{} = *camera
 	if *video != "" {
@@ -97,17 +125,24 @@ func main() {
 
 	frame := gocv.NewMat()
 	defer frame.Close()
+	rotated := gocv.NewMat()
+	defer rotated.Close()
+	displayFrame := frame
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	var tr *follow.Tracker
 	var params follow.Params
 	var frameW, frameH int
-	var rawBuf []byte
+	var raw detect.RawFrame
 	paused := false
 	snapCount := 0
 	lastTick := time.Now()
+	videoBase := time.Now()
 	fps := 0.0
 
-	for {
+	for ctx.Err() == nil {
 		if !paused {
 			if !cap.Read(&frame) || frame.Empty() {
 				if *video != "" {
@@ -118,8 +153,14 @@ func main() {
 				continue
 			}
 
-			raw, ok := matToRawFrame(frame, &rawBuf)
-			if !ok {
+			view, err := capture.RotateMat(frame, &rotated, rot)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "follow-preview: rotate error: %v\n", err)
+				break
+			}
+			displayFrame = view
+
+			if !capture.CopyMatIntoFrame(displayFrame, &raw) {
 				continue
 			}
 
@@ -133,13 +174,15 @@ func main() {
 
 			if tr == nil || frameW != raw.W || frameH != raw.H {
 				frameW, frameH = raw.W, raw.H
-				params = follow.DefaultParams(float64(frameW), float64(frameH))
+				params = follow.DefaultParamsForTarget(det.Target(), float64(frameW), float64(frameH))
+				params.ApplyTrackMode(mode)
+				params.YawSign = *yawSign
 				tr = follow.NewTracker(params)
 			}
 
-			now := time.Now()
-			dt := now.Sub(lastTick).Seconds()
-			lastTick = now
+			wallNow := time.Now()
+			dt := wallNow.Sub(lastTick).Seconds()
+			lastTick = wallNow
 			if dt > 0 {
 				inst := 1.0 / dt
 				if fps == 0 {
@@ -149,25 +192,32 @@ func main() {
 				}
 			}
 
-			cmd, dec := tr.UpdateDebug(now, boxes)
-			if bridge != nil {
-				bridge.Publish(follow.MakeBridgeFrame(now, params, boxes, cmd, dec, fps, inferMs))
+			trackNow := wallNow
+			if *video != "" {
+				if posMs := cap.Get(gocv.VideoCapturePosMsec); posMs > 0 {
+					trackNow = videoBase.Add(time.Duration(posMs * float64(time.Millisecond)))
+				}
+			}
+
+			cmd, dec := tr.UpdateDebug(trackNow, boxes)
+			if bridgeSrv != nil {
+				bridgeSrv.Publish(bridge.MakeFrame(trackNow, params, boxes, cmd, dec, fps, inferMs))
 			}
 
 			if *headless {
-				fmt.Printf("[%s] boxes=%d sel=%d lock=%v thr=%d turn=%d pitch=%d d_box=%.0fmm d_pit=%.0fmm infer=%.1fms fps=%.1f\n",
-					dec.State, len(boxes), dec.SelectedIndex, dec.TrackLocked,
-					cmd.Throttle, cmd.Turn, cmd.Pitch, dec.BoxDistMM, dec.PitchDistMM, inferMs, fps)
+				fmt.Printf("[%s/%s] det=%s boxes=%d sel=%d lock=%v thr=%d turn=%d pitch=%d yaw=%d(off=%+.1f) d_box=%.0fmm d_pit=%.0fmm infer=%.1fms fps=%.1f\n",
+					dec.State, dec.Mode, det.Name(), len(boxes), dec.SelectedIndex, dec.TrackLocked,
+					cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Yaw, dec.YawOffsetDeg, dec.BoxDistMM, dec.PitchDistMM, inferMs, fps)
 			} else {
-				drawDecisionOverlay(&frame, params, boxes, cmd, dec, fps, inferMs)
-				win.IMShow(frame)
+				drawDecisionOverlay(&displayFrame, det.Name(), params, boxes, cmd, dec, fps, inferMs)
+				win.IMShow(displayFrame)
 			}
 		}
 
 		if win != nil {
 			key := win.WaitKey(1)
 			switch key {
-			case 'q', 'Q', 27: // ESC
+			case 'q', 'Q', 27:
 				return
 			case ' ', 'p', 'P':
 				paused = !paused
@@ -179,46 +229,10 @@ func main() {
 			case 's', 'S':
 				snapCount++
 				out := filepath.Join(*saveDir, fmt.Sprintf("follow_preview_%03d.png", snapCount))
-				if gocv.IMWrite(out, frame) {
+				if gocv.IMWrite(out, displayFrame) {
 					fmt.Printf("follow-preview: saved %s\n", out)
 				}
 			}
 		}
 	}
-}
-
-// matToRawFrame 将 OpenCV Mat 转为连续 BGR RawFrame，复用切片避免每帧分配。
-func matToRawFrame(m gocv.Mat, buf *[]byte) (follow.RawFrame, bool) {
-	w, h, ch := m.Cols(), m.Rows(), m.Channels()
-	if w <= 0 || h <= 0 || ch < 3 {
-		return follow.RawFrame{}, false
-	}
-	data, err := m.DataPtrUint8()
-	if err != nil {
-		return follow.RawFrame{}, false
-	}
-	srcStep := m.Step()
-	rowBytes := w * ch
-	if srcStep < rowBytes {
-		srcStep = rowBytes
-	}
-	need := h * rowBytes
-	if cap(*buf) < need {
-		*buf = make([]byte, need)
-	}
-	pix := (*buf)[:need]
-	if srcStep == rowBytes && len(data) >= need {
-		copy(pix, data[:need])
-	} else {
-		for y := 0; y < h; y++ {
-			copy(pix[y*rowBytes:(y+1)*rowBytes], data[y*srcStep:y*srcStep+rowBytes])
-		}
-	}
-	return follow.RawFrame{
-		W:      w,
-		H:      h,
-		Stride: rowBytes,
-		Ch:     ch,
-		Pix:    pix,
-	}, true
 }

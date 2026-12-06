@@ -175,6 +175,8 @@ class GroundStation:
         self.autotune_curve_t: List[float] = []
         self.autotune_curve_y: List[float] = []
         self.autotune_curve_sp: float = 0.0
+        self._autotune_cancel = threading.Event()
+        self._autotune_target = None
 
         # 后台调度线程（50ms 事件处理 + 150ms Link 心跳 + 100ms Demo 遥测）
         self._stop = threading.Event()
@@ -184,6 +186,11 @@ class GroundStation:
     # ------------------------------------------------------------------ 生命周期
     def close(self) -> None:
         self._stop.set()
+        if self.uart_drive or self.autotune_running:
+            try:
+                self.emergency_stop()
+            except Exception:
+                pass
         self.disconnect()
 
     @staticmethod
@@ -318,7 +325,7 @@ class GroundStation:
         self.send_drive(0, 0)
 
     def emergency_stop(self) -> None:
-        """最高优先级急停：清零目标、退出 UART 驾驶并下发 Chassis.Stop。"""
+        """最高优先级急停：清零目标、中止正在运行的实机 Auto-Tune、退出 UART 驾驶并下发 Chassis.Stop。"""
         with self._lock:
             self.uart_drive = False
             self.cmd_throttle = 0
@@ -328,6 +335,14 @@ class GroundStation:
             if self.demo_mode:
                 self._demo_armed = False
                 self._demo_failsafe = True
+            self._autotune_cancel.set()
+            active_target = self._autotune_target
+        if active_target is not None:
+            try:
+                active_target.stop()
+            except Exception as exc:
+                with self._lock:
+                    self._append_log("ERR", f"Auto-Tune 急停发送失败: {exc}")
         if self.connected:
             try:
                 self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_STOP, b"", "EMERGENCY STOP")
@@ -353,6 +368,15 @@ class GroundStation:
             if self.demo_mode:
                 self._demo_last_drive = time.monotonic()
 
+    def send_wheel(self, left: int, right: int) -> None:
+        """纯发送轮速帧（供保活线程调用，不覆写 wheel_mode 避免与 Drive 切换竞态）。"""
+        l = max(-100, min(100, int(left)))
+        r = max(-100, min(100, int(right)))
+        self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", l, r), "")
+        with self._lock:
+            if self.demo_mode:
+                self._demo_last_drive = time.monotonic()
+
     def set_wheel_target(self, left: int, right: int) -> None:
         l = max(-100, min(100, int(left)))
         r = max(-100, min(100, int(right)))
@@ -361,10 +385,7 @@ class GroundStation:
             self.cmd_wheel_l = l
             self.cmd_wheel_r = r
         if self.connected and self.uart_drive:
-            self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", l, r), "")
-            with self._lock:
-                if self.demo_mode:
-                    self._demo_last_drive = time.monotonic()
+            self.send_wheel(l, r)
 
     def set_level(self, level: int) -> None:
         lv = max(0, min(90, int(level)))
@@ -374,37 +395,43 @@ class GroundStation:
             self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, struct.pack(">B", lv), f"SetLevel({lv})")
 
     def set_line_pid(self, kp: int, ki: int, kd: int) -> None:
-        with self._lock:
-            self.line_pid = [int(kp), int(ki), int(kd)]
+        kp_i = max(0, min(10000, int(kp)))
+        ki_i = max(0, min(10000, int(ki)))
+        kd_i = max(0, min(10000, int(kd)))
         if self.connected:
             self._send_cmd(
                 proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID,
-                struct.pack(">hhh", int(kp), int(ki), int(kd)),
-                f"LinePID({kp},{ki},{kd})",
+                struct.pack(">hhh", kp_i, ki_i, kd_i),
+                f"LinePID({kp_i},{ki_i},{kd_i})",
             )
+        with self._lock:
+            self.line_pid = [kp_i, ki_i, kd_i]
 
     def set_heading_pi(self, kp: int, ki: int, deadband_cdeg: int = 100) -> None:
         kp_i = max(0, min(5000, int(kp)))
         ki_i = max(0, min(5000, int(ki)))
         db_i = max(0, min(2000, int(deadband_cdeg)))
-        with self._lock:
-            self.heading_pi = [kp_i, ki_i, db_i]
         if self.connected:
             self._send_cmd(
                 proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_HEADING_PI,
                 struct.pack(">hhh", kp_i, ki_i, db_i),
                 f"HeadingPI(Kp={kp_i},Ki={ki_i},DB={db_i})",
             )
+        with self._lock:
+            self.heading_pi = [kp_i, ki_i, db_i]
 
     def set_speed_pid(self, kp: int, ki: int, kd: int) -> None:
-        with self._lock:
-            self.speed_pid = [int(kp), int(ki), int(kd)]
+        kp_i = max(0, min(10000, int(kp)))
+        ki_i = max(0, min(10000, int(ki)))
+        kd_i = max(0, min(10000, int(kd)))
         if self.connected:
             self._send_cmd(
                 proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID,
-                struct.pack(">hhh", int(kp), int(ki), int(kd)),
-                f"SpeedPID({kp},{ki},{kd})",
+                struct.pack(">hhh", kp_i, ki_i, kd_i),
+                f"SpeedPID({kp_i},{ki_i},{kd_i})",
             )
+        with self._lock:
+            self.speed_pid = [kp_i, ki_i, kd_i]
 
     def set_closed_loop(self, enabled: bool) -> None:
         with self._lock:
@@ -480,13 +507,20 @@ class GroundStation:
         def _worker() -> None:
             reopen_serial = False
             try:
+                self._autotune_cancel.clear()
                 if not use_sim and self.client.connected:
                     # 临时释放串口给 HardwareTarget 独占，结束后自动重连
                     self.uart_drive = False
                     self.client.disconnect()
                     reopen_serial = True
                     time.sleep(0.15)
-                target = autotune.SimulatedPlant() if use_sim else autotune.HardwareTarget(port, baud)
+                target = (
+                    autotune.SimulatedPlant()
+                    if use_sim
+                    else autotune.HardwareTarget(port, baud, cancel_event=self._autotune_cancel)
+                )
+                with self._lock:
+                    self._autotune_target = target
                 res = autotune.run_autotune(target)
                 best = res["best"]
                 ml, mr = res["model_left"], res["model_right"]
@@ -520,7 +554,9 @@ class GroundStation:
                     self.autotune_status = f"ERR: {exc}"
                     self._append_log("ERR", self.autotune_status)
             finally:
-                if reopen_serial:
+                with self._lock:
+                    self._autotune_target = None
+                if reopen_serial and not self._stop.is_set():
                     try:
                         self.client.connect(port, baud)
                     except Exception:
@@ -685,7 +721,11 @@ class GroundStation:
                 continue
             if ev.direction == "rx":
                 pkt = ev.packet
-                if pkt.get("type") == proto.TYPE_EVT and pkt.get("cmd") == proto.EVT_TELEMETRY:
+                if (
+                    pkt.get("type") == proto.TYPE_EVT
+                    and pkt.get("dev") == proto.DEV_SYSTEM
+                    and pkt.get("cmd") == proto.EVT_TELEMETRY
+                ):
                     tel = proto.decode_telemetry(pkt["payload"])
                     if not tel:
                         continue
@@ -728,7 +768,10 @@ class GroundStation:
                             mode, armed, level, flags = payload[1], payload[2], payload[3], payload[4]
                             self.level = level
                             self.telemetry.mode = mode
-                            self.telemetry.flags = (flags & ~0x01) | (0x01 if armed else 0)
+                            # 保留遥测实时位 bit3 (obstacle) 与 bit4 (IMU health)，避免被 Status 静态能力位覆盖
+                            keep_bits = self.telemetry.flags & ((1 << 3) | (1 << 4))
+                            status_bits = flags & ~((1 << 0) | (1 << 3) | (1 << 4))
+                            self.telemetry.flags = keep_bits | status_bits | (0x01 if armed else 0)
                         if res_code == proto.RESULT_NOT_ARMED:
                             self.uart_drive = False
 
@@ -755,7 +798,7 @@ class GroundStation:
                         thr, trn = self.cmd_throttle, self.cmd_turn
                         wl, wr = self.cmd_wheel_l, self.cmd_wheel_r
                     if wm:
-                        self.set_wheel_target(wl, wr)
+                        self.send_wheel(wl, wr)
                     else:
                         self.send_drive(thr, trn)
                 except Exception:

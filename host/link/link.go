@@ -96,10 +96,16 @@ func isRFComm(name string) bool {
 	return strings.HasPrefix(filepath.Base(name), "rfcomm")
 }
 
-// waitConnected 读到任意字节即认为蓝牙已经连上，并把其中解出的帧入队。
+// waitConnected 读到任意字节即认为蓝牙已经连上，并把其中解出的帧入队；
+// 每 500ms 主动发一次 Ping 探针，确保固件关闭遥测（TelemetryEnabled=false）时也能建链。
 // 截止时间前一直是空读则返回 ErrTimeout，由 Open 换成 ErrLinkDown。
 func (c *Conn) waitConnected(deadline time.Time) error {
+	var lastProbe time.Time
 	for {
+		if lastProbe.IsZero() || time.Since(lastProbe) >= 500*time.Millisecond {
+			_ = c.Send(PingFrame(c.NextSeq()))
+			lastProbe = time.Now()
+		}
 		n, err := c.port.Read(c.buf[:])
 		if err != nil {
 			return err
@@ -149,14 +155,16 @@ func (c *Conn) Send(f protocol.Frame) error {
 	return nil
 }
 
-// Request 发送 f，并等待 Dev、Cmd、Seq 全部回显匹配的 TYPE_RSP 帧。先查待取
-// 队列——之前某次读取解出的响应可能已经命中，此时直接返回且不再发帧；未命中
-// 才发送并读串口。一次读取中解出的全部帧都会处理：匹配帧立即返回，其余帧
-// （遥测/障碍事件、其他请求的响应）压入待取队列，供后续 Poll/Request 取用，
-// 不会因为提前返回而丢失。超过 c.timeout 仍未匹配则返回 ErrTimeout。
+// Request 发送 f，并等待 Dev、Cmd、Seq 全部回显匹配的 TYPE_RSP 帧。
+// 发送前先清掉待取队列中同 (Dev,Cmd,Seq) 的陈旧残留应答，确保本次一定真实发送 f；
+// 每次 Read 解出的全部字节都会完整喂给 Decoder，匹配帧保存并在整块处理完后返回，
+// 其余同块粘包帧（遥测/后续响应）全部入队，不会因提前 return 丢失尾部字节。
 func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
-	if fr, ok := c.takeMatching(f); ok {
-		return fr, nil
+	// 丢弃此前超时遗留的同标识旧响应，防止不发新帧直接返回陈旧 RSP。
+	for {
+		if _, ok := c.takeMatching(f); !ok {
+			break
+		}
 	}
 	if err := c.Send(f); err != nil {
 		return protocol.Frame{}, err
@@ -167,15 +175,22 @@ func (c *Conn) Request(f protocol.Frame) (protocol.Frame, error) {
 		if err != nil {
 			return protocol.Frame{}, err
 		}
+		var matched protocol.Frame
+		found := false
 		for i := 0; i < n; i++ {
 			fr, ok := c.dec.Feed(c.buf[i])
 			if !ok {
 				continue
 			}
-			if fr.Type == protocol.TYPE_RSP && fr.Dev == f.Dev && fr.Cmd == f.Cmd && fr.Seq == f.Seq {
-				return fr, nil
+			if !found && fr.Type == protocol.TYPE_RSP && fr.Dev == f.Dev && fr.Cmd == f.Cmd && fr.Seq == f.Seq {
+				matched = fr
+				found = true
+				continue
 			}
 			c.queueFrame(fr)
+		}
+		if found {
+			return matched, nil
 		}
 		if !time.Now().Before(deadline) {
 			return protocol.Frame{}, ErrTimeout
@@ -356,6 +371,15 @@ func ServoAngleFrame(seq, ch, angle uint8) (protocol.Frame, error) {
 	default:
 		return protocol.Frame{}, fmt.Errorf("servo channel %d unsupported (0=steering, 1=sonar)", ch)
 	}
+}
+
+// GimbalAngleFrame 构造二维云台双轴原子角度请求帧（DEV_STEERING / CMD_STEERING_GIMBAL）：
+// PAYLOAD[0]=pitch (0..180°), PAYLOAD[1]=yaw (0..180°)。
+func GimbalAngleFrame(seq, pitch, yaw uint8) (protocol.Frame, error) {
+	if pitch > 180 || yaw > 180 {
+		return protocol.Frame{}, fmt.Errorf("gimbal angle out of range 0..180 (pitch=%d yaw=%d)", pitch, yaw)
+	}
+	return protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, seq, []byte{pitch, yaw}), nil
 }
 
 // ServoPulseFrame 构造 Steering.SetPulse：载荷为 u16 大端，线上单位是微秒

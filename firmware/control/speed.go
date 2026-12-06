@@ -170,12 +170,23 @@ func (s *SpeedState) SetTarget(left, right int16) {
 	left = Clamp100(int32(left))
 	right = Clamp100(int32(right))
 
-	if s.targetL != 0 && left != 0 && (s.targetL > 0) != (left > 0) {
+	// 单轮目标归零时立即清零该轮 PWM 与控制器状态，避免差速原地转或单轮停转滞后 40ms。
+	if left == 0 {
+		s.pwmL = 0
+		s.corrL = 0
+		s.err1L, s.err2L = 0, 0
+		s.stallL = 0
+	} else if s.targetL != 0 && (s.targetL > 0) != (left > 0) {
 		s.corrL = 0
 		s.err1L, s.err2L = 0, 0
 		s.stallL = 0
 	}
-	if s.targetR != 0 && right != 0 && (s.targetR > 0) != (right > 0) {
+	if right == 0 {
+		s.pwmR = 0
+		s.corrR = 0
+		s.err1R, s.err2R = 0, 0
+		s.stallR = 0
+	} else if s.targetR != 0 && (s.targetR > 0) != (right > 0) {
 		s.corrR = 0
 		s.err1R, s.err2R = 0, 0
 		s.stallR = 0
@@ -250,7 +261,7 @@ func (s *SpeedState) Update(rawL, rawR int32) (int16, int16) {
 	s.pwmL = s.step(s.targetL, s.speedL, &s.corrL, &s.err1L, &s.err2L, &s.stallL, s.pwmL, s.cfg.MaxPulsesL)
 	s.pwmR = s.step(s.targetR, s.speedR, &s.corrR, &s.err1R, &s.err2R, &s.stallR, s.pwmR, s.cfg.MaxPulsesR)
 
-	if s.stallL > s.cfg.StallCycles || s.stallR > s.cfg.StallCycles {
+	if s.stallL >= s.cfg.StallCycles || s.stallR >= s.cfg.StallCycles {
 		s.locked = true
 		s.pwmL, s.pwmR = 0, 0
 	}
@@ -277,17 +288,16 @@ func (s *SpeedState) openLoop(target, prev int16) int16 {
 // step 执行单轮一个控制周期的闭环计算，返回该轮 PWM。
 //
 //  1. target=0：立即清空误差历史与堵转计数，输出 0。
-//  2. setpoint = target × maxPulses / 100：把百分比目标换算成“本周期应有
-//     的脉冲数”；maxPulses 是满速每周期的脉冲数。
-//  3. Δu = Kp·(e-e₁) + Ki·e + Kd·(e-2e₁+e₂)，e=setpoint-actual。
-//     增量式不保存显式积分累加器：Ki·e 逐周期累加等价于对误差求和，天然
-//     抗积分饱和；Kp 项差分后对误差变化做阻尼，Kd 项抑制加速度突变。
-//  4. out = target + Δu/1000：前馈（目标百分比）+ 反馈修正。修正量叠加在
-//     固定前馈基准上，误差稳定后不漂移。
-//  5. 斜率限制：相对上一周期最多变化 ±SlewLimit，限制电流冲击。
-//  6. 死区补偿：小幅非零输出抬到 MinPWM。
-//  7. 堵转：|out|≥StallPWM 且 |actual|<maxPulses/10，连续计数；超过阈值
-//     返回 0，由 Update 锁存双轮。
+//  2. setpoint = target × maxPulses / 100：把百分比目标换算成“本周期应有的脉冲数”。
+//  3. 前馈 + 位置式 P/D + 持久化条件积分（corr 仅保存积分项 ×1000 精度）：
+//     - pMillis = Kp·e（无记忆，绝不写入持久累加器，彻底杜绝起步饱和截断后加速期反向急刹）；
+//     - dMillis = Kd·(e - e₁)（首拍无历史时为 0，避免阶跃微分冲击）；
+//     - iMillis = Ki·e，在输出触及 ±100 或 SlewLimit 斜坡上限且继续推向饱和侧时冻结（Conditional Integration）；
+//     - out = target + (pMillis + corr + dMillis) / 1000。
+//  4. 斜率限制：相对上一周期最多变化 ±SlewLimit，限制电流冲击。
+//  5. 死区补偿：小幅非零输出抬到 MinPWM。
+//  6. 方向敏感堵转：|out|≥StallPWM 且轮子在指令方向上未取得足够正进展（含编码器反接），
+//     连续达到 StallCycles 即触发锁存，由 Update 锁存双轮。
 func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, stall *int, prev int16, maxPulses int32) int16 {
 	if target == 0 {
 		*corr = 0
@@ -298,19 +308,17 @@ func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, s
 
 	setpoint := int32(target) * maxPulses / 100
 	e := setpoint - actual
-	d := e - *err1
-	d2 := e - 2*(*err1) + *err2
-	*err2 = *err1
+	// err2 复用为“已有上拍误差”标志（1=有效，0=首拍/复位后），保持结构体零扩容。
+	var d int32
+	if *err2 != 0 {
+		d = e - *err1
+	}
 	*err1 = e
+	*err2 = 1
 
-	// 用 int64 计算：Kd=10000、误差二阶差分可达数十万时 int32 会溢出。
-	// 在 ×1000（0.001% PWM）精度下累加 Δu 到 corr，避免 |Ki*e| < 1000 时每拍被整数除法
-	// 截断为 0 导致积分失灵；同时实现条件积分抗饱和（Conditional Integration）：
-	// 当输出已触及 ±100 或 SlewLimit 斜坡上限且积分项继续推向饱和侧时，冻结本拍积分，
-	// 防止加减速斜坡期间积分过充导致末端超调。
-	pMillis := int64(s.cfg.Kp) * int64(d)
+	pMillis := int64(s.cfg.Kp) * int64(e)
 	iMillis := int64(s.cfg.Ki) * int64(e)
-	dMillis := int64(s.cfg.Kd) * int64(d2)
+	dMillis := int64(s.cfg.Kd) * int64(d)
 
 	limit := int32(s.cfg.SlewLimit)
 	maxAllowed := int32(prev) + limit
@@ -322,24 +330,32 @@ func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, s
 		minAllowed = -100
 	}
 
+	// 条件积分抗饱和：仅作用于持久积分累加器 *corr，P/D 项保持即时响应。
 	tentativeOut := int64(target)*1000 + int64(*corr) + pMillis + iMillis + dMillis
 	if (tentativeOut > int64(maxAllowed)*1000 && iMillis > 0) ||
 		(tentativeOut < int64(minAllowed)*1000 && iMillis < 0) {
 		iMillis = 0
 	}
 
-	deltaMillis := pMillis + iMillis + dMillis
-	nextCorr := int64(*corr) + deltaMillis
-	minCorr := int64(-100-int32(target)) * 1000
-	maxCorr := int64(100-int32(target)) * 1000
-	if nextCorr > maxCorr {
-		nextCorr = maxCorr
-	} else if nextCorr < minCorr {
-		nextCorr = minCorr
+	nextI := int64(*corr) + iMillis
+	minI := int64(-100-int32(target)) * 1000
+	maxI := int64(100-int32(target)) * 1000
+	if nextI > maxI {
+		nextI = maxI
+	} else if nextI < minI {
+		nextI = minI
 	}
-	*corr = int32(nextCorr)
-	out := int32(target) + int32(nextCorr/1000)
-	out = int32(Clamp100(out))
+	*corr = int32(nextI)
+
+	totalMillis := int64(target)*1000 + pMillis + nextI + dMillis
+	out := int32(Clamp100(int32(totalMillis / 1000)))
+	// 禁止超调时反向反接制动（plugging）：正转目标只允许降占空比至 0 滑行（反转对称），
+	// 防止高速超调瞬间 H 桥反向导通叠加反电动势产生大电流浪涌拉垮电源。
+	if target > 0 && out < 0 {
+		out = 0
+	} else if target < 0 && out > 0 {
+		out = 0
+	}
 
 	if out > maxAllowed {
 		out = maxAllowed
@@ -353,12 +369,16 @@ func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, s
 	if stallThreshold < 1 {
 		stallThreshold = 1
 	}
-	if abs32(out) >= int32(s.cfg.StallPWM) && abs32(actual) < stallThreshold {
+	// 方向敏感堵转检测：正向输出需看到 >=stallThreshold，反向输出需看到 <=-stallThreshold；
+	// 编码器反接时也会触发保护，避免正反馈飞车。
+	stalled := (out >= int32(s.cfg.StallPWM) && actual < stallThreshold) ||
+		(out <= -int32(s.cfg.StallPWM) && actual > -stallThreshold)
+	if stalled {
 		*stall++
 	} else {
 		*stall = 0
 	}
-	if *stall > s.cfg.StallCycles {
+	if *stall >= s.cfg.StallCycles {
 		return 0
 	}
 	return int16(out)

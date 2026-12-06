@@ -1,0 +1,72 @@
+package follow
+
+import "github.com/zombie-k/tinygo/vision/detect"
+
+// Box / RawFrame / TargetProfile 均为 vision/detect 核心类型的类型别名：
+// vision/follow 只依赖 detect 抽象契约，不依赖任何具体模型插件。
+type (
+	Box           = detect.Box
+	RawFrame      = detect.RawFrame
+	TargetProfile = detect.TargetProfile
+)
+
+const (
+	TargetPerson = detect.TargetPerson
+	TargetFace   = detect.TargetFace
+)
+
+// TrackMode 标识跟随控制器的水平/底盘协同工作模式。
+type TrackMode string
+
+const (
+	// TrackChassis 是经典单轴俯仰模式（YawEnabled=false, ChassisFollowEnabled=true）：
+	// 水平舵机锁在 90° 正前方，仅云台俯仰追目标，差速底盘直接根据图像水平误差转向。
+	TrackChassis TrackMode = "chassis"
+
+	// TrackGimbal 是纯二维云台模式（YawEnabled=true, ChassisFollowEnabled=false）：
+	// Pitch + Yaw 双轴云台快速锁住目标居中，底盘油门与转向始终为 0（适合桌面追脸或先调云台内环）。
+	TrackGimbal TrackMode = "gimbal"
+
+	// TrackCascade 是二维云台 + 差速底盘串级协同跟随模式（YawEnabled=true, ChassisFollowEnabled=true）：
+	// 快内环由 Pitch + Yaw 云台迅速锁定目标不丢视野；慢外环由底盘跟踪云台偏航角回正，
+	// 并在云台大偏角时衰减油门/原地先转正，确保前向超声保护始终对准行进方向。
+	TrackCascade TrackMode = "cascade"
+)
+
+// Command 是一拍要发给底盘与云台的控制结果。
+//   - Throttle / Turn 进 CMD_CHASSIS_DRIVE；
+//   - 当 YawSet 为真时，Pitch 与 Yaw 通过双轴原子帧 CMD_STEERING_GIMBAL 同步下发；
+//   - 当 YawSet 为假且 PitchSet 为真时，沿用单字节 CMD_STEERING_ANGLE 兼容旧固件。
+type Command struct {
+	Throttle int8
+	Turn     int8
+	Seen     bool
+	PitchSet bool
+	Pitch    int
+	YawSet   bool
+	Yaw      int
+}
+
+// Decision 记录单拍 UpdateDebug 的内部决策快照，供 PC 可视化调试窗口
+// （cmd/follow-preview）与 3D 桥接服务（follow/bridge）直接渲染真实计算过程。
+type Decision struct {
+	State            string    // "TRACK" / "VETO" / "HOLD" / "RETURN" / "IDLE"
+	Mode             TrackMode // 当前生效的跟踪模式（chassis / gimbal / cascade）
+	HasSelected      bool      // 本拍是否选中有效目标框
+	SelectedIndex    int       // 选中框在 boxes 中的下标；-1 表示无
+	RawSelected      Box       // 检测器本拍输出的原始选中框（未滤波，供可视化与滤波框对比）
+	Selected         Box       // 经 One-Euro 滤波后实际参与控制律计算的目标框
+	TrackLocked      bool      // 是否命中上一目标框的 IoU 连续性锁存
+	HorizErr         float64   // 归一化水平误差 [-1, 1]（已过滞回死区）
+	VertErr          float64   // 归一化垂直误差 [-1, 1]（已过滞回死区）
+	HeightRatio      float64   // 框高占画幅高比例 h/H
+	BoxDistMM        float64   // 针孔框高估距（mm）；<=0 表示不可用
+	PitchDistMM      float64   // 俯仰角三角估距（mm）；<=0 表示不可用
+	DistDisagree     bool      // 双估距相对误差是否超 DisagreeRatio
+	BottomClipped    bool      // 框底边是否贴近画幅底（脚部出画）
+	TopClipped       bool      // 框顶边是否贴近画幅顶（头部出画）
+	PitchMoved       bool      // 本拍俯仰舵机是否移动
+	YawMoved         bool      // 本拍水平舵机是否移动
+	YawOffsetDeg     float64   // 云台水平相对车头正前的有符号偏角（右为正，度）
+	ChassisYawErrDeg float64   // 串级外环过死区后的底盘追随偏航角误差（右为正，度）
+}

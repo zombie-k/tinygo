@@ -225,9 +225,15 @@ func (d *Dev) Calibrate() {
 // 为 0，并把 Healthy 置 false。
 func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	now := time.Now()
+	s, err := d.readSample()
+	if err != nil {
+		// 读取失败时清除上一角速度样本，避免恢复时把陈旧角速度纳入梯形积分；
+		// 不提前推进 lastTime，保持首帧不积分语义。
+		d.hasPrevRot = false
+		return d.yawDegrees(), 0, 0, 0, 0, 0, 0
+	}
 
-	// 没有积分基线（首次）时 dtUs=0，但样本照读，
-	// 以保证 Healthy 与返回轴值反映真实传感器。
+	// 没有积分基线（首次成功读）时 dtUs=0，只建立基线不积分。
 	var dtUs int64
 	if d.lastTime.IsZero() {
 		d.lastTime = now
@@ -241,11 +247,6 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 		if dtUs > 0 {
 			d.lastTime = now
 		}
-	}
-
-	s, err := d.readSample()
-	if err != nil {
-		return d.yawDegrees(), 0, 0, 0, 0, 0, 0
 	}
 
 	rotX := s.gx - d.gyroX0

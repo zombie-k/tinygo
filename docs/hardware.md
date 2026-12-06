@@ -116,9 +116,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 - 每帧先用 `0x00` 控制字节重发列 0..127/页 0..7 窗口，再发 `0x40` + 1024
   字节显存；水平寻址自动从页 0 走到页 7；400kHz 下约 23ms。DMA1_Channel6 从内存搬到 I2C1_DR，启动后立即
   返回；`Busy()` 轮询 TC 并等 BTF 后发 STOP。
-- DMA 不可用/启动失败/启动后 **100ms 墙钟**仍未完成时，abort DMA 并回退
-  阻塞 `machine.I2C.Tx`（同样 1025B）。250ms 全屏重绘，50ms 最小刷新
-  间隔；DMA 忙时丢帧；连续 5 次发送失败关闭显示。
+- DMA 不可用/启动失败/启动后 **100ms 墙钟**仍未完成时，abort DMA 并丢弃本帧（STM32F103 不回退 23ms 阻塞传输，避免拖垮 10ms 主循环）；250ms 全屏重绘，50ms 最小刷新间隔；连续 5 次失败/超时自动关闭显示。
 - **总线互斥**：DMA 在途时 PCA9685 的 `SetPulse/SetAngle` 与 MPU6050
   `Update()` 必须由 `hw.i2cBusy()` 拦截并跳过本拍；否则会与 DMA 抢
   I2C1。`FlushPage` 仅保留为调试/回退路径。
@@ -231,7 +229,7 @@ goroutine 只解析字节并入 mailbox。
 ### 8.2 声呐舵机（两车 ch1）
 
 - `SetAngle(0..180)` 映射到 0.5–2.5ms；**90° = 1.5ms = 车头正前**。
-- Manual：LY 摇杆 `(LY+100)*180/200`，±90 对应约 9..171°。
+- Manual：RY 摇杆 `(RY+100)*180/200`（LY 控制油门），±90 对应约 9..171°。
 - Line：保持 90°。
 - Auto（AkeMan）：扫描角 `[180,135,45,0]`（左 90/左 45/右 45/右 90）；
   退出/失联回 90°。
@@ -279,7 +277,7 @@ goroutine 只解析字节并入 mailbox。
 | Tracking2 | PB3 | JTDO |
 | Tracking3 | PB4 | NJTRST |
 | Tracking4 | PB5 | |
-| Tracking5 | **AkeMan=PC1 / Arcade=PC14** | 两车唯一不同的循迹脚 |
+| Tracking5 | **PC14** | 四车同一自研 PCB，统一为 PC14 |
 
 - 输入上拉，低有效：看到线 → 引脚低 → 逻辑 `true`。
 - 每 10ms 读一次；驱动只返回原始电平，应用层取反。
@@ -288,8 +286,7 @@ goroutine 只解析字节并入 mailbox。
 - 标定：线放 Tracking1 下，OLED 行 4（0 起，物理第 5 行）的
   `E:`（AkeMan）/`Trk:`（Arcade）应为负且车向左修正；否则先改
   `LineOrder`，不要改 PID 符号。
-- **不要混用两车 Tracking5**：AkeMan PC1、Arcade PC14；接错会导致第 5 路
-  无效或读到错误电平。
+- **Tracking5 统一为 PC14**：`board.Akeman` 与 `board.Arcade` 引脚一致。
 
 ## 12. PS2 手柄
 
@@ -369,8 +366,8 @@ goroutine 只解析字节并入 mailbox。
 4. 编码器 A/B 上拉，TIM3 左、TIM2 右；手转轮看 counts，确认 `EncoderSign`。
 5. 超声 Trig/Echo 分别为 PB10/PB11；Echo 下拉。
 6. PS2 四线顺序 CLK/SEL/CMD/DAT = PA5/PA4/PA3/PA2，DAT 上拉。
-7. 循迹 5 路低有效、上拉；Tracking5 按车型（PC1/PC14）；PA15/PB3/PB4
-   已通过关 JTAG 释放。
+7. 循迹 5 路低有效、上拉；Tracking5 统一为 PC14；PA15/PB3/PB4
+   已通过电机初始化后的 `board.DisableJTAG()` 释放。
 8. 转向舵机 ch0、声呐舵机 ch1；舵机 5V 供电、共地。
 9. UART TX/RX 交叉接 host；115200 8N1。
 10. 电池电压/容量/稳压器记录到 §13（当前缺失，OI-08）。

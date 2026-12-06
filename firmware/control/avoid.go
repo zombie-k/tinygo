@@ -11,6 +11,9 @@ const (
 	// AVOID_STOPPING_MS 是扫描前的刹车时间，先让车身停稳，避免声呐首读被
 	// 自身运动污染。
 	AVOID_STOPPING_MS int64 = 100
+	// AVOID_TURN_BRAKE_MS 是转向到达目标进入 Cooldown 后的短路刹车时长（ms），
+	// 用于迅速吸收旋转惯性过冲，提高 45°/90°/180° 转向一致性；超时后自动释回滑行。
+	AVOID_TURN_BRAKE_MS int64 = 120
 	// AVOID_INVALID_DISTANCE_MM 是无效回波的占位：记为 0（完全阻塞），
 	// 选择方向时不会把“没测到”当成最通畅扇区。旧实现用 999mm，
 	// 会在全无效扫描时朝未知方向转向。
@@ -56,6 +59,7 @@ type AvoidOutput struct {
 	Steering   int16
 	SonarAngle int16
 	Avoiding   bool
+	Brake      bool // true 表示本拍建议短路刹车（如 AVOID_STOPPING 100ms 停稳期）
 }
 
 // ResetAvoid 把避障 FSM 复位回 Idle 并清空所有扫描/转向记忆。
@@ -84,22 +88,30 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 	out := AvoidOutput{SonarAngle: SONAR_CENTER_DEG}
 
 	// 单次避障整体硬超时兜底（OI-11）：防止任意异常导致 FSM 长期滞留非 Idle。
-	if st.Phase != AVOID_IDLE && st.AvoidStartMs > 0 && in.NowMs-st.AvoidStartMs >= AVOID_MAX_TOTAL_MS {
-		ResetAvoid(st)
+	// 超时后进入 Cooldown（而非直接回 Idle），避免障碍仍在眼前时下一拍立刻死循环重入。
+	if st.Phase != AVOID_IDLE && st.Phase != AVOID_COOLDOWN && st.HasAvoidStart && in.NowMs-st.AvoidStartMs >= AVOID_MAX_TOTAL_MS {
+		st.Phase = AVOID_COOLDOWN
+		st.CooldownStartMs = in.NowMs
+		st.HasAvoidStart = false
+		st.CruiseYawSet = false
+		st.CruiseIntegral = 0
 		return out
 	}
 
 	switch st.Phase {
 	case AVOID_IDLE:
-		if avoidTriggered(in, cfg) {
+		// 仅在有正向巡航速度时触发自动避障；Level==0 静止武装时不会原地猛转。
+		if in.CruiseThrottle > 0 && avoidTriggered(in, cfg) {
 			st.Phase = AVOID_STOPPING
 			st.AvoidStartMs = in.NowMs
+			st.HasAvoidStart = true
 			st.PhaseStartMs = in.NowMs
 			st.AngleIndex = 0
 			st.Dists = [4]int32{}
 			st.CruiseYawSet = false
 			st.CruiseIntegral = 0
 			out.Avoiding = true
+			out.Brake = true
 			break
 		}
 		// 无障碍：定速直行；启用 HeadingHoldKp 且 IMU 健康时，闭环锁定当前航向修正跑偏。
@@ -117,11 +129,13 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 
 	case AVOID_STOPPING:
 		out.Avoiding = true
+		out.Brake = true
 		if in.NowMs-st.PhaseStartMs >= AVOID_STOPPING_MS {
 			st.Phase = AVOID_SCAN_SET
 			st.AngleIndex = 0
 			st.PhaseStartMs = in.NowMs
 			out.SonarAngle = avoidScanAngles[0]
+			out.Brake = false
 		}
 
 	case AVOID_SCAN_SET:
@@ -169,11 +183,12 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		out.Avoiding = true
 		out.SonarAngle = SONAR_CENTER_DEG
 		if avoidTurnDone(st, in, cfg) {
-			// 结束转向的这一 tick 直接刹车；随后 Cooldown 让声呐稳定，
-			// 避免回到 Idle 后立刻再次触发。
+			// 结束转向的这一 tick 立刻施加短路刹车，并在 Cooldown 前 AVOID_TURN_BRAKE_MS 保持制动，
+			// 压低旋转惯性过冲；随后余下 Cooldown 释回滑行并让声呐稳定。
 			st.Phase = AVOID_COOLDOWN
 			st.PhaseStartMs = in.NowMs
 			st.CooldownStartMs = in.NowMs
+			out.Brake = true
 			break
 		}
 		avoidDriveTurn(st, &out, cfg)
@@ -185,6 +200,9 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 			break
 		}
 		out.Avoiding = true
+		if in.NowMs-st.CooldownStartMs < AVOID_TURN_BRAKE_MS {
+			out.Brake = true
+		}
 
 	default:
 		// 相位被破坏时绝不能继续驱动轮子。
@@ -355,14 +373,30 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 	if cruise <= 0 || !in.IMUOK || cfg.YawSign == 0 || cfg.HeadingHoldKp <= 0 {
 		st.CruiseYawSet = false
 		st.CruiseIntegral = 0
+		st.HasCruiseLastMs = false
 		return 0
 	}
 	if !st.CruiseYawSet {
 		st.CruiseYaw = in.YawCentiDeg
 		st.CruiseYawSet = true
 		st.CruiseIntegral = 0
+		st.CruiseLastMs = in.NowMs
+		st.HasCruiseLastMs = true
 		return 0
 	}
+
+	dtMs := int64(10)
+	if st.HasCruiseLastMs {
+		if d := in.NowMs - st.CruiseLastMs; d > 0 {
+			if d > 100 {
+				dtMs = 100
+			} else {
+				dtMs = d
+			}
+		}
+	}
+	st.CruiseLastMs = in.NowMs
+	st.HasCruiseLastMs = true
 
 	// err > 0 表示车向左偏，需要正 turn 向右纠偏；err < 0 表示车向右偏，需要负 turn 向左纠偏。
 	err := (st.CruiseYaw - in.YawCentiDeg) * cfg.YawSign
@@ -391,7 +425,8 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 			iLimit = 1
 		}
 		maxInt := iLimit * 1_000_000 / int64(cfg.HeadingHoldKi)
-		nextInt := st.CruiseIntegral + int64(err)
+		// 按真实 dtMs/10 缩放积分步长，避免主循环超拍时等效 Ki 漂移。
+		nextInt := st.CruiseIntegral + int64(err)*dtMs/10
 		if nextInt > maxInt {
 			nextInt = maxInt
 		} else if nextInt < -maxInt {

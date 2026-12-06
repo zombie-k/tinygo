@@ -1,8 +1,8 @@
 //go:build ort
 
-// 树莓派上的跟随进程。只负责把库接起来：串口、检测、摄像头。
-// 控制律在 vision/follow，底盘固件在 firmware/app/follow。
-// -image 只对一张照片打框，不打开串口。-bench 只发驾驶帧，不加载模型。
+// 树莓派上的视觉跟随生产进程：组装检测插件（vision/detect）、三缓冲采图（vision/capture）、
+// 跟随控制律（vision/follow）与 STM32 串口链路（vision/follow/vehicle）。
+// 不依赖 PC 调试桥接（vision/follow/bridge）。
 package main
 
 import (
@@ -20,7 +20,12 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/host/link"
+	"github.com/zombie-k/tinygo/vision/capture"
+	"github.com/zombie-k/tinygo/vision/detect"
+	_ "github.com/zombie-k/tinygo/vision/detect/ultraface"
+	_ "github.com/zombie-k/tinygo/vision/detect/yolo"
 	"github.com/zombie-k/tinygo/vision/follow"
+	"github.com/zombie-k/tinygo/vision/follow/vehicle"
 )
 
 func defaultORT() string {
@@ -40,13 +45,37 @@ func defaultORT() string {
 
 func main() {
 	imagePath := flag.String("image", "", "静态照片；设置后不打开串口")
-	modelPath := flag.String("model", "vision/follow/models/yolov8n-320.onnx", "YOLOv8n ONNX，输入 320")
+	detectorKind := flag.String("detector", "auto", "检测器插件：auto（按 ONNX 形状自动识别）/ yolo / ultraface")
+	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径（如 vision/models/yolo/yolov8n-320.onnx 或 vision/models/ultraface/version-RFB-320.onnx）")
 	ortLib := flag.String("ort", defaultORT(), "libonnxruntime 的路径；默认用仓库 lib/onnxruntime 里对应架构的 1.22.0")
+	trackModeFlag := flag.String("track-mode", "chassis", "跟踪模式：chassis（单轴俯仰+底盘直追）/ gimbal（纯二维云台，底盘静止）/ cascade（二维云台内环+底盘串级外环）")
+	yawSign := flag.Float64("yaw-sign", 1, "水平云台舵机方向符号：+1（默认，角度变大向右转）或 -1（反向安装）")
 	port := flag.String("port", "/dev/serial0", "串口；蓝牙占用 PL011 时改 /dev/ttyUSB0")
 	baud := flag.Int("baud", 115200, "波特率")
 	bench := flag.Bool("bench", false, "架空看轮子方向，不加载模型、不打开相机")
-	camera := flag.String("camera", follow.DefaultCamera, "OpenCV 采集源：GStreamer 管道或设备号")
+	camera := flag.String("camera", capture.DefaultCamera, "OpenCV 采集源：GStreamer 管道或设备号")
+	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270（摄像头倒装填 180）")
 	flag.Parse()
+
+	rot, err := capture.NormalizeRotateDeg(*rotateDeg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	kind, err := detect.NormalizeKind(*detectorKind)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	mode, err := follow.NormalizeTrackMode(*trackModeFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if *yawSign != 1 && *yawSign != -1 {
+		fmt.Fprintln(os.Stderr, "yaw-sign must be 1 or -1")
+		os.Exit(2)
+	}
 
 	if *bench {
 		if err := runBench(*port, *baud); err != nil {
@@ -56,15 +85,22 @@ func main() {
 		return
 	}
 	if *imagePath != "" {
-		os.Exit(runImage(*imagePath, *modelPath, *ortLib))
+		os.Exit(runImage(*imagePath, kind, mode, *yawSign, *modelPath, *ortLib, rot))
 	}
-	if err := runFollow(*port, *baud, *modelPath, *ortLib, *camera); err != nil {
+	if err := runFollow(*port, *baud, kind, mode, *yawSign, *modelPath, *ortLib, *camera, rot); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func runImage(path, model, ortLib string) int {
+func makeTrackerParams(target detect.TargetProfile, mode follow.TrackMode, yawSign, w, h float64) follow.Params {
+	p := follow.DefaultParamsForTarget(target, w, h)
+	p.ApplyTrackMode(mode)
+	p.YawSign = yawSign
+	return p
+}
+
+func runImage(path string, kind detect.Kind, mode follow.TrackMode, yawSign float64, model, ortLib string, rotateDeg int) int {
 	f, err := os.Open(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -76,7 +112,12 @@ func runImage(path, model, ortLib string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	det, err := follow.NewDetector(model, ortLib)
+	img, err = capture.RotateImage(img, rotateDeg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	det, err := detect.Open(kind, model, ortLib)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -88,20 +129,25 @@ func runImage(path, model, ortLib string) int {
 		return 1
 	}
 	if len(boxes) == 0 {
-		fmt.Println("no person")
+		fmt.Printf("no %s\n", det.Target())
 		return 2
 	}
 	b := img.Bounds()
-	cmd := follow.NewTracker(follow.DefaultParams(float64(b.Dx()), float64(b.Dy()))).Update(time.Now(), boxes)
+	p := makeTrackerParams(det.Target(), mode, yawSign, float64(b.Dx()), float64(b.Dy()))
+	cmd := follow.NewTracker(p).Update(time.Now(), boxes)
 	for _, box := range boxes {
-		fmt.Printf("person x=%d y=%d w=%d h=%d score=%.3f\n",
-			int(box.X), int(box.Y), int(box.W), int(box.H), box.Score)
+		fmt.Printf("%s x=%d y=%d w=%d h=%d score=%.3f\n",
+			det.Target(), int(box.X), int(box.Y), int(box.W), int(box.H), box.Score)
 	}
 	pitch := 0
 	if cmd.PitchSet {
 		pitch = cmd.Pitch
 	}
-	fmt.Printf("cmd throttle=%d turn=%d pitch=%d\n", cmd.Throttle, cmd.Turn, pitch)
+	if cmd.YawSet {
+		fmt.Printf("cmd mode=%s throttle=%d turn=%d pitch=%d yaw=%d\n", mode, cmd.Throttle, cmd.Turn, pitch, cmd.Yaw)
+	} else {
+		fmt.Printf("cmd throttle=%d turn=%d pitch=%d\n", cmd.Throttle, cmd.Turn, pitch)
+	}
 	out := boxesPath(path)
 	if err := saveBoxes(img, boxes, out); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -119,17 +165,14 @@ func runBench(port string, baud int) error {
 		return err
 	}
 	defer conn.Close()
-	err = follow.RunBench(ctx, conn)
+	err = vehicle.RunBench(ctx, conn)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	return err
 }
 
-// runFollow 先打开串口并让 RunLink 开始发 DRIVE 0，再加载模型和摄像头。
-// 推理循环通过帧序号 seq 严格去重：摄像头卡死时不重复推理旧帧，超过 300ms
-// 无新帧即喂空框让 Tracker 归零油门停车。
-func runFollow(port string, baud int, model, ortLib, camera string) error {
+func runFollow(port string, baud int, kind detect.Kind, mode follow.TrackMode, yawSign float64, model, ortLib, camera string, rotateDeg int) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	conn, err := link.Open(port, baud, 500*time.Millisecond)
@@ -138,27 +181,28 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 	}
 	defer conn.Close()
 
-	var latest follow.Slot[follow.Command]
+	var latest capture.Slot[follow.Command]
 	linkErr := make(chan error, 1)
 	go func() {
-		err := follow.RunLink(ctx, conn, &latest)
+		err := vehicle.RunLink(ctx, conn, &latest)
 		if errors.Is(err, context.Canceled) {
 			err = nil
 		}
 		linkErr <- err
 	}()
 
-	det, err := follow.NewDetector(model, ortLib)
+	det, err := detect.Open(kind, model, ortLib)
 	if err != nil {
 		stop()
 		<-linkErr
 		return err
 	}
 	defer det.Close()
+	fmt.Printf("follow: loaded detector=%s target=%s mode=%s model=%s\n", det.Name(), det.Target(), mode, model)
 
-	var frames follow.FrameSlot
+	var frames capture.FrameSlot
 	camErr := make(chan error, 1)
-	go func() { camErr <- follow.CaptureLatest(ctx, camera, &frames) }()
+	go func() { camErr <- capture.CaptureLatestWithRotate(ctx, camera, rotateDeg, &frames) }()
 
 	var tr *follow.Tracker
 	var frameW, frameH int
@@ -171,6 +215,7 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 		select {
 		case err := <-linkErr:
 			stop()
+			<-camErr
 			return err
 		default:
 		}
@@ -187,16 +232,14 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 
 		frame, seq, ok := frames.Acquire(lastSeq)
 		if !ok {
-			// 摄像头卡死或帧率低于推理时，不重复推理同一旧帧；超过 300ms 无新帧按 100ms 节拍喂 nil
-			// （既保证 300ms 立刻停车，又防止 10ms 轮询以 100Hz 狂打俯仰步进导致云台猛甩回中）。
 			now := time.Now()
 			if tr != nil && !lastFrameAt.IsZero() && now.Sub(lastFrameAt) >= 300*time.Millisecond &&
 				(lastStaleUpdate.IsZero() || now.Sub(lastStaleUpdate) >= 100*time.Millisecond) {
 				lastStaleUpdate = now
 				cmd := tr.Update(now, nil)
 				latest.Store(cmd)
-				if cmd.Throttle != printed.Throttle || cmd.Turn != printed.Turn || cmd.Pitch != printed.Pitch || cmd.Seen != printed.Seen {
-					fmt.Printf("cmd throttle=%d turn=%d pitch=%d seen=%v (camera stale)\n", cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Seen)
+				if cmdChanged(cmd, printed) {
+					printCmd(cmd, " (camera stale)")
 					printed = cmd
 				}
 			}
@@ -211,17 +254,33 @@ func runFollow(port string, baud int, model, ortLib, camera string) error {
 		if err != nil {
 			stop()
 			<-linkErr
+			<-camErr
 			return err
 		}
 		if tr == nil || frameW != frame.W || frameH != frame.H {
 			frameW, frameH = frame.W, frame.H
-			tr = follow.NewTracker(follow.DefaultParams(float64(frameW), float64(frameH)))
+			tr = follow.NewTracker(makeTrackerParams(det.Target(), mode, yawSign, float64(frameW), float64(frameH)))
 		}
-		cmd := tr.Update(time.Now(), boxes)
+		cmd := tr.Update(lastFrameAt, boxes)
 		latest.Store(cmd)
-		if cmd.Throttle != printed.Throttle || cmd.Turn != printed.Turn || cmd.Pitch != printed.Pitch || cmd.Seen != printed.Seen {
-			fmt.Printf("cmd throttle=%d turn=%d pitch=%d seen=%v\n", cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Seen)
+		if cmdChanged(cmd, printed) {
+			printCmd(cmd, "")
 			printed = cmd
 		}
 	}
+}
+
+func cmdChanged(a, b follow.Command) bool {
+	return a.Throttle != b.Throttle || a.Turn != b.Turn ||
+		a.Pitch != b.Pitch || a.Yaw != b.Yaw || a.Seen != b.Seen
+}
+
+func printCmd(cmd follow.Command, suffix string) {
+	if cmd.YawSet {
+		fmt.Printf("cmd throttle=%d turn=%d pitch=%d yaw=%d seen=%v%s\n",
+			cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Yaw, cmd.Seen, suffix)
+		return
+	}
+	fmt.Printf("cmd throttle=%d turn=%d pitch=%d seen=%v%s\n",
+		cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Seen, suffix)
 }

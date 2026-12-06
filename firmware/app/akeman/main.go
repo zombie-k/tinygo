@@ -19,10 +19,22 @@ import (
 var (
 	uart = pins.UART
 	led  = pins.LED
+
+	// 常驻状态与收发缓冲放在静态 BSS，避免压入主 goroutine 栈帧。
+	appState   control.State
+	appMailbox protocol.Mailbox
+	appHandler comm.Handler
+	appFrames  [comm.MAX_BATCH]protocol.Frame
+	appBatch   comm.Batch
 )
 
 func init() {
 	board.DisableJTAG()
+	// 上电第一时间拉低 TB6612 方向脚，避免 1.6s BootSequence 期间引脚浮空导致电机微动。
+	for _, p := range [...]machine.Pin{pins.AIN1, pins.AIN2, pins.BIN1, pins.BIN2} {
+		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
+		p.Low()
+	}
 	uart.Configure(machine.UARTConfig{BaudRate: 115200})
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
@@ -35,13 +47,11 @@ func main() {
 	configurePS2()
 	calibrateMPU()
 
-	st := control.NewState(cfg)
-	var mailbox protocol.Mailbox
-	handler := comm.NewHandler()
-	go uartReceiverTask(&mailbox)
+	appState = control.NewState(cfg)
+	go uartReceiverTask(&appMailbox)
 
-	// 硬件看门狗放在启动校准之后开启，主循环每 10ms 喂狗，卡死超过 1s 自动复位。
-	board.EnableWatchdog(1000)
+	// 硬件看门狗放在启动校准之后开启：标称 1500ms（按 STM32F103 LSI 最快 60kHz 仍保证 ≥1000ms 余量）。
+	board.EnableWatchdog(1500)
 
 	grid := apprun.NewTickGrid(10 * time.Millisecond)
 	var tick uint32
@@ -53,44 +63,45 @@ func main() {
 
 		in := ReadInputs(tick, nowMs)
 
-		var frames [comm.MAX_BATCH]protocol.Frame
-		n := apprun.DrainMailbox(&mailbox, &frames)
-		prevArmed, prevMode := st.Armed, st.Mode
+		n := apprun.DrainMailbox(&appMailbox, &appFrames)
 
-		batch := handler.HandleBatch(frames[:n], &st, cfg, nowMs)
-		in.Host = batch.Host
-		in.SuppressStart = batch.Stop
+		appHandler.HandleBatchInto(&appBatch, appFrames[:n], &appState, cfg, nowMs)
+		in.Host = appBatch.Host
+		in.SuppressStart = appBatch.Stop
 
-		frame := control.Update(&st, in, cfg, nowMs)
+		// 在 HandleBatch 之后、control.Update 之前快照状态：同批 [SetMode/SetReady, Action]
+		// 的合法动作应执行，仅当 control.Update 内部发生模式/武装变化（如 PS2/超时/堵转）时抑制动作。
+		prevArmed, prevMode := appState.Armed, appState.Mode
+		frame := control.Update(&appState, in, cfg, nowMs)
 
-		stopped := batch.Stop || frame.Flags&control.FLAG_STOPPED != 0
+		stopped := appBatch.Stop || frame.Flags&control.FLAG_STOPPED != 0
 		if stopped {
 			clearHostOverrides()
 		}
-		ApplyDrive(&st, frame)
-		if !stopped && st.Armed == prevArmed && st.Mode == prevMode {
-			for i := 0; i < batch.ActionN; i++ {
-				ApplyAction(batch.Actions[i])
+		ApplyDrive(&appState, frame)
+		if !stopped && appState.Armed == prevArmed && appState.Mode == prevMode {
+			for i := 0; i < appBatch.ActionN; i++ {
+				ApplyAction(appBatch.Actions[i])
 			}
 		}
 
-		for i := 0; i < batch.ReplyN; i++ {
-			if batch.Replies[i].Valid {
-				writeFrame(batch.Replies[i].Frame)
+		for i := 0; i < appBatch.ReplyN; i++ {
+			if appBatch.Replies[i].Valid {
+				writeFrame(appBatch.Replies[i].Frame)
 			}
 		}
 
-		servicePS2Recovery(nowMs, st.Armed)
+		servicePS2Recovery(nowMs, appState.Armed)
 
 		if nowMs-lastTelemetryMs >= TELEMETRY_INTERVAL_MS {
 			lastTelemetryMs = nowMs
-			if st.TelemetryEnabled {
-				SendTelemetry(&st, telemetrySeq)
+			if appState.TelemetryEnabled {
+				SendTelemetry(&appState, telemetrySeq)
 				telemetrySeq++
 			}
 		}
 
-		ServiceDisplay(nowMs, &st)
+		ServiceDisplay(nowMs, &appState)
 
 		if tick%50 == 0 {
 			led.Set(!led.Get())

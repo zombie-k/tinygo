@@ -23,7 +23,9 @@ go test -count=1 \
   ./pkg/textfmt \
   ./firmware/internal/apprun \
   ./firmware/app/follow \
-  ./vision/follow
+  ./vision/capture \
+  ./vision/detect/... \
+  ./vision/follow/...
 
 # 3) 驱动中可主机测试的部分（纯算法/编解码，不碰硬件寄存器）。
 echo "== go test: host-testable drivers =="
@@ -36,9 +38,9 @@ go test -count=1 \
   ./firmware/driver/line \
   ./firmware/driver/i2cbus
 
-# 3b) 上位机共享串口/帧队列的单元测试（fake serial port）。
-echo "== go test: host link =="
-go test -count=1 ./host/link
+# 3b) 上位机共享串口/帧队列与并发核心包的竞态检测单元测试。
+echo "== go test -race: concurrent packages =="
+go test -race -count=1 ./pkg/protocol ./host/link ./vision/capture ./vision/detect/... ./vision/follow/...
 
 # 4) 上位机 Go 工具编译检查（不运行、不需要串口）。
 echo "== go build: host =="
@@ -50,7 +52,7 @@ echo "== protocol: schema check =="
 python3 scripts/gen-protocol.py --check
 
 echo "== python: syntax =="
-python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py
+python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py vision/sim/*.py scripts/quantize-yolo-int8.py
 
 echo "== python: desktop self-test =="
 python3 host/desktop/main.py --self-test
@@ -58,10 +60,11 @@ python3 host/desktop/main.py --self-test
 echo "== python: bluetooth self-test =="
 python3 host/bluetooth/btctl.py --self-test
 
-echo "== python: protocol/bluetooth unit tests =="
+echo "== python: protocol/bluetooth/sim unit tests =="
 python3 -m unittest discover -s host/desktop -p 'test_*.py'
 python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s host/gui -p 'test_*.py'
+python3 -m unittest discover -s vision/sim -p 'test_*.py'
 
 # 6) 示例不参与两车生产构建；单独用 scripts/build-examples.sh 验证。
 echo "== OK =="

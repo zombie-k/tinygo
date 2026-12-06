@@ -18,13 +18,13 @@ const (
 	BTN_R2 uint16 = 0x0200
 	// BTN_L1 L1：切到手动模式。
 	BTN_L1 uint16 = 0x0400
-	// BTN_R1 R1：速度档清零。
+	// BTN_R1 R1：切到自动避障模式（需 AllowAuto）。
 	BTN_R1 uint16 = 0x0800
 	// BTN_TRIANGLE 三角：速度档 +10。
 	BTN_TRIANGLE uint16 = 0x1000
 	// BTN_CROSS 叉：速度档 -10。
 	BTN_CROSS uint16 = 0x4000
-	// BTN_SQUARE 方块：切到自动避障模式（需 AllowAuto）。
+	// BTN_SQUARE 方块：切到自动避障模式别名（需 AllowAuto，与 R1 等效）。
 	BTN_SQUARE uint16 = 0x8000
 )
 
@@ -129,14 +129,14 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 
 	if st.Mode == MODE_LINK {
 		// Link 下忽略 START：武装由上位机负责。模式键会退出 Link 并由
-		// SetMode 完成 disarm；不支持的模式（未开 AllowAuto 的 Auto）在
-		// SetMode 内回退 Manual。
+		// SetMode 完成 disarm；不支持 Auto 的车型（AllowAuto=false）忽略 R1/Square，
+		// 避免 Arcade/follow 在 Link 模式下误触导致意外退回 Manual。
 		switch {
 		case in.PS2.Pressed&BTN_L1 != 0:
 			SetMode(st, cfg, MODE_MANUAL, nowMs)
 		case in.PS2.Pressed&BTN_L2 != 0:
 			SetMode(st, cfg, MODE_LINE, nowMs)
-		case in.PS2.Pressed&BTN_R1 != 0:
+		case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
 			SetMode(st, cfg, MODE_AUTO, nowMs)
 		}
 		return
@@ -164,7 +164,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		SetMode(st, cfg, MODE_MANUAL, nowMs)
 	case in.PS2.Pressed&BTN_L2 != 0:
 		SetMode(st, cfg, MODE_LINE, nowMs)
-	case in.PS2.Pressed&BTN_R1 != 0 && cfg.AllowAuto:
+	case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
 		SetMode(st, cfg, MODE_AUTO, nowMs)
 	}
 
@@ -185,9 +185,25 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 // 声呐舵机保持中位。
 func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	f := DriveFrame{SonarAngle: SONAR_CENTER_DEG}
+	// 未武装或故障态下不推进循迹 PID 与丢线计时，避免静置时积分饱和或丢线窗口提前耗尽。
+	if !st.Armed || st.Failsafe {
+		if st.Line.Active {
+			f.Flags |= FLAG_LINE_ACTIVE
+		}
+		st.PID.Reset()
+		st.Line.Lost = false
+		st.Line.LostSinceMs = 0
+		st.Line.HasLastMs = false
+		return f
+	}
+	wasLost := st.Line.Lost
 	err, active, lostMs := UpdateLine(&st.Line, in.Line, cfg.LineOrder, nowMs)
 	if active {
 		f.Flags |= FLAG_LINE_ACTIVE
+	}
+	// 刚进入丢线搜索（误差从实测值跳变到 ±300）时清掉微分基线，避免大 Kd 引发单拍满舵猛甩。
+	if !active && !wasLost {
+		st.PID.ClearDerivative()
 	}
 
 	// 丢线时先判断是否应该停车：Stop 策略立即停；其余策略在超过搜索
@@ -263,6 +279,9 @@ func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	}
 	if out.Avoiding {
 		f.Flags |= FLAG_AVOIDING
+	}
+	if out.Brake {
+		f.Flags |= FLAG_BRAKE
 	}
 	if obstacleDetected(in, cfg) {
 		f.Flags |= FLAG_OBSTACLE

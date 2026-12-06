@@ -4,7 +4,7 @@ MEMORY
     RAM (xrw)       : ORIGIN = 0x20000000, LENGTH = 20K
 }
 
-/* follow 主协程栈：Link+速度环+协议单拍较深，默认 bluepill 2K 不够。 */
-_stack_size = 6K;
+/* 系统/ISR MSP 栈 2KB 足够；goroutine 实际栈由 bluepill-follow.json 的 default-stack-size (4096) 决定。 */
+_stack_size = 2K;
 
 INCLUDE "targets/arm.ld"

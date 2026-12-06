@@ -1,11 +1,18 @@
-package follow
+// Package capture 提供与具体视觉业务解耦的通用采集管线：
+//   - Slot[T]：容量为 1 的线程安全最新值槽（零排队延迟）；
+//   - FrameSlot：单生产者/单消费者无撕裂三缓冲帧槽（输出 detect.RawFrame）；
+//   - NormalizeRotateDeg / RotateImage / RotateMat：0/90/180/270° 旋转（倒装/侧装摄像头）；
+//   - CaptureLatest / CaptureLatestWithRotate（//go:build ort）：OpenCV 实时采图协程。
+package capture
 
-import "sync"
+import (
+	"sync"
 
-// Slot 只留一份最新值，并附带单调递增的写入序号 seq。
-// 检测比 100ms 的发送慢时，发送循环不能等推理返回；推理侧也通过 LoadSeq
-// 判断摄像头是否真的送来了新帧，避免对卡死的旧帧重复推理导致小车失控。
-// 容量是 1，后写入的直接盖掉先写入的。零值可用，不必 New。
+	"github.com/zombie-k/tinygo/vision/detect"
+)
+
+// Slot 只保留一份最新值，并附带单调递增的写入序号 seq。
+// 容量是 1，后写入直接覆盖先写入，不堆积过期指令/旧帧。零值可用，不必 New。
 type Slot[T any] struct {
 	mu  sync.Mutex
 	v   T
@@ -38,7 +45,7 @@ func (s *Slot[T]) LoadSeq() (T, uint64, bool) {
 	return s.v, s.seq, s.ok
 }
 
-// FrameSlot 是面向单生产者（相机采集）与单消费者（YOLO 推理）的无撕裂三缓冲槽。
+// FrameSlot 是面向单生产者（相机采集）与单消费者（推理引擎）的无撕裂三缓冲槽。
 // 任意时刻 writeIdx / readyIdx / readIdx 始终是 {0,1,2} 的置换：
 //   - 生产者独占 bufs[writeIdx]，写完后调用 Publish() 与 readyIdx 交换；
 //   - 消费者调用 Acquire(lastSeq) 将 readIdx 与 readyIdx 交换，随后独占 bufs[readIdx]
@@ -48,7 +55,7 @@ func (s *Slot[T]) LoadSeq() (T, uint64, bool) {
 // 消除数据竞争与画面撕裂，且预热后全程零堆分配。
 type FrameSlot struct {
 	mu       sync.Mutex
-	bufs     [3]RawFrame
+	bufs     [3]detect.RawFrame
 	writeIdx int
 	readyIdx int
 	readIdx  int
@@ -67,9 +74,12 @@ func (f *FrameSlot) ensureInit() {
 }
 
 // WriteBuffer 返回生产者当前独占的可写帧缓冲（仅限单一采集协程调用）。
-func (f *FrameSlot) WriteBuffer() *RawFrame {
+func (f *FrameSlot) WriteBuffer() *detect.RawFrame {
+	f.mu.Lock()
 	f.ensureInit()
-	return &f.bufs[f.writeIdx]
+	idx := f.writeIdx
+	f.mu.Unlock()
+	return &f.bufs[idx]
 }
 
 // Publish 发布刚写入完成的帧，并与中间槽交换，使生产者立即获得下一块空闲缓冲。
@@ -86,12 +96,12 @@ func (f *FrameSlot) Publish() uint64 {
 
 // Acquire 获取比 lastSeq 更新的最新一帧。若无新帧返回 (zero, lastSeq, false)；
 // 若有新帧则交换进消费者独占槽并返回，直到下次 Acquire 前该帧像素不会被生产者改写。
-func (f *FrameSlot) Acquire(lastSeq uint64) (RawFrame, uint64, bool) {
+func (f *FrameSlot) Acquire(lastSeq uint64) (detect.RawFrame, uint64, bool) {
 	f.mu.Lock()
 	f.ensureInit()
 	if !f.hasData || f.seq == lastSeq {
 		f.mu.Unlock()
-		return RawFrame{}, lastSeq, false
+		return detect.RawFrame{}, lastSeq, false
 	}
 	f.readIdx, f.readyIdx = f.readyIdx, f.readIdx
 	frame := f.bufs[f.readIdx]

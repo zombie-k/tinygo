@@ -29,15 +29,24 @@ var (
 	pca    pca9685.Dev
 	servos *servo.Controller
 
-	// 俯仰只来自上位机的角度命令。没收到之前保持前视 90°。
+	// 云台俯仰/水平只来自上位机命令。没收到或退出 Link 时保持正前 90°。
 	pitchAngle   int = 90
 	pitchPulse   bool
 	pitchPulseNs int32
 	pitchCached  bool
 	lastPitchKey int32
 
-	yawCached bool
-	sonarHeld bool
+	yawAngle   int = 90
+	yawCached  bool
+	lastYawKey int32
+	sonarHeld  bool
+
+	irLeft, irRight bool
+
+	lastMode     control.Mode
+	lastArmed    bool
+	lastFailsafe bool
+	lastReason   control.FailsafeReason
 
 	lastInputs   control.Inputs
 	lastFrame    control.DriveFrame
@@ -62,9 +71,13 @@ func setup() {
 		Calib:    motorCalib,
 	})
 	drive.Stop()
+	board.DisableJTAG()
 
-	encTrk.Left = encoder.NewHardwareEncoder(3, pins.EncLA, pins.EncLB)
-	encTrk.Right = encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
+	encTrk.Left = encoder.NewHardwareEncoder(pins.EncLTimer, pins.EncLA, pins.EncLB)
+	encTrk.Right = encoder.NewHardwareEncoder(pins.EncRTimer, pins.EncRA, pins.EncRB)
+	encTrk.SignL = int32(cfg.Speed.EncoderSignL)
+	encTrk.SignR = int32(cfg.Speed.EncoderSignR)
+	sonarFlt.MaxGapMs = cfg.SonarValidWindowMs
 
 	sonar.Register(pins.Trig, pins.Echo)
 	sonar.EnableIRQ()
@@ -86,7 +99,7 @@ func setup() {
 	pca.Configure(pca9685.PWMConfig{Period: servo.PERIOD_NS})
 	servos = servo.New(&pca)
 	holdSonarForward()
-	holdYawCenter()
+	setYawAngle(90)
 	setPitchAngle(90)
 
 	d := oled.New(machine.I2C1, 0x3C)
@@ -127,8 +140,12 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.EncDeltaL, in.EncDeltaR = encTrk.DeltaL, encTrk.DeltaR
 	in.EncLeft = int32(encTrk.CPSL)
 	in.EncRight = int32(encTrk.CPSR)
-	in.IRLeft = !pins.IRLeft.Get()
-	in.IRRight = !pins.IRRight.Get()
+	if tick%IR_READ_TICKS == 0 {
+		irLeft = !pins.IRLeft.Get()
+		irRight = !pins.IRRight.Get()
+	}
+	in.IRLeft = irLeft
+	in.IRRight = irRight
 	in.PS2 = ps2Rdr.Input(tick%PS2_READ_TICKS == 0)
 
 	lastInputs = in
@@ -142,22 +159,40 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	} else {
 		drive.Stop()
 	}
+
+	if st.Mode != lastMode ||
+		(st.Armed && !lastArmed && st.Mode != control.MODE_LINK) ||
+		(st.Failsafe && (!lastFailsafe || lastReason != st.Reason)) {
+		clearHostGimbal()
+	}
+	lastMode = st.Mode
+	lastArmed = st.Armed
+	lastFailsafe = st.Failsafe
+	lastReason = st.Reason
+
 	if servos == nil {
 		return
 	}
 	holdSonarForward()
-	holdYawCenter()
-	if pitchPulse {
-		setPitchPulse(pitchPulseNs)
+	if control.HostAllows(st, control.PERM_TUNE) {
+		if pitchPulse {
+			setPitchPulse(pitchPulseNs)
+		} else {
+			setPitchAngle(pitchAngle)
+		}
+		setYawAngle(yawAngle)
 	} else {
-		setPitchAngle(pitchAngle)
+		setPitchAngle(90)
+		setYawAngle(90)
 	}
 }
 
-func clearHostPitch() {
+func clearHostGimbal() {
 	pitchPulse = false
 	pitchAngle = 90
 	pitchCached = false
+	yawAngle = 90
+	yawCached = false
 }
 
 func ApplyAction(a comm.Action) {
@@ -176,17 +211,45 @@ func ApplyAction(a comm.Action) {
 	case comm.ACTION_STEERING_CENTER:
 		pitchPulse = false
 		pitchAngle = 90
+		yawAngle = 90
 		setPitchAngle(pitchAngle)
+		setYawAngle(yawAngle)
+	case comm.ACTION_GIMBAL_ANGLE:
+		pitchPulse = false
+		pitchAngle = int(a.A)
+		yawAngle = int(a.B)
+		setPitchAngle(pitchAngle)
+		setYawAngle(yawAngle)
 	}
 }
 
 // I2C1 统一策略（与 akeman/arcade/tt 一致）：OLED DMA 在途时跳过本拍舵机写入
 // 且不更新缓存，下一 10ms 拍自动补写；DMA 超过 DMA_ABORT_MS（100ms）由 DisplayRunner 强断。
-func holdYawCenter() {
-	if yawCached || servos == nil || dispRun.Busy() {
+func clampYawAngle(angle int) int {
+	if angle < YAW_MIN_DEG {
+		return YAW_MIN_DEG
+	}
+	if angle > YAW_MAX_DEG {
+		return YAW_MAX_DEG
+	}
+	return angle
+}
+
+func setYawAngle(angle int) {
+	if servos == nil {
 		return
 	}
-	servos.SetPulse(yawChannel, servo.MID_PULSE_NS)
+	angle = clampYawAngle(angle)
+	yawAngle = angle
+	key := int32(angle)
+	if yawCached && key == lastYawKey {
+		return
+	}
+	if dispRun.Busy() {
+		return
+	}
+	servos.SetAngle(yawChannel, angle)
+	lastYawKey = key
 	yawCached = true
 }
 
@@ -205,10 +268,32 @@ func holdSonarForward() {
 	sonarHeld = true
 }
 
+func clampPitchAngle(angle int) int {
+	if angle < PITCH_MIN_DEG {
+		return PITCH_MIN_DEG
+	}
+	if angle > PITCH_MAX_DEG {
+		return PITCH_MAX_DEG
+	}
+	return angle
+}
+
+func clampPitchPulse(pulseNs int32) int32 {
+	if pulseNs < PITCH_MIN_PULSE_NS {
+		return PITCH_MIN_PULSE_NS
+	}
+	if pulseNs > PITCH_MAX_PULSE_NS {
+		return PITCH_MAX_PULSE_NS
+	}
+	return pulseNs
+}
+
 func setPitchAngle(angle int) {
 	if servos == nil {
 		return
 	}
+	angle = clampPitchAngle(angle)
+	pitchAngle = angle
 	key := int32(angle)
 	if pitchCached && !pitchPulse && key == lastPitchKey {
 		return
@@ -225,6 +310,8 @@ func setPitchPulse(pulseNs int32) {
 	if servos == nil {
 		return
 	}
+	pulseNs = clampPitchPulse(pulseNs)
+	pitchPulseNs = pulseNs
 	if pitchCached && pitchPulse && pulseNs == lastPitchKey {
 		return
 	}

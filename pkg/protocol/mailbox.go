@@ -27,20 +27,31 @@ const MAILBOX_CAP = 8
 // 零值是可直接使用的空队列。Push/Pop 不分配、不阻塞；队列满时 Push 置位
 // 锁存式 overflow 标志并返回 false。
 type Mailbox struct {
-	slots    [MAILBOX_CAP]Frame
-	head     uint32 // monotonic producer counter
-	tail     uint32 // monotonic consumer counter
-	overflow uint32 // set to 1 by Push when the ring is full
+	slots       [MAILBOX_CAP]Frame
+	head        uint32 // monotonic producer counter
+	tail        uint32 // monotonic consumer counter
+	overflow    uint32 // set to 1 by Push when the ring is full
+	stopLatched uint32 // out-of-band emergency stop flag: 队列满时急停帧绝不丢失
+}
+
+func isEmergencyStop(f Frame) bool {
+	return f.Type == TYPE_REQ &&
+		((f.Dev == DEV_SYSTEM && f.Cmd == CMD_SYSTEM_STOP) ||
+			(f.Dev == DEV_CHASSIS && f.Cmd == CMD_CHASSIS_STOP))
 }
 
 // Push 入队 f。队列满（head-tail >= 8）时置位 overflow 并返回 false，新帧
-// 被丢弃；成功则先写槽位、再发布 head，返回 true。仅允许一个 goroutine 调用。
+// 被丢弃；但紧急 Stop 帧会同步锁存带外 stopLatched 标志，保证满队也不丢急停。
+// 成功则先写槽位、再发布 head，返回 true。仅允许一个 goroutine 调用。
 func (m *Mailbox) Push(f Frame) bool {
 	head := atomic.LoadUint32(&m.head)
 	tail := atomic.LoadUint32(&m.tail)
 	// 用差值而不是回绕下标判满：uint32 减法在 2^32 回绕处依然给出正确深度。
 	if head-tail >= MAILBOX_CAP {
 		atomic.StoreUint32(&m.overflow, 1)
+		if isEmergencyStop(f) {
+			atomic.StoreUint32(&m.stopLatched, 1)
+		}
 		return false
 	}
 	// 先写槽位，后发布 head；atomic store 保证消费者看到新 head 时槽位已可见。
@@ -71,4 +82,14 @@ func (m *Mailbox) Overflow() bool {
 // ClearOverflow 清除 overflow 锁存标志，通常由控制循环在处理完丢帧告警后调用。
 func (m *Mailbox) ClearOverflow() {
 	atomic.StoreUint32(&m.overflow, 0)
+}
+
+// TakeOverflow 原子读取并清除 overflow 标志，避免 Check-Then-Clear 竞态。
+func (m *Mailbox) TakeOverflow() bool {
+	return atomic.SwapUint32(&m.overflow, 0) != 0
+}
+
+// TakeEmergencyStop 原子读取并清除满队时锁存的带外急停标志。
+func (m *Mailbox) TakeEmergencyStop() bool {
+	return atomic.SwapUint32(&m.stopLatched, 0) != 0
 }

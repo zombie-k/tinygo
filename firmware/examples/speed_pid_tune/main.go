@@ -29,7 +29,12 @@ import (
 )
 
 // 已知电机极性可先改这里（与 motor_calib 相同语义）。
-var motorCalib = motor.Calib{}
+var motorCalib = motor.Calib{
+	InvertLeft:  true,
+	InvertRight: false,
+	SwapLR:      false,
+	Deadzone:    0,
+}
 
 const (
 	periodMs   = 50
@@ -73,8 +78,8 @@ func main() {
 	})
 	m.Stop()
 
-	encL := encoder.NewHardwareEncoder(3, pins.EncLA, pins.EncLB)
-	encR := encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
+	encL := encoder.NewHardwareEncoder(pins.EncLTimer, pins.EncLA, pins.EncLB)
+	encR := encoder.NewHardwareEncoder(pins.EncRTimer, pins.EncRA, pins.EncRB)
 	encL.Get()
 	encR.Get()
 
@@ -149,7 +154,7 @@ func measureMaxPulses(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL,
 		led.Set(!led.Get())
 	}
 	m.Stop()
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(800 * time.Millisecond)
 	maxL := sumL / n
 	maxR := sumR / n
 	if maxL < 10 {
@@ -194,8 +199,9 @@ func sweepKp(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 	signL, signR int8, maxL, maxR int32, minPWM int16) int32 {
 	banner(disp, "4 KP", "Ki=Kd=0", "step 50%", "")
 	demo.WriteLine("[tune] stage=kp sweep")
-	candidates := [...]int32{100, 200, 350, 500, 700, 900, 1200, 1600, 2000}
-	bestKp := int32(500)
+	// 50ms 脉冲量纲约 350~450（对象增益 ~4 脉冲/%PWM），Kp>=500 环路增益 >2 会剧烈振荡甚至拉重启。
+	candidates := [...]int32{50, 100, 150, 200, 250, 300, 350}
+	bestKp := int32(150)
 	bestScore := int32(1 << 30)
 	for _, kp := range candidates {
 		sc, ok := trial(disp, led, m, encL, encR, signL, signR, maxL, maxR, minPWM, kp, 0, 0, "kp")
@@ -216,8 +222,8 @@ func sweepKi(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 	signL, signR int8, maxL, maxR int32, minPWM int16, kp int32) int32 {
 	banner(disp, "5 KI", "Kp="+itoa(int(kp)), "step 50%", "")
 	demo.WriteLine("[tune] stage=ki sweep kp=" + itoa(int(kp)))
-	candidates := [...]int32{0, 200, 400, 600, 800, 1200, 1600, 2000}
-	bestKi := int32(800)
+	candidates := [...]int32{0, 20, 40, 60, 100, 150, 200}
+	bestKi := int32(50)
 	bestScore := int32(1 << 30)
 	for _, ki := range candidates {
 		sc, ok := trial(disp, led, m, encL, encR, signL, signR, maxL, maxR, minPWM, kp, ki, 0, "ki")

@@ -24,7 +24,8 @@ const (
 	ACTION_SET_PID                           // 下发 PID，A/B/C=Kp/Ki/Kd（×1000）
 	ACTION_STEERING_ANGLE                    // 转向舵机角度，A=0..180 度
 	ACTION_STEERING_PULSE                    // 转向舵机脉宽，A=ns（线上 µs×1000）
-	ACTION_STEERING_CENTER                   // 转向舵机回中
+	ACTION_STEERING_CENTER                   // 转向舵机回中（二维云台固件同时回中俯仰+水平）
+	ACTION_GIMBAL_ANGLE                      // 二维云台双轴原子角，A=pitch(0..180), B=yaw(0..180)
 	ACTION_SONAR_ANGLE                       // 声呐扫描舵机角度，A=0..180 度
 	ACTION_RESET_YAW                         // 清零 IMU yaw
 )
@@ -36,6 +37,7 @@ const (
 //	ACTION_STEERING_ANGLE  A = 角度（度），0..180
 //	ACTION_STEERING_PULSE  A = 脉宽（ns），线上 µs 先按 cfg.Servo 端点夹紧再 ×1000
 //	ACTION_STEERING_CENTER 无参数
+//	ACTION_GIMBAL_ANGLE    A = 俯仰角（0..180°），B = 水平角（0..180°）
 //	ACTION_SONAR_ANGLE     A = 角度（度），0..180
 //	ACTION_RESET_YAW       无参数
 //
@@ -151,29 +153,39 @@ func NewHandler() *Handler {
 // 离开 Link（含 control.UpdateSafety 的超时退出，处理器在下一批观察到
 // Mode != Link 或 !Armed）都会清锁存；被拒绝的驾驶命令从不更新锁存。
 func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg control.Config, nowMs int64) Batch {
+	var b Batch
+	h.HandleBatchInto(&b, frames, st, cfg, nowMs)
+	return b
+}
+
+// HandleBatchInto 与 HandleBatch 语义相同，但直接写入调用方提供的 dst，
+// 避免在 STM32 有限协程栈上按值返回约 260 字节的 Batch 结构体。
+func (h *Handler) HandleBatchInto(dst *Batch, frames []protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	// 非 Link+已武装状态下锁存驾驶没有意义：安全门会拒绝它，若保留到
 	// 重新武装后重放则属于陈旧命令风险。
 	if st.Mode != control.MODE_LINK || !st.Armed {
 		h.clearLatchedDrive()
 	}
 
-	var b Batch
+	*dst = Batch{}
 	for i := 0; i < len(frames) && i < MAX_BATCH; i++ {
 		f := frames[i]
 		if f.Type != protocol.TYPE_REQ {
 			continue
 		}
-		h.dispatch(&b, f, st, cfg, nowMs)
+		h.dispatch(dst, f, st, cfg, nowMs)
 	}
-	b.Host.LastDriveMs = h.lastDriveMs
-	h.replayLatchedDrive(&b, st)
-	if b.Stop {
-		// stop-wins：Stop 赢过整批。单帧处理时已清空此前的动作，这里再统一
-		// 清一次，把 Stop 之后到达帧追加的动作也一并作废，避免它们在应用层
-		// 安全回中之后执行。
-		b.clearActions()
+	dst.Host.LastDriveMs = h.lastDriveMs
+	if dst.Stop {
+		// stop-wins：Stop 赢过整批。无论本批 Stop 之后是否还有其他帧，本拍必须保持
+		// 停车、解除武装、无驾驶指令、无延迟动作，彻底封堵 [Stop, SetReady(1), Drive] 绕过。
+		control.Stop(st, nowMs)
+		dst.clearHostDrive()
+		dst.clearActions()
+		h.clearLatchedDrive()
+		return
 	}
-	return b
+	h.replayLatchedDrive(dst, st)
 }
 
 // replayLatchedDrive 用锁存命令填充主机快照。仅在 Link 且已武装时执行；
@@ -222,7 +234,7 @@ func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg co
 	case protocol.DEV_STEERING:
 		h.steering(b, f, st, cfg)
 	case protocol.DEV_SONAR:
-		h.sonar(b, f, st)
+		h.sonar(b, f, st, cfg)
 	case protocol.DEV_LINE:
 		if f.Cmd != protocol.CMD_LINE_READ {
 			b.reply(f, protocol.RESULT_UNKNOWN_CMD)
@@ -287,6 +299,10 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 // 这样不支持的模式会报 RESULT_UNSUPPORTED 而不是误报 Busy。进入 Link 会
 // 刷新链路时间戳，但 control 层仍保持 disarm，直到 SetReady(true)。
 func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+	if b.Stop {
+		b.reply(f, protocol.RESULT_BUSY)
+		return
+	}
 	// PAYLOAD[0] 是目标模式；越界的模式号按参数错误处理。
 	if f.Len < 1 {
 		b.reply(f, protocol.RESULT_BAD_PARAM)
@@ -338,6 +354,10 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 	}
 	switch f.Payload[0] {
 	case 1:
+		if b.Stop {
+			b.reply(f, protocol.RESULT_BUSY)
+			return
+		}
 		if st.Mode != control.MODE_LINK {
 			b.reply(f, protocol.RESULT_NOT_ARMED)
 			return
@@ -545,10 +565,13 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		st.Speed.SetPID(kp, ki, kd)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_CLOSED_LOOP:
-		// 1 字节开关：1=闭环，0=开环直通。关闭时控制器清空历史/锁存，
-		// 控制层同一 tick 就会把目标百分比直通为 PWM。
+		// 1 字节开关：1=闭环，0=开环直通。无编码器车型禁止开启闭环（避免 100% 飞车至堵转）。
 		if f.Len < 1 {
 			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		if f.Payload[0] == 1 && !cfg.HasEncoders {
+			b.reply(f, protocol.RESULT_UNSUPPORTED)
 			return
 		}
 		if !control.HostAllows(st, control.PERM_TUNE) {
@@ -569,6 +592,10 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		// 6 字节：Kp、Ki、DeadbandCentiDeg 各 int16 大端（Auto 直行 IMU 航向保持 PI）。
 		if f.Len < 6 {
 			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		if !cfg.HasIMU {
+			b.reply(f, protocol.RESULT_UNSUPPORTED)
 			return
 		}
 		if !control.HostAllows(st, control.PERM_TUNE) {
@@ -676,13 +703,34 @@ func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State, cfg co
 		}
 		b.addAction(Action{Kind: ACTION_STEERING_CENTER})
 		b.reply(f, protocol.RESULT_OK)
+	case protocol.CMD_STEERING_GIMBAL:
+		// 二维云台双轴原子角：PAYLOAD[0]=pitch (0..180°), PAYLOAD[1]=yaw (0..180°)。
+		if f.Len < 2 {
+			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		if !cfg.HasSteeringServo {
+			b.reply(f, protocol.RESULT_UNSUPPORTED)
+			return
+		}
+		if !control.HostAllows(st, control.PERM_TUNE) {
+			b.reply(f, protocol.RESULT_BUSY)
+			return
+		}
+		pitch, yaw := f.Payload[0], f.Payload[1]
+		if pitch > 180 || yaw > 180 {
+			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		b.addAction(Action{Kind: ACTION_GIMBAL_ANGLE, A: int32(pitch), B: int32(yaw)})
+		b.reply(f, protocol.RESULT_OK)
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}
 }
 
-// sonar 处理 DEV_SONAR 命令。测距只读、永远允许；移动扫描舵机遵守调参权限。
-func (h *Handler) sonar(b *Batch, f protocol.Frame, st *control.State) {
+// sonar 处理 DEV_SONAR 命令。测距只读、永远允许；移动扫描舵机需车型具备扫描舵机并遵守调参权限。
+func (h *Handler) sonar(b *Batch, f protocol.Frame, st *control.State, cfg control.Config) {
 	switch f.Cmd {
 	case protocol.CMD_SONAR_READ:
 		// 读数由遥测/应用层另行上报，这里只确认命令已接受。
@@ -691,6 +739,10 @@ func (h *Handler) sonar(b *Batch, f protocol.Frame, st *control.State) {
 		// 载荷 1 字节角度，单位度，范围 0..180。
 		if f.Len < 1 {
 			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		if !cfg.HasSonarServo {
+			b.reply(f, protocol.RESULT_UNSUPPORTED)
 			return
 		}
 		if !control.HostAllows(st, control.PERM_TUNE) {

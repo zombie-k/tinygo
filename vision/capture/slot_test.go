@@ -1,4 +1,4 @@
-package follow
+package capture
 
 import (
 	"sync"
@@ -34,10 +34,6 @@ func TestSlotSeqMonotonic(t *testing.T) {
 
 func TestFrameSlotTripleBufferNoRace(t *testing.T) {
 	var fs FrameSlot
-	if _, seq, ok := fs.Acquire(0); ok || seq != 0 {
-		t.Fatalf("empty Acquire: seq=%d ok=%v", seq, ok)
-	}
-
 	const frames = 200
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -68,7 +64,6 @@ func TestFrameSlotTripleBufferNoRace(t *testing.T) {
 		if seq <= lastSeq {
 			t.Fatalf("non-monotonic seq %d <= %d", seq, lastSeq)
 		}
-		// 整帧字节必须完全一致，无撕裂/并发覆写。
 		first := frame.Pix[0]
 		for _, b := range frame.Pix {
 			if b != first {

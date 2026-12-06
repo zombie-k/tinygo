@@ -27,8 +27,8 @@ func main() {
 	demo.InitUART()
 	demo.WriteLine("[encoder] boot; 50ms delta / counts/s")
 
-	left := encoder.NewHardwareEncoder(3, pins.EncLA, pins.EncLB)
-	right := encoder.NewHardwareEncoder(2, pins.EncRA, pins.EncRB)
+	left := encoder.NewHardwareEncoder(pins.EncLTimer, pins.EncLA, pins.EncLB)
+	right := encoder.NewHardwareEncoder(pins.EncRTimer, pins.EncRA, pins.EncRB)
 	// 首个增量包含构造前的计数，丢弃一次以对齐窗口。
 	left.Get()
 	right.Get()

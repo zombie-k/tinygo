@@ -11,10 +11,12 @@ examples=(
   bluetooth
   ps2
   motor
+  motor_lr
   manual_ps2
   manual_motor_sonar
   motor_calib
   motor_bisect
+  turn_calib
   sonar
   line
   mpu6050

@@ -27,7 +27,41 @@ const (
 	// 12 位 RLR 最大 4095，覆盖约 1.6 ms .. 6552 ms。
 	iwdgPrescaler64 uint32 = 4
 	iwdgTicksPerSec uint32 = 625
+
+	// RCC_CSR：STM32F103 复位原因标志寄存器（RM0008 §7.3.10）
+	rccCSR        uintptr = 0x40021024
+	rccCSRRMVF    uint32  = 1 << 24 // 写 1 清除全部复位标志
+	rccCSRPinRst  uint32  = 1 << 26 // 外部 NRST 复位
+	rccCSRPorRst  uint32  = 1 << 27 // 上电 / 欠压掉电复位（POR/PDR）
+	rccCSRSftRst  uint32  = 1 << 28 // 软件复位
+	rccCSRIWDGRst uint32  = 1 << 29 // 独立看门狗超时复位
+	rccCSRWWDGRst uint32  = 1 << 30 // 窗口看门狗复位
+	rccCSRLPwrRst uint32  = 1 << 31 // 低功耗管理复位
 )
+
+// TakeResetReason 读取并清除 STM32F103 的 RCC_CSR 复位标志，返回简短原因标签，
+// 用于区分真断电欠压（POR）、看门狗卡死（IWDG）、NRST 干扰（PIN）与软复位（SFT）。
+func TakeResetReason() string {
+	csr := (*volatile.Register32)(unsafe.Pointer(rccCSR))
+	v := csr.Get()
+	csr.Set(v | rccCSRRMVF)
+	switch {
+	case v&rccCSRIWDGRst != 0:
+		return "IWDG"
+	case v&rccCSRWWDGRst != 0:
+		return "WWDG"
+	case v&rccCSRPorRst != 0:
+		return "POR"
+	case v&rccCSRSftRst != 0:
+		return "SFT"
+	case v&rccCSRLPwrRst != 0:
+		return "LPWR"
+	case v&rccCSRPinRst != 0:
+		return "PIN"
+	default:
+		return "NONE"
+	}
+}
 
 // EnableWatchdog 启动 STM32F103 独立看门狗。timeoutMs 夹紧在 [50, 6000] ms。
 // 一旦启动无法在软件内关闭，直到芯片复位；调用方必须在进入主循环前调用并每拍喂狗。
@@ -51,20 +85,20 @@ func EnableWatchdog(timeoutMs uint32) {
 	rlr := (*volatile.Register32)(unsafe.Pointer(iwdgRLR))
 	sr := (*volatile.Register32)(unsafe.Pointer(iwdgSR))
 
-	// 1. 解锁预分频与重装载寄存器
+	// 1. 启动 IWDG（硬件自动打开 LSI 时钟），随后解锁并等待 LSI 域同步
+	kr.Set(iwdgKeyEnable)
 	kr.Set(iwdgKeyUnlock)
 	for i := 0; i < 100_000 && sr.Get()&0x03 != 0; i++ {
 	}
 
-	// 2. 写入 64 分频与重装载值
+	// 2. 写入 64 分频与重装载值，等待 PVU/RVU 清零完成跨时钟域同步
 	pr.Set(iwdgPrescaler64)
 	rlr.Set(reload)
 	for i := 0; i < 100_000 && sr.Get()&0x03 != 0; i++ {
 	}
 
-	// 3. 装载计数器并启动看门狗
+	// 3. 装载新重装载值到计数器
 	kr.Set(iwdgKeyReload)
-	kr.Set(iwdgKeyEnable)
 }
 
 // FeedWatchdog 刷新 IWDG 计数器，防止超时复位；主循环每拍调用一次。

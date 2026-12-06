@@ -3,6 +3,7 @@
 package oled
 
 import (
+	"device/arm"
 	"device/stm32"
 	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"runtime/interrupt"
@@ -30,18 +31,20 @@ func abortActiveDMA() {
 		return
 	}
 
-	// 1) 停 DMA，不再往 DR 塞像素
+	// 1) 停 DMA，不再往 DR 塞像素；同时清除 NVIC pending 位，防止恢复中断后幽灵 ISR 进入
 	ch := &stm32.DMA1.CH[5]
 	ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 	stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 	stm32.DMA1.IFCR.Set(0x0F << 20)
+	arm.ClearPendingIRQ(stm32.IRQ_DMA1_Channel6)
 
 	// 2) 发 STOP，结束当前 I2C 写事务（从机侧丢掉未完成的一帧）
 	stm32.I2C1.CR1.SetBits(stm32.I2C_CR1_STOP)
 
-	// 3) 若中途 NACK，清 AF，避免卡状态
-	if stm32.I2C1.SR1.HasBits(stm32.I2C_SR1_AF) {
-		stm32.I2C1.SR1.ClearBits(stm32.I2C_SR1_AF)
+	// 3) 清除可能残留的 AF / BERR / ARLO 错误位，避免总线卡死
+	const errMask = stm32.I2C_SR1_AF | stm32.I2C_SR1_BERR | stm32.I2C_SR1_ARLO
+	if stm32.I2C1.SR1.HasBits(errMask) {
+		stm32.I2C1.SR1.ClearBits(errMask)
 	}
 
 	d.busy.Set(0)

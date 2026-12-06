@@ -22,6 +22,8 @@ var cfg = control.Config{
 	AllowLink:        true,
 	HasSteeringServo: false, // 无前轮转向；PCA9685 只扫超声舵机
 	HasIMU:           true,
+	HasEncoders:      false, // 无正交编码器，禁止上位机开启闭环
+	HasSonarServo:    true,
 
 	MaxLevel:        90,  // 速度档上限 90%
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益 100%
@@ -35,12 +37,12 @@ var cfg = control.Config{
 	AvoidCooldownMs:           300,
 	AvoidPrefer45HysteresisMM: 100,
 	AvoidTurnMode:             control.AVOID_TURN_TANK, // 原地坦克转，不依赖转向舵机
-	TankTurnSpeedPct:          50,
+	TankTurnSpeedPct:          25,                      // 实车 turn_calib 标定：25% + 120ms 刹车，45°/90° 过冲均约 13°
 	ArcTurnThrottlePct:        60,
-	Turn45TimeoutMs:           800,
-	Turn90TimeoutMs:           1200,
-	Turn180TimeoutMs:          2000,
-	TurnToleranceCentiDeg:     500,
+	Turn45TimeoutMs:           900,  // 实测 ~350ms，留足 2.5× 兜底余量
+	Turn90TimeoutMs:           1400, // 实测 ~580ms
+	Turn180TimeoutMs:          2400, // 实测 ~1050ms
+	TurnToleranceCentiDeg:     1600, // 16° 提前量（~3° 采样延迟 + ~13° 制动过冲），实车 45°/90° 均对齐目标
 	YawSign:                   1,
 
 	// TT 无编码器，低速(20~30%)左右电机固有转速差明显；启用 IMU 航向保持 PI 自动拉直。
@@ -96,7 +98,7 @@ const (
 
 // motorCalib 只改接线极性，不改控制层混控符号。
 var motorCalib = motor.Calib{
-	InvertLeft:  false,
+	InvertLeft:  true,
 	InvertRight: false,
 	SwapLR:      false,
 	Deadzone:    0,
@@ -117,4 +119,9 @@ const (
 	// 整帧 DMA 正常约 23ms。超过此时仍 Busy 视为卡死（电机 EMI 常见），必须 Abort。
 	DMA_ABORT_MS           int64 = 100
 	MPU_CALIBRATE_DELAY_MS int64 = 2000
+	// 声呐舵机运动中回波屏蔽标定参数：muteMs = BASE + diffDeg * MS_PER_DEG（上限 MAX）。
+	// 实车请用慢动作实测 90°→180° 停稳耗时 T90 后微调 MS_PER_DEG = T90/90 与 ScanSettleMs。
+	SONAR_SERVO_BASE_MS    int64 = 20
+	SONAR_SERVO_MS_PER_DEG int64 = 2
+	SONAR_MUTE_MAX_MS      int64 = 220
 )

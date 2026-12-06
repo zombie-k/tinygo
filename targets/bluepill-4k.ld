@@ -4,7 +4,7 @@ MEMORY
     RAM (xrw)       : ORIGIN = 0x20000000, LENGTH = 20K
 }
 
-/* 生产固件主协程栈：单拍含控制/避障/速度环/协议批处理/OLED 绘图，扩至 4KB 防默认 2KB 溢出。 */
-_stack_size = 4K;
+/* 系统/ISR MSP 栈 2KB 足够；goroutine 实际栈由 bluepill-4k.json 的 default-stack-size (4096) 决定。 */
+_stack_size = 2K;
 
 INCLUDE "targets/arm.ld"

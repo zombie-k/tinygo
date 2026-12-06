@@ -137,6 +137,86 @@ func TestSpeedConditionalIntegrationDuringSlew(t *testing.T) {
 	}
 }
 
+// TestSpeedProductionParamsNoReverseBraking 回归测试：生产默认参数
+// (MaxPulses=370, Kp=500, Ki=800, SlewLimit=30, target=80) 起步加速过程不得发生
+// 累加器饱和中毒与反向急刹，到达设定转速时平滑回到前馈 80%。
+func TestSpeedProductionParamsNoReverseBraking(t *testing.T) {
+	cfg := SpeedConfig{
+		Enabled:         true,
+		MaxPulsesL:      370,
+		MaxPulsesR:      370,
+		EncoderSignL:    1,
+		EncoderSignR:    1,
+		MinPWM:          5,
+		Kp:              500,
+		Ki:              800,
+		Kd:              0,
+		SlewLimit:       30,
+		StallPWM:        60,
+		StallCycles:     20,
+		ControlPeriodMs: 50,
+	}
+	s := NewSpeedState(cfg)
+	s.SetTarget(80, 80)
+
+	samples := []int32{0, 80, 180, 260, 296, 296}
+	for i, actual := range samples {
+		l, _ := s.Update(actual, actual)
+		if l < 30 {
+			t.Fatalf("step %d (actual=%d): PWM dropped to %d (reverse-braking regression!)", i, actual, l)
+		}
+	}
+	if l, _ := s.PWM(); l != 80 {
+		t.Fatalf("settled PWM = %d, want 80", l)
+	}
+}
+
+// TestSpeedSingleWheelZeroImmediate 验证单轮目标归零时该轮 PWM 立即清零，不滞后到下一编码器拍。
+func TestSpeedSingleWheelZeroImmediate(t *testing.T) {
+	cfg := speedTestConfig()
+	s := NewSpeedState(cfg)
+	s.SetTarget(60, 60)
+	s.Update(60, 60)
+	s.SetTarget(60, 0)
+	l, r := s.PWM()
+	if l != 60 || r != 0 {
+		t.Fatalf("single wheel zero: got (%d,%d), want (60,0)", l, r)
+	}
+}
+
+// TestSpeedReversedEncoderTriggersStall 验证编码器反接时方向敏感堵转检测也能正常锁存，避免正反馈飞车。
+func TestSpeedReversedEncoderTriggersStall(t *testing.T) {
+	cfg := speedTestConfig()
+	cfg.StallPWM = 10
+	cfg.StallCycles = 3
+	s := NewSpeedState(cfg)
+	s.SetTarget(50, 50)
+	for i := 0; i < 3; i++ {
+		s.Update(-80, -80) // 方向与正转指令相反
+	}
+	if !s.Locked() {
+		t.Fatal("reversed encoder did not trigger directional stall lockout")
+	}
+}
+
+// TestSpeedNoReversePluggingOnOvershoot 验证大超调时只降 PWM 至 0 滑行，绝不反向反接制动。
+func TestSpeedNoReversePluggingOnOvershoot(t *testing.T) {
+	cfg := speedTestConfig()
+	cfg.MaxPulsesL, cfg.MaxPulsesR = 420, 420
+	cfg.Kp = 500
+	cfg.Ki = 0
+	cfg.SlewLimit = 100
+	s := NewSpeedState(cfg)
+	s.SetTarget(50, -50)
+	l, r := s.Update(400, -400) // 远超 setpoint(±210)
+	if l < 0 {
+		t.Fatalf("forward overshoot produced reverse plugging PWM=%d", l)
+	}
+	if r > 0 {
+		t.Fatalf("reverse overshoot produced forward plugging PWM=%d", r)
+	}
+}
+
 // TestSpeedDirectionSign 验证编码器符号修正：物理反转的脉冲乘 -1 后，
 // Speeds 报告为正向前进。这里同时检查左右轮独立符号。
 func TestSpeedDirectionSign(t *testing.T) {

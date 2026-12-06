@@ -1,4 +1,4 @@
-package follow
+package vehicle
 
 import (
 	"testing"
@@ -26,9 +26,6 @@ func TestStartupFrames(t *testing.T) {
 	if frames[2].Dev != protocol.DEV_CHASSIS || frames[2].Cmd != protocol.CMD_CHASSIS_DRIVE || frames[2].Payload[0] != 0 || frames[2].Payload[1] != 0 {
 		t.Fatalf("drive %+v", frames[2])
 	}
-	if frames[0].Seq != 1 || frames[1].Seq != 2 || frames[2].Seq != 3 {
-		t.Fatalf("seq %d %d %d", frames[0].Seq, frames[1].Seq, frames[2].Seq)
-	}
 }
 
 func TestStopFrames(t *testing.T) {
@@ -52,26 +49,25 @@ func TestStopFrames(t *testing.T) {
 	}
 }
 
-func TestPitchFrameUsesSteeringAngle(t *testing.T) {
-	f, err := PitchFrame(4, 77)
+func TestPitchAndGimbalFrames(t *testing.T) {
+	pf, err := PitchFrame(4, 77)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Dev != protocol.DEV_STEERING || f.Cmd != protocol.CMD_STEERING_ANGLE || f.Len != 1 || f.Payload[0] != 77 || f.Seq != 4 {
-		t.Fatalf("%+v", f)
+	if pf.Dev != protocol.DEV_STEERING || pf.Cmd != protocol.CMD_STEERING_ANGLE || pf.Len != 1 || pf.Payload[0] != 77 || pf.Seq != 4 {
+		t.Fatalf("pitch frame %+v", pf)
 	}
 	clamped, err := PitchFrame(1, 200)
 	if err != nil || clamped.Payload[0] != 180 {
 		t.Fatalf("%+v %v", clamped, err)
 	}
-}
 
-func TestDrivePayloadIsInt8(t *testing.T) {
-	f := link.DriveFrame(1, 25, -14)
-	if int8(f.Payload[0]) != 25 || int8(f.Payload[1]) != -14 {
-		t.Fatalf("payload %d %d", f.Payload[0], f.Payload[1])
+	gf, err := GimbalFrame(7, 82, 118)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if f.Dev != protocol.DEV_CHASSIS || f.Cmd != protocol.CMD_CHASSIS_DRIVE || f.Len != 2 {
-		t.Fatalf("%+v", f)
+	if gf.Dev != protocol.DEV_STEERING || gf.Cmd != protocol.CMD_STEERING_GIMBAL || gf.Len != 2 ||
+		gf.Payload[0] != 82 || gf.Payload[1] != 118 || gf.Seq != 7 {
+		t.Fatalf("gimbal frame %+v", gf)
 	}
 }

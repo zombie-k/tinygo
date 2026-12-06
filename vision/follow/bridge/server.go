@@ -1,4 +1,11 @@
-package follow
+// Package bridge 提供零外部依赖的 PC 实时可视化/3D 仿真桥接服务：
+//   - GET /ws      RFC 6455 WebSocket 推送（供 vision/sim/sim3d.html 使用）
+//   - GET /events  Server-Sent Events 推送（供 vision/sim/sim3d.py 使用）
+//   - GET /state   最新一帧 JSON 快照
+//   - GET /        直接托管 3D 仿真 HTML 页面
+//
+// 本包仅由 PC 调试入口 cmd/follow-preview 引入；树莓派生产进程 cmd/follow 零依赖本包。
+package bridge
 
 import (
 	"bufio"
@@ -14,29 +21,32 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/zombie-k/tinygo/vision/follow"
 )
 
-// BridgeFrame 是通过实时桥接服务推送给 3D 仿真器（sim3d.html / sim3d.py）的单帧 JSON 载荷。
-// 所有字段均与 vision/follow 生产控制律一一对应，便于浏览器和 Python 仿真器直接消费。
-type BridgeFrame struct {
-	TimestampMs int64          `json:"ts_ms"`
-	FrameW      int            `json:"frame_w"`
-	FrameH      int            `json:"frame_h"`
-	FPS         float64        `json:"fps"`
-	InferMs     float64        `json:"infer_ms"`
-	Cmd         BridgeCmd      `json:"cmd"`
-	Decision    BridgeDecision `json:"decision"`
-	Boxes       []BridgeBox    `json:"boxes"`
-	Params      BridgeParams   `json:"params"`
+// Frame 是通过实时桥接服务推送给 3D 仿真器（sim3d.html / sim3d.py）的单帧 JSON 载荷。
+type Frame struct {
+	TimestampMs int64       `json:"ts_ms"`
+	FrameW      int         `json:"frame_w"`
+	FrameH      int         `json:"frame_h"`
+	FPS         float64     `json:"fps"`
+	InferMs     float64     `json:"infer_ms"`
+	Cmd         Cmd         `json:"cmd"`
+	Decision    Decision    `json:"decision"`
+	Boxes       []Box       `json:"boxes"`
+	Params      FrameParams `json:"params"`
 }
 
-type BridgeCmd struct {
+type Cmd struct {
 	Throttle int8 `json:"throttle"`
 	Turn     int8 `json:"turn"`
 	Pitch    int  `json:"pitch"`
+	YawSet   bool `json:"yaw_set,omitempty"`
+	Yaw      int  `json:"yaw"`
 }
 
-type BridgeBox struct {
+type Box struct {
 	X     float64 `json:"x"`
 	Y     float64 `json:"y"`
 	W     float64 `json:"w"`
@@ -44,107 +54,129 @@ type BridgeBox struct {
 	Score float64 `json:"score"`
 }
 
-type BridgeDecision struct {
-	State         string    `json:"state"`
-	HasSelected   bool      `json:"has_selected"`
-	SelectedIndex int       `json:"selected_index"`
-	Selected      BridgeBox `json:"selected"`
-	TrackLocked   bool      `json:"track_locked"`
-	HorizErr      float64   `json:"horiz_err"`
-	VertErr       float64   `json:"vert_err"`
-	HeightRatio   float64   `json:"height_ratio"`
-	BoxDistMM     float64   `json:"box_dist_mm"`
-	PitchDistMM   float64   `json:"pitch_dist_mm"`
-	DistDisagree  bool      `json:"dist_disagree"`
-	BottomClipped bool      `json:"bottom_clipped"`
-	PitchMoved    bool      `json:"pitch_moved"`
+type Decision struct {
+	State            string  `json:"state"`
+	Mode             string  `json:"mode"`
+	HasSelected      bool    `json:"has_selected"`
+	SelectedIndex    int     `json:"selected_index"`
+	Selected         Box     `json:"selected"`
+	TrackLocked      bool    `json:"track_locked"`
+	HorizErr         float64 `json:"horiz_err"`
+	VertErr          float64 `json:"vert_err"`
+	HeightRatio      float64 `json:"height_ratio"`
+	BoxDistMM        float64 `json:"box_dist_mm"`
+	PitchDistMM      float64 `json:"pitch_dist_mm"`
+	DistDisagree     bool    `json:"dist_disagree"`
+	BottomClipped    bool    `json:"bottom_clipped"`
+	TopClipped       bool    `json:"top_clipped"`
+	PitchMoved       bool    `json:"pitch_moved"`
+	YawMoved         bool    `json:"yaw_moved"`
+	YawOffsetDeg     float64 `json:"yaw_offset_deg"`
+	ChassisYawErrDeg float64 `json:"chassis_yaw_err_deg"`
 }
 
-type BridgeParams struct {
+type FrameParams struct {
 	CamHeightMM    float64 `json:"cam_height_mm"`
 	PersonHeightMM float64 `json:"person_height_mm"`
 	TorsoCenterMM  float64 `json:"torso_center_mm"`
 	VFOVDeg        float64 `json:"vfov_deg"`
 	LevelPitch     int     `json:"level_pitch"`
 	PitchSign      float64 `json:"pitch_sign"`
+	ForwardYaw     int     `json:"forward_yaw"`
+	YawSign        float64 `json:"yaw_sign"`
+	YawEnabled     bool    `json:"yaw_enabled"`
 	Deadzone       float64 `json:"deadzone"`
 	DisagreeRatio  float64 `json:"disagree_ratio"`
 }
 
-// MakeBridgeFrame 将单帧检测框、控制指令和调试决策打包成 BridgeFrame。
-func MakeBridgeFrame(now time.Time, p Params, boxes []Box, cmd Command, dec Decision, fps, inferMs float64) BridgeFrame {
-	outBoxes := make([]BridgeBox, len(boxes))
+// MakeFrame 将单帧检测框、控制指令和调试决策打包成桥接 JSON 帧。
+func MakeFrame(now time.Time, p follow.Params, boxes []follow.Box, cmd follow.Command, dec follow.Decision, fps, inferMs float64) Frame {
+	outBoxes := make([]Box, len(boxes))
 	for i, b := range boxes {
-		outBoxes[i] = BridgeBox{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
+		outBoxes[i] = Box{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
 	}
-	return BridgeFrame{
+	yaw := cmd.Yaw
+	if !cmd.YawSet {
+		yaw = p.ForwardYaw
+		if yaw == 0 {
+			yaw = 90
+		}
+	}
+	return Frame{
 		TimestampMs: now.UnixMilli(),
 		FrameW:      int(p.FrameW),
 		FrameH:      int(p.FrameH),
 		FPS:         fps,
 		InferMs:     inferMs,
-		Cmd: BridgeCmd{
+		Cmd: Cmd{
 			Throttle: cmd.Throttle,
 			Turn:     cmd.Turn,
 			Pitch:    cmd.Pitch,
+			YawSet:   cmd.YawSet,
+			Yaw:      yaw,
 		},
-		Decision: BridgeDecision{
+		Decision: Decision{
 			State:         dec.State,
+			Mode:          string(dec.Mode),
 			HasSelected:   dec.HasSelected,
 			SelectedIndex: dec.SelectedIndex,
-			Selected: BridgeBox{
+			Selected: Box{
 				X: dec.Selected.X, Y: dec.Selected.Y,
 				W: dec.Selected.W, H: dec.Selected.H, Score: dec.Selected.Score,
 			},
-			TrackLocked:   dec.TrackLocked,
-			HorizErr:      dec.HorizErr,
-			VertErr:       dec.VertErr,
-			HeightRatio:   dec.HeightRatio,
-			BoxDistMM:     dec.BoxDistMM,
-			PitchDistMM:   dec.PitchDistMM,
-			DistDisagree:  dec.DistDisagree,
-			BottomClipped: dec.BottomClipped,
-			PitchMoved:    dec.PitchMoved,
+			TrackLocked:      dec.TrackLocked,
+			HorizErr:         dec.HorizErr,
+			VertErr:          dec.VertErr,
+			HeightRatio:      dec.HeightRatio,
+			BoxDistMM:        dec.BoxDistMM,
+			PitchDistMM:      dec.PitchDistMM,
+			DistDisagree:     dec.DistDisagree,
+			BottomClipped:    dec.BottomClipped,
+			TopClipped:       dec.TopClipped,
+			PitchMoved:       dec.PitchMoved,
+			YawMoved:         dec.YawMoved,
+			YawOffsetDeg:     dec.YawOffsetDeg,
+			ChassisYawErrDeg: dec.ChassisYawErrDeg,
 		},
 		Boxes: outBoxes,
-		Params: BridgeParams{
+		Params: FrameParams{
 			CamHeightMM:    p.CamHeightMM,
 			PersonHeightMM: p.PersonHeightMM,
 			TorsoCenterMM:  p.TorsoCenterMM,
 			VFOVDeg:        p.VFOVDeg,
 			LevelPitch:     p.LevelPitch,
 			PitchSign:      p.PitchSign,
+			ForwardYaw:     p.ForwardYaw,
+			YawSign:        p.YawSign,
+			YawEnabled:     p.YawEnabled,
 			Deadzone:       p.Deadzone,
 			DisagreeRatio:  p.DisagreeRatio,
 		},
 	}
 }
 
-// BridgeServer 提供零外部依赖的实时决策桥接服务，同时支持：
-//   - GET /ws      RFC 6455 WebSocket 推送（供 sim3d.html 浏览器使用）
-//   - GET /events  Server-Sent Events 推送（供 sim3d.py 标准库客户端使用）
-//   - GET /state   返回最新一帧 JSON 快照
-//   - GET /        若存在 simHTMLPath，则直接托管 3D 仿真页面
-type BridgeServer struct {
+// Server 提供实时 WebSocket / SSE / JSON 桥接服务。
+type Server struct {
 	simHTMLPath string
 
 	mu     sync.Mutex
+	closed bool
 	latest []byte
 	subs   map[chan []byte]struct{}
 	srv    *http.Server
 	ln     net.Listener
 }
 
-// NewBridgeServer 创建桥接服务器实例（调用 Start 开始监听）。
-func NewBridgeServer(simHTMLPath string) *BridgeServer {
-	return &BridgeServer{
+// NewServer 创建桥接服务器实例（调用 Start 开始监听）。
+func NewServer(simHTMLPath string) *Server {
+	return &Server{
 		simHTMLPath: simHTMLPath,
 		subs:        make(map[chan []byte]struct{}),
 	}
 }
 
 // Start 在 addr（如 ":8765" 或 "127.0.0.1:0"）上异步启动 HTTP/WS/SSE 服务。
-func (b *BridgeServer) Start(addr string) (string, error) {
+func (b *Server) Start(addr string) (string, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return "", err
@@ -164,8 +196,9 @@ func (b *BridgeServer) Start(addr string) (string, error) {
 }
 
 // Close 关闭监听端口与所有订阅通道。
-func (b *BridgeServer) Close() error {
+func (b *Server) Close() error {
 	b.mu.Lock()
+	b.closed = true
 	for ch := range b.subs {
 		delete(b.subs, ch)
 		close(ch)
@@ -178,7 +211,7 @@ func (b *BridgeServer) Close() error {
 }
 
 // Publish 广播最新一帧数据。慢消费者自动丢弃旧帧，永不阻塞检测主循环。
-func (b *BridgeServer) Publish(frame BridgeFrame) {
+func (b *Server) Publish(frame Frame) {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return
@@ -189,7 +222,6 @@ func (b *BridgeServer) Publish(frame BridgeFrame) {
 		select {
 		case ch <- payload:
 		default:
-			// 丢弃积压旧帧，写入最新帧
 			select {
 			case <-ch:
 			default:
@@ -203,16 +235,21 @@ func (b *BridgeServer) Publish(frame BridgeFrame) {
 	b.mu.Unlock()
 }
 
-func (b *BridgeServer) subscribe() (chan []byte, []byte) {
+func (b *Server) subscribe() (chan []byte, []byte) {
 	ch := make(chan []byte, 2)
 	b.mu.Lock()
+	if b.closed {
+		close(ch)
+		b.mu.Unlock()
+		return ch, nil
+	}
 	b.subs[ch] = struct{}{}
 	latest := b.latest
 	b.mu.Unlock()
 	return ch, latest
 }
 
-func (b *BridgeServer) unsubscribe(ch chan []byte) {
+func (b *Server) unsubscribe(ch chan []byte) {
 	b.mu.Lock()
 	if _, ok := b.subs[ch]; ok {
 		delete(b.subs, ch)
@@ -227,7 +264,7 @@ func setCORS(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 }
 
-func (b *BridgeServer) handleRoot(w http.ResponseWriter, r *http.Request) {
+func (b *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	setCORS(w)
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -243,7 +280,7 @@ func (b *BridgeServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintln(w, "follow-preview bridge running. Endpoints: /ws (WebSocket), /events (SSE), /state (JSON)")
 }
 
-func (b *BridgeServer) handleState(w http.ResponseWriter, r *http.Request) {
+func (b *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	setCORS(w)
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -260,7 +297,7 @@ func (b *BridgeServer) handleState(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(latest)
 }
 
-func (b *BridgeServer) handleSSE(w http.ResponseWriter, r *http.Request) {
+func (b *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	setCORS(w)
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -302,8 +339,7 @@ func (b *BridgeServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-// handleWS 实现最小化 RFC 6455 服务端 WebSocket 升级与文本帧广播（零外部依赖）。
-func (b *BridgeServer) handleWS(w http.ResponseWriter, r *http.Request) {
+func (b *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
 	if key == "" || !strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket") {
 		http.Error(w, "websocket upgrade required", http.StatusBadRequest)
@@ -333,7 +369,6 @@ func (b *BridgeServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 监控客户端关闭或 ping 帧，避免僵死连接
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -349,6 +384,7 @@ func (b *BridgeServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer b.unsubscribe(ch)
 
 	if len(latest) > 0 {
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		if err := writeWSTextFrame(rw, latest); err != nil {
 			return
 		}

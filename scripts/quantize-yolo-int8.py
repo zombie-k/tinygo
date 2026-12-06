@@ -20,16 +20,16 @@ scripts/quantize-yolo-int8.py — YOLOv8n / YOLO11n ONNX 静态 INT8 量化与�
 用法示例：
   # 从实拍视频自动均匀抽取 120 帧校准并量化 + 对比评测
   python3 scripts/quantize-yolo-int8.py \
-    --model vision/follow/models/yolov8n-320.onnx \
-    --output vision/follow/models/yolov8n-320-int8.onnx \
+    --model vision/models/yolo/yolov8n-320.onnx \
+    --output vision/models/yolo/yolov8n-320-int8.onnx \
     --calib-video walk_test.mp4 \
     --num-calib 120 \
     --benchmark
 
   # 使用图片目录校准
   python3 scripts/quantize-yolo-int8.py \
-    --model vision/follow/models/yolov8n-320.onnx \
-    --output vision/follow/models/yolov8n-320-int8.onnx \
+    --model vision/models/yolo/yolov8n-320.onnx \
+    --output vision/models/yolo/yolov8n-320-int8.onnx \
     --calib-dir ./calib_images \
     --benchmark
 """
@@ -114,20 +114,35 @@ def load_calibration_tensors(
     return tensors
 
 
+def detect_model_input_info(model_path: str) -> Tuple[str, int]:
+    """从 ONNX 模型输入张量自动读取输入名与边长 S（[1, 3, S, S]）。"""
+    import onnx
+
+    model = onnx.load(model_path)
+    inp = model.graph.input[0]
+    name = inp.name or "images"
+    dims = inp.type.tensor_type.shape.dim
+    imgsz = 320
+    if len(dims) == 4 and dims[2].dim_value > 0:
+        imgsz = int(dims[2].dim_value)
+    return name, imgsz
+
+
 def find_tail_nodes_to_exclude(model_path: str) -> List[str]:
     """
-    自动查找 YOLOv8/YOLO11 尾部检测头敏感节点（DFL/后处理坐标回归），
-    在量化时排除它们，避免边框坐标出现明显抖动。
+    自动查找 YOLOv8/YOLO11 尾部检测头敏感节点（含 cv2/cv3 回归与分类卷积头及 DFL/后处理），
+    在量化时排除它们，避免边框坐标漂移与置信度崩塌。
     """
     import onnx
 
     model = onnx.load(model_path)
     exclude: List[str] = []
     sensitive_keywords = ("dfl", "cv2", "cv3", "/model.22/", "/model.23/")
-    # 只排除最末端的回归/拼接节点（保留 cv2/cv3 内部 Conv 可量化或保守全部排除尾部最后一层）
     for node in model.graph.node:
         name_l = node.name.lower()
-        if any(k in name_l for k in ("dfl", "concat", "reshape", "sigmoid", "softmax")):
+        if any(k in name_l for k in sensitive_keywords) or any(
+            k in name_l for k in ("concat", "reshape", "sigmoid", "softmax")
+        ):
             if node.name:
                 exclude.append(node.name)
         elif node.op_type in ("Resize", "Split", "Concat", "Reshape", "Sigmoid", "Softmax"):
@@ -189,9 +204,9 @@ def quantize_static_int8(
 
 
 def decode_top1_person(output: np.ndarray, min_score: float = 0.45) -> Optional[Tuple[float, float, float, float, float]]:
-    """从 [1,84,N] 或 [1,N,84] 中提取置信度最高的 COCO person (class 0) 框 (x1,y1,x2,y2,score)。"""
+    """从 [1,C,N] 或 [1,N,C] (C>=5) 中提取置信度最高的 COCO person (class 0) 框 (x1,y1,x2,y2,score)。"""
     arr = output[0]
-    if arr.shape[0] != 84 and arr.shape[1] == 84:
+    if arr.shape[0] > arr.shape[1]:
         arr = arr.T
     scores = arr[4]
     idx = int(np.argmax(scores))
@@ -226,13 +241,16 @@ def benchmark_compare(fp32_path: str, int8_path: str, tensors: List[np.ndarray],
     s_int8 = ort.InferenceSession(int8_path, sess_options=so, providers=["CPUExecutionProvider"])
     inp = s_fp32.get_inputs()[0].name
 
+    if not tensors:
+        print("[WARN] 无评测样本，跳过 benchmark。")
+        return
     samples = tensors[: min(30, len(tensors))]
     # Warmup
     _ = s_fp32.run(None, {inp: samples[0]})
     _ = s_int8.run(None, {inp: samples[0]})
 
     t_fp32, t_int8, ious = [], [], []
-    fp32_hits, both_hits = 0, 0
+    fp32_hits, both_hits, int8_fp = 0, 0, 0
     for x in samples:
         t0 = time.perf_counter()
         o1 = s_fp32.run(None, {inp: x})[0]
@@ -249,6 +267,8 @@ def benchmark_compare(fp32_path: str, int8_path: str, tensors: List[np.ndarray],
             if b2 is not None:
                 both_hits += 1
                 ious.append(box_iou(b1, b2))
+        elif b2 is not None:
+            int8_fp += 1
 
     sz1 = Path(fp32_path).stat().st_size / (1024 * 1024)
     sz2 = Path(int8_path).stat().st_size / (1024 * 1024)
@@ -259,7 +279,7 @@ def benchmark_compare(fp32_path: str, int8_path: str, tensors: List[np.ndarray],
     print("\n================ FP32 vs INT8 评测结果 ================")
     print(f"模型体积 : FP32 = {sz1:.2f} MB  ->  INT8 = {sz2:.2f} MB  (压缩 {sz1/max(sz2,1e-6):.2f}x)")
     print(f"平均耗时 : FP32 = {ms1:.1f} ms  ->  INT8 = {ms2:.1f} ms  (加速 {ms1/max(ms2,1e-6):.2f}x, threads={threads})")
-    print(f"人框一致 : FP32 检出 {fp32_hits}/{len(samples)} 帧，INT8 同步检出 {both_hits}/{fp32_hits} 帧，平均 IoU = {mean_iou:.3f}")
+    print(f"人框一致 : FP32 检出 {fp32_hits}/{len(samples)} 帧，INT8 同步检出 {both_hits}/{fp32_hits} 帧，新增误检 {int8_fp} 帧，平均 IoU = {mean_iou:.3f}")
     print("=======================================================")
 
 
@@ -267,8 +287,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="YOLOv8n ONNX 静态 INT8 量化工具（适配 vision/follow）")
     ap.add_argument("--model", required=True, help="输入 FP32 ONNX 模型路径")
     ap.add_argument("--output", required=True, help="输出 INT8 ONNX 模型路径")
-    ap.add_argument("--imgsz", type=int, default=320, help="模型输入边长（默认 320，降分辨率时填 256）")
-    ap.add_argument("--input-name", default="images", help="ONNX 输入张量名（默认 images）")
+    ap.add_argument("--imgsz", type=int, default=0, help="模型输入边长（0=自动从 ONNX 输入形状读取）")
+    ap.add_argument("--input-name", default="", help="ONNX 输入张量名（空=自动从 ONNX 读取）")
     ap.add_argument("--calib-dir", default="", help="校准图片目录（与 --calib-video 二选一）")
     ap.add_argument("--calib-video", default="", help="校准视频文件路径（自动均匀抽帧）")
     ap.add_argument("--num-calib", type=int, default=120, help="校准帧数量（建议 100~200）")
@@ -276,10 +296,22 @@ def main() -> int:
     ap.add_argument("--benchmark", action="store_true", help="量化完成后自动对比 FP32 与 INT8 速度/IoU")
     args = ap.parse_args()
 
-    tensors = load_calibration_tensors(args.calib_dir, args.calib_video, args.num_calib, args.imgsz)
-    quantize_static_int8(args.model, args.output, tensors, args.input_name)
+    auto_name, auto_imgsz = detect_model_input_info(args.model)
+    input_name = args.input_name or auto_name
+    imgsz = args.imgsz if args.imgsz > 0 else auto_imgsz
+
+    total_need = args.num_calib + (30 if args.benchmark else 0)
+    tensors = load_calibration_tensors(args.calib_dir, args.calib_video, total_need, imgsz)
+    if args.benchmark and len(tensors) > 30:
+        calib_tensors = tensors[:-30]
+        eval_tensors = tensors[-30:]
+    else:
+        calib_tensors = tensors
+        eval_tensors = tensors
+
+    quantize_static_int8(args.model, args.output, calib_tensors, input_name)
     if args.benchmark:
-        benchmark_compare(args.model, args.output, tensors, threads=args.threads)
+        benchmark_compare(args.model, args.output, eval_tensors, threads=args.threads)
     return 0
 
 

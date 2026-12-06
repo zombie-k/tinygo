@@ -295,17 +295,24 @@ class SimulatedPlant:
         ys: list[float] = []
         alpha = math.exp(-dt / self.tau_s)
 
+        # 与 firmware/control/speed.go 对齐：前馈 + 位置式 P/D + ×1000 精度条件积分抗饱和
         for k in range(1, steps + 1):
             actual = int(round(y))
             if closed_loop:
                 sp = int(target * cfg_max_p / 100)
                 e = sp - actual
-                d = e - e1
-                d2 = e - 2 * e1 + e2
-                e2, e1 = e1, e
-                inc = int((kp * d + ki * e + kd * d2) / 1000)
-                corr = max(-100 - target, min(100 - target, corr + inc))
-                out = max(-100, min(100, target + corr))
+                d = (e - e1) if k > 1 else 0
+                e1 = e
+                p_m = kp * e
+                i_m = ki * e
+                d_m = kd * d
+                max_allowed = min(100, prev_pwm + slew)
+                min_allowed = max(-100, prev_pwm - slew)
+                tentative = target * 1000 + corr + p_m + i_m + d_m
+                if (tentative > max_allowed * 1000 and i_m > 0) or (tentative < min_allowed * 1000 and i_m < 0):
+                    i_m = 0
+                corr = max((-100 - target) * 1000, min((100 - target) * 1000, corr + i_m))
+                out = max(-100, min(100, int((target * 1000 + p_m + corr + d_m) / 1000)))
             else:
                 out = max(-100, min(100, target))
 
@@ -348,10 +355,17 @@ class SimulatedPlant:
 class HardwareTarget:
     """真实 STM32 生产固件串口联动执行器（pkg/protocol v1）。"""
 
-    def __init__(self, port: str, baud: int = 115200) -> None:
+    def __init__(self, port: str, baud: int = 115200, cancel_event=None) -> None:
         self.port = port
         self.baud = baud
         self.client = SerialClient()
+        self.cancel_event = cancel_event
+        self._need_rearm = False
+
+    def _check_cancel(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            self.stop()
+            raise InterruptedError("Auto-Tune 已由操作员急停取消")
 
     def connect(self) -> None:
         self.client.connect(self.port, self.baud)
@@ -360,6 +374,7 @@ class HardwareTarget:
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY, bytes([1]))
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([3]))   # MODE_LINK
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))  # ARMED
+        self._need_rearm = False
 
     def close(self) -> None:
         try:
@@ -371,15 +386,39 @@ class HardwareTarget:
         if self.client.connected:
             try:
                 self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
-                self.client.send(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
+                seq = self.client.send(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
+                # 短暂等待急停 RSP 或刷出，避免串口立刻 close 截断急停帧
+                deadline = time.monotonic() + 0.3
+                while time.monotonic() < deadline:
+                    for ev in self.client.drain():
+                        if ev.direction == "rx":
+                            pkt = ev.packet
+                            if (
+                                pkt["type"] == proto.TYPE_RSP
+                                and pkt["dev"] == proto.DEV_SYSTEM
+                                and pkt["cmd"] == proto.CMD_SYSTEM_STOP
+                                and pkt["seq"] == seq
+                            ):
+                                return
+                    time.sleep(0.01)
             except Exception:
                 pass
 
+    def _ensure_armed(self) -> None:
+        if self._need_rearm:
+            self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([3]))
+            self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))
+            self._need_rearm = False
+
     def _req(self, dev: int, cmd: int, payload: bytes = b"", timeout_s: float = 1.5) -> int:
+        self._check_cancel()
         seq = self.client.send(dev, cmd, payload)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
+            self._check_cancel()
             for ev in self.client.drain():
+                if ev.direction == "err":
+                    raise RuntimeError(f"串口通信异常: {ev.packet.get('error', '')}")
                 if ev.direction == "rx":
                     pkt = ev.packet
                     if pkt["type"] == proto.TYPE_RSP and pkt["dev"] == dev and pkt["cmd"] == cmd and pkt["seq"] == seq:
@@ -392,9 +431,11 @@ class HardwareTarget:
         raise TimeoutError(f"等待固件应答超时 dev={dev} cmd={cmd}")
 
     def _collect_step(self, wheel_pct: int, duration_s: float) -> tuple[list[float], list[float], list[float], bool]:
-        # 先静止 0.4s 清空旧速度
-        self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
-        time.sleep(0.4)
+        # 先静止 0.4s 清空旧速度，同时每 100ms 发 SET_WHEEL(0,0) 保活（防 500ms LinkTimeoutMs 掉线）
+        for _ in range(4):
+            self._check_cancel()
+            self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
+            time.sleep(0.1)
         self.client.drain()
 
         times: list[float] = []
@@ -406,6 +447,7 @@ class HardwareTarget:
         last_tx = 0.0
         payload = struct.pack(">bb", wheel_pct, wheel_pct)
         while True:
+            self._check_cancel()
             now = time.monotonic()
             elapsed = now - t0
             if elapsed >= duration_s:
@@ -415,15 +457,22 @@ class HardwareTarget:
                 self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, payload)
                 last_tx = now
             for ev in self.client.drain():
+                if ev.direction == "err":
+                    raise RuntimeError(f"串口通信异常: {ev.packet.get('error', '')}")
                 if ev.direction != "rx":
                     continue
                 pkt = ev.packet
-                if pkt["type"] == proto.TYPE_EVT and pkt["cmd"] == proto.EVT_TELEMETRY:
+                if (
+                    pkt["type"] == proto.TYPE_EVT
+                    and pkt["dev"] == proto.DEV_SYSTEM
+                    and pkt["cmd"] == proto.EVT_TELEMETRY
+                ):
                     tel = proto.decode_telemetry(pkt["payload"])
                     if tel is None:
                         continue
                     if tel["flags"] & proto.FLAG_FAILSAFE:
                         stalled = True
+                        self._need_rearm = True
                     times.append(round(elapsed, 3))
                     yl.append(tel["speed_l"] / CPS_TO_50MS)
                     yr.append(tel["speed_r"] / CPS_TO_50MS)
@@ -435,13 +484,17 @@ class HardwareTarget:
         return times, yl, yr, stalled
 
     def run_open_loop_step(self, wheel_pct: int, duration_s: float) -> tuple[list[float], list[float], list[float]]:
+        self._ensure_armed()
         self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP, bytes([0]))
-        t, yl, yr, _ = self._collect_step(wheel_pct, duration_s)
+        t, yl, yr, stalled = self._collect_step(wheel_pct, duration_s)
+        if stalled:
+            raise RuntimeError("开环阶段发生 Failsafe/掉线，中止辨识")
         return t, yl, yr
 
     def run_closed_loop_step(
         self, max_l: int, max_r: int, kp: int, ki: int, kd: int, wheel_pct: int, duration_s: float
     ) -> tuple[list[float], list[float], list[float], bool]:
+        self._ensure_armed()
         self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES, struct.pack(">HH", max_l, max_r))
         self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID, struct.pack(">hhh", kp, ki, kd))
         self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP, bytes([1]))
@@ -455,8 +508,8 @@ def run_autotune(
     duration_s: float = 2.0,
 ) -> dict:
     """执行三阶段自动调参：开环 FOPDT 辨识 → IMC 初值综合 → 闭环坐标微调。"""
-    target.connect()
     try:
+        target.connect()
         # Stage 1: 开环阶跃辨识
         t_open, yl_open, yr_open = target.run_open_loop_step(open_step_pct, duration_s)
         model_l = identify_fopdt(t_open, yl_open, float(open_step_pct))

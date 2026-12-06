@@ -181,18 +181,21 @@ func (d *Device) drawChar(x, y int16, ch byte) {
 	}
 }
 
-// writeCmdLocked：已持 i2cbus 锁。
+// writeCmdLocked：已持 i2cbus 锁。使用固定栈缓冲零堆分配，返回 Tx 是否成功。
 //
 // 发出的字节流（以地址 0x3C 为例）：
 //
 //	START | 0x78(写地址) | 0x00(命令控制字节) | cmd... | STOP
 //
 // tmp[0]=0x00 是「后面是命令」；tmp[1:]=具体命令码。
-func (d *Device) writeCmdLocked(cmd ...byte) {
-	tmp := make([]byte, 1+len(cmd))
+func (d *Device) writeCmdLocked(cmd ...byte) bool {
+	var tmp [32]byte
+	if 1+len(cmd) > len(tmp) {
+		return false
+	}
 	tmp[0] = 0x00 // Co=0, D/C#=0 → Command
 	copy(tmp[1:], cmd)
-	_ = d.i2c.Tx(d.addr, tmp, nil)
+	return d.i2c.Tx(d.addr, tmp[:1+len(cmd)], nil) == nil
 }
 
 // writeCmd：初始化用；等总线，不抢占控制类事务。
@@ -245,14 +248,17 @@ func (d *Device) beginFlush(block bool) bool {
 	}
 
 	flushIdx := d.drawIdx
-	d.drawIdx ^= 1 // 下一笔绘制写另一块，DMA 读 flushIdx
 
-	// ★ 命令事务（控制字节 0x00），与下面 DMA 数据事务分开
-	d.writeCmdLocked(0x21, 0, 127, 0x22, 0, 7)
+	// ★ 命令事务（控制字节 0x00），与下面 DMA 数据事务分开；失败则中止，不翻转双缓冲下标
+	if !d.writeCmdLocked(0x21, 0, 127, 0x22, 0, 7) {
+		i2cbus.Unlock()
+		return false
+	}
 
 	if !d.startDMA(flushIdx) {
 		i2cbus.Unlock()
 		return false
 	}
+	d.drawIdx ^= 1 // 仅在 DMA 成功启动后交换，避免失败后下次重试刷出旧缓冲
 	return true
 }

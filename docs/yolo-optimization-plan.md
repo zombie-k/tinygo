@@ -1,7 +1,7 @@
 # YOLOv8n 模型瘦身与树莓派 4B 加速方案
 
 - 目标硬件：Raspberry Pi 4B（ARM Cortex-A72，4 核，无独立 GPU/NPU）
-- 当前基线：`vision/follow/models/yolov8n-320.onnx`（FP32，约 13 MB，输入 `[1,3,320,320]`，输出 `[1,84,2100]`，ONNX Runtime 1.22.0 CPU，3 线程）
+- 当前基线：`vision/models/yolo/yolov8n-320.onnx`（FP32，约 13 MB，输入 `[1,3,320,320]`，输出 `[1,84,2100]`，ONNX Runtime 1.22.0 CPU，3 线程）
 - 配套脚本：[`scripts/quantize-yolo-int8.py`](../scripts/quantize-yolo-int8.py)（支持视频自动抽帧校准、静态 INT8 量化及 FP32/INT8 精度与速度自动对比）
 
 本文档给出 4 级渐进式优化路线、原理取舍、具体涉及的代码改动清单，以及上线前的 A/B 基准验收方法，供按需评估启用。
@@ -39,16 +39,16 @@
 ```bash
 # 方式 A：直接从你录制的一段小车视角视频中均匀抽取 120 帧做校准并量化 + 对比评测
 python3 scripts/quantize-yolo-int8.py \
-  --model vision/follow/models/yolov8n-320.onnx \
-  --output vision/follow/models/yolov8n-320-int8.onnx \
+  --model vision/models/yolo/yolov8n-320.onnx \
+  --output vision/models/yolo/yolov8n-320-int8.onnx \
   --calib-video walk_test.mp4 \
   --num-calib 120 \
   --benchmark
 
 # 方式 B：使用已有的图片目录做校准
 python3 scripts/quantize-yolo-int8.py \
-  --model vision/follow/models/yolov8n-320.onnx \
-  --output vision/follow/models/yolov8n-320-int8.onnx \
+  --model vision/models/yolo/yolov8n-320.onnx \
+  --output vision/models/yolo/yolov8n-320-int8.onnx \
   --calib-dir ./calib_images \
   --benchmark
 ```
@@ -58,7 +58,7 @@ python3 scripts/quantize-yolo-int8.py \
 ```bash
 # PC 端用同一段录像对比 FP32 与 INT8 的 INF ms 与检测框稳定性
 go run -tags ort ./vision/follow/cmd/follow-preview -video walk_test.mp4 \
-  -model vision/follow/models/yolov8n-320-int8.onnx
+  -model vision/models/yolo/yolov8n-320-int8.onnx
 ```
 
 ---
@@ -76,11 +76,11 @@ python3 - <<'PY'
 from ultralytics import YOLO
 YOLO("yolov8n.pt").export(format="onnx", imgsz=256, opset=12, dynamic=False, nms=False, half=False)
 PY
-cp yolov8n.onnx vision/follow/models/yolov8n-256.onnx
+cp yolov8n.onnx vision/models/yolo/yolov8n-256.onnx
 
 python3 scripts/quantize-yolo-int8.py \
-  --model vision/follow/models/yolov8n-256.onnx \
-  --output vision/follow/models/yolov8n-256-int8.onnx \
+  --model vision/models/yolo/yolov8n-256.onnx \
+  --output vision/models/yolo/yolov8n-256-int8.onnx \
   --imgsz 256 --calib-video walk_test.mp4 --benchmark
 ```
 

@@ -1,6 +1,6 @@
 # vision/follow
 
-行人跟随的库，包名是 `follow`。设计、实现、几何原理和模型导出在 [`../README.md`](../README.md)。底盘门控和烧录在 [`docs/person-follow.md`](../../docs/person-follow.md)。
+行人/人脸跟随的库，包名是 `follow`。设计、实现、几何原理和模型导出在 [`../README.md`](../README.md)，可插拔检测器与 UltraFace 移植详解在 [`docs/vision-pluggable-detectors.md`](../../docs/vision-pluggable-detectors.md)，底盘门控和烧录在 [`docs/person-follow.md`](../../docs/person-follow.md)。
 
 | 路径 | 跑在哪 | 包 |
 |------|--------|----|
@@ -9,9 +9,9 @@
 | `firmware/app/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口，和 `akeman` 一样） |
 
 ```bash
-go test ./vision/follow/ -count=1
+go test ./vision/detect/... ./vision/follow/ -count=1
 go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
-  -model vision/follow/models/yolov8n-320.onnx
+  -model vision/models/yolo/yolov8n-320.onnx
 ```
 
 不带 `ort` 标签的测试不链接 OpenCV，也不链接 ONNX Runtime。
@@ -110,16 +110,18 @@ Ctrl+C 取消 `context`。`RunLink` 和 `RunBench` 在退出时走 `sendStop`：
 
 ## 文件
 
-| 文件 | 构建标签 | 职责 |
+| 文件 / 子包 | 构建标签 | 职责 |
 |------|----------|------|
-| `law.go` | 无 | `Box`、`Command`、`Params`、`Tracker` |
-| `yolo.go` | 无 | letterbox、解码、NMS、映回原图 |
-| `slot.go` | 无 | 容量为 1 的最新值 |
-| `sched.go` | 无 | 驾驶 / 俯仰 / PING 该不该发 |
-| `linkframes.go` | 无 | 启动、停止、俯仰帧 |
-| `linkrun.go` | 无 | `RunLink`、`RunBench`、读遥测、停机 |
-| `infer_ort.go` | `ort` | `Detector`：加载 `libonnxruntime.so` 并调用 `yolo.go` |
-| `camera_cv.go` | `ort` | GStreamer 或设备号采集，BGR 拷成 RGBA |
-| `cmd/follow/main.go` | `ort` | 三个命令行入口，把库接起来 |
+| `types.go` | 无 | `Box`/`RawFrame`/`TargetProfile` 别名、`TrackMode`（`chassis`/`gimbal`/`cascade`）、`Command`、`Decision` |
+| `params.go` | 无 | `Params`、行人/人脸几何预设与三模式配置 |
+| `filter.go` | 无 | 三层防抖滤波：One-Euro 框滤波、施密特死区滞回、油门斜率限幅 |
+| `geometry.go` | 无 | 单目双估距、IoU 连续性锁存与恒速预测 |
+| `tracker.go` | 无 | `Tracker` 状态机、二维云台快内环与底盘串级慢外环 |
+| `vehicle/` | 无 | 树莓派串口组帧（含 `CMD_STEERING_GIMBAL` 双轴原子帧）、节拍调度与 `RunLink`/`RunBench` |
+| `bridge/` | 无 | PC 调试用 WebSocket/SSE/JSON 3D 仿真桥接服务 |
+| `cmd/follow/` | `ort` | 树莓派入口（`detect` + `capture` + `follow` + `follow/vehicle`） |
+| `cmd/follow-preview/` | `ort` | PC 无串口调试入口（`detect` + `capture` + `follow` + `follow/bridge`） |
+
+> 检测插件在 [`../detect/`](../detect/)，通用采图与三缓冲在 [`../capture/`](../capture/)，ONNX 权重在 [`../models/`](../models/)。详见 [`docs/vision-pluggable-detectors.md`](../../docs/vision-pluggable-detectors.md)、[`docs/vision-tracking-filter.md`](../../docs/vision-tracking-filter.md) 与 [`docs/vision-2d-gimbal-cascade.md`](../../docs/vision-2d-gimbal-cascade.md)。
 
 `DefaultCamera` 在 `camera_cv.go`：640×480、15fps、BGR，`appsink` 的 `drop=true max-buffers=1`。管道打不开时用 `-camera 0`。

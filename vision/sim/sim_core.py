@@ -261,7 +261,7 @@ class Tracker:
                 ov = box_iou(self.prev_box, boxes[idx])
                 if pred_box is not None:
                     ov = max(ov, box_iou(pred_box, boxes[idx]))
-                if ov >= best_iou:
+                if ov >= p.track_iou_min and (best_i < 0 or ov > best_iou):
                     best_iou = ov
                     best_i = idx
             if best_i >= 0:
@@ -294,16 +294,20 @@ class Tracker:
         fy = (p.frame_h * 0.5) / math.tan(math.radians(p.vfov_deg * 0.5))
         return p.person_height_mm * fy / h_px
 
-    def _pitch_distance_mm(self, pitch_deg: int) -> float:
+    def _pitch_distance_mm(self, pitch_deg: int, box_cy: Optional[float] = None) -> float:
         p = self.p
-        # 俯角 alpha = (舵机角 - 水平角) * PitchSign；抬头时为负
-        alpha_deg = (pitch_deg - p.pitch_level) * p.pitch_sign
-        if abs(alpha_deg) < p.min_pitch_deg:
+        # 俯角 alpha = (舵机角 - 水平角) * PitchSign；抬头时为负，并叠加框中心纵向像素残差角
+        alpha_rad = math.radians((pitch_deg - p.pitch_level) * p.pitch_sign)
+        if box_cy is not None and p.frame_h > 1.0 and p.vfov_deg > 1.0:
+            fy = (p.frame_h * 0.5) / math.tan(math.radians(p.vfov_deg * 0.5))
+            if fy > 0.0:
+                alpha_rad += math.atan2(box_cy - p.frame_h * 0.5, fy)
+        if abs(math.degrees(alpha_rad)) < p.min_pitch_deg:
             return 0.0
-        t = math.tan(math.radians(alpha_deg))
+        t = math.tan(alpha_rad)
         if abs(t) < 1e-6:
             return 0.0
-        torso_mm = p.person_height_mm * 0.5
+        torso_mm = p.torso_center_mm if p.torso_center_mm > 0.0 else (p.person_height_mm * 0.5)
         d = (p.cam_height_mm - torso_mm) / t
         return d if (math.isfinite(d) and d > 0.0) else 0.0
 
@@ -433,16 +437,18 @@ class Tracker:
         dec.bottom_clipped = (sel.y + sel.h) >= (p.frame_h * p.bottom_clip_ratio)
         dec.top_clipped = sel.y <= (p.frame_h * p.top_clip_ratio)
         dec.box_dist_mm = self._box_distance_mm(sel.h)
-        dec.pitch_dist_mm = self._pitch_distance_mm(self.pitch)
+        dec.pitch_dist_mm = self._pitch_distance_mm(self.pitch, sel.y + sel.h * 0.5)
 
+        veto = False
         if ex == 0.0 and (not dec.pitch_moved) and (not dec.bottom_clipped) and (not dec.top_clipped):
             if dec.box_dist_mm > 0.0 and dec.pitch_dist_mm > 0.0:
                 rel = abs(dec.pitch_dist_mm - dec.box_dist_mm) / dec.box_dist_mm
                 if rel > p.disagree_ratio:
+                    veto = True
                     dec.dist_disagree = True
                     thr = 0
 
-        dec.state = "VETO" if dec.dist_disagree else "TRACK"
+        dec.state = "VETO" if veto else "TRACK"
         cmd = Command(thr, turn, self.pitch)
         self.last_cmd = cmd
         return cmd, dec
@@ -826,8 +832,8 @@ class SimWorld:
                     b, dist, self.car, self.params, label=f"LIVE{i}", is_distractor=not is_sel
                 )
             )
-        if reconstructed:
-            self.people = reconstructed
+        # 实时桥接模式下无框时清空幽灵行人，与真实画面一致
+        self.people = reconstructed
 
         self.sonar_mm = self._measure_sonar_mm()
         self.gated_thr, self.gated_turn, self.sonar_hit = sonar_forward_gate(

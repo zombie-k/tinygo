@@ -55,10 +55,10 @@ func EncodeTelemetry(t Telemetry, seq uint8) Frame {
 	return NewFrame(TYPE_EVT, DEV_SYSTEM, CMD_EVT_TELEMETRY, seq, p[:])
 }
 
-// DecodeTelemetry 解析遥测帧。仅当 f.Len 恰好为 16 时返回 (t, true)，
-// 其他长度一律返回 (Telemetry{}, false)，避免把截断/错位载荷当遥测。
+// DecodeTelemetry 解析遥测帧。仅当帧头为 TYPE_EVT/DEV_SYSTEM/CMD_EVT_TELEMETRY
+// 且 f.Len 恰好为 16 时返回 (t, true)，避免把其他 16 字节帧或截断载荷误判为遥测。
 func DecodeTelemetry(f Frame) (Telemetry, bool) {
-	if f.Len != TELEMETRY_LEN {
+	if f.Type != TYPE_EVT || f.Dev != DEV_SYSTEM || f.Cmd != CMD_EVT_TELEMETRY || f.Len != TELEMETRY_LEN {
 		return Telemetry{}, false
 	}
 	p := f.Payload[:TELEMETRY_LEN]

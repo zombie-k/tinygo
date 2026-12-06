@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import sys
+import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,9 +31,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ground_station import GroundStation  # noqa: E402
 
 UI_HTML_PATH = Path(__file__).resolve().parent / "web_ui.html"
+MAX_POST_BYTES = 65536
 
 
-def make_handler(gs: GroundStation):
+class _DashboardHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_handler(gs: GroundStation, auth_token: str = "", stop_event: threading.Event | None = None):
+    if not auth_token:
+        auth_token = secrets.token_urlsafe(24)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
             return
@@ -40,24 +51,23 @@ def make_handler(gs: GroundStation):
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_OPTIONS(self) -> None:
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
-            self.end_headers()
+            # 禁止跨站预检放行（同源访问无需 CORS 通配符）
+            self.send_error(HTTPStatus.FORBIDDEN)
 
         def do_GET(self) -> None:
             if self.path in ("/", "/index.html"):
                 if UI_HTML_PATH.exists():
-                    data = UI_HTML_PATH.read_bytes()
+                    html = UI_HTML_PATH.read_text(encoding="utf-8").replace("__AUTH_TOKEN__", auth_token)
+                    data = html.encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
@@ -77,16 +87,20 @@ def make_handler(gs: GroundStation):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
-                self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 try:
-                    while True:
+                    while stop_event is None or not stop_event.is_set():
                         payload = json.dumps(gs.snapshot(), ensure_ascii=False)
                         self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                         self.wfile.flush()
-                        time.sleep(0.1)
+                        if stop_event is not None:
+                            if stop_event.wait(0.1):
+                                break
+                        else:
+                            time.sleep(0.1)
                 except Exception:
                     return
+                return
 
             self.send_error(404)
 
@@ -94,9 +108,17 @@ def make_handler(gs: GroundStation):
             if self.path != "/api/cmd":
                 self.send_error(404)
                 return
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
+            # 校验每进程随机 Token，阻断来自任意网页的跨站控车 CSRF 攻击
+            req_token = self.headers.get("X-Auth-Token", "")
+            if not secrets.compare_digest(req_token, auth_token):
+                self._send_json({"ok": False, "error": "unauthorized"}, HTTPStatus.FORBIDDEN)
+                return
             try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > MAX_POST_BYTES:
+                    self._send_json({"ok": False, "error": "invalid content length"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                    return
+                raw = self.rfile.read(length) if length > 0 else b"{}"
                 req = json.loads(raw.decode("utf-8"))
                 action = req.get("action", "")
                 if action == "connect_demo":
@@ -164,13 +186,16 @@ def main() -> None:
     elif args.demo:
         gs.connect_demo()
 
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(gs))
+    stop_evt = threading.Event()
+    auth_token = secrets.token_urlsafe(24)
+    srv = _DashboardHTTPServer((args.host, args.port), make_handler(gs, auth_token=auth_token, stop_event=stop_evt))
     print(f"TinyGo Web Ground Station running at http://{args.host}:{args.port}/")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop_evt.set()
         srv.server_close()
         gs.close()
 
