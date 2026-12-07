@@ -1,0 +1,688 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/zombie-k/tinygo/pkg/protocol"
+	"github.com/zombie-k/tinygo/pkg/relay"
+	"github.com/zombie-k/tinygo/vision/capture"
+	"github.com/zombie-k/tinygo/vision/follow"
+)
+
+// stm32Port 是 Hub 访问 STM32 串口的最小接口（实车用 *transport.Conn，单测可注入假串口）。
+type stm32Port interface {
+	Send(f protocol.Frame) error
+	Poll(wait time.Duration) (protocol.Frame, bool, error)
+	NextSeq() uint8
+	Close() error
+}
+
+// visionHooks 是可选视觉插件向 Hub 暴露的在线调参/复位钩子（非视觉模式下为 nil）。
+type visionHooks interface {
+	Status() (trackMode string, yawKp, yawKd, pitchKp, pitchKd float64)
+	ApplyTuning(cmd relay.AgentCmd) error
+	ResetTracker()
+}
+
+type subscriber struct {
+	addr        *net.UDPAddr
+	wantVideo   bool
+	jpegQuality int
+	lastSeen    time.Time
+}
+
+const subscriberTTL = 3500 * time.Millisecond
+
+// Hub 是运行在树莓派上的唯一车端中枢，同时支持：
+//   - 模式 C（树莓派直连 STM32 独立运行）：listenAddr="" 或无 PC 订阅时零 JPEG 编码、零 UDP 发包；
+//   - 模式 B（PC 经 UDP 接入树莓派）：双向透传 pkg/protocol、仲裁控制权（pc / vision）、异步广播 Meta+JPEG。
+type Hub struct {
+	car    stm32Port
+	carMu  sync.Mutex
+	vision visionHooks
+
+	udpConn *net.UDPConn
+	udpMu   sync.Mutex
+	udpSeq  atomic.Uint32
+	subMu   sync.RWMutex
+	subs    map[string]*subscriber
+
+	ownerMu         sync.RWMutex
+	owner           relay.Owner
+	ownerGen        uint64
+	visionLinkReady bool
+
+	stm32Mu     sync.RWMutex
+	stm32Tel    protocol.Telemetry
+	hasSTM32Tel bool
+
+	visionCmdSlot capture.Slot[follow.Command]
+	mediaSlot     capture.Slot[relay.MediaFrame]
+	mediaNotify   chan struct{}
+}
+
+// NewHub 创建车端中枢。hasVision 为真时默认由树莓派视觉闭环主导（OwnerVision），否则为 PC 中继（OwnerPC）。
+func NewHub(car stm32Port, listenAddr string, vision visionHooks) (*Hub, error) {
+	owner := relay.OwnerPC
+	if vision != nil {
+		owner = relay.OwnerVision
+	}
+	h := &Hub{
+		car:         car,
+		vision:      vision,
+		subs:        make(map[string]*subscriber),
+		owner:       owner,
+		mediaNotify: make(chan struct{}, 1),
+	}
+	if listenAddr != "" {
+		uaddr, err := net.ResolveUDPAddr("udp", listenAddr)
+		if err != nil {
+			return nil, fmt.Errorf("agent: resolve listen %s: %w", listenAddr, err)
+		}
+		conn, err := net.ListenUDP("udp", uaddr)
+		if err != nil {
+			return nil, fmt.Errorf("agent: listen udp %s: %w", listenAddr, err)
+		}
+		_ = conn.SetWriteBuffer(2 << 20)
+		h.udpConn = conn
+	}
+	return h, nil
+}
+
+// LocalUDPAddr 返回实际绑定的 UDP 地址（测试用 ":0" 时很有用；模式 C 无 UDP 时返回 ""）。
+func (h *Hub) LocalUDPAddr() string {
+	if h.udpConn == nil {
+		return ""
+	}
+	return h.udpConn.LocalAddr().String()
+}
+
+// Owner 返回当前持有 STM32 运动控制权的角色。
+func (h *Hub) Owner() relay.Owner {
+	h.ownerMu.RLock()
+	defer h.ownerMu.RUnlock()
+	return h.owner
+}
+
+// SetOwner 切换控制权。从 OwnerVision 切到 OwnerPC 时先发安全零油门，避免视觉残余油门保持。
+func (h *Hub) SetOwner(next relay.Owner) error {
+	if next != relay.OwnerPC && next != relay.OwnerVision {
+		return fmt.Errorf("unsupported owner %q (want pc or vision)", next)
+	}
+	if next == relay.OwnerVision && h.vision == nil {
+		return fmt.Errorf("vision plugin is not enabled on this agent")
+	}
+	h.ownerMu.Lock()
+	prev := h.owner
+	h.owner = next
+	if next != prev {
+		h.ownerGen++
+	}
+	if next == relay.OwnerVision && prev != relay.OwnerVision {
+		h.visionLinkReady = false
+	}
+	h.ownerMu.Unlock()
+
+	if prev == relay.OwnerVision && next == relay.OwnerPC {
+		_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
+	}
+	return nil
+}
+
+// HasVideoSubscribers 供视觉采集线程按需决定是否编码 JPEG：无 PC 观看时返回 false，零额外 CPU 开销。
+func (h *Hub) HasVideoSubscribers() (bool, int) {
+	if h.udpConn == nil {
+		return false, 0
+	}
+	now := time.Now()
+	h.subMu.RLock()
+	defer h.subMu.RUnlock()
+	bestQ := 0
+	for _, s := range h.subs {
+		if now.Sub(s.lastSeen) <= subscriberTTL && s.wantVideo {
+			q := s.jpegQuality
+			if q <= 0 {
+				q = 70
+			}
+			if q > bestQ {
+				bestQ = q
+			}
+		}
+	}
+	return bestQ > 0, bestQ
+}
+
+// TelemetrySnapshot 返回最近一次收到的 STM32 遥测值拷贝；尚未收到时返回 nil。
+func (h *Hub) TelemetrySnapshot() *protocol.Telemetry {
+	h.stm32Mu.RLock()
+	defer h.stm32Mu.RUnlock()
+	if !h.hasSTM32Tel {
+		return nil
+	}
+	cp := h.stm32Tel
+	return &cp
+}
+
+// SubmitVisionCommand 由本地视觉跟踪线程每帧调用，覆写最新视觉目标指令。
+func (h *Hub) SubmitVisionCommand(cmd follow.Command) {
+	h.visionCmdSlot.Store(cmd)
+}
+
+// PublishMedia 异步推送最新同步媒体帧（Meta + 可选 JPEG），永不阻塞调用方。
+func (h *Hub) PublishMedia(mf relay.MediaFrame) {
+	if h.udpConn == nil {
+		return
+	}
+	h.mediaSlot.Store(mf)
+	select {
+	case h.mediaNotify <- struct{}{}:
+	default:
+	}
+}
+
+// Run 启动中枢全部后台协程（串口读回传、视觉控制调度、UDP 收包与媒体广播），直到 ctx 取消。
+func (h *Hub) Run(ctx context.Context) error {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		h.serialRxLoop(ctx)
+	}()
+
+	if h.vision != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.visionDriveLoop(ctx)
+		}()
+	}
+
+	if h.udpConn != nil {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			h.udpRxLoop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			h.mediaTxLoop(ctx)
+		}()
+	}
+
+	<-ctx.Done()
+	if h.udpConn != nil {
+		_ = h.udpConn.Close()
+	}
+	wg.Wait()
+	// 退出前确保安全停车
+	if h.car != nil {
+		for _, f := range protocol.OffboardStopFrames(h.nextCarSeq) {
+			_ = h.sendCarFrame(f)
+		}
+	}
+	return nil
+}
+
+func (h *Hub) nextCarSeq() uint8 {
+	h.carMu.Lock()
+	defer h.carMu.Unlock()
+	if h.car == nil {
+		return 0
+	}
+	return h.car.NextSeq()
+}
+
+func (h *Hub) sendCarFrame(f protocol.Frame) error {
+	h.carMu.Lock()
+	defer h.carMu.Unlock()
+	if h.car == nil {
+		return nil
+	}
+	return h.car.Send(f)
+}
+
+// sendVisionCarFrame 在串口写锁内二次校验控制权与代次，根除“检查通过后发生 PC 急停/切权、
+// 迟到的视觉启动帧或驱动帧反而在 STOP 之后下发给 STM32”的竞态窗口。
+// 锁序约定：全文件仅此处嵌套锁（carMu -> ownerMu.RLock），所有写 ownerMu 的路径均先释放 ownerMu 再拿 carMu。
+func (h *Hub) sendVisionCarFrame(gen uint64, f protocol.Frame) bool {
+	h.carMu.Lock()
+	defer h.carMu.Unlock()
+	h.ownerMu.RLock()
+	ok := h.owner == relay.OwnerVision && h.ownerGen == gen
+	h.ownerMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if h.car == nil {
+		return true
+	}
+	_ = h.car.Send(f)
+	return true
+}
+
+func (h *Hub) serialRxLoop(ctx context.Context) {
+	var encBuf [protocol.MAX_FRAME]byte
+	for ctx.Err() == nil {
+		if h.car == nil {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		fr, ok, err := h.car.Poll(20 * time.Millisecond)
+		if err != nil {
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if tel, ok := protocol.DecodeTelemetry(fr); ok {
+			h.stm32Mu.Lock()
+			h.stm32Tel = tel
+			h.hasSTM32Tel = true
+			h.stm32Mu.Unlock()
+		}
+		if h.udpConn != nil {
+			n := protocol.Encode(fr, encBuf[:])
+			if n > 0 {
+				h.broadcastToSubscribers(relay.ChanProtoRx, encBuf[:n], false)
+			}
+		}
+	}
+}
+
+func (h *Hub) visionDriveLoop(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	var prev follow.Command
+	var lastDrive, lastGimbal, lastPing time.Time
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		h.ownerMu.Lock()
+		if h.owner != relay.OwnerVision {
+			h.ownerMu.Unlock()
+			continue
+		}
+		gen := h.ownerGen
+		ready := h.visionLinkReady
+		if !ready {
+			h.visionLinkReady = true
+		}
+		h.ownerMu.Unlock()
+
+		if !ready {
+			aborted := false
+			for _, f := range protocol.OffboardStartupFrames(h.nextCarSeq) {
+				if !h.sendVisionCarFrame(gen, f) {
+					aborted = true
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(15 * time.Millisecond):
+				}
+			}
+			// 顺带开启遥测，确保 STM32 10Hz 状态回传
+			if !aborted && !h.sendVisionCarFrame(gen, protocol.TelemetryEnableFrame(h.nextCarSeq(), true)) {
+				aborted = true
+			}
+			if aborted {
+				h.ownerMu.Lock()
+				if h.ownerGen == gen {
+					h.visionLinkReady = false
+				}
+				h.ownerMu.Unlock()
+				continue
+			}
+			lastDrive, lastGimbal, lastPing = time.Time{}, time.Time{}, time.Time{}
+			prev = follow.Command{}
+		}
+
+		cmd, _ := h.visionCmdSlot.Load()
+		now := time.Now()
+		sinceDrive := now.Sub(lastDrive)
+		if lastDrive.IsZero() {
+			sinceDrive = follow.DrivePeriod
+		}
+		if follow.ShouldSendDrive(prev, cmd, sinceDrive) {
+			if !h.sendVisionCarFrame(gen, protocol.DriveFrame(h.nextCarSeq(), cmd.Throttle, cmd.Turn)) {
+				continue
+			}
+			lastDrive = now
+		}
+
+		sinceGimbal := now.Sub(lastGimbal)
+		if lastGimbal.IsZero() {
+			sinceGimbal = follow.DrivePeriod
+		}
+		if follow.ShouldSendGimbal(prev, cmd, sinceGimbal) {
+			var f protocol.Frame
+			if cmd.YawSet {
+				pitch := cmd.Pitch
+				if !cmd.PitchSet {
+					pitch = 90
+				}
+				f = protocol.GimbalFrame(h.nextCarSeq(), pitch, cmd.Yaw)
+			} else {
+				f = protocol.PitchFrame(h.nextCarSeq(), cmd.Pitch)
+			}
+			if !h.sendVisionCarFrame(gen, f) {
+				continue
+			}
+			lastGimbal = now
+		}
+		prev = cmd
+
+		if lastPing.IsZero() || follow.ShouldSendPing(now.Sub(lastPing)) {
+			if !h.sendVisionCarFrame(gen, protocol.PingFrame(h.nextCarSeq())) {
+				continue
+			}
+			lastPing = now
+		}
+	}
+}
+
+type peerReassembler struct {
+	r        *relay.Reassembler
+	lastSeen time.Time
+}
+
+func (h *Hub) udpRxLoop(ctx context.Context) {
+	buf := make([]byte, relay.MaxPacketBytes)
+	// 按发送端地址隔离分片重组器，避免多 PC 客户端共享同一 FrameID 空间导致串包或互相覆盖槽位。
+	peers := make(map[string]*peerReassembler)
+	var lastPrune time.Time
+
+	for ctx.Err() == nil {
+		_ = h.udpConn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		n, raddr, err := h.udpConn.ReadFromUDP(buf)
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			return
+		}
+		pkt, err := relay.DecodeChunk(buf[:n])
+		if err != nil {
+			continue
+		}
+		now := time.Now()
+		var payload []byte
+		if pkt.TotalChunks == 1 {
+			payload = make([]byte, len(pkt.Payload))
+			copy(payload, pkt.Payload)
+		} else {
+			key := raddr.String()
+			pr, ok := peers[key]
+			if !ok {
+				pr = &peerReassembler{r: relay.NewReassembler(4, 250*time.Millisecond)}
+				peers[key] = pr
+			}
+			pr.lastSeen = now
+			var done bool
+			payload, done = pr.r.Feed(pkt, now)
+			if now.Sub(lastPrune) > subscriberTTL {
+				for k, p := range peers {
+					if now.Sub(p.lastSeen) > subscriberTTL {
+						delete(peers, k)
+					}
+				}
+				lastPrune = now
+			}
+			if !done {
+				continue
+			}
+		}
+		h.touchSubscriber(raddr)
+		switch pkt.Channel {
+		case relay.ChanProtoTx:
+			h.handleProtoTx(payload, raddr)
+		case relay.ChanAgentCmd:
+			h.handleAgentCmd(payload, raddr)
+		}
+	}
+}
+
+func (h *Hub) handleProtoTx(raw []byte, raddr *net.UDPAddr) {
+	var dec protocol.Decoder
+	for _, b := range raw {
+		fr, ok := dec.Feed(b)
+		if !ok {
+			continue
+		}
+		// 1. 急停最高优先级（System.Stop 或 Chassis.Stop）：无论当前谁持有控制权，立即切回 PC 并向 STM32 急停。
+		if (fr.Dev == protocol.DEV_SYSTEM && fr.Cmd == protocol.CMD_SYSTEM_STOP) ||
+			(fr.Dev == protocol.DEV_CHASSIS && fr.Cmd == protocol.CMD_CHASSIS_STOP) {
+			h.ownerMu.Lock()
+			h.owner = relay.OwnerPC
+			h.ownerGen++
+			h.visionLinkReady = false
+			h.ownerMu.Unlock()
+			_ = h.sendCarFrame(fr)
+			continue
+		}
+
+		// 2. 控制权仲裁：视觉闭环主导时，拒绝 PC 运动/舵机写命令并回 RESULT_BUSY，只读命令放行。
+		if h.Owner() == relay.OwnerVision && isMotionWriteFrame(fr) {
+			h.replyProtoBusy(fr, raddr)
+			continue
+		}
+
+		// 3. 转发给 STM32
+		_ = h.sendCarFrame(fr)
+	}
+}
+
+func isMotionWriteFrame(f protocol.Frame) bool {
+	switch f.Dev {
+	case protocol.DEV_CHASSIS:
+		return f.Cmd == protocol.CMD_CHASSIS_DRIVE || f.Cmd == protocol.CMD_CHASSIS_WHEEL
+	case protocol.DEV_STEERING:
+		return f.Cmd == protocol.CMD_STEERING_ANGLE ||
+			f.Cmd == protocol.CMD_STEERING_PULSE ||
+			f.Cmd == protocol.CMD_STEERING_CENTER ||
+			f.Cmd == protocol.CMD_STEERING_GIMBAL
+	case protocol.DEV_SYSTEM:
+		return f.Cmd == protocol.CMD_SYSTEM_SET_MODE || f.Cmd == protocol.CMD_SYSTEM_SET_READY
+	default:
+		return false
+	}
+}
+
+func (h *Hub) replyProtoBusy(req protocol.Frame, raddr *net.UDPAddr) {
+	var buf [protocol.MAX_FRAME]byte
+	rsp := protocol.Frame{
+		Type:    protocol.TYPE_RSP,
+		Dev:     req.Dev,
+		Cmd:     req.Cmd,
+		Seq:     req.Seq,
+		Len:     1,
+		Payload: [protocol.MAX_PAYLOAD]byte{protocol.RESULT_BUSY},
+	}
+	n := protocol.Encode(rsp, buf[:])
+	if n > 0 {
+		h.sendTo(raddr, relay.ChanProtoRx, buf[:n])
+	}
+}
+
+func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
+	var cmd relay.AgentCmd
+	if err := json.Unmarshal(raw, &cmd); err != nil {
+		h.sendAgentRsp(raddr, relay.AgentRsp{OK: false, Error: err.Error(), Owner: h.Owner(), HasVision: h.vision != nil})
+		return
+	}
+	switch cmd.Op {
+	case relay.OpSubscribe:
+		h.subMu.Lock()
+		key := raddr.String()
+		s, ok := h.subs[key]
+		if !ok {
+			s = &subscriber{addr: raddr, jpegQuality: 70}
+			h.subs[key] = s
+		}
+		s.lastSeen = time.Now()
+		if cmd.WantVideo != nil {
+			s.wantVideo = *cmd.WantVideo
+		}
+		if cmd.JPEGQuality >= 20 && cmd.JPEGQuality <= 95 {
+			s.jpegQuality = cmd.JPEGQuality
+		}
+		h.subMu.Unlock()
+		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
+
+	case relay.OpUnsubscribe:
+		h.subMu.Lock()
+		delete(h.subs, raddr.String())
+		h.subMu.Unlock()
+
+	case relay.OpSetOwner:
+		if err := h.SetOwner(cmd.Owner); err != nil {
+			h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
+			return
+		}
+		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
+
+	case relay.OpSetVision:
+		if h.vision == nil {
+			h.sendAgentRsp(raddr, h.buildAgentRsp(false, "vision plugin not enabled"))
+			return
+		}
+		if err := h.vision.ApplyTuning(cmd); err != nil {
+			h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
+			return
+		}
+		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
+
+	case relay.OpResetTracker:
+		if h.vision != nil {
+			h.vision.ResetTracker()
+		}
+		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
+
+	case relay.OpGetState:
+		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
+
+	default:
+		h.sendAgentRsp(raddr, h.buildAgentRsp(false, "unknown op: "+cmd.Op))
+	}
+}
+
+func (h *Hub) buildAgentRsp(ok bool, errMsg string) relay.AgentRsp {
+	rsp := relay.AgentRsp{
+		OK:        ok,
+		Error:     errMsg,
+		Owner:     h.Owner(),
+		HasVision: h.vision != nil,
+	}
+	if h.vision != nil {
+		rsp.TrackMode, rsp.YawKp, rsp.YawKd, rsp.PitchKp, rsp.PitchKd = h.vision.Status()
+	}
+	return rsp
+}
+
+func (h *Hub) sendAgentRsp(raddr *net.UDPAddr, rsp relay.AgentRsp) {
+	raw, err := json.Marshal(rsp)
+	if err != nil {
+		return
+	}
+	h.sendTo(raddr, relay.ChanAgentRsp, raw)
+}
+
+func (h *Hub) touchSubscriber(raddr *net.UDPAddr) {
+	if raddr == nil {
+		return
+	}
+	h.subMu.Lock()
+	key := raddr.String()
+	s, ok := h.subs[key]
+	if !ok {
+		s = &subscriber{addr: raddr, jpegQuality: 70}
+		h.subs[key] = s
+	}
+	s.lastSeen = time.Now()
+	h.subMu.Unlock()
+}
+
+func (h *Hub) mediaTxLoop(ctx context.Context) {
+	var lastSeq uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.mediaNotify:
+		}
+		mf, seq, ok := h.mediaSlot.LoadSeq()
+		if !ok || seq == lastSeq {
+			continue
+		}
+		lastSeq = seq
+		raw, err := relay.EncodeMediaFrame(mf)
+		if err != nil {
+			continue
+		}
+		h.broadcastToSubscribers(relay.ChanMediaFrame, raw, true)
+	}
+}
+
+func (h *Hub) broadcastToSubscribers(ch relay.Channel, payload []byte, videoOnly bool) {
+	if h.udpConn == nil {
+		return
+	}
+	now := time.Now()
+	var targets []*net.UDPAddr
+	h.subMu.Lock()
+	for k, s := range h.subs {
+		if now.Sub(s.lastSeen) > subscriberTTL {
+			delete(h.subs, k)
+			continue
+		}
+		if videoOnly && !s.wantVideo {
+			continue
+		}
+		targets = append(targets, s.addr)
+	}
+	h.subMu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	fid := h.udpSeq.Add(1)
+	chunks, err := relay.Split(ch, fid, payload, relay.DefaultMTU)
+	if err != nil {
+		return
+	}
+	h.udpMu.Lock()
+	defer h.udpMu.Unlock()
+	for _, addr := range targets {
+		for _, c := range chunks {
+			_, _ = h.udpConn.WriteToUDP(c, addr)
+		}
+	}
+}
+
+func (h *Hub) sendTo(addr *net.UDPAddr, ch relay.Channel, payload []byte) {
+	if h.udpConn == nil || addr == nil {
+		return
+	}
+	fid := h.udpSeq.Add(1)
+	chunks, err := relay.Split(ch, fid, payload, relay.DefaultMTU)
+	if err != nil {
+		return
+	}
+	h.udpMu.Lock()
+	defer h.udpMu.Unlock()
+	for _, c := range chunks {
+		_, _ = h.udpConn.WriteToUDP(c, addr)
+	}
+}

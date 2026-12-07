@@ -1,0 +1,185 @@
+"""host/desktop/relay.py 与 CarClient UDP 中继通道单元测试。"""
+from __future__ import annotations
+
+import json
+import re
+import socket
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import protocol as proto  # noqa: E402
+import relay  # noqa: E402
+from client import CarClient, parse_endpoint  # noqa: E402
+
+
+class TestRelayCodec(unittest.TestCase):
+    def test_split_reassemble_out_of_order_and_drop(self) -> None:
+        payload = bytes((i * 17 + 3) & 0xFF for i in range(15000))
+        chunks = relay.split_chunks(relay.CHAN_MEDIA_FRAME, 7, payload, mtu=1200)
+        self.assertEqual(len(chunks), 13)
+
+        r = relay.Reassembler(max_slots=4, timeout_s=0.25)
+        now = 100.0
+        # 丢一片的帧 6 不得污染帧 7
+        bad = relay.split_chunks(relay.CHAN_MEDIA_FRAME, 6, b"X" * 3000, mtu=1200)
+        self.assertIsNone(r.feed(relay.decode_chunk(bad[0]), now))
+
+        got = None
+        for raw in reversed(chunks):
+            pkt = relay.decode_chunk(raw)
+            self.assertIsNotNone(pkt)
+            got = r.feed(pkt, now)
+        self.assertEqual(got, payload)
+
+    def test_media_frame_roundtrip(self) -> None:
+        meta = {"ts_ms": 12345, "owner": relay.OWNER_VISION, "vision": {"detector": "yolo", "state": "TRACK"}}
+        jpeg = b"\xff\xd8\xff\xe0TEST\xff\xd9"
+        raw = relay.encode_media_frame(meta, jpeg)
+        dec = relay.decode_media_frame(raw)
+        self.assertIsNotNone(dec)
+        got_meta, got_jpeg = dec
+        self.assertEqual(got_meta, meta)
+        self.assertEqual(got_jpeg, jpeg)
+
+    def test_go_relay_contract_sync(self) -> None:
+        """校验 host/desktop/relay.py 与 Go pkg/relay 源码中的线缆常量及 JSON 字段保持一致。"""
+        repo_root = Path(__file__).resolve().parents[2]
+        pkt_go = (repo_root / "pkg/relay/packet.go").read_text(encoding="utf-8")
+        ctl_go = (repo_root / "pkg/relay/control.go").read_text(encoding="utf-8")
+        med_go = (repo_root / "pkg/relay/media.go").read_text(encoding="utf-8")
+
+        def go_int(src: str, name: str) -> int:
+            m = re.search(rf"^\s*{name}\b[^=\n]*=\s*(0x[0-9A-Fa-f]+|\d+)", src, re.M)
+            self.assertIsNotNone(m, f"missing Go const {name}")
+            return int(m.group(1), 0)
+
+        def go_str(src: str, name: str) -> str:
+            m = re.search(rf'^\s*{name}\b[^=\n]*=\s*"([^"]+)"', src, re.M)
+            self.assertIsNotNone(m, f"missing Go const {name}")
+            return m.group(1)
+
+        def go_struct_json_keys(src: str, struct_name: str) -> set[str]:
+            m = re.search(rf"type\s+{struct_name}\s+struct\s*\{{(.*?)\n\}}", src, re.S)
+            self.assertIsNotNone(m, f"missing Go struct {struct_name}")
+            return set(re.findall(r'`json:"([^",]+)', m.group(1)))
+
+        self.assertEqual(relay.MAGIC0, go_int(pkt_go, "Magic0"))
+        self.assertEqual(relay.MAGIC1, go_int(pkt_go, "Magic1"))
+        self.assertEqual(relay.VERSION, go_int(pkt_go, "Version"))
+        self.assertEqual(relay.HEADER_LEN, go_int(pkt_go, "HeaderLen"))
+        self.assertEqual(relay.DEFAULT_MTU, go_int(pkt_go, "DefaultMTU"))
+        self.assertEqual(relay.CHAN_PROTO_TX, go_int(pkt_go, "ChanProtoTx"))
+        self.assertEqual(relay.CHAN_PROTO_RX, go_int(pkt_go, "ChanProtoRx"))
+        self.assertEqual(relay.CHAN_AGENT_CMD, go_int(pkt_go, "ChanAgentCmd"))
+        self.assertEqual(relay.CHAN_AGENT_RSP, go_int(pkt_go, "ChanAgentRsp"))
+        self.assertEqual(relay.CHAN_MEDIA_FRAME, go_int(pkt_go, "ChanMediaFrame"))
+
+        self.assertEqual(relay.OWNER_PC, go_str(ctl_go, "OwnerPC"))
+        self.assertEqual(relay.OWNER_VISION, go_str(ctl_go, "OwnerVision"))
+        self.assertEqual(relay.OP_SUBSCRIBE, go_str(ctl_go, "OpSubscribe"))
+        self.assertEqual(relay.OP_UNSUBSCRIBE, go_str(ctl_go, "OpUnsubscribe"))
+        self.assertEqual(relay.OP_SET_OWNER, go_str(ctl_go, "OpSetOwner"))
+        self.assertEqual(relay.OP_SET_VISION, go_str(ctl_go, "OpSetVision"))
+        self.assertEqual(relay.OP_RESET_TRACKER, go_str(ctl_go, "OpResetTracker"))
+        self.assertEqual(relay.OP_GET_STATE, go_str(ctl_go, "OpGetState"))
+
+        cmd_keys = go_struct_json_keys(ctl_go, "AgentCmd")
+        rsp_keys = go_struct_json_keys(ctl_go, "AgentRsp")
+        meta_keys = go_struct_json_keys(med_go, "FrameMeta")
+        vis_keys = go_struct_json_keys(med_go, "VisionMeta")
+
+        self.assertTrue({"op", "want_video", "jpeg_quality", "owner", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= cmd_keys)
+        self.assertTrue({"ok", "error", "owner", "has_vision", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= rsp_keys)
+        self.assertEqual(meta_keys, {"ts_ms", "owner", "telemetry", "vision"})
+        self.assertTrue({"detector", "track_mode", "state", "frame_w", "frame_h", "fps", "infer_ms", "boxes", "target_throttle", "target_turn", "target_pitch", "target_yaw"} <= vis_keys)
+
+    def test_parse_endpoint(self) -> None:
+        self.assertEqual(parse_endpoint("/dev/ttyUSB0"), ("serial", "/dev/ttyUSB0"))
+        self.assertEqual(parse_endpoint("serial:///dev/rfcomm0"), ("serial", "/dev/rfcomm0"))
+        self.assertEqual(parse_endpoint("udp://192.168.1.50:9000"), ("udp", "192.168.1.50:9000"))
+        with self.assertRaises(ValueError):
+            parse_endpoint("udp://missing-port")
+
+
+class TestUDPClientLoopback(unittest.TestCase):
+    def test_udp_request_and_media_receive(self) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.settimeout(0.1)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+        want_jpeg = b"\xff\xd8\x01\x02\x03\xff\xd9"
+
+        def echo_server() -> None:
+            parser = proto.Parser()
+            fid = 1
+            while not stop.is_set():
+                try:
+                    data, raddr = srv.recvfrom(2048)
+                except socket.timeout:
+                    continue
+                pkt = relay.decode_chunk(data)
+                if pkt is None:
+                    continue
+                if pkt.channel == relay.CHAN_AGENT_CMD:
+                    rsp = json.dumps({"ok": True, "owner": "vision", "has_vision": True}).encode("utf-8")
+                    fid += 1
+                    for c in relay.split_chunks(relay.CHAN_AGENT_RSP, fid, rsp):
+                        srv.sendto(c, raddr)
+                elif pkt.channel == relay.CHAN_PROTO_TX:
+                    pkts, _ = parser.feed_ex(pkt.payload)
+                    for p in pkts:
+                        # 推送一帧多片 MEDIA_FRAME + 一帧标准 RSP
+                        mf = relay.encode_media_frame({"ts_ms": 1, "owner": relay.OWNER_VISION, "vision": {"state": "TRACK"}}, want_jpeg)
+                        fid += 1
+                        for c in relay.split_chunks(relay.CHAN_MEDIA_FRAME, fid, mf, mtu=16):
+                            srv.sendto(c, raddr)
+                        body = bytes([proto.VER, proto.TYPE_RSP, p["dev"], p["cmd"], p["seq"], 1, proto.RESULT_OK])
+                        rsp_bytes = bytes([0xAA, 0x55]) + body + bytes([proto.crc8(body), proto.TAIL])
+                        fid += 1
+                        for c in relay.split_chunks(relay.CHAN_PROTO_RX, fid, rsp_bytes):
+                            srv.sendto(c, raddr)
+
+        th = threading.Thread(target=echo_server, daemon=True)
+        th.start()
+        cli = CarClient()
+        try:
+            cli.connect(f"udp://127.0.0.1:{port}")
+            self.assertTrue(cli.connected)
+            self.assertTrue(cli.is_udp)
+            cli.send(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING)
+
+            got_rx = False
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                for ev in cli.drain():
+                    if ev.direction == "rx" and ev.packet["cmd"] == proto.CMD_SYSTEM_PING:
+                        got_rx = True
+                seq, meta, jpeg = cli.latest_media()
+                st = cli.latest_agent_state()
+                if got_rx and seq > 0 and st is not None:
+                    break
+                time.sleep(0.02)
+
+            self.assertTrue(got_rx)
+            seq, meta, jpeg = cli.latest_media()
+            self.assertGreater(seq, 0)
+            self.assertEqual(meta["owner"], "vision")
+            self.assertEqual(jpeg, want_jpeg)
+            st = cli.latest_agent_state()
+            self.assertIsNotNone(st)
+            self.assertTrue(st["ok"])
+        finally:
+            cli.disconnect()
+            stop.set()
+            th.join(timeout=1.0)
+            srv.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

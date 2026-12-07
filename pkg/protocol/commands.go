@@ -37,7 +37,7 @@ const (
 	CMD_CHASSIS_SET_LEVEL uint8 = 0x04 // PAYLOAD[0]=速度档 0..100，按车型 MaxLevel（两车 90）夹紧
 	// 0x05..0x07 是编码器闭环速度环专用命令。参数布局与 SetPID 一致，
 	// 但作用对象是 control.SpeedState，不是循迹 PID；权限同为 PERM_TUNE
-	//（未武装或 Link），武装中调参会返回 BUSY。
+	//（未武装或 Offboard），武装中调参会返回 BUSY。
 	CMD_CHASSIS_SET_SPEED_PID   uint8 = 0x05 // 6 字节：Kp,Ki,Kd 各 int16 大端，增益 ×1000
 	CMD_CHASSIS_SET_CLOSED_LOOP uint8 = 0x06 // PAYLOAD[0]=1 开 / 0 关闭环
 	CMD_CHASSIS_SET_MAX_PULSES  uint8 = 0x07 // 4 字节：左/右轮满速 50ms 脉冲数各 u16 大端
@@ -85,5 +85,5 @@ const (
 	RESULT_BAD_PARAM   uint8 = 3 // 参数长度或取值越界
 	RESULT_BUSY        uint8 = 4 // 当前状态不允许（如武装中调参）
 	RESULT_NOT_ARMED   uint8 = 5 // 需要先武装
-	RESULT_UNSUPPORTED uint8 = 6 // 该车/固件不支持（如 AllowLink=false 时进 Link）
+	RESULT_UNSUPPORTED uint8 = 6 // 该车/固件不支持（如 AllowLink=false 时进 Offboard）
 )

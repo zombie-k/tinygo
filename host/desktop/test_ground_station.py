@@ -88,7 +88,7 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(snap["telemetry"]["mode"], 1)
         self.assertTrue(snap["telemetry"]["armed"])
 
-        # 2. Link+Arm 刚开启的 1.0s 宽限期内，在途旧遥测帧（mode=0）不应误关 uart_drive
+        # 2. Offboard+Arm 刚开启的 1.0s 宽限期内，在途旧遥测帧（mode=0）不应误关 uart_drive
         self.gs.enter_link_and_arm()
         stale_tel = proto.encode_telemetry_payload(0, 0x02, 0, 0, 500, 0, 0, 0, 0, 0)
         tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 3, "payload": stale_tel}

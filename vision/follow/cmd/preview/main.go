@@ -1,8 +1,8 @@
 //go:build ort
 
-// Command follow-preview 是视觉跟踪实时可视化调试工具。
+// Command preview 是视觉跟踪实时可视化调试工具。
 // 组装检测插件（vision/detect）、旋转工具（vision/capture）、纯控制律（vision/follow）、
-// 可选 3D 桥接服务（vision/follow/bridge），以及可选 STM32 串口链路（-port，复用 vision/follow/vehicle）。
+// 可选 3D 桥接服务（vision/follow/bridge），以及可选 STM32 串口链路（-port，经 pkg/transport）。
 // 默认不打开串口（纯预览）；传入 -port /dev/ttyUSB0 后可在实时预览的同时驱动真车云台与底盘。
 //
 // 快捷键：
@@ -25,14 +25,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zombie-k/tinygo/host/link"
+	"github.com/zombie-k/tinygo/pkg/transport"
 	"github.com/zombie-k/tinygo/vision/capture"
 	"github.com/zombie-k/tinygo/vision/detect"
 	_ "github.com/zombie-k/tinygo/vision/detect/ultraface"
 	_ "github.com/zombie-k/tinygo/vision/detect/yolo"
 	"github.com/zombie-k/tinygo/vision/follow"
 	"github.com/zombie-k/tinygo/vision/follow/bridge"
-	"github.com/zombie-k/tinygo/vision/follow/vehicle"
 	"gocv.io/x/gocv"
 )
 
@@ -65,7 +64,8 @@ func main() {
 	yawKd := flag.Float64("yaw-kd", -1, "覆盖水平云台微分阻尼 Kd（°）；<0 用默认值")
 	pitchKp := flag.Float64("pitch-kp", -1, "覆盖俯仰云台角速度 P 增益（°/s）；<0 用默认值")
 	pitchKd := flag.Float64("pitch-kd", -1, "覆盖俯仰云台微分阻尼 Kd（°）；<0 用默认值")
-	port := flag.String("port", "", "可选 STM32 串口（如 /dev/ttyUSB0 或 /dev/serial0）；留空则纯预览不发串口")
+	port := flag.String("port", "", "可选 STM32 串口或中继（如 /dev/ttyUSB0 或 udp://<pi>:9000）；留空则纯预览不发控制")
+	udpStream := flag.String("udp", "", "远程拉流模式（如 udp://<pi-ip>:9000）：不打开本机相机与模型，直接渲染树莓派 car-agent 推送的 Meta+JPEG")
 	baud := flag.Int("baud", 115200, "STM32 串口波特率（配合 -port 使用）")
 	saveDir := flag.String("save-dir", ".", "按 s 保存决策截图的输出目录")
 	headless := flag.Bool("headless", false, "无窗口模式：只向终端打印逐帧决策日志")
@@ -102,20 +102,28 @@ func main() {
 		bridgeSrv = bridge.NewServer(*simHTML)
 		actualAddr, err := bridgeSrv.Start(*wsAddr)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "follow-preview: start bridge on %s: %v\n", *wsAddr, err)
+			fmt.Fprintf(os.Stderr, "preview: start bridge on %s: %v\n", *wsAddr, err)
 			os.Exit(1)
 		}
 		defer bridgeSrv.Close()
-		fmt.Printf("follow-preview: 3D bridge listening on http://%s (WS: /ws, SSE: /events, JSON: /state)\n", actualAddr)
+		fmt.Printf("preview: 3D bridge listening on http://%s (WS: /ws, SSE: /events, JSON: /state)\n", actualAddr)
+	}
+
+	if *udpStream != "" {
+		if err := runRemoteUDP(*udpStream, *headless, *saveDir, bridgeSrv); err != nil {
+			fmt.Fprintf(os.Stderr, "preview: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	det, err := detect.Open(kind, *modelPath, *ortLib)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "follow-preview: load detector: %v\n", err)
+		fmt.Fprintf(os.Stderr, "preview: load detector: %v\n", err)
 		os.Exit(1)
 	}
 	defer det.Close()
-	fmt.Printf("follow-preview: loaded detector=%s target=%s mode=%s model=%s\n", det.Name(), det.Target(), mode, *modelPath)
+	fmt.Printf("preview: loaded detector=%s target=%s mode=%s model=%s\n", det.Name(), det.Target(), mode, *modelPath)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -127,7 +135,7 @@ func main() {
 	if *video != "" {
 		c, err := gocv.OpenVideoCapture(*video)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "follow-preview: open video %s: %v\n", *video, err)
+			fmt.Fprintf(os.Stderr, "preview: open video %s: %v\n", *video, err)
 			os.Exit(1)
 		}
 		videoCap = c
@@ -145,7 +153,7 @@ func main() {
 			stop()
 			if camErr != nil {
 				if err := <-camErr; err != nil {
-					fmt.Fprintf(os.Stderr, "follow-preview: camera stopped: %v\n", err)
+					fmt.Fprintf(os.Stderr, "preview: camera stopped: %v\n", err)
 				}
 			}
 		}()
@@ -177,14 +185,14 @@ func main() {
 	var latest capture.Slot[follow.Command]
 	var linkErr chan error
 	if *port != "" {
-		conn, err := link.Open(*port, *baud, 500*time.Millisecond)
+		conn, err := transport.Open(*port, *baud, 500*time.Millisecond)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "follow-preview: open serial %s: %v\n", *port, err)
+			fmt.Fprintf(os.Stderr, "preview: open serial %s: %v\n", *port, err)
 			os.Exit(1)
 		}
 		linkErr = make(chan error, 1)
 		go func() {
-			err := vehicle.RunLink(ctx, conn, &latest)
+			err := runSerialLink(ctx, conn, &latest)
 			if errors.Is(err, context.Canceled) {
 				err = nil
 			}
@@ -194,12 +202,12 @@ func main() {
 			stop()
 			if linkErr != nil {
 				if err := <-linkErr; err != nil {
-					fmt.Fprintf(os.Stderr, "follow-preview: serial link stopped: %v\n", err)
+					fmt.Fprintf(os.Stderr, "preview: serial link stopped: %v\n", err)
 				}
 			}
 			_ = conn.Close()
 		}()
-		fmt.Printf("follow-preview: serial link enabled on %s @ %d\n", *port, *baud)
+		fmt.Printf("preview: serial link enabled on %s @ %d\n", *port, *baud)
 	}
 
 	var tr *follow.Tracker
@@ -222,7 +230,7 @@ func main() {
 			case err := <-linkErr:
 				linkErr = nil
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "follow-preview: serial link error: %v\n", err)
+					fmt.Fprintf(os.Stderr, "preview: serial link error: %v\n", err)
 				}
 				return
 			default:
@@ -233,7 +241,7 @@ func main() {
 			case err := <-camErr:
 				camErr = nil
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "follow-preview: camera error: %v\n", err)
+					fmt.Fprintf(os.Stderr, "preview: camera error: %v\n", err)
 				}
 				return
 			default:
@@ -244,12 +252,12 @@ func main() {
 		if !paused {
 			if videoCap != nil {
 				if !videoCap.Read(&videoFrame) || videoFrame.Empty() {
-					fmt.Println("follow-preview: video finished")
+					fmt.Println("preview: video finished")
 					break
 				}
 				view, err := capture.RotateMat(videoFrame, &rotated, rot)
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "follow-preview: rotate error: %v\n", err)
+					fmt.Fprintf(os.Stderr, "preview: rotate error: %v\n", err)
 					break
 				}
 				displayFrame = view
@@ -280,7 +288,7 @@ func main() {
 			boxes, err := det.DetectBGR(raw)
 			inferMs := float64(time.Since(t0).Microseconds()) / 1000.0
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "follow-preview: detect error: %v\n", err)
+				fmt.Fprintf(os.Stderr, "preview: detect error: %v\n", err)
 				break
 			}
 
@@ -347,7 +355,7 @@ func main() {
 					}
 					m, err := gocv.NewMatFromBytes(raw.H, raw.W, matType, raw.Pix)
 					if err != nil {
-						fmt.Fprintf(os.Stderr, "follow-preview: mat convert error: %v\n", err)
+						fmt.Fprintf(os.Stderr, "preview: mat convert error: %v\n", err)
 						break
 					}
 					if !liveDisplay.Empty() {
@@ -390,14 +398,14 @@ func main() {
 					if linkErr != nil {
 						latest.Store(lastCmd)
 					}
-					fmt.Println("follow-preview: tracker reset")
+					fmt.Println("preview: tracker reset")
 				}
 			case 's', 'S':
 				if !displayFrame.Empty() {
 					snapCount++
 					out := filepath.Join(*saveDir, fmt.Sprintf("follow_preview_%03d.png", snapCount))
 					if gocv.IMWrite(out, displayFrame) {
-						fmt.Printf("follow-preview: saved %s\n", out)
+						fmt.Printf("preview: saved %s\n", out)
 					}
 				}
 			}

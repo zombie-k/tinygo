@@ -58,14 +58,14 @@ func TestSetPIDResets(t *testing.T) {
 // PID 参数按 cfg 装载。
 func TestNewState(t *testing.T) {
 	cfg := Config{
-		DefaultMode:     MODE_LINE,
+		DefaultMode:     MODE_AUTO_LINE,
 		LineKp:          300,
 		LineKi:          0,
 		LineKd:          800,
 		LineMaxIntegral: 100000,
 	}
 	st := NewState(cfg)
-	if st.Mode != MODE_LINE {
+	if st.Mode != MODE_AUTO_LINE {
 		t.Fatalf("mode %d", st.Mode)
 	}
 	if st.Level != 0 {

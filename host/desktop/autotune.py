@@ -6,7 +6,7 @@
 ================================================================================
   autotune.py (Host)                              STM32 生产固件 (akeman/arcade/follow)
   ──────────────────                              ────────────────────────────────────
-  1. SetMode(Link) + SetReady(1)        ───────▶  进入 Link 并武装
+  1. SetMode(Offboard) + SetReady(1)    ───────▶  进入 Offboard 并武装
   2. SetClosedLoop(0) + SetWheel(U,U)   ───────▶  开环阶跃（测极性、MaxPulses、FOPDT）
      ◀──── 100ms Telemetry EVT (speed_l/speed_r)
   3. Smith 两点法辨识 (K, τ, θ) → IMC 算出保守初值 (Kp, Ki, Kd=0)
@@ -372,7 +372,7 @@ class HardwareTarget:
         time.sleep(0.2)
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING)
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY, bytes([1]))
-        self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([3]))   # MODE_LINK
+        self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([3]))   # MODE_OFFBOARD
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))  # ARMED
         self._need_rearm = False
 
@@ -452,7 +452,7 @@ class HardwareTarget:
             elapsed = now - t0
             if elapsed >= duration_s:
                 break
-            # 每 100ms 续期 Link（固件超时 500ms）
+            # 每 100ms 续期 Offboard（固件超时 500ms）
             if now - last_tx >= 0.10:
                 self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, payload)
                 last_tx = now

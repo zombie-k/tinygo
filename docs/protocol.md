@@ -97,7 +97,7 @@ AA 55 01 01 00 01 2A 00 0C ED
 | System | `0x00` | Stop | 无 | 急停：停车 + disarm；Link 中保持 Link 并重启 `LinkTimeoutMs` grace |
 | System | `0x01` | Ping | 无 | 存活探测 |
 | System | `0x02` | GetStatus | 无 | 返回 `[result, mode, armed, level, flags]` |
-| System | `0x10` | SetMode | u8 `0..3` | Manual/Line/Auto/Link |
+| System | `0x10` | SetMode | u8 `0..3` | `MODE_RC` / `MODE_AUTO_LINE` / `MODE_AUTO_AVOID` / `MODE_OFFBOARD` |
 | System | `0x11` | SetReady | u8 `0/1` | 1=arm（仅 Link）；0=disarm（任意） |
 | System | `0x12` | SetTelemetry | u8 `0/1` | 开/关 100ms 遥测 EVT |
 | System | `0xFF` | Reset | — | 本版不实现，返回 `UNSUPPORTED` |
@@ -147,7 +147,7 @@ Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
 | 偏移 | 字段 |
 |-----:|------|
 | 0 | result（`OK`） |
-| 1 | mode（0 Manual、1 Line、2 Auto、3 Link） |
+| 1 | mode（0 `MODE_RC`、1 `MODE_AUTO_LINE`、2 `MODE_AUTO_AVOID`、3 `MODE_OFFBOARD`） |
 | 2 | armed（0/1） |
 | 3 | level（0..90） |
 | 4 | flags |
@@ -213,23 +213,33 @@ encL=100、encR=50：
 AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 ```
 
-## 5. 遥测（16 字节 EVT）
+## 5. 遥测（24 字节 EVT，向后兼容旧版 16 字节）
 
 `TYPE=0x03`、`DEV=System(0x00)`、`CMD=0x20`；`SEQ` 每帧自增（8 位回绕），
-默认每 100ms 发送一次，`SetTelemetry(0)` 可关闭。
+默认每 100ms 发送一次，`SetTelemetry(0)` 可关闭。新固件固定发送 **24 字节**
+（`TELEMETRY_LEN=24`），前 16 字节与 v1 完全一致；上位机 `DecodeTelemetry`
+同时兼容旧版 16 字节（扩展字段自动填安全默认值，角度为 `0xFF`）与 24 字节。
 
 | 偏移 | 类型 | 字段 | 说明 |
 |-----:|------|------|------|
-| 0 | u8 | mode | 0 Manual、1 Line、2 Auto、3 Link |
+| 0 | u8 | mode | 0 `MODE_RC`、1 `MODE_AUTO_LINE`、2 `MODE_AUTO_AVOID`、3 `MODE_OFFBOARD` |
 | 1 | u8 | flags | 见下 |
-| 2 | i8 | throttle | 最近驱动帧油门（-100..100） |
-| 3 | i8 | turn | 最近驱动帧转向（-100..100） |
+| 2 | i8 | throttle | 最近驱动帧期望油门（-100..100） |
+| 3 | i8 | turn | 最近驱动帧期望转向（-100..100） |
 | 4–5 | u16 | distance mm | 无效/未就绪为 `0xFFFF` |
 | 6–7 | u16 | IR mask | bit0 左 IR、bit1 右 IR；Arcade 恒 0 |
 | 8–9 | u16 | line mask | bit0–4 对应 Tracking1..5（逻辑有效） |
 | 10–11 | i16 | yaw | 0.01° 单位（`10000` = 100.00°） |
 | 12–13 | i16 | encL | 左轮 counts/s，饱和 |
 | 14–15 | i16 | encR | 右轮 counts/s，饱和 |
+| 16 | u8 | failsafe_reason | 0 NONE、1 DISARMED、2 PS2_LOST、3 LINK_LOST、4 MODE_CHANGE、5 PROTOCOL、6 STALL |
+| 17 | u8 | level | 当前速度档（0..90） |
+| 18 | u8 | flags2 | 扩展标志：bit0 速度闭环开启、bit1 堵转锁存、bit2 具备水平云台轴 |
+| 19 | i8 | pwmL | 实际输出到 TB6612 的左轮占空比（-100..100） |
+| 20 | i8 | pwmR | 实际输出到 TB6612 的右轮占空比（-100..100） |
+| 21 | u8 | pitch_deg | 俯仰/转向舵机当前角度（0..180°，`0xFF` 无此轴） |
+| 22 | u8 | yaw_deg | 水平云台当前角度（0..180°，`0xFF` 无此轴） |
+| 23 | u8 | sonar_deg | 声呐扫描舵机当前角度（0..180°，`0xFF` 无此轴） |
 
 `flags`：
 
@@ -241,7 +251,7 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 | 3 | obstacle（驱动帧 flag、IR 任一、或有效距离 <350mm） |
 | 4 | IMU 可信（AkeMan：存在 + 已校准 + Healthy；Arcade 恒 0） |
 | 5 | line active（当前看到线） |
-| 6 | Link 模式 |
+| 6 | Offboard 模式（`FLAG_LINK`） |
 | 7 | failsafe（锁存原因非 None） |
 
 注意：
@@ -280,7 +290,7 @@ Host                         Car
 ### 6.2 Link 会话（典型）
 
 ```
-ioctl mode link          -> OK；进入 Link，disarmed；只清 PS2Lost（其他锁存保留）
+ioctl mode offboard      -> OK；进入 Offboard，disarmed；只清 PS2Lost（其他锁存保留）
 ioctl arm 1              -> OK；armed（仅 Link）；清全部锁存
 ioctl drive 40 10        -> OK；固件锁存该驱动并每拍回放
 （可选再发 drive 更新锁存；不发也保持最后速度）
@@ -301,7 +311,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
   拒绝的帧）、`System.SetMode(Link)`、`System.SetReady(true)` 刷新；
   `Ping/Status/SetTelemetry` 与调参帧不保活。超时同样作用于 disarmed
   Link，所以进入 Link 后须在 `LinkTimeoutMs` 内 arm（GUI 用 Link+Arm
-  一键；ioctl 的 `mode link` + `arm 1` 要连续执行）。
+  一键；ioctl 的 `mode offboard` + `arm 1` 要连续执行）。
 - `System.SetReady(true)` 在非 Link 返回 `NOT_ARMED`；非 Link 请用手柄
   START arm。
 - `System.Stop`/`Chassis.Stop` 永远 `OK`；Link 中保持 Link 并重启 grace，
@@ -384,7 +394,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 | `ioctl status` | System.GetStatus | 额外打印 mode/armed/level/flags |
 | `ioctl drive <throttle> <turn>` | Chassis.SetDrive i8,i8 | -100..100；需 Link + armed |
 | `ioctl wheel <left> <right>` | Chassis.SetWheel i8,i8 | -100..100；需 Link + armed |
-| `ioctl mode manual\|line\|auto\|link` | System.SetMode u8 | |
+| `ioctl mode rc\|auto-line\|auto-avoid\|offboard` | System.SetMode u8 | 兼容旧别名 `manual\|line\|avoid\|auto\|link` |
 | `ioctl arm 0\|1` | System.SetReady u8 | `arm 1` 只在 Link 生效 |
 | `ioctl pid <kp> <ki> <kd>` | Chassis.SetPID 3×i16 | 循迹 PID，增益 ×1000；int16 |
 | `ioctl speedpid <kp> <ki> <kd>` | Chassis.SetSpeedPID 3×i16 | 速度环 PID，增益 ×1000 |

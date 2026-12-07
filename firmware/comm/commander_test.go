@@ -7,7 +7,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// cfg 是共享测试配置：速度档上限 90%，允许进入 Link，并声明 AkeMan 形态的
+// cfg 是共享测试配置：速度档上限 90%，允许进入 Offboard，并声明 AkeMan 形态的
 // 转向舵机（行程 500..2500µs）与 IMU，使执行器命令能通过能力检查。
 func cfg() control.Config {
 	return control.Config{
@@ -67,11 +67,11 @@ func TestStopAlwaysAccepted(t *testing.T) {
 	}
 }
 
-// 验证非 Link 模式下即使已武装，Drive 也被拒绝。
+// 验证非 Offboard 模式下即使已武装，Drive 也被拒绝。
 func TestDriveOnlyInLink(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
-	st.Mode = control.MODE_MANUAL
+	st.Mode = control.MODE_RC
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 2, []byte{50, 10})}, &st, cfg(), 0)
 	if b.ReplyN != 1 || b.Replies[0].Frame.Payload[0] == protocol.RESULT_OK {
@@ -79,33 +79,33 @@ func TestDriveOnlyInLink(t *testing.T) {
 	}
 }
 
-// 验证同一批内 SetMode(Link) → SetReady(true) → Drive 的完整链路生效。
+// 验证同一批内 SetMode(MODE_OFFBOARD) → SetReady(true) → Drive 的完整链路生效。
 func TestLinkArmAndDrive(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	frames := []protocol.Frame{
-		protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, []byte{byte(control.MODE_LINK)}),
+		protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, []byte{byte(control.MODE_OFFBOARD)}),
 		protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, []byte{1}),
 		protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, []byte{50, 10}),
 	}
 	b := h.HandleBatch(frames, &st, cfg(), 100)
-	if st.Mode != control.MODE_LINK || !st.Armed || !b.Host.DriveSet || b.Host.Throttle != 50 || b.Host.Turn != 10 {
+	if st.Mode != control.MODE_OFFBOARD || !st.Armed || !b.Host.DriveSet || b.Host.Throttle != 50 || b.Host.Turn != 10 {
 		t.Fatalf("st=%+v batch=%+v", st, b)
 	}
 }
 
-// TestDriveInLinkRequiresArmed 覆盖驾驶权限的 Link 条件：仅进入 Link 仍保持
+// TestDriveInLinkRequiresArmed 覆盖驾驶权限的 Link 条件：仅进入 Offboard 仍保持
 // 未武装，Drive 必须被拒绝（RESULT_NOT_ARMED），且不得设置 Host.DriveSet。
 func TestDriveInLinkRequiresArmed(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 2, 50, 10),
 	}, &st, cfg(), 0)
 	wantResult(t, b, 0, protocol.RESULT_OK)
 	wantResult(t, b, 1, protocol.RESULT_NOT_ARMED)
-	if st.Mode != control.MODE_LINK || st.Armed {
+	if st.Mode != control.MODE_OFFBOARD || st.Armed {
 		t.Fatalf("mode=%v armed=%v", st.Mode, st.Armed)
 	}
 	if b.Host.DriveSet {
@@ -125,11 +125,11 @@ func TestWheelPermissionsAndValues(t *testing.T) {
 		t.Fatal("rejected wheel must not set Host.WheelSet")
 	}
 
-	// 已进入 Link 但未武装：报 NotArmed。
+	// 已进入 Offboard 但未武装：报 NotArmed。
 	st = control.NewState(cfg())
 	h := NewHandler()
 	b = h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_WHEEL, 2, 30, 40),
 	}, &st, cfg(), 0)
 	wantResult(t, b, 1, protocol.RESULT_NOT_ARMED)
@@ -174,12 +174,12 @@ func TestSetReadyOutsideLinkRejected(t *testing.T) {
 	}
 }
 
-// TestSetReadyClearsLinkLost 验证 Link 中武装会清除锁存的 LinkLost 故障，
+// TestSetReadyClearsLinkLost 验证 Offboard 中武装会清除锁存的 LinkLost 故障，
 // 并刷新链路存活时间戳。
 func TestSetReadyClearsLinkLost(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
-	h.HandleBatch([]protocol.Frame{req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK))}, &st, cfg(), 0)
+	h.HandleBatch([]protocol.Frame{req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD))}, &st, cfg(), 0)
 
 	// 模拟锁存的链路超时：control.UpdateSafety 超时后留下这种状态。
 	st.Armed = false
@@ -340,13 +340,13 @@ func TestReadCommandsAlwaysAccepted(t *testing.T) {
 	}
 }
 
-// TestTuningAllowedInLinkWhileArmed 是 Link 例外：Link 中即使已武装，
+// TestTuningAllowedInLinkWhileArmed 是 Link 例外：Offboard 中即使已武装，
 // 上位机仍可调 PID、速度档、舵机、声呐与 IMU。
 func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 3, 0, 1, 0, 2, 0, 3),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 4, 50),
@@ -354,7 +354,7 @@ func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		wantResult(t, b, i, protocol.RESULT_OK)
 	}
-	if !st.Armed || st.Mode != control.MODE_LINK {
+	if !st.Armed || st.Mode != control.MODE_OFFBOARD {
 		t.Fatalf("mode=%v armed=%v", st.Mode, st.Armed)
 	}
 	if st.PID.Kp != 1 || st.PID.Ki != 2 || st.PID.Kd != 3 || st.Level != 50 {
@@ -377,19 +377,19 @@ func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 	}
 }
 
-// TestSetModeExitsLinkAndDisarms：在 Link 中模式切换即使已武装也接受，
+// TestSetModeExitsLinkAndDisarms：在 Offboard 中模式切换即使已武装也接受，
 // 且切换后一律处于未武装状态。
 func TestSetModeExitsLinkAndDisarms(t *testing.T) {
-	for _, mode := range []control.Mode{control.MODE_MANUAL, control.MODE_LINE, control.MODE_AUTO} {
+	for _, mode := range []control.Mode{control.MODE_RC, control.MODE_AUTO_LINE, control.MODE_AUTO_AVOID} {
 		c := cfg()
 		c.AllowAuto = true
 		st := control.NewState(c)
 		h := NewHandler()
 		h.HandleBatch([]protocol.Frame{
-			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 		}, &st, c, 0)
-		if st.Mode != control.MODE_LINK || !st.Armed {
+		if st.Mode != control.MODE_OFFBOARD || !st.Armed {
 			t.Fatalf("setup failed: mode=%v armed=%v", st.Mode, st.Armed)
 		}
 		b := h.HandleBatch([]protocol.Frame{
@@ -408,36 +408,36 @@ func TestSetModeRequiresDisarmOutsideLink(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINE)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_AUTO_LINE)),
 	}, &st, cfg(), 0)
 	wantResult(t, b, 0, protocol.RESULT_BUSY)
-	if st.Mode != control.MODE_MANUAL {
+	if st.Mode != control.MODE_RC {
 		t.Fatalf("mode changed while armed: %v", st.Mode)
 	}
 }
 
-// 验证 cfg.AllowLink=false 时 SetMode(Link) 返回 Unsupported 且模式不变。
+// 验证 cfg.AllowLink=false 时 SetMode(MODE_OFFBOARD) 返回 Unsupported 且模式不变。
 func TestSetModeUnsupportedByConfig(t *testing.T) {
 	c := cfg()
 	c.AllowLink = false
 	st := control.NewState(c)
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 	}, &st, c, 0)
 	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
-	if st.Mode != control.MODE_MANUAL {
+	if st.Mode != control.MODE_RC {
 		t.Fatalf("mode = %v, want Manual", st.Mode)
 	}
 }
 
-// 验证 cfg.AllowAuto=false 时 SetMode(Auto) 返回 Unsupported。
+// 验证 cfg.AllowAuto=false 时 SetMode(MODE_AUTO_AVOID) 返回 Unsupported。
 func TestSetModeAutoUnsupported(t *testing.T) {
 	st := control.NewState(cfg()) // AllowAuto is false
 	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_AUTO)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_AUTO_AVOID)),
 	}, &st, cfg(), 0)
 	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
-	if st.Mode != control.MODE_MANUAL {
+	if st.Mode != control.MODE_RC {
 		t.Fatalf("mode = %v, want Manual", st.Mode)
 	}
 }
@@ -522,7 +522,7 @@ func TestStatusReply(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 3, 30),
 	}, &st, cfg(), 0)
@@ -537,7 +537,7 @@ func TestStatusReply(t *testing.T) {
 	if f.Len != 5 {
 		t.Fatalf("status Len = %d, want 5", f.Len)
 	}
-	want := [4]byte{byte(control.MODE_LINK), 1, 30, 1<<0 | 1<<4 | 1<<6}
+	want := [4]byte{byte(control.MODE_OFFBOARD), 1, 30, 1<<0 | 1<<4 | 1<<6}
 	for i := range want {
 		if f.Payload[1+i] != want[i] {
 			t.Fatalf("status byte %d = 0x%02X, want 0x%02X", i+1, f.Payload[1+i], want[i])
@@ -588,7 +588,7 @@ func TestLatchedDriveReplaysAcrossBatches(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 100)
 	if b.Host.LastDriveMs != 100 {
@@ -648,7 +648,7 @@ func TestStopClearsLatchedDrive(t *testing.T) {
 			st := control.NewState(cfg())
 			h := NewHandler()
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 			h.HandleBatch([]protocol.Frame{
@@ -676,23 +676,23 @@ func TestStopClearsLatchedDrive(t *testing.T) {
 }
 
 // TestDisarmAndModeChangeClearLatchedDrive 覆盖其余清除路径：SetReady(false)、
-// SetMode（离开或重新进入 Link），以及 comm 之外发生的解除武装/退出
-// （control.UpdateSafety 的 Link 超时）。
+// SetMode（离开或重新进入 Offboard），以及 comm 之外发生的解除武装/退出
+// （control.UpdateSafety 的 Offboard 链路超时）。
 func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 	cases := []struct {
 		name   string
 		change protocol.Frame
 	}{
 		{"SetReadyFalse", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 4, 0)},
-		{"SetModeManual", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 5, byte(control.MODE_MANUAL))},
-		{"SetModeLink", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 6, byte(control.MODE_LINK))},
+		{"SetModeManual", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 5, byte(control.MODE_RC))},
+		{"SetModeLink", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 6, byte(control.MODE_OFFBOARD))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := control.NewState(cfg())
 			h := NewHandler()
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 			h.HandleBatch([]protocol.Frame{
@@ -712,19 +712,19 @@ func TestDisarmAndModeChangeClearLatchedDrive(t *testing.T) {
 		})
 	}
 
-	// Link 超时：control.UpdateSafety 在两次调用之间把状态改为未武装 Manual，
+	// Offboard 链路超时：control.UpdateSafety 在两次调用之间把状态改为未武装 RC，
 	// 处理器在下一批观察到并清除锁存。
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 0)
 	h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 60, 20),
 	}, &st, cfg(), 100)
 	st.Armed = false
-	st.Mode = control.MODE_MANUAL
+	st.Mode = control.MODE_RC
 	b := h.HandleBatch(nil, &st, cfg(), 700)
 	if b.Host.DriveSet || b.Host.WheelSet {
 		t.Fatalf("latched drive survived Link timeout: %+v", b.Host)
@@ -773,7 +773,7 @@ func TestActionAfterStopDiscarded(t *testing.T) {
 }
 
 // TestModeAndArmTransitionsClearEarlierActions 覆盖其余 clearActions 调用点：
-// SetReady(false)、通过 SetMode 离开 Link，以及 Link 中未武装时有序
+// SetReady(false)、通过 SetMode 离开 Link，以及 Offboard 中未武装时有序
 // SetReady(true)。
 func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 	cases := []struct {
@@ -791,7 +791,7 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 			"SetModeManual",
 			[]protocol.Frame{
 				req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 3, 45),
-				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(control.MODE_MANUAL)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(control.MODE_RC)),
 			},
 		},
 	}
@@ -800,7 +800,7 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 			st := control.NewState(cfg())
 			h := NewHandler()
 			b := h.HandleBatch([]protocol.Frame{
-				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 			for i := 0; i < b.ReplyN; i++ {
@@ -815,12 +815,12 @@ func TestModeAndArmTransitionsClearEarlierActions(t *testing.T) {
 		})
 	}
 
-	// SetReady(true) 仅在 Link 中未武装时有效；该状态下已接受的执行器动作
+	// SetReady(true) 仅在 Offboard 中未武装时有效；该状态下已接受的执行器动作
 	// 不得在本批武装车辆后继续执行。
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 	}, &st, cfg(), 0)
 	b := h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 2, 45),
@@ -840,7 +840,7 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 0)
 
@@ -854,7 +854,7 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 	wantResult(t, b, 1, protocol.RESULT_OK)
 	wantResult(t, b, 2, protocol.RESULT_BUSY)
 	wantResult(t, b, 3, protocol.RESULT_NOT_ARMED)
-	if !b.Stop || st.Armed || st.Mode != control.MODE_LINK {
+	if !b.Stop || st.Armed || st.Mode != control.MODE_OFFBOARD {
 		t.Fatalf("stop-wins violated: stop=%v mode=%v armed=%v", b.Stop, st.Mode, st.Armed)
 	}
 	if b.Host.DriveSet || b.Host.WheelSet || b.Host.Throttle != 0 || b.Host.Turn != 0 || b.Host.Left != 0 || b.Host.Right != 0 {
@@ -903,7 +903,7 @@ func TestChassisStopClearsEarlierWheelInSameBatch(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, cfg(), 0)
 
@@ -923,15 +923,15 @@ func TestChassisStopClearsEarlierWheelInSameBatch(t *testing.T) {
 }
 
 // TestModeAndArmTransitionsClearEarlierDriveInSameBatch 检查其余清除调用点：
-// 通过 SetMode 离开 Link、重新进入 Link、有序 SetReady(false) 都会丢弃同批
+// 通过 SetMode 离开 Link、重新进入 Offboard、有序 SetReady(false) 都会丢弃同批
 // 更早接受的驾驶命令。
 func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
 	cases := []struct {
 		name   string
 		change protocol.Frame
 	}{
-		{"SetModeManual", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(control.MODE_MANUAL))},
-		{"SetModeLink", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(control.MODE_LINK))},
+		{"SetModeManual", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(control.MODE_RC))},
+		{"SetModeLink", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 4, byte(control.MODE_OFFBOARD))},
 		{"SetReadyFalse", req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 4, 0)},
 	}
 	for _, tc := range cases {
@@ -939,7 +939,7 @@ func TestModeAndArmTransitionsClearEarlierDriveInSameBatch(t *testing.T) {
 			st := control.NewState(cfg())
 			h := NewHandler()
 			h.HandleBatch([]protocol.Frame{
-				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 				req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 			}, &st, cfg(), 0)
 
@@ -998,7 +998,7 @@ func TestHandleBatchDoesNotAllocate(t *testing.T) {
 	h := NewHandler()
 	c := cfg()
 	frames := []protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 3, 50, 10),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 4, 0, 1, 0, 2, 0, 3),
@@ -1266,10 +1266,10 @@ func TestSpeedLoopTuningAllowedInLinkArmed(t *testing.T) {
 	st := control.NewState(c)
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_LINK)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 	}, &st, c, 0)
-	if !st.Armed || st.Mode != control.MODE_LINK {
+	if !st.Armed || st.Mode != control.MODE_OFFBOARD {
 		t.Fatalf("setup failed: mode=%v armed=%v", st.Mode, st.Armed)
 	}
 	b := h.HandleBatch([]protocol.Frame{

@@ -17,27 +17,36 @@ ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = ROOT / "pkg" / "protocol" / "schema.json"
 GO_FRAME = ROOT / "pkg" / "protocol" / "frame.go"
 GO_COMMANDS = ROOT / "pkg" / "protocol" / "commands.go"
+GO_ENUMS = ROOT / "pkg" / "protocol" / "enums.go"
 PY_DESKTOP = ROOT / "host" / "desktop" / "protocol.py"
 PY_GUI = ROOT / "host" / "gui" / "protocol.py"
 
 
+def _eval_int_expr(expr: str) -> int:
+    expr = expr.strip()
+    m = re.match(r"^(\d+)\s*<<\s*(\d+)$", expr)
+    if m:
+        return int(m.group(1)) << int(m.group(2))
+    return int(expr, 0)
+
+
 def parse_go_consts(path: Path) -> dict[str, int]:
     out: dict[str, int] = {}
-    pat = re.compile(r"^\s*([A-Z][A-Z0-9_]+)\s+(?:uint8\s+)?=\s+(0x[0-9A-Fa-f]+|\d+)")
+    pat = re.compile(r"^\s*([A-Z][A-Z0-9_]+)\s+(?:[A-Za-z0-9_]+\s+)?=\s+(0x[0-9A-Fa-f]+|\d+\s*<<\s*\d+|\d+)")
     for line in path.read_text(encoding="utf-8").splitlines():
         m = pat.match(line)
         if m:
-            out[m.group(1)] = int(m.group(2), 0)
+            out[m.group(1)] = _eval_int_expr(m.group(2))
     return out
 
 
 def parse_py_consts(path: Path) -> dict[str, int]:
     out: dict[str, int] = {}
-    pat = re.compile(r"^([A-Z][A-Z0-9_]+)\s*=\s*(0x[0-9A-Fa-f]+|\d+)\b")
+    pat = re.compile(r"^([A-Z][A-Z0-9_]+)\s*=\s*(0x[0-9A-Fa-f]+|\d+\s*<<\s*\d+|\d+)\b")
     for line in path.read_text(encoding="utf-8").splitlines():
         m = pat.match(line)
         if m:
-            out[m.group(1)] = int(m.group(2), 0)
+            out[m.group(1)] = _eval_int_expr(m.group(2))
     return out
 
 
@@ -45,8 +54,11 @@ def check_all(schema: dict) -> list[str]:
     errors: list[str] = []
     go_frame = parse_go_consts(GO_FRAME)
     go_cmds = parse_go_consts(GO_COMMANDS)
+    go_enums = parse_go_consts(GO_ENUMS)
     py_desk = parse_py_consts(PY_DESKTOP)
-    py_gui = parse_py_consts(PY_GUI)
+    py_targets = [("desktop", py_desk)]
+    if PY_GUI.is_file():
+        py_targets.append(("gui", parse_py_consts(PY_GUI)))
     aliases = schema.get("python_desktop_aliases", {})
 
     # 1. Framing & Types -> frame.go + Python
@@ -57,7 +69,7 @@ def check_all(schema: dict) -> list[str]:
             py_k = "VER" if k == "VERSION" else k
             if py_k in ("SYNC0", "SYNC1", "HEADER_LEN", "CRC_POLY"):
                 continue
-            for name, py_map in (("desktop", py_desk), ("gui", py_gui)):
+            for name, py_map in py_targets:
                 if py_map.get(k, py_map.get(py_k)) != want:
                     errors.append(f"Py {name}: {py_k}={py_map.get(py_k)} != {want}")
 
@@ -66,7 +78,7 @@ def check_all(schema: dict) -> list[str]:
         for k, want in schema[group].items():
             if go_cmds.get(k) != want:
                 errors.append(f"Go {GO_COMMANDS.name}: {k}={go_cmds.get(k)} != {want}")
-            for name, py_map in (("desktop", py_desk), ("gui", py_gui)):
+            for name, py_map in py_targets:
                 if py_map.get(k) != want:
                     errors.append(f"Py {name}: {k}={py_map.get(k)} != {want}")
 
@@ -78,10 +90,18 @@ def check_all(schema: dict) -> list[str]:
             py_k = aliases.get(k, k)
             if py_desk.get(py_k) != want:
                 errors.append(f"Py desktop: {py_k}={py_desk.get(py_k)} != {want}")
-            # host/gui may use either canonical or desktop alias name
-            gui_val = py_gui.get(k, py_gui.get(py_k))
-            if gui_val != want:
-                errors.append(f"Py gui: {k}/{py_k}={gui_val} != {want}")
+            for name, py_map in py_targets[1:]:
+                gui_val = py_map.get(k, py_map.get(py_k))
+                if gui_val != want:
+                    errors.append(f"Py {name}: {k}/{py_k}={gui_val} != {want}")
+
+    # 4. Wire Enums & Telemetry Flags -> enums.go + Python desktop
+    for group in ("modes", "failsafe_reasons", "telemetry_flags", "telemetry_flags2"):
+        for k, want in schema.get(group, {}).items():
+            if go_enums.get(k) != want:
+                errors.append(f"Go {GO_ENUMS.name}: {k}={go_enums.get(k)} != {want}")
+            if py_desk.get(k) != want:
+                errors.append(f"Py desktop: {k}={py_desk.get(k)} != {want}")
 
     return errors
 
@@ -97,7 +117,7 @@ def main() -> int:
         for e in errors:
             print(f"[MISMATCH] {e}", file=sys.stderr)
         return 1
-    print("OK: Go (pkg/protocol) and Python (host/desktop, host/gui) match pkg/protocol/schema.json")
+    print("OK: Go (pkg/protocol) and Python (host/desktop) match pkg/protocol/schema.json")
     return 0
 
 

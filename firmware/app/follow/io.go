@@ -16,6 +16,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/servo"
 	"github.com/zombie-k/tinygo/firmware/driver/sonar"
 	"github.com/zombie-k/tinygo/firmware/internal/apprun"
+	"github.com/zombie-k/tinygo/pkg/protocol"
 	"tinygo.org/x/drivers/pca9685"
 )
 
@@ -178,7 +179,7 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	}
 
 	if st.Mode != lastMode ||
-		(st.Armed && !lastArmed && st.Mode != control.MODE_LINK) ||
+		(st.Armed && !lastArmed && st.Mode != control.MODE_OFFBOARD) ||
 		(st.Failsafe && (!lastFailsafe || lastReason != st.Reason)) {
 		clearHostOverrides()
 	}
@@ -202,7 +203,7 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	case st.Failsafe:
 		pitchPulse = false
 		gimbal.Center()
-	case st.Mode == control.MODE_MANUAL:
+	case st.Mode == control.MODE_RC:
 		// 手动模式允许用 PS2 十字键（Up/Down/Left/Right）与 Circle/R3 实时手摇测试二维云台，
 		// 即使未武装也可安全标定限位与排线余量；未按方向键时保留上位机调参目标。
 		if lastInputs.PS2.Present {
@@ -212,8 +213,8 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 			}
 			gimbal.UpdateManual(lastInputs.PS2.Buttons, lastInputs.PS2.Pressed, gimbalCfg)
 		}
-	case st.Mode == control.MODE_LINK:
-		// Link 模式下由上位机 CMD_STEERING_ANGLE / CMD_STEERING_GIMBAL 更新目标角。
+	case st.Mode == control.MODE_OFFBOARD:
+		// Offboard 模式下由上位机 CMD_STEERING_ANGLE / CMD_STEERING_GIMBAL 更新目标角。
 	default:
 		pitchPulse = false
 		gimbal.Center()
@@ -354,7 +355,17 @@ func SendTelemetry(st *control.State, seq uint8) {
 	obs := lastFrame.Flags&control.FLAG_OBSTACLE != 0 ||
 		(lastInputs.SonarValid && lastInputs.SonarMM >= 0 && lastInputs.SonarMM < cfg.ObstacleDistThresholdMM) ||
 		lastInputs.IRLeft || lastInputs.IRRight
-	apprun.SendTelemetry(writeTelemetryFrame, st, lastInputs, lastFrame, encTrk.CPSL, encTrk.CPSR, obs, seq)
+	sonDeg := protocol.ANGLE_INVALID
+	if HasSonarServoPWM {
+		sonDeg = uint8(clampInt(int(lastSonarAngle), 0, 180))
+	}
+	servosSnap := apprun.ServoSnapshot{
+		PitchDeg:     uint8(clampInt(gimbal.CurPitch, 0, 180)),
+		YawDeg:       uint8(clampInt(gimbal.CurYaw, 0, 180)),
+		SonarDeg:     sonDeg,
+		HasGimbalYaw: true,
+	}
+	apprun.SendTelemetry(writeTelemetryFrame, st, lastInputs, lastFrame, encTrk.CPSL, encTrk.CPSR, obs, servosSnap, seq)
 }
 
 func ServiceDisplay(nowMs int64, st *control.State) {

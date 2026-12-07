@@ -21,10 +21,10 @@ firmware/control             混控/PID/速度环/安全/模式/避障（纯包�
 firmware/comm                协议 → Action（纯包）
 firmware/driver/*            motor ps2 oled dwt servo sonar line encoder mpu6050 i2cbus
 firmware/examples/*          单外设实机冒烟（含 watchdog_dma / motor_calib / speed_pid_tune）
-pkg/protocol                 帧/CRC/遥测 + schema.json 单一真相源（scripts/gen-protocol.py 校验）
-host/desktop                 Python 原生仪表盘(dashboard_py.py) + 可选 Web(web_server.py) + autotune.py + 传统 Tk
-host/link                    host 工具共用 Go 串口链路层（ioctl / pi4b / gamepad / follow）
-vision/follow                树莓派行人跟随库 + cmd/follow（实车）+ cmd/follow-preview（PC 可视化调试）
+pkg/{protocol,relay,transport} 跨端共享库：STM32 串口协议与帧构造（schema.json）、中继 UDP 协议、纯 Go 统一传输层
+edge/agent                   树莓派边缘车端中枢（模式 C 独立运行 / 模式 B 中继 + 可选 `-tags ort` 视觉插件）
+host/{desktop,ioctl,gamepad,bluetooth}  PC 上位机：唯一原生 Qt 地面站（dashboard_qt.py）、CLI、手柄与蓝牙工具
+vision/follow                视觉跟踪算法库 + cmd/preview（PC 可视化调试）
 vision/sim/{sim3d.py,sim3d.html}  Python 版 + 浏览器版 3D 闭环仿真器（均支持 -ws 实时桥接）
 legacy/                      旧 app/pkg/sensor 快照
 ```
@@ -56,7 +56,7 @@ python3 scripts/gen-protocol.py --check
 python3 host/desktop/autotune.py --simulate
 
 # Ubuntu PC 视觉跟踪可视化调试（不连串口；加 -ws :8765 可实时桥接到 3D 仿真）
-go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
+go run -tags ort ./vision/follow/cmd/preview -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx -ws :8765
 
 # Python 版 3D 闭环仿真（离线或 --bridge 实时联动）

@@ -140,7 +140,7 @@ func TestUpdateLineUsesRealDtMs(t *testing.T) {
 		LostLinePolicy:  LOST_LINE_SEARCH_THEN_STOP,
 	}
 	st := NewState(cfg)
-	st.Mode = MODE_LINE
+	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}, Line: [5]bool{false, false, true, false, false}}

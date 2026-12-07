@@ -1,6 +1,6 @@
 # 3D 行人跟随闭环仿真器（Python 版 & 浏览器 HTML 版）
 
-本目录提供两套**功能 1:1 对齐**的 3D 闭环仿真器，均完整复现 `vision/follow/law.go`、`firmware/app/follow/gate.go`（350mm 超声急停）与 `firmware/control/actuator.go`（`ArcadeMix`），并支持与 Ubuntu PC 实景检测程序 `follow-preview -ws :8765` 实时联动：
+本目录提供两套**功能 1:1 对齐**的 3D 闭环仿真器，均完整复现 `vision/follow/law.go`、`firmware/app/follow/gate.go`（350mm 超声急停）与 `firmware/control/actuator.go`（`ArcadeMix`），并支持与 Ubuntu PC 实景检测程序 `cmd/preview -ws :8765` 实时联动：
 
 | 文件 | 运行方式 | 特点 |
 |------|----------|------|
@@ -28,7 +28,7 @@ python3 vision/sim/sim3d.py --scenario approach --steps 45 --save-preview /tmp/s
 第一步，在终端 1 启动 Ubuntu PC 视觉跟踪调试程序并开启 `-ws :8765` 桥接服务（零外部 Go 依赖，同时提供 `/ws` WebSocket、`/events` SSE 与 `/state` JSON）：
 
 ```bash
-go run -tags ort ./vision/follow/cmd/follow-preview \
+go run -tags ort ./vision/follow/cmd/preview \
   -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx \
   -ws :8765

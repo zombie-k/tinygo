@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 # 1) 格式门禁：任何未 gofmt 的文件都会打印并以 1 退出。
 echo "== gofmt (expect no output) =="
-unformatted="$(gofmt -l firmware pkg host vision)"
+unformatted="$(gofmt -l firmware pkg edge host vision)"
 if [ -n "$unformatted" ]; then
   echo "$unformatted"
   exit 1
@@ -20,9 +20,12 @@ go test -count=1 \
   ./firmware/control \
   ./firmware/comm \
   ./pkg/protocol \
+  ./pkg/relay \
   ./pkg/textfmt \
   ./firmware/internal/apprun \
   ./firmware/app/follow \
+  ./edge/agent \
+  ./host/ioctl \
   ./vision/capture \
   ./vision/detect/... \
   ./vision/follow/...
@@ -38,21 +41,20 @@ go test -count=1 \
   ./firmware/driver/line \
   ./firmware/driver/i2cbus
 
-# 3b) 上位机共享串口/帧队列与并发核心包的竞态检测单元测试。
+# 3b) 上位机共享串口/UDP 传输、帧队列与并发核心包的竞态检测单元测试。
 echo "== go test -race: concurrent packages =="
-go test -race -count=1 ./pkg/protocol ./host/link ./vision/capture ./vision/detect/... ./vision/follow/...
+go test -race -count=1 ./pkg/protocol ./pkg/relay ./pkg/transport ./edge/agent ./vision/capture ./vision/detect/... ./vision/follow/...
 
 # 4) 上位机 Go 工具编译检查（不运行、不需要串口）。
-echo "== go build: host =="
-go build ./host/ioctl ./host/pi4b ./host/gamepad
+echo "== go build: edge & host =="
+go build ./edge/agent ./host/ioctl ./host/gamepad
 
 # 5) Python 语法/协议自检与单元测试；不需要 pyserial/matplotlib/显示器。
-#    desktop 是 canonical 上位机；host/gui 为 legacy，只做协议/语法检查。
 echo "== protocol: schema check =="
 python3 scripts/gen-protocol.py --check
 
 echo "== python: syntax =="
-python3 -m py_compile host/desktop/*.py host/bluetooth/*.py host/gui/*.py vision/sim/*.py scripts/quantize-yolo-int8.py
+python3 -m py_compile host/desktop/*.py host/bluetooth/*.py vision/sim/*.py scripts/quantize-yolo-int8.py scripts/pi-gpio-check.py
 
 echo "== python: desktop self-test =="
 python3 host/desktop/main.py --self-test
@@ -63,7 +65,6 @@ python3 host/bluetooth/btctl.py --self-test
 echo "== python: protocol/bluetooth/sim unit tests =="
 python3 -m unittest discover -s host/desktop -p 'test_*.py'
 python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
-python3 -m unittest discover -s host/gui -p 'test_*.py'
 python3 -m unittest discover -s vision/sim -p 'test_*.py'
 
 # 6) 示例不参与两车生产构建；单独用 scripts/build-examples.sh 验证。

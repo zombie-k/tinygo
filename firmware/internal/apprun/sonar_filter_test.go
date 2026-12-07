@@ -51,7 +51,9 @@ func TestSonarMuteMs(t *testing.T) {
 }
 
 func TestUIHelpers(t *testing.T) {
-	if ModeName(control.MODE_LINK) != "LINK" || ArmedName(true) != "ARMED" {
+	if ModeName(control.MODE_RC) != "RC" || ModeName(control.MODE_AUTO_LINE) != "LINE" ||
+		ModeName(control.MODE_AUTO_AVOID) != "AVOID" || ModeName(control.MODE_OFFBOARD) != "OFFB" ||
+		ArmedName(true) != "ARMED" {
 		t.Fatal("unexpected mode/armed name")
 	}
 	if ReasonName(control.FAILSAFE_STALL) != "Stall" {

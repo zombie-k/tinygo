@@ -15,11 +15,11 @@ import (
 // 由 PCB V2 简化设计与实车标定固定。
 //
 // Arcade 是简化底盘：差速混控，无转向舵机、无 IMU、无前向 IR，因此禁用
-// Auto 避障；上电直接进入循迹，Link 保留给上位机。
+// AutoAvoid 避障；上电直接进入循迹，Link 保留给上位机。
 // 单位：速度/转向为百分比（[0,100] 或 [-100,100]），距离 mm，时间 ms；
 // PID 增益 ×1000。
 var cfg = control.Config{
-	DefaultMode:      control.MODE_LINE,      // 上电直接循迹
+	DefaultMode:      control.MODE_AUTO_LINE, // 上电直接循迹
 	Chassis:          control.CHASSIS_ARCADE, // left=throttle+turn, right=throttle-turn
 	AllowAuto:        false,                  // 没有 IR/IMU，不开放自动避障
 	AllowLink:        true,
@@ -64,7 +64,7 @@ var cfg = control.Config{
 		ControlPeriodMs: 50, // 调度器 tick%5 = 50ms
 	},
 
-	StopOnLinkLoss: true, // PS2 连续失败锁存时同时 disarm；Link 超时总是 disarm
+	StopOnLinkLoss: true, // PS2 连续失败锁存时同时 disarm；Offboard 链路超时总是 disarm
 	LinkTimeoutMs:  500,  // Link 超过 500ms 无驾驶命令即判定失联
 }
 

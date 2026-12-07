@@ -69,7 +69,7 @@ func main() {
 		// 门控改的是这一拍交给 Update 的油门/轮速，不改 comm 里锁存的原命令。
 		// DriveSet 与 WheelSet 均须过门控，避免直控轮速绕过超声急停与前向 IR 保护。
 		obstacle := false
-		if appState.Mode == control.MODE_LINK {
+		if appState.Mode == control.MODE_OFFBOARD {
 			if in.Host.WheelSet {
 				l, r, hit := GateWheel(in.Host.Left, in.Host.Right,
 					in.IRLeft, in.IRRight, in.SonarMM, in.SonarValid,
@@ -96,7 +96,7 @@ func main() {
 		stopped := appBatch.Stop || frame.Flags&control.FLAG_STOPPED != 0
 		if stopped {
 			clearHostOverrides()
-		} else if appState.Failsafe || (appState.Mode != control.MODE_LINK && appState.Mode != control.MODE_MANUAL) {
+		} else if appState.Failsafe || (appState.Mode != control.MODE_OFFBOARD && appState.Mode != control.MODE_RC) {
 			clearHostGimbal()
 		}
 		ApplyDrive(&appState, frame)

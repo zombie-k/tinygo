@@ -23,14 +23,17 @@ Tk 主线程                        读线程（daemon）
 from __future__ import annotations
 
 import glob
+import json
 import queue
+import socket
 import threading
 import time
 from dataclasses import dataclass
+from typing import Dict, Optional, Tuple
 
 # 注意：PyPI 上还有一个无关的 `serial` 序列化库。必须安装 pyserial，
 # 它提供 serial.Serial 与 serial.tools.list_ports。这里做兼容检测，
-# 缺依赖时给出明确提示，而不是在导入阶段直接崩溃。
+# 缺依赖时给出明确提示，而不是在导入阶段直接崩溃（UDP 模式不依赖 pyserial）。
 try:
     import serial
     from serial.tools import list_ports
@@ -41,6 +44,33 @@ except Exception:
     _HAS_PYSERIAL = False
 
 import protocol as proto
+import relay
+
+
+def parse_endpoint(raw: str) -> Tuple[str, str]:
+    """解析统一端点字符串：返回 ('udp', 'host:port') 或 ('serial', '/dev/ttyUSB0')。"""
+    s = raw.strip()
+    if not s:
+        raise ValueError("empty endpoint")
+    if s.startswith("udp://"):
+        addr = s[len("udp://") :].rstrip("/")
+        if ":" not in addr:
+            raise ValueError(f"invalid udp endpoint (missing port): {raw}")
+        host, port_str = addr.rsplit(":", 1)
+        if not host or not port_str.isdigit():
+            raise ValueError(f"invalid udp endpoint: {raw}")
+        return "udp", f"{host}:{int(port_str)}"
+    if s.startswith("serial://"):
+        dev = s[len("serial://") :]
+        if not dev:
+            raise ValueError(f"invalid serial endpoint: {raw}")
+        return "serial", dev
+    return "serial", s
+
+
+def split_host_port(addr: str) -> Tuple[str, int]:
+    host, port_str = addr.rsplit(":", 1)
+    return host, int(port_str)
 
 
 @dataclass
@@ -54,10 +84,14 @@ class FrameEvent:
 
 
 class SerialClient:
-    """pyserial 的薄封装，负责连接、读线程、解析与发送统计。"""
+    """统一传输客户端（兼容直连串口 serial:// 与经树莓派 car-agent 的 udp:// 隧道）。"""
 
     def __init__(self) -> None:
         self._ser = None
+        self._udp_sock: Optional[socket.socket] = None
+        self._udp_addr: Optional[Tuple[str, int]] = None
+        self._udp_fid = 0
+        self._udp_want_video = True
         self._parser = proto.Parser()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -70,6 +104,11 @@ class SerialClient:
         self.tx_count = 0
         self.rx_count = 0
         self.error_count = 0
+        # UDP 模式下收到的最新同步媒体帧与树莓派 Agent 状态
+        self._media_seq = 0
+        self._media_meta: Optional[Dict] = None
+        self._media_jpeg: bytes = b""
+        self._agent_state: Optional[Dict] = None
 
     def _put_event(self, ev: FrameEvent) -> None:
         """有界入队：队列满时丢弃最旧事件，避免高频噪声耗尽内存。"""
@@ -107,16 +146,66 @@ class SerialClient:
     @property
     def connected(self) -> bool:
         with self._lock:
+            if self._udp_sock is not None:
+                return True
             return self._ser is not None and getattr(self._ser, "is_open", False)
+
+    @property
+    def is_udp(self) -> bool:
+        with self._lock:
+            return self._udp_sock is not None
+
+    def latest_media(self) -> Tuple[int, Optional[Dict], bytes]:
+        with self._lock:
+            return self._media_seq, self._media_meta, self._media_jpeg
+
+    def latest_agent_state(self) -> Optional[Dict]:
+        with self._lock:
+            return dict(self._agent_state) if self._agent_state is not None else None
 
     # ------------------------------------------------------------ 连接/断开
     def connect(self, port: str, baud: int = 115200) -> None:
-        """打开串口并启动读线程；失败时抛出异常，由 UI 显示。"""
+        """打开统一端点（serial:///dev/ttyUSB0、裸串口路径或 udp://host:port）。"""
+        kind, addr = parse_endpoint(port)
+        self.disconnect()
+        if kind == "udp":
+            host, uport = split_host_port(addr)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(0.05)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 << 20)
+            except OSError:
+                pass
+            stop_evt = threading.Event()
+            parser = proto.Parser()
+            with self._lock:
+                self._udp_sock = sock
+                self._udp_addr = (host, uport)
+                self._udp_fid = 0
+                self._stop = stop_evt
+                self._parser = parser
+                self._raw_line.clear()
+                self._media_seq = 0
+                self._media_meta = None
+                self._media_jpeg = b""
+                self._agent_state = None
+                self.port = f"udp://{host}:{uport}"
+                self.baud = baud
+                t = threading.Thread(
+                    target=self._udp_reader,
+                    args=(sock, (host, uport), stop_evt, parser),
+                    daemon=True,
+                    name="relay-udp-reader",
+                )
+                self._thread = t
+            self.send_agent_cmd({"op": relay.OP_SUBSCRIBE, "want_video": self._udp_want_video})
+            t.start()
+            return
+
         if not _HAS_PYSERIAL:
             raise RuntimeError("未安装 pyserial，请执行: python3 -m pip install pyserial")
-        self.disconnect()
         # 显式设置 write_timeout=0.2s，防止 /dev/rfcomm0 卡顿时持锁永久阻塞 GUI 与急停
-        ser = serial.Serial(port, baud, timeout=0.05, write_timeout=0.2)
+        ser = serial.Serial(addr, baud, timeout=0.05, write_timeout=0.2)
         stop_evt = threading.Event()
         parser = proto.Parser()
         with self._lock:
@@ -124,7 +213,7 @@ class SerialClient:
             self._stop = stop_evt
             self._parser = parser
             self._raw_line.clear()
-            self.port = port
+            self.port = addr
             self.baud = baud
             t = threading.Thread(
                 target=self._reader,
@@ -136,12 +225,25 @@ class SerialClient:
         t.start()
 
     def disconnect(self) -> None:
-        """停止读线程并关闭串口；幂等，可在任意线程调用。"""
+        """停止读线程并关闭串口或 UDP 套接字；幂等，可在任意线程调用。"""
         with self._lock:
             stop_evt = self._stop
             stop_evt.set()
             ser, self._ser = self._ser, None
+            sock, self._udp_sock = self._udp_sock, None
+            uaddr, self._udp_addr = self._udp_addr, None
             t, self._thread = self._thread, None
+        if sock is not None and uaddr is not None:
+            try:
+                raw = json.dumps({"op": relay.OP_UNSUBSCRIBE}).encode("utf-8")
+                for c in relay.split_chunks(relay.CHAN_AGENT_CMD, 0, raw):
+                    sock.sendto(c, uaddr)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
         if ser is not None:
             try:
                 ser.close()
@@ -233,19 +335,96 @@ class SerialClient:
             self._seq = (self._seq + 1) & 0xFF
             return self._seq
 
-    def send(self, dev: int, cmd: int, payload: bytes = b"") -> int:
-        """发送一条 REQ 帧；返回序号。未连接或短写时抛 RuntimeError。"""
+    def _udp_reader(
+        self,
+        sock: socket.socket,
+        uaddr: Tuple[str, int],
+        stop_evt: threading.Event,
+        parser: proto.Parser,
+    ) -> None:
+        reasm = relay.Reassembler(max_slots=4, timeout_s=0.25)
+        last_sub = time.monotonic()
+        while not stop_evt.is_set():
+            now = time.monotonic()
+            if now - last_sub >= 1.0:
+                last_sub = now
+                try:
+                    self.send_agent_cmd({"op": relay.OP_SUBSCRIBE, "want_video": self._udp_want_video})
+                except Exception:
+                    pass
+            try:
+                data, _ = sock.recvfrom(relay.MAX_PACKET_BYTES)
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                if stop_evt.is_set():
+                    return
+                self.error_count += 1
+                self._put_event(FrameEvent("err", {"error": str(exc)}, time.time()))
+                return
+            pkt = relay.decode_chunk(data)
+            if pkt is None:
+                continue
+            payload = reasm.feed(pkt, now)
+            if payload is None:
+                continue
+            if pkt.channel == relay.CHAN_PROTO_RX:
+                packets, _ = parser.feed_ex(payload)
+                for p in packets:
+                    self.rx_count += 1
+                    self._put_event(FrameEvent("rx", p, time.time()))
+            elif pkt.channel == relay.CHAN_AGENT_RSP:
+                try:
+                    rsp = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    continue
+                with self._lock:
+                    self._agent_state = rsp
+            elif pkt.channel == relay.CHAN_MEDIA_FRAME:
+                decoded = relay.decode_media_frame(payload)
+                if decoded is not None:
+                    meta, jpeg = decoded
+                    with self._lock:
+                        self._media_seq += 1
+                        self._media_meta = meta
+                        self._media_jpeg = jpeg
+
+    def send_agent_cmd(self, cmd: Dict) -> None:
+        """在 UDP 模式下向树莓派 car-agent 发送控制面 JSON 信令。"""
+        raw = json.dumps(cmd, separators=(",", ":")).encode("utf-8")
         with self._lock:
-            ser = self._ser
-            if ser is None or not getattr(ser, "is_open", False):
-                raise RuntimeError("串口未连接")
+            sock = self._udp_sock
+            uaddr = self._udp_addr
+            if sock is None or uaddr is None:
+                raise RuntimeError("未通过 udp:// 连接树莓派 car-agent")
+            self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
+            chunks = relay.split_chunks(relay.CHAN_AGENT_CMD, self._udp_fid, raw)
+            for c in chunks:
+                sock.sendto(c, uaddr)
+
+    def send(self, dev: int, cmd: int, payload: bytes = b"") -> int:
+        """发送一条 REQ 帧（串口或 UDP 透明路由）；返回序号。"""
+        with self._lock:
             self._seq = (self._seq + 1) & 0xFF
             seq = self._seq
             frame = proto.encode_request(dev, cmd, seq, payload)
-            written = ser.write(frame)
-            if written != len(frame):
-                raise RuntimeError(f"串口短写: {written}/{len(frame)}")
-            self.tx_count += 1
+            if self._udp_sock is not None and self._udp_addr is not None:
+                self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
+                for c in relay.split_chunks(relay.CHAN_PROTO_TX, self._udp_fid, frame):
+                    self._udp_sock.sendto(c, self._udp_addr)
+                self.tx_count += 1
+            else:
+                ser = self._ser
+                if ser is None or not getattr(ser, "is_open", False):
+                    raise RuntimeError("串口/UDP 未连接")
+                written = ser.write(frame)
+                if written != len(frame):
+                    raise RuntimeError(f"串口短写: {written}/{len(frame)}")
+                self.tx_count += 1
         pkt = {"type": proto.TYPE_REQ, "dev": dev, "cmd": cmd, "seq": seq, "payload": bytes(payload)}
         self._put_event(FrameEvent("tx", pkt, time.time(), frame))
         return seq
+
+
+# 别名：对外语义更准确，同时保留 SerialClient 兼容既有调用与单测。
+CarClient = SerialClient

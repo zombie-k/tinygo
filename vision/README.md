@@ -2,7 +2,7 @@
 
 树莓派看见人（或人脸），算出油门、转向和俯仰角，按已有串口协议发给 `firmware/app/follow`。这个目录只讲视觉这一侧：怎么设计、代码怎么接、几何原理、模型怎么导出，以及 PC 可视化调试与 3D 仿真入口。底盘门控、烧录和实车步骤在 [`docs/person-follow.md`](../docs/person-follow.md)，PC 调试与 3D 仿真详解见 [`docs/vision-preview-and-sim.md`](../docs/vision-preview-and-sim.md)，可插拔检测器与 UltraFace 人脸模型移植详解见 [`docs/vision-pluggable-detectors.md`](../docs/vision-pluggable-detectors.md)。
 
-视觉侧采用“感知 / 权重 / 采集 / 控制 / 仿真”清晰分层结构：独立可插拔检测引擎在 `vision/detect`（子包 `vision/detect/yolo`、`vision/detect/ultraface`），通用三缓冲采图与旋转在 `vision/capture`，纯粹的跟随控制算法库在 `vision/follow`（含树莓派串口子包 `vision/follow/vehicle` 与 PC 调试桥接子包 `vision/follow/bridge`），树莓派进程在 `vision/follow/cmd/follow`，Ubuntu PC 无串口可视化调试入口在 `vision/follow/cmd/follow-preview`，浏览器 3D 闭环仿真器在 `vision/sim/sim3d.html`。权重统一放在 `vision/models/{yolo,ultraface}/`，`*.onnx` 不进 git。二维云台串级控制详见 [`docs/vision-2d-gimbal-cascade.md`](../docs/vision-2d-gimbal-cascade.md)。
+视觉侧采用“感知 / 权重 / 采集 / 控制 / 仿真”清晰分层结构：独立可插拔检测引擎在 `vision/detect`（子包 `vision/detect/yolo`、`vision/detect/ultraface`），通用三缓冲采图与旋转在 `vision/capture`，纯粹的跟随控制算法库在 `vision/follow`（零串口/协议依赖，含纯时间节拍 `sched.go` 与 PC 调试桥接子包 `vision/follow/bridge`），树莓派正式车端入口统一收口到 `edge/agent`（`-tags ort -vision`），Ubuntu PC 可视化调试入口在 `vision/follow/cmd/preview`，浏览器 3D 闭环仿真器在 `vision/sim/sim3d.html`。权重统一放在 `vision/models/{yolo,ultraface}/`，`*.onnx` 不进 git。二维云台串级控制详见 [`docs/vision-2d-gimbal-cascade.md`](../docs/vision-2d-gimbal-cascade.md)。
 
 ## 设计
 
@@ -13,8 +13,8 @@
 | `vision/detect` + `vision/detect/{yolo,ultraface}` | 笔记本 `go test`；也被树莓派和 PC 调试进程 import | `detect` / `yolo` / `ultraface` |
 | `vision/models/{yolo,ultraface}` | 本地 ONNX 权重目录（`*.onnx` 不进 git） | — |
 | `vision/follow` | 笔记本 `go test`，也被树莓派和 PC 调试进程 import | `follow` |
-| `vision/follow/cmd/follow` | 树莓派。OpenCV 采集，ONNX Runtime 推理，连串口 | `main`，构建标签 `ort` |
-| `vision/follow/cmd/follow-preview` | Ubuntu PC。OpenCV 采集/录像回放 + 叠加渲染，**无串口** | `main`，构建标签 `ort` |
+| `edge/agent`（`-vision`） | 树莓派唯一车端中枢。OpenCV 采集，ONNX Runtime 推理，连串口 + 可选 UDP 中继 | `main`，构建标签 `ort` |
+| `vision/follow/cmd/preview` | Ubuntu PC。OpenCV 采集/录像回放 + 叠加渲染（可选 `-port` / `-udp` / `-ws`） | `main`，构建标签 `ort` |
 | `vision/sim/sim3d.html` | 任意浏览器。3D 坐标系小车/云台/行人闭环仿真 + 模拟相机 PiP | 单文件 HTML5 |
 | `firmware/app/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口） |
 
@@ -34,13 +34,13 @@ FrameSlot                  三缓冲 + 单调序号 Acquire（300ms 未刷新按
     │  law.go         Tracker.Update / UpdateDebug（恒速预测 IoU 锁 + 连续时间 PD + 角速度云台 + 上下沿裁切保护）
     ▼
 Command (+ Decision)       油门、转向、俯仰角（及调试诊断快照）
-    │  Slot[Command]       （cmd/follow-preview 在此直接渲染窗口，不连串口）
+    │  Slot[Command]       （cmd/preview 在此直接渲染窗口，或可选 -port 直连串口）
     ▼
 linkrun.go  RunLink
     │  sched.go       100ms 驾驶、俯仰变化立刻发、200ms PING
     │  linkframes.go  组已有协议帧
     ▼
-host/link → UART → firmware/app/follow
+pkg/transport → UART → firmware/app/follow
 ```
 
 `Slot` 只有一份最新值并带原子写入序号 `seq`。检测比 100ms 慢时，串口继续发上一份指令，不把旧指令排成队。采集比检测快时，旧图像直接被盖掉；若采集线程卡死导致 `LoadSeq` 超过 **300ms** 无新帧，视觉循环立即向 `Slot[Command]` 写入零油门/零转向。
@@ -78,11 +78,10 @@ runFollow                         CaptureLatest                RunLink
 | `detect/yolo/{yolo,ort}.go` | 无 / `ort` | YOLO 行人插件（双线性 Letterbox、解码、ORT 单输出推理，`init()` 自注册为 `yolo`） |
 | `detect/ultraface/{ultraface,ort}.go` | 无 / `ort` | UltraFace 人脸插件（双线性直接拉伸、双张量解码与 NMS、ORT 双输出推理，`init()` 自注册为 `ultraface`） |
 | `capture/{slot,rotate,camera_cv}.go` | 无 / `ort` | 通用 `Slot[T]` / 三缓冲 `FrameSlot`、图像旋转与 OpenCV 采图（输出 `detect.RawFrame`） |
-| `follow/{types,params,filter,geometry,tracker}.go` | 无 | 100% 纯控制律（零 OpenCV / 串口 / HTTP）：三模式（`chassis`/`gimbal`/`cascade`）、三层防抖滤波、双估距、二维云台内环与底盘串级外环 |
-| `follow/vehicle/{frames,sched,runner}.go` | 无 | 树莓派串口通信子包：启动/停机/单轴俯仰/双轴云台原子帧（`CMD_STEERING_GIMBAL`）、100ms 节拍与遥测掉线检测 |
+| `follow/{types,params,filter,geometry,tracker,sched}.go` | 无 | 100% 纯控制律与节拍判定（零 OpenCV / 串口 / 协议 / HTTP）：三模式（`chassis`/`gimbal`/`cascade`）、三层防抖滤波、双估距、二维云台内环与底盘串级外环 |
 | `follow/bridge/server.go` | 无 | PC 调试专用 WebSocket/SSE/JSON 3D 仿真桥接服务 |
-| `follow/cmd/follow/main.go` | `ort` | 树莓派生产入口（`-detector` / `-track-mode` / `-yaw-sign` / `-image` / `-bench`） |
-| `follow/cmd/follow-preview/{main,overlay}.go` | `ort` | Ubuntu PC 无串口可视化调试入口（零串口依赖，实时绘制原始框 vs 滤波框与双轴云台 HUD） |
+| `edge/agent` | `ort` | 树莓派唯一车端入口（模式 C 独跑 / 模式 B 中继 + 视觉插件） |
+| `follow/cmd/preview/{main,overlay,serial,udp_remote}.go` | `ort` | Ubuntu PC 可视化调试入口（录像/本机相机/可选串口/远程 UDP 流/3D 桥接） |
 | `sim/sim3d.html` | 无 | 浏览器 3D 闭环仿真器 |
 
 `DetectBGR` 的顺序：
@@ -244,16 +243,12 @@ go test ./vision/detect/... ./vision/follow/ ./firmware/app/follow/ -count=1
 从仓库根运行。`-tags ort` 会编进 gocv v0.35.0，它对着本机 OpenCV 4.8。树莓派上的 OpenCV 若比 4.8 新，升 gocv，不要为了 DNN 重编 OpenCV。
 
 ```bash
-# 静态图测试
-go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
+# Ubuntu PC 实时可视化调试（摄像头或录像；默认 -detector auto 兼容 YOLO 与 UltraFace）
+go run -tags ort ./vision/follow/cmd/preview -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx
-
-# Ubuntu PC 实时可视化调试（摄像头或录像，不连串口；默认 -detector auto 兼容 YOLO 与 UltraFace）
-go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
-  -model vision/models/yolo/yolov8n-320.onnx
-go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
+go run -tags ort ./vision/follow/cmd/preview -camera 0 \
   -model vision/models/ultraface/version-RFB-320.onnx
-go run -tags ort ./vision/follow/cmd/follow-preview -video walk.mp4 \
+go run -tags ort ./vision/follow/cmd/preview -video walk.mp4 \
   -model vision/models/yolo/yolov8n-320.onnx
 
 # 浏览器 3D 闭环仿真
@@ -262,19 +257,15 @@ xdg-open vision/sim/sim3d.html
 
 换别的 `.so` 时用 `-ort` 盖掉默认路径。不要用 Python 自带的 1.26，也不要用 GPU 包。
 
-### 架空和上车
+### 上车运行（树莓派 `edge/agent`）
 
-轮子离地、人不要站在车前：
-
-```bash
-go run -tags ort ./vision/follow/cmd/follow -bench -port /dev/serial0 -baud 115200
-```
-
-方向确认之后才把人放进镜头，仍然先离地：
+先用 `host/ioctl` 或 `dashboard_qt.py` 确认轮子与云台方向后，在树莓派启动车端中枢：
 
 ```bash
-go run -tags ort ./vision/follow/cmd/follow -port /dev/serial0 -baud 115200 \
-  -model vision/models/yolo/yolov8n-320.onnx
+# 模式 C（树莓派独立运行，不开 UDP）或模式 B（默认 -listen :9000 允许 PC 远程看图与调参）
+go run -tags ort ./edge/agent -port /dev/ttyUSB0 -baud 115200 \
+  -vision -camera 0 -rotate 180 -track-mode gimbal \
+  -model vision/models/ultraface/version-RFB-320.onnx
 ```
 
 烧录只烧 `firmware/app/follow`。超声、红外门控和水平锁中不在这个目录里，见 `docs/person-follow.md`。

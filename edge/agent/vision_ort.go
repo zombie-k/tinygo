@@ -1,0 +1,318 @@
+//go:build ort
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/zombie-k/tinygo/pkg/relay"
+	"github.com/zombie-k/tinygo/vision/capture"
+	"github.com/zombie-k/tinygo/vision/detect"
+	_ "github.com/zombie-k/tinygo/vision/detect/ultraface"
+	_ "github.com/zombie-k/tinygo/vision/detect/yolo"
+	"github.com/zombie-k/tinygo/vision/follow"
+	"gocv.io/x/gocv"
+)
+
+type visionConfig struct {
+	Enabled      bool
+	Camera       string
+	RotateDeg    int
+	DetectorKind string
+	ModelPath    string
+	ORTLib       string
+	TrackMode    string
+	YawSign      float64
+	PitchSign    float64
+}
+
+type visionPlugin struct {
+	mu           sync.Mutex
+	params       follow.Params
+	tr           *follow.Tracker
+	mode         follow.TrackMode
+	det          detect.Detector
+	closeOnce    sync.Once
+	camera       string
+	rot          int
+	detectorName string
+	target       detect.TargetProfile
+	yawSign      float64
+	pitchSign    float64
+	resetPending bool
+}
+
+func (v *visionPlugin) Close() error {
+	var err error
+	v.closeOnce.Do(func() {
+		if v.det != nil {
+			err = v.det.Close()
+		}
+	})
+	return err
+}
+
+func (v *visionPlugin) Status() (string, float64, float64, float64, float64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return string(v.mode), v.params.YawGain, v.params.YawKd, v.params.PitchGain, v.params.PitchKd
+}
+
+func (v *visionPlugin) ApplyTuning(cmd relay.AgentCmd) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if cmd.TrackMode != "" {
+		m, err := follow.NormalizeTrackMode(cmd.TrackMode)
+		if err != nil {
+			return err
+		}
+		v.mode = m
+		v.params.ApplyTrackMode(m)
+	}
+	if cmd.YawKp != nil && *cmd.YawKp >= 0 {
+		v.params.YawGain = *cmd.YawKp
+	}
+	if cmd.YawKd != nil && *cmd.YawKd >= 0 {
+		v.params.YawKd = *cmd.YawKd
+	}
+	if cmd.PitchKp != nil && *cmd.PitchKp >= 0 {
+		v.params.PitchGain = *cmd.PitchKp
+	}
+	if cmd.PitchKd != nil && *cmd.PitchKd >= 0 {
+		v.params.PitchKd = *cmd.PitchKd
+	}
+	if v.tr != nil {
+		v.tr.UpdateParams(v.params)
+	}
+	return nil
+}
+
+func (v *visionPlugin) ResetTracker() {
+	v.mu.Lock()
+	v.resetPending = true
+	v.mu.Unlock()
+}
+
+func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	rot, err := capture.NormalizeRotateDeg(cfg.RotateDeg)
+	if err != nil {
+		return nil, err
+	}
+	kind, err := detect.NormalizeKind(cfg.DetectorKind)
+	if err != nil {
+		return nil, err
+	}
+	mode, err := follow.NormalizeTrackMode(cfg.TrackMode)
+	if err != nil {
+		return nil, err
+	}
+	det, err := detect.Open(kind, cfg.ModelPath, cfg.ORTLib)
+	if err != nil {
+		return nil, fmt.Errorf("agent: open detector: %w", err)
+	}
+
+	initParams := follow.DefaultParamsForTarget(det.Target(), 640, 480)
+	initParams.ApplyTrackMode(mode)
+	initParams.YawSign = cfg.YawSign
+	initParams.PitchSign = cfg.PitchSign
+
+	return &visionPlugin{
+		params:       initParams,
+		mode:         mode,
+		det:          det,
+		camera:       cfg.Camera,
+		rot:          rot,
+		detectorName: det.Name(),
+		target:       det.Target(),
+		yawSign:      cfg.YawSign,
+		pitchSign:    cfg.PitchSign,
+	}, nil
+}
+
+func (v *visionPlugin) Start(ctx context.Context, hub *Hub) <-chan error {
+	errCh := make(chan error, 1)
+	go func() {
+		defer v.Close()
+		errCh <- v.runLoop(ctx, hub, v.det, v.camera, v.rot)
+	}()
+	return errCh
+}
+
+func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detector, camera string, rot int) error {
+	var frames capture.FrameSlot
+	camErr := make(chan error, 1)
+	go func() {
+		err := capture.CaptureLatestWithRotate(ctx, camera, rot, &frames)
+		if errors.Is(err, context.Canceled) {
+			err = nil
+		}
+		camErr <- err
+	}()
+
+	var lastSeq uint64
+	var lastFrameAt time.Time
+	var lastStale time.Time
+	var lastTick = time.Now()
+	var frameW, frameH int
+	var fps float64
+
+	for ctx.Err() == nil {
+		select {
+		case err := <-camErr:
+			return err
+		default:
+		}
+
+		raw, seq, ok := frames.Acquire(lastSeq)
+		if !ok {
+			now := time.Now()
+			v.mu.Lock()
+			tr := v.tr
+			v.mu.Unlock()
+			if tr != nil && !lastFrameAt.IsZero() && now.Sub(lastFrameAt) >= 300*time.Millisecond &&
+				(lastStale.IsZero() || now.Sub(lastStale) >= 100*time.Millisecond) {
+				lastStale = now
+				v.mu.Lock()
+				cmd := v.tr.Update(now, nil)
+				v.mu.Unlock()
+				hub.SubmitVisionCommand(cmd)
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		lastSeq = seq
+		now := time.Now()
+		lastFrameAt = now
+		lastStale = time.Time{}
+
+		t0 := time.Now()
+		boxes, err := det.DetectBGR(raw)
+		inferMs := float64(time.Since(t0).Microseconds()) / 1000.0
+		if err != nil {
+			return err
+		}
+
+		dt := now.Sub(lastTick).Seconds()
+		lastTick = now
+		if dt > 0 {
+			inst := 1.0 / dt
+			if fps == 0 {
+				fps = inst
+			} else {
+				fps = 0.85*fps + 0.15*inst
+			}
+		}
+
+		v.mu.Lock()
+		if v.tr == nil || frameW != raw.W || frameH != raw.H || v.resetPending {
+			frameW, frameH = raw.W, raw.H
+			p := v.params
+			p.FrameW = float64(frameW)
+			p.FrameH = float64(frameH)
+			v.params = p
+			v.tr = follow.NewTracker(p)
+			v.resetPending = false
+		}
+		cmd, dec := v.tr.UpdateDebug(now, boxes)
+		curParams := v.params
+		curMode := v.mode
+		v.mu.Unlock()
+
+		hub.SubmitVisionCommand(cmd)
+
+		// 仅当有 PC 订阅视频流时才编码 JPEG（模式 C 树莓派独跑零额外 CPU 开销）
+		if wantVideo, quality := hub.HasVideoSubscribers(); wantVideo {
+			jpegBytes := encodeRawFrameJPEG(raw, quality)
+			outBoxes := make([]relay.VisionBox, len(boxes))
+			for i, b := range boxes {
+				outBoxes[i] = relay.VisionBox{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
+			}
+			hDZ, vDZ := curParams.Deadzone, curParams.VertDeadzone
+			if curParams.YawEnabled && curParams.GimbalDeadzone > 0 {
+				if curParams.GimbalDeadzone > hDZ {
+					hDZ = curParams.GimbalDeadzone
+				}
+				if curParams.GimbalDeadzone > vDZ {
+					vDZ = curParams.GimbalDeadzone
+				}
+			}
+			hub.PublishMedia(relay.MediaFrame{
+				Meta: relay.FrameMeta{
+					TimestampMs: now.UnixMilli(),
+					Owner:       hub.Owner(),
+					Telemetry:   hub.TelemetrySnapshot(),
+					Vision: &relay.VisionMeta{
+						Detector:      v.detectorName,
+						TrackMode:     string(curMode),
+						State:         dec.State,
+						FrameW:        raw.W,
+						FrameH:        raw.H,
+						FPS:           fps,
+						InferMs:       inferMs,
+						Boxes:         outBoxes,
+						HasSelected:   dec.HasSelected,
+						SelectedIndex: dec.SelectedIndex,
+						RawBox: relay.VisionBox{
+							X: dec.RawSelected.X, Y: dec.RawSelected.Y,
+							W: dec.RawSelected.W, H: dec.RawSelected.H, Score: dec.RawSelected.Score,
+						},
+						SelectedBox: relay.VisionBox{
+							X: dec.Selected.X, Y: dec.Selected.Y,
+							W: dec.Selected.W, H: dec.Selected.H, Score: dec.Selected.Score,
+						},
+						TrackLocked:    dec.TrackLocked,
+						HorizErr:       dec.HorizErr,
+						VertErr:        dec.VertErr,
+						Deadzone:       hDZ,
+						VertDeadzone:   vDZ,
+						BoxDistMM:      dec.BoxDistMM,
+						PitchDistMM:    dec.PitchDistMM,
+						YawOffsetDeg:   dec.YawOffsetDeg,
+						TargetThrottle: cmd.Throttle,
+						TargetTurn:     cmd.Turn,
+						TargetPitch:    cmd.Pitch,
+						TargetYawSet:   cmd.YawSet,
+						TargetYaw:      cmd.Yaw,
+						YawKp:          curParams.YawGain,
+						YawKd:          curParams.YawKd,
+						PitchKp:        curParams.PitchGain,
+						PitchKd:        curParams.PitchKd,
+					},
+				},
+				JPEG: jpegBytes,
+			})
+		}
+	}
+	<-camErr
+	return nil
+}
+
+func encodeRawFrameJPEG(raw detect.RawFrame, quality int) []byte {
+	if raw.W <= 0 || raw.H <= 0 || len(raw.Pix) == 0 {
+		return nil
+	}
+	matType := gocv.MatTypeCV8UC3
+	if raw.Ch == 4 {
+		matType = gocv.MatTypeCV8UC4
+	}
+	m, err := gocv.NewMatFromBytes(raw.H, raw.W, matType, raw.Pix)
+	if err != nil {
+		return nil
+	}
+	defer m.Close()
+	buf, err := gocv.IMEncodeWithParams(gocv.JPEGFileExt, m, []int{gocv.IMWriteJpegQuality, quality})
+	if err != nil {
+		return nil
+	}
+	defer buf.Close()
+	out := make([]byte, len(buf.GetBytes()))
+	copy(out, buf.GetBytes())
+	return out
+}

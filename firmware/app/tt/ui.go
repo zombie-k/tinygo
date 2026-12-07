@@ -65,7 +65,7 @@ func Draw(d *oled.Device, st *control.State) {
 	line = append(line, " I:"...)
 	line = apprun.AppendBit(line, in.IMUOK)
 	line = append(line, " Lk:"...)
-	line = apprun.AppendBit(line, st.Mode == control.MODE_LINK)
+	line = apprun.AppendBit(line, st.Mode == control.MODE_OFFBOARD)
 	d.ShowLineBytes(6, line)
 
 	line = buf[:0]

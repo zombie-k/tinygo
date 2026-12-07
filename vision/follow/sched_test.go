@@ -1,10 +1,8 @@
-package vehicle
+package follow
 
 import (
 	"testing"
 	"time"
-
-	"github.com/zombie-k/tinygo/vision/follow"
 )
 
 func TestDrivePeriodLeavesFourMisses(t *testing.T) {
@@ -17,25 +15,25 @@ func TestDrivePeriodLeavesFourMisses(t *testing.T) {
 }
 
 func TestShouldSendDrive(t *testing.T) {
-	same := follow.Command{Throttle: 25}
+	same := Command{Throttle: 25}
 	if ShouldSendDrive(same, same, 99*time.Millisecond) {
 		t.Fatal("99ms")
 	}
 	if !ShouldSendDrive(same, same, 100*time.Millisecond) {
 		t.Fatal("100ms")
 	}
-	if !ShouldSendDrive(follow.Command{Throttle: 25}, follow.Command{}, time.Millisecond) {
+	if !ShouldSendDrive(Command{Throttle: 25}, Command{}, time.Millisecond) {
 		t.Fatal("change")
 	}
-	gimbalOnly := follow.Command{Throttle: 25, PitchSet: true, Pitch: 88, YawSet: true, Yaw: 95}
+	gimbalOnly := Command{Throttle: 25, PitchSet: true, Pitch: 88, YawSet: true, Yaw: 95}
 	if ShouldSendDrive(same, gimbalOnly, time.Millisecond) {
 		t.Fatal("gimbal must not force a drive frame")
 	}
 }
 
 func TestShouldSendGimbal(t *testing.T) {
-	none := follow.Command{Throttle: 25}
-	aimed := follow.Command{Throttle: 25, PitchSet: true, Pitch: 88, YawSet: true, Yaw: 96}
+	none := Command{Throttle: 25}
+	aimed := Command{Throttle: 25, PitchSet: true, Pitch: 88, YawSet: true, Yaw: 96}
 	if ShouldSendGimbal(none, none, DrivePeriod) {
 		t.Fatal("unset")
 	}

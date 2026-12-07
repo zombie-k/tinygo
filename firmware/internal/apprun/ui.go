@@ -35,17 +35,17 @@ func AppendLine(dst []byte, pins [5]bool) []byte {
 	return dst
 }
 
-// ModeName 返回模式的三/四字母缩写，未知模式显示 "?"。
+// ModeName 返回模式的简短 OLED 标签，未知模式显示 "?"。
 func ModeName(m control.Mode) string {
 	switch m {
-	case control.MODE_MANUAL:
-		return "MAN"
-	case control.MODE_LINE:
-		return "TRK"
-	case control.MODE_AUTO:
-		return "AUTO"
-	case control.MODE_LINK:
-		return "LINK"
+	case control.MODE_RC:
+		return "RC"
+	case control.MODE_AUTO_LINE:
+		return "LINE"
+	case control.MODE_AUTO_AVOID:
+		return "AVOID"
+	case control.MODE_OFFBOARD:
+		return "OFFB"
 	default:
 		return "?"
 	}

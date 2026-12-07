@@ -121,32 +121,32 @@ func NewHandler() *Handler {
 //	System.Stop、Chassis.Stop   永远接受；Stop 总是 disarm
 //	System.Ping/Status/SetTelemetry、Sonar.Read、Line.Read、IMU.ReadYaw
 //	                            永远接受
-//	SetReady(true)              仅 Link；武装并清除 LinkLost/Failsafe 锁存
-//	Drive/Wheel                 仅 Link 且已武装
+//	SetReady(true)              仅 Offboard；武装并清除 LinkLost/Failsafe 锁存
+//	Drive/Wheel                 仅 Offboard 且已武装
 //	SetPID                      另要求每个增益在 [0,10000]（×1000），否则 BadParam
 //	SetSpeedPID                 同 SetPID，但写入编码器速度环系数
 //	SetClosedLoop               仅 PERM_TUNE，PAYLOAD[0]=0/1
 //	SetMaxPulses                仅 PERM_TUNE，左右量程各 u16 且必须 >0
-//	SetLevel                    仅未武装或 Link（control.PERM_TUNE），按 MaxLevel 夹紧
-//	Steering.Angle/Pulse/Center 仅未武装或 Link，且要求 cfg.HasSteeringServo
-//	Sonar.SetServo              仅未武装或 Link
-//	IMU.ResetYaw                仅未武装或 Link，且要求 cfg.HasIMU
+//	SetLevel                    仅未武装或 Offboard（control.PERM_TUNE），按 MaxLevel 夹紧
+//	Steering.Angle/Pulse/Center 仅未武装或 Offboard，且要求 cfg.HasSteeringServo
+//	Sonar.SetServo              仅未武装或 Offboard
+//	IMU.ResetYaw                仅未武装或 Offboard，且要求 cfg.HasIMU
 //	                            以上执行器/调参命令统一用 control.PERM_TUNE 判定
-//	SetMode(0/1/2)              仅未武装且不在 Link；在 Link 中接受但总是 disarm
-//	SetMode(Link)               需要 cfg.AllowLink
-//	SetMode(Auto)               需要 cfg.AllowAuto
+//	SetMode(0/1/2)              仅未武装且不在 Link；在 Offboard 中接受但总是 disarm
+//	SetMode(MODE_OFFBOARD)               需要 cfg.AllowLink
+//	SetMode(MODE_AUTO_AVOID)               需要 cfg.AllowAuto
 //	System.Reset                未实现（RESULT_UNSUPPORTED）
 //
 // 车型能力检查先于武装/权限检查：无转向舵机或无 IMU 的车型（Arcade）上，
 // 对应命令总是 RESULT_UNSUPPORTED，而不是“OK 但无动作”。
 //
 // 结果码：成功 RESULT_OK；载荷长度/取值错误 RESULT_BAD_PARAM；未知 DEV/CMD
-// RESULT_UNKNOWN_CMD；状态不允许调参 RESULT_BUSY；Link 中但未武装 RESULT_NOT_ARMED；
+// RESULT_UNKNOWN_CMD；状态不允许调参 RESULT_BUSY；Offboard 中但未武装 RESULT_NOT_ARMED；
 // 车型/配置不支持 RESULT_UNSUPPORTED。响应回显请求的 Dev/Cmd/Seq，
 // PAYLOAD[0] 为结果码（Status 是 5 字节特例，见 status）。
 //
 // 时间与锁存：格式正确的 Drive/Wheel 即使被权限拒绝也会刷新 lastDriveMs，
-// 使活跃主机在等待武装期间保持 Link 存活；SetMode(Link) 与 SetReady(true)
+// 使活跃主机在等待武装期间保持 Link 存活；SetMode(MODE_OFFBOARD) 与 SetReady(true)
 // 同样刷新，给主机完整的 LinkTimeoutMs 宽限。Link 且已武装期间，最后一条
 // 被接受的 Drive/Wheel 会锁存并逐批重放到 Batch.Host（包括无帧批次），
 // 避免 20Hz 主机产生 10ms 脉冲夹 40ms 停车。Stop、SetReady、模式切换、
@@ -161,9 +161,9 @@ func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg co
 // HandleBatchInto 与 HandleBatch 语义相同，但直接写入调用方提供的 dst，
 // 避免在 STM32 有限协程栈上按值返回约 260 字节的 Batch 结构体。
 func (h *Handler) HandleBatchInto(dst *Batch, frames []protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
-	// 非 Link+已武装状态下锁存驾驶没有意义：安全门会拒绝它，若保留到
+	// 非 Offboard+已武装状态下锁存驾驶没有意义：安全门会拒绝它，若保留到
 	// 重新武装后重放则属于陈旧命令风险。
-	if st.Mode != control.MODE_LINK || !st.Armed {
+	if st.Mode != control.MODE_OFFBOARD || !st.Armed {
 		h.clearLatchedDrive()
 	}
 
@@ -192,7 +192,7 @@ func (h *Handler) HandleBatchInto(dst *Batch, frames []protocol.Frame, st *contr
 // 没有锁存命令时 DriveSet/WheelSet 保持 false。两种驾驶模式互斥，避免
 // control 层同时看到 DriveSet 与 WheelSet。
 func (h *Handler) replayLatchedDrive(b *Batch, st *control.State) {
-	if !h.drive.set || st.Mode != control.MODE_LINK || !st.Armed {
+	if !h.drive.set || st.Mode != control.MODE_OFFBOARD || !st.Armed {
 		return
 	}
 	if h.drive.wheel {
@@ -252,7 +252,7 @@ func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg co
 func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Cmd {
 	case protocol.CMD_SYSTEM_STOP:
-		// 急停：永远受理。在 Link 中保持链路并重启宽限计时，让主机可以再次
+		// 急停：永远受理。在 Offboard 中保持链路并重启宽限计时，让主机可以再次
 		// SetReady(true)。Stop 赢过整批：此前已接受的驾驶与延迟动作在这里
 		// 丢弃，Stop 之后帧追加的动作由 HandleBatch 末尾统一丢弃，本 tick 内
 		// 停车必须是最终语义。Batch.Stop 让应用层即使在本车已 disarm 时也能
@@ -296,7 +296,7 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 }
 
 // setMode 按权限表执行 System.SetMode。车型支持性检查先于 disarm 检查，
-// 这样不支持的模式会报 RESULT_UNSUPPORTED 而不是误报 Busy。进入 Link 会
+// 这样不支持的模式会报 RESULT_UNSUPPORTED 而不是误报 Busy。进入 Offboard 会
 // 刷新链路时间戳，但 control 层仍保持 disarm，直到 SetReady(true)。
 func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	if b.Stop {
@@ -309,15 +309,15 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 		return
 	}
 	mode := control.Mode(f.Payload[0])
-	if mode > control.MODE_LINK {
+	if mode > control.MODE_OFFBOARD {
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return
 	}
-	if mode == control.MODE_AUTO && !cfg.AllowAuto {
+	if mode == control.MODE_AUTO_AVOID && !cfg.AllowAuto {
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return
 	}
-	if mode == control.MODE_LINK {
+	if mode == control.MODE_OFFBOARD {
 		if !cfg.AllowLink {
 			b.reply(f, protocol.RESULT_UNSUPPORTED)
 			return
@@ -332,7 +332,7 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 	}
 	// 离开 Link 总是安全的：切换本身会 disarm。Link 之外若车辆已武装，
 	// 模式切换会静默卸下武装，因此必须先显式 disarm。
-	if st.Mode != control.MODE_LINK && st.Armed {
+	if st.Mode != control.MODE_OFFBOARD && st.Armed {
 		b.reply(f, protocol.RESULT_BUSY)
 		return
 	}
@@ -358,7 +358,7 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 			b.reply(f, protocol.RESULT_BUSY)
 			return
 		}
-		if st.Mode != control.MODE_LINK {
+		if st.Mode != control.MODE_OFFBOARD {
 			b.reply(f, protocol.RESULT_NOT_ARMED)
 			return
 		}
@@ -406,29 +406,29 @@ func (b *Batch) status(req protocol.Frame, st *control.State, cfg control.Config
 	b.addReply(protocol.NewFrame(protocol.TYPE_RSP, req.Dev, req.Cmd, req.Seq, p[:]))
 }
 
-// statusFlags 把 State 与车型能力映射为 8 位状态标志（位定义见 status）。
+// statusFlags 把 State 与车型能力映射为 8 位状态标志（位定义与 protocol.FLAG_* 对齐）。
 func statusFlags(st *control.State, cfg control.Config) uint8 {
 	var flags uint8
 	if st.Armed {
-		flags |= 1 << 0
+		flags |= protocol.FLAG_ARMED
 	}
 	if st.PS2OK {
-		flags |= 1 << 1
+		flags |= protocol.FLAG_PS2_OK
 	}
 	if st.Avoid.Phase != control.AVOID_IDLE {
-		flags |= 1 << 2
+		flags |= protocol.FLAG_AVOIDING
 	}
 	if cfg.HasIMU {
-		flags |= 1 << 4
+		flags |= protocol.FLAG_IMU_OK
 	}
 	if st.Line.Active {
-		flags |= 1 << 5
+		flags |= protocol.FLAG_LINE_ACTIVE
 	}
-	if st.Mode == control.MODE_LINK {
-		flags |= 1 << 6
+	if st.Mode == control.MODE_OFFBOARD {
+		flags |= protocol.FLAG_LINK
 	}
 	if st.Failsafe {
-		flags |= 1 << 7
+		flags |= protocol.FLAG_FAILSAFE
 	}
 	return flags
 }
@@ -502,7 +502,7 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 			b.reply(f, protocol.RESULT_BAD_PARAM)
 			return
 		}
-		// PID 只在未武装或 Link 中允许（PERM_TUNE）；武装中返回 Busy。
+		// PID 只在未武装或 Offboard 中允许（PERM_TUNE）；武装中返回 Busy。
 		if !control.HostAllows(st, control.PERM_TUNE) {
 			b.reply(f, protocol.RESULT_BUSY)
 			return
@@ -637,7 +637,7 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 
 // steering 处理 DEV_STEERING 命令。车型能力检查最优先：没有转向舵机的底盘
 // （Arcade）上明确返回 RESULT_UNSUPPORTED，避免“OK 但无动作”的假成功。其余
-// 命令会驱动执行器，因此遵守调参权限：仅在未武装或 Link 中允许。
+// 命令会驱动执行器，因此遵守调参权限：仅在未武装或 Offboard 中允许。
 func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State, cfg control.Config) {
 	switch f.Cmd {
 	case protocol.CMD_STEERING_ANGLE:
@@ -772,7 +772,7 @@ func (h *Handler) imu(b *Batch, f protocol.Frame, st *control.State, cfg control
 			b.reply(f, protocol.RESULT_UNSUPPORTED)
 			return
 		}
-		// 复位 yaw 会改变控制基准，与调参同级：仅未武装或 Link 允许。
+		// 复位 yaw 会改变控制基准，与调参同级：仅未武装或 Offboard 允许。
 		if !control.HostAllows(st, control.PERM_TUNE) {
 			b.reply(f, protocol.RESULT_BUSY)
 			return

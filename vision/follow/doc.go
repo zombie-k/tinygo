@@ -6,10 +6,10 @@
 //   - filter.go   ：三层连续时间防抖滤波（One-Euro 框滤波、施密特死区滞回、油门斜率限幅）
 //   - geometry.go ：单目针孔估距、俯仰三角估距、IoU 关联与恒速预测
 //   - tracker.go  ：Tracker 状态机、二维云台快内环与底盘串级慢外环
+//   - sched.go    ：100ms 驾驶/云台续命节拍与 200ms 探活判定（纯时间逻辑，零串口依赖）
 //
 // 周边配套独立子包：
-//   - vision/detect            ：可插拔模型引擎（yolo / ultraface）
-//   - vision/capture           ：通用摄像头三缓冲 FrameSlot 与旋转
-//   - vision/follow/vehicle    ：树莓派串口协议组帧、节拍调度与链路保活
-//   - vision/follow/bridge     ：PC 调试用 WebSocket/SSE 3D 仿真桥接服务
+//   - vision/detect        ：可插拔模型引擎（yolo / ultraface）
+//   - vision/capture       ：通用摄像头三缓冲 FrameSlot 与旋转
+//   - vision/follow/bridge ：PC 调试用 WebSocket/SSE 3D 仿真桥接服务
 package follow

@@ -36,7 +36,7 @@ func SetPID(p *PID, kp, ki, kd int32) {
 	p.Reset()
 }
 
-// Reset 清空积分和上次误差，不改变增益。模式切换/进入 Link 时调用。
+// Reset 清空积分和上次误差，不改变增益。模式切换/进入 Offboard 时调用。
 func (p *PID) Reset() {
 	p.integral = 0
 	p.prevError = 0

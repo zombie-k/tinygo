@@ -28,16 +28,8 @@ import autotune
 import protocol as proto
 from client import SerialClient
 
-MODE_NAMES = {0: "Manual", 1: "Line", 2: "Auto", 3: "Link"}
-RESULT_NAMES = {
-    0: "OK",
-    1: "BAD_FRAME",
-    2: "UNKNOWN_CMD",
-    3: "BAD_PARAM",
-    4: "BUSY",
-    5: "NOT_ARMED",
-    6: "UNSUPPORTED",
-}
+MODE_NAMES = proto.MODE_NAMES
+RESULT_NAMES = proto.RESULT_NAMES
 
 
 @dataclass
@@ -53,6 +45,27 @@ class TelemetrySnapshot:
     yaw_deg: float = 0.0
     speed_l: int = 0
     speed_r: int = 0
+    has_ext: bool = False
+    failsafe_reason: int = 0
+    level: int = 0
+    flags2: int = 0
+    pwm_l: int = 0
+    pwm_r: int = 0
+    pitch_deg: int = proto.ANGLE_INVALID
+    gimbal_yaw_deg: int = proto.ANGLE_INVALID
+    sonar_deg: int = proto.ANGLE_INVALID
+
+    @property
+    def closed_loop_active(self) -> bool:
+        return bool(self.flags2 & proto.FLAG2_CLOSED_LOOP)
+
+    @property
+    def stalled(self) -> bool:
+        return bool(self.flags2 & proto.FLAG2_STALL)
+
+    @property
+    def failsafe_reason_name(self) -> str:
+        return proto.FAILSAFE_REASON_NAMES.get(self.failsafe_reason, f"R{self.failsafe_reason}")
 
     @property
     def armed(self) -> bool:
@@ -108,11 +121,23 @@ class TelemetrySnapshot:
             "yaw_deg": round(self.yaw_deg, 2),
             "speed_l": self.speed_l,
             "speed_r": self.speed_r,
+            "has_ext": self.has_ext,
+            "failsafe_reason": self.failsafe_reason,
+            "failsafe_reason_name": self.failsafe_reason_name,
+            "level": self.level,
+            "flags2": self.flags2,
+            "closed_loop_active": self.closed_loop_active,
+            "stalled": self.stalled,
+            "pwm_l": self.pwm_l,
+            "pwm_r": self.pwm_r,
+            "pitch_deg": self.pitch_deg,
+            "gimbal_yaw_deg": self.gimbal_yaw_deg,
+            "sonar_deg": self.sonar_deg,
         }
 
 
 class GroundStation:
-    """线程安全的上位机核心控制器：管理串口/仿真连接、150ms Link 续期、遥测缓存与自动 PID 整定。"""
+    """线程安全的上位机核心控制器：管理串口/仿真连接、150ms Offboard 续期、遥测缓存与自动 PID 整定。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -178,7 +203,7 @@ class GroundStation:
         self._autotune_cancel = threading.Event()
         self._autotune_target = None
 
-        # 后台调度线程（50ms 事件处理 + 150ms Link 心跳 + 100ms Demo 遥测）
+        # 后台调度线程（50ms 事件处理 + 150ms Offboard 心跳 + 100ms Demo 遥测）
         self._stop = threading.Event()
         self._bg_thread = threading.Thread(target=self._bg_loop, daemon=True, name="gs-loop")
         self._bg_thread.start()
@@ -200,6 +225,60 @@ class GroundStation:
     @property
     def connected(self) -> bool:
         return self.demo_mode or self.client.connected
+
+    @property
+    def is_udp(self) -> bool:
+        return (not self.demo_mode) and self.client.is_udp
+
+    def latest_media(self) -> Tuple[int, Optional[Dict], bytes]:
+        if self.demo_mode:
+            return 0, None, b""
+        return self.client.latest_media()
+
+    def agent_state(self) -> Optional[Dict]:
+        if self.demo_mode:
+            return None
+        return self.client.latest_agent_state()
+
+    def set_agent_owner(self, owner: str) -> None:
+        self.client.send_agent_cmd({"op": "set_owner", "owner": owner})
+        self.log("SYS", f"请求切换树莓派控制权 -> {owner}")
+
+    def set_agent_vision(
+        self,
+        track_mode: str = "",
+        yaw_kp: Optional[float] = None,
+        yaw_kd: Optional[float] = None,
+        pitch_kp: Optional[float] = None,
+        pitch_kd: Optional[float] = None,
+    ) -> None:
+        payload: Dict = {"op": "set_vision"}
+        if track_mode:
+            payload["track_mode"] = track_mode
+        if yaw_kp is not None:
+            payload["yaw_kp"] = float(yaw_kp)
+        if yaw_kd is not None:
+            payload["yaw_kd"] = float(yaw_kd)
+        if pitch_kp is not None:
+            payload["pitch_kp"] = float(pitch_kp)
+        if pitch_kd is not None:
+            payload["pitch_kd"] = float(pitch_kd)
+        self.client.send_agent_cmd(payload)
+        self.log("SYS", f"下发树莓派视觉参数: {payload}")
+
+    def reset_agent_tracker(self) -> None:
+        self.client.send_agent_cmd({"op": "reset_tracker"})
+        self.log("SYS", "请求复位树莓派视觉跟踪器（云台回 90°）")
+
+    def set_gimbal_angle(self, pitch: int, yaw: int) -> None:
+        p = max(0, min(180, int(pitch)))
+        y = max(0, min(180, int(yaw)))
+        self._send_cmd(
+            proto.DEV_STEERING,
+            proto.CMD_STEERING_GIMBAL,
+            struct.pack(">BB", p, y),
+            f"Gimbal(P={p}°,Y={y}°)",
+        )
 
     def connect_serial(self, port: str, baud: int = 115200) -> None:
         self.disconnect()
@@ -313,7 +392,7 @@ class GroundStation:
                     self._demo_last_drive = time.monotonic()
 
     def enter_link_and_arm(self) -> None:
-        """一键安全进入 Link 并武装，同时开启 150ms 驾驶保活续期。"""
+        """一键安全进入 Offboard 并武装，同时开启 150ms 驾驶保活续期。"""
         self.set_mode(3)
         self.set_ready(True)
         with self._lock:
@@ -648,7 +727,7 @@ class GroundStation:
                     self._demo_failsafe = True
                     self._demo_mode_id = 0
                     self.uart_drive = False
-                    self._append_log("WARN", "DEMO Link 超时 (>500ms)，自动解除武装")
+                    self._append_log("WARN", "DEMO Offboard 链路超时 (>500ms)，自动解除武装")
 
             if self._demo_armed and not self._demo_failsafe:
                 if self.wheel_mode:
@@ -741,17 +820,31 @@ class GroundStation:
                         yaw_deg=tel["yaw"] / 100.0,
                         speed_l=tel["speed_l"],
                         speed_r=tel["speed_r"],
+                        has_ext=tel["has_ext"],
+                        failsafe_reason=tel["failsafe_reason"],
+                        level=tel["level"],
+                        flags2=tel["flags2"],
+                        pwm_l=tel["pwm_l"],
+                        pwm_r=tel["pwm_r"],
+                        pitch_deg=tel["pitch_deg"],
+                        gimbal_yaw_deg=tel["yaw_deg"],
+                        sonar_deg=tel["sonar_deg"],
                     )
                     with self._lock:
+                        if tel["has_ext"]:
+                            self.level = tel["level"]
+                            self.closed_loop = bool(tel["flags2"] & proto.FLAG2_CLOSED_LOOP)
+                            if tel["sonar_deg"] <= 180:
+                                self.sonar_angle = tel["sonar_deg"]
                         self._record_telemetry(snap)
-                        # 给 Link+Arm 切换留 1.0s 宽限期，防止切换前已在途的旧遥测帧立刻误关 uart_drive
+                        # 给 Offboard+Arm 切换留 1.0s 宽限期，防止切换前已在途的旧遥测帧立刻误关 uart_drive
                         if (
                             self.uart_drive
                             and (time.monotonic() - self._drive_enabled_at > 1.0)
                             and (snap.mode != 3 or not snap.armed or snap.failsafe)
                         ):
                             self.uart_drive = False
-                            self._append_log("WARN", "Telemetry left Link/Armed -> UART drive OFF")
+                            self._append_log("WARN", "Telemetry left Offboard/Armed -> UART drive OFF")
                 elif pkt.get("type") == proto.TYPE_RSP:
                     payload = pkt.get("payload") or b""
                     res_code = payload[0] if payload else 0
@@ -790,7 +883,7 @@ class GroundStation:
                 self._step_demo(now - last_demo)
                 last_demo = now
 
-            # UART Link 驾驶 150ms 保活续期（固件超时 500ms）
+            # UART Offboard 驾驶 150ms 保活续期（固件超时 500ms）
             if self.connected and self.uart_drive and (now - last_keepalive >= 0.15):
                 try:
                     with self._lock:
@@ -815,6 +908,8 @@ class GroundStation:
             err = self.demo_err if self.demo_mode else self.client.error_count
             return {
                 "connected": self.connected,
+                "is_udp": self.is_udp,
+                "agent": self.agent_state(),
                 "demo_mode": self.demo_mode,
                 "port": self.port,
                 "baud": self.baud,

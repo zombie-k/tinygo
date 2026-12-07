@@ -1,7 +1,7 @@
 // Package hostlink 解析上位机协议帧，把结果放进 Assign。
 // 例程只轮询 Poll，然后读字段；不跑整车状态机。
 //
-// 桌面端「启用 UART 驾驶」会先 SetMode(Link) 再 SetReady(1)，
+// 桌面端「启用 UART 驾驶」会先 SetMode(MODE_OFFBOARD) 再 SetReady(1)，
 // 之后周期发送 Drive 或 Wheel。未武装时驾驶命令回 NOT_ARMED，与固件一致。
 package hostlink
 

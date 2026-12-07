@@ -14,9 +14,9 @@ import (
 // cfg 是 TT 的整车标定。它是一个纯值：control 包不猜默认值。
 //
 // TT 与 AkeMan 共用 PCB，但机械是两轮 TT 马达、无编码器、无前轮转向舵机：
-// 差速混控 + 开环 PWM；保留 IR/MPU/扫描声呐，因此开放 Manual、Line、Auto、Link。
+// 差速混控 + 开环 PWM；保留 IR/MPU/扫描声呐，因此开放 RC、AutoLine、AutoAvoid、Offboard。
 var cfg = control.Config{
-	DefaultMode:      control.MODE_MANUAL,    // 上电手动，操作员显式武装
+	DefaultMode:      control.MODE_RC,        // 上电手动，操作员显式武装
 	Chassis:          control.CHASSIS_ARCADE, // 差速：left=throttle+turn
 	AllowAuto:        true,                   // 有 IR/IMU，支持自动避障
 	AllowLink:        true,

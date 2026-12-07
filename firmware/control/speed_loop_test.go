@@ -2,11 +2,11 @@ package control
 
 import "testing"
 
-// speedLinkConfig 返回一个可进入 Link 的测试配置：差速混控、速度环开启，
+// speedLinkConfig 返回一个可进入 Offboard 的测试配置：差速混控、速度环开启，
 // 其余控制参数取能产生确定输出的最小值。
 func speedLinkConfig() Config {
 	return Config{
-		DefaultMode:   MODE_LINK,
+		DefaultMode:   MODE_OFFBOARD,
 		Chassis:       CHASSIS_ARCADE,
 		AllowLink:     true,
 		MaxLevel:      100,

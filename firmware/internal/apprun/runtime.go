@@ -180,7 +180,7 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 
 // Recover 仅在未武装且接收机离线时，最多每 intervalMs 做一次轻量 Probe（约 7ms）；
 // 确认接收机有应答后再跑完整 Reconfigure 握手，防止无手柄时每 1s 阻塞 ~500ms
-// 导致超声有效窗过期、Link 超时或看门狗风险。
+// 导致超声有效窗过期、Offboard 链路超时或看门狗风险。
 // 握手成功后清空断连前残留的按键/摇杆，待下一拍 ReadFast 确认后再置 OK。
 func (r *PS2Reader) Recover(nowMs, intervalMs int64, armed bool) {
 	if armed || r.Present || r.Pad == nil {
@@ -337,7 +337,15 @@ func (r *DisplayRunner) recordFail() {
 	}
 }
 
-// SendTelemetry 打包 16 字节标准遥测事件并通过 writeFn 发送。
+// ServoSnapshot 描述各车型当前物理/逻辑舵机快照，无该轴时填 protocol.ANGLE_INVALID (0xFF)。
+type ServoSnapshot struct {
+	PitchDeg     uint8
+	YawDeg       uint8
+	SonarDeg     uint8
+	HasGimbalYaw bool
+}
+
+// SendTelemetry 打包 24 字节完整遥测事件并通过 writeFn 发送。
 func SendTelemetry(
 	writeFn func(protocol.Frame),
 	st *control.State,
@@ -345,35 +353,36 @@ func SendTelemetry(
 	frame control.DriveFrame,
 	encL, encR int16,
 	obstacle bool,
+	servos ServoSnapshot,
 	seq uint8,
 ) {
 	var t protocol.Telemetry
-	t.Mode = uint8(st.Mode)
+	t.Mode = st.Mode
 
 	var flags uint8
 	if st.Armed {
-		flags |= 1 << 0
+		flags |= protocol.FLAG_ARMED
 	}
 	if st.PS2OK {
-		flags |= 1 << 1
+		flags |= protocol.FLAG_PS2_OK
 	}
 	if st.Avoid.Phase != control.AVOID_IDLE {
-		flags |= 1 << 2
+		flags |= protocol.FLAG_AVOIDING
 	}
 	if obstacle {
-		flags |= 1 << 3
+		flags |= protocol.FLAG_OBSTACLE
 	}
 	if in.IMUOK {
-		flags |= 1 << 4
+		flags |= protocol.FLAG_IMU_OK
 	}
 	if st.Line.Active {
-		flags |= 1 << 5
+		flags |= protocol.FLAG_LINE_ACTIVE
 	}
-	if st.Mode == control.MODE_LINK {
-		flags |= 1 << 6
+	if st.Mode == control.MODE_OFFBOARD {
+		flags |= protocol.FLAG_LINK
 	}
 	if st.Failsafe {
-		flags |= 1 << 7
+		flags |= protocol.FLAG_FAILSAFE
 	}
 	t.Flags = flags
 
@@ -398,6 +407,28 @@ func SendTelemetry(
 	t.YawCenti = WrapYawCenti(in.YawCentiDeg)
 	t.EncL = encL
 	t.EncR = encR
+
+	// 扩展 8 字节：故障原因、速度档、扩展标志、实际 PWM、舵机实时角
+	t.FailsafeReason = st.Reason
+	if st.Level >= 0 && st.Level <= 255 {
+		t.Level = uint8(st.Level)
+	}
+	var flags2 uint8
+	if st.Speed.Enabled() {
+		flags2 |= protocol.FLAG2_CLOSED_LOOP
+	}
+	if st.Speed.Locked() {
+		flags2 |= protocol.FLAG2_STALL
+	}
+	if servos.HasGimbalYaw {
+		flags2 |= protocol.FLAG2_HAS_GIMBAL_YAW
+	}
+	t.Flags2 = flags2
+	t.PWML = int8(frame.PWML)
+	t.PWMR = int8(frame.PWMR)
+	t.PitchDeg = servos.PitchDeg
+	t.YawDeg = servos.YawDeg
+	t.SonarDeg = servos.SonarDeg
 
 	writeFn(protocol.EncodeTelemetry(t, seq))
 }

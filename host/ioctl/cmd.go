@@ -2,8 +2,8 @@
 //
 // 串口默认 /dev/rfcomm0 @115200，响应超时 1.5s；帧格式与固件完全一致
 // （AA 55 ... CRC-8 0xED，整帧最多 42 字节，响应首字节为结果码）。子命令
-// 与参数范围见 link.USAGE；命令权限由固件裁决（非 Link 只读+Stop；调参需
-// disarmed 或 Link；驱动需 Link+armed）。
+// 与参数范围见 USAGE；命令权限由固件裁决（非 Offboard 只读+Stop；调参需
+// disarmed 或 Offboard；驱动需 Link+armed）。
 // 退出码：0 结果 OK；1 固件返回非 OK；2 命令行/参数错误；3 串口打开失败或
 // 响应超时。
 package main
@@ -15,8 +15,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/zombie-k/tinygo/host/link"
 	"github.com/zombie-k/tinygo/pkg/protocol"
+	"github.com/zombie-k/tinygo/pkg/transport"
 )
 
 // options 是命令行可调参数；初始为空，由 flag 包填入默认值。
@@ -40,7 +40,7 @@ func run(argv []string) int {
 	fs.DurationVar(&opts.timeout, "timeout", 1500*time.Millisecond, "response timeout")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: ioctl [-port /dev/rfcomm0] [-baud 115200] <command> [args]")
-		fmt.Fprintln(os.Stderr, link.USAGE)
+		fmt.Fprintln(os.Stderr, USAGE)
 	}
 	if err := fs.Parse(argv); err != nil {
 		return 2
@@ -52,14 +52,14 @@ func run(argv []string) int {
 
 	// 先校验子命令/参数再开串口：错误输入既不会占用端口，也不会惊动小车。
 	// ioctl 只发一帧，序号固定为 1 即可。
-	frame, err := link.ParseCommand(fs.Args(), 1)
+	frame, err := parseCommand(fs.Args(), 1)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ioctl:", err)
-		fmt.Fprintln(os.Stderr, link.USAGE)
+		fmt.Fprintln(os.Stderr, USAGE)
 		return 2
 	}
 
-	conn, err := link.Open(opts.port, opts.baud, opts.timeout)
+	conn, err := transport.Open(opts.port, opts.baud, opts.timeout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ioctl: open %s: %v\n", opts.port, err)
 		return 3
@@ -68,7 +68,7 @@ func run(argv []string) int {
 
 	resp, err := conn.Request(frame)
 	if err != nil {
-		if errors.Is(err, link.ErrTimeout) {
+		if errors.Is(err, transport.ErrTimeout) {
 			fmt.Fprintf(os.Stderr, "ioctl: %v after %s\n", err, opts.timeout)
 		} else {
 			fmt.Fprintf(os.Stderr, "ioctl: %v\n", err)
@@ -77,13 +77,13 @@ func run(argv []string) int {
 	}
 
 	// 响应首字节是结果码；Status 额外把 5 字节载荷解码成人可读字段。
-	// Status 的 bit4 是能力位 HasIMU，用 StatusFlagNames 渲染成 imu_cap；
-	// 遥测同名位是 IMU 健康，仍用 FlagNames 渲染成 imu。
-	fmt.Println(link.FormatReply(resp))
+	// Status 的 bit4 是能力位 HasIMU，用 statusFlagNames 渲染成 imu_cap；
+	// 遥测同名位是 IMU 健康，仍用 flagNames 渲染成 imu。
+	fmt.Println(formatReply(resp))
 	if resp.Dev == protocol.DEV_SYSTEM && resp.Cmd == protocol.CMD_SYSTEM_STATUS {
-		if st, ok := link.DecodeStatus(resp); ok {
+		if st, ok := protocol.DecodeStatus(resp); ok {
 			fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
-				link.ModeName(st.Mode), st.Armed, st.Level, link.StatusFlagNames(st.Flags))
+				modeName(st.Mode), st.Armed, st.Level, statusFlagNames(st.Flags))
 		}
 	}
 	// 固件明确拒绝（非 OK）时退出码 1，便于 shell 脚本区分“链路通但命令被拒”。

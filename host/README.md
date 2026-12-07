@@ -1,194 +1,169 @@
-# host — 上位机工具
+# host — 上位机与车端中枢架构指南
 
-本目录是 PC / 树莓派侧工具。所有工具都与固件共用
-[`pkg/protocol`](../pkg/protocol) 帧格式（`AA 55 ... CRC8 0xED`，最大 42
-字节）。旧的 ioctrl 协议已退出主路径，host 下任何工具都不得再导入它。
+本目录包含 PC 端与树莓派端全部上位机工具，服务仓库内全部 4 套 STM32 固件（`akeman` / `arcade` / `tt` / `follow`）。
 
-## 工具一览
+- **底层串口协议**：全工具共用 [`pkg/protocol`](../pkg/protocol)（`AA 55 ... CRC8 0xED`，最大 42 字节，单一真相源 `pkg/protocol/schema.json`）；
+- **中继模式 UDP 协议**：共用 [`pkg/relay`](../pkg/relay)（Go）与 [`host/desktop/relay.py`](desktop/relay.py)（Python），实现经树莓派的 UDP 分片复用、控制权仲裁与同步 `Meta + JPEG` 媒体流；
+- 更完整的协议细节与设计论证见 [`docs/host-architecture.md`](../docs/host-architecture.md)。
 
-| 路径 | 用途 | 默认串口 |
-|------|------|----------|
-| `desktop/` | **canonical Tkinter 上位机**：连接/驾驶/调参/舵机/日志/CSV/曲线，带 `--self-test` | `/dev/rfcomm0` |
-| `ioctl/` | 单条命令 CLI：发一帧 REQ，打印响应结果码/载荷 | `/dev/rfcomm0` |
-| `pi4b/` | 树莓派交互控制台，同一帧格式 | `/dev/serial0` |
-| `bluetooth/btctl.py` | **canonical 蓝牙工具**：串口/AT 扫描/配置/rfcomm 绑定/协议 Ping | `/dev/rfcomm0` |
-| `gui/` | **legacy** Tk GUI（`ui.py`/`pid.py`/`protocol.py`）；新功能只改 `desktop/` | `/dev/rfcomm0` |
-| `gui/simulator.py` | 历史 9 字节 PS2 模拟器演示（旧帧，不兼容当前协议；仅存档） | — |
-| `gamepad/` | 手柄（Switch/Xbox）经蓝牙驱动小车，20 Hz 发 `Chassis.SetDrive` | `/dev/rfcomm0` |
+---
 
-## 协议要点
+## 一、三种可插拔运行拓扑（模式 A / B / C）
 
+所有上位机（`desktop`、`ioctl`、`gamepad`、`preview`）均采用**统一端点字符串**，无需修改业务流程即可在三种部署形态间无缝切换：
+
+```mermaid
+flowchart LR
+  subgraph ModeA["模式 A：PC 直连 STM32（无树莓派）"]
+    PC_A["PC 上位机\ndashboard_qt / ioctl / gamepad"] -- "serial:///dev/ttyUSB0\n或 /dev/rfcomm0" --> STM32_A["STM32"]
+  end
+
+  subgraph ModeC["模式 C：树莓派直连 STM32（树莓派是唯一主上位机）"]
+    PI_C["树莓派 edge/agent\n(-listen '' 或无 PC 订阅)\n零 JPEG / 零 UDP 开销"] -- "serial:///dev/ttyUSB0" --> STM32_C["STM32"]
+  end
+
+  subgraph ModeB["模式 B：树莓派车端中枢 + PC 远程控制与渲染"]
+    PC_B["PC 上位机\ndashboard_qt / ioctl / preview"] <-- "udp://<pi-ip>:9000\npkg/relay 单端口双工" --> PI_B["树莓派 edge/agent\n串口独占 + 仲裁 + 可选视觉插件"]
+    PI_B -- "serial:///dev/ttyUSB0" --> STM32_B["STM32"]
+  end
 ```
-AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 TAIL(0xED)
+
+---
+
+## 二、目录收口与职责一览（相同职责只留一份）
+
+旧版重复实现（`host/gui/`、`host/pi4b/`、`host/desktop/{app.py,dashboard_py.py,web_server.py,web_ui.html}`）已统一归档至仓库根 `legacy/host/`。当前每个子目录职责唯一、互不重叠：
+
+| 路径 | 语言 | 唯一职责 | 支持端点 |
+| :--- | :--- | :--- | :--- |
+| **`edge/agent/`** | Go | **树莓派唯一车端中枢**：模式 C 独立运行 & 模式 B 串口中继 + 可选视觉插件 + 控制权仲裁 | 串口 → STM32；UDP → PC |
+| **`pkg/transport/`** | Go | **Go 侧纯统一传输层**（`edge/agent`/`ioctl`/`gamepad`/`preview` 共用），透明支持串口与 UDP 隧道 | `serial://` / `udp://` |
+| **`host/desktop/`** | Python | **唯一原生 Qt 桌面上位机**（`dashboard_qt.py`）：驾驶/示波器/PID/Auto-Tune/**视觉实时渲染与树莓派调参** | `serial://` / `udp://` / `--demo` |
+| **`host/ioctl/`** | Go | 单条命令 CLI：发一帧 REQ，打印响应结果码与载荷 | `serial://` / `udp://` |
+| **`host/gamepad/`** | Go | Switch/Xbox 手柄 20 Hz 驱动小车 | `serial://` / `udp://` |
+| **`host/bluetooth/`** | Python | 蓝牙工具 `btctl.py`：串口/AT 扫描、配置、rfcomm 绑定与 Ping 联调 | `/dev/rfcomm0` |
+
+---
+
+## 三、`pkg/relay` 中继模式 UDP 协议摘要
+
+单 UDP 端口全双工复用，每片固定 **14 字节头**（`MTU <= 1200B`，避免 IP 分片）：
+
+```text
+Magic(0xCA 0xFE, 2B) | Ver(0x01, 1B) | Channel(1B) | FrameID(4B) | ChunkIdx(2B) | TotalChunks(2B) | PayloadLen(2B) | Payload
 ```
 
-- CRC8：多项式 `0x07`、初值 `0`，覆盖 `VER..PAYLOAD`；`crc8("123456789") = 0xF4`。
-- Golden 帧：`System.Ping`、seq `0x2A` → `AA 55 01 01 00 01 2A 00 0C ED`。
-- 响应载荷首字节为结果码：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、
-  `3 BAD_PARAM`、`4 BUSY`、`5 NOT_ARMED`、`6 UNSUPPORTED`。
-- `host/link` 的 `Conn.Poll/Request` 会把同一次串口 Read 解出的
-  多余帧放入 pending 队列（上限 32，满时丢最旧），下次调用先取队列；
-  遥测/其他响应不会因一次只取一帧而丢失。
-- 固件侧车型能力先于权限：Arcade 的 `Steering.*` 与 `IMU.ResetYaw`
-  返回 `UNSUPPORTED`；PID/速度环增益须在 `0..10000`（×1000）。
-- 速度环命令：`Chassis.SetSpeedPID(0x05)`（3×i16，×1000）、
-  `SetClosedLoop(0x06)`（0/1）、`SetMaxPulses(0x07)`（2×u16，>0）；
-  权限与 `SetPID` 相同（未武装或 Link）。
-- **命令编号务必与固件一致**：`System.SetReady=0x11`、
-  `System.SetTelemetry=0x12`；`Steering.SetAngle` 载荷只有 1 字节角度
-  （固定 ch0，无通道字节），`SetPulse` 为 u16 µs，`Center` 无载荷。
-- `System.Status` 成功响应为 5 字节 `[result, mode, armed, level, flags]`；
-  `Sonar.Read`/`Line.Read`/`IMU.ReadYaw` 只回结果码，实时值看
-  100ms 遥测（encL/encR 为 counts/s）。
-- **Link 心跳只由** `Chassis.SetDrive/SetWheel`（格式正确即刷新，**含被权限
-  拒绝的帧**）、`System.SetMode(Link)`、`System.SetReady(true)` 刷新；
-  `Ping/Status/SetTelemetry` 与调参帧只应答，**不保活**。超时同样作用于
-  disarmed Link（默认 500ms），所以进入 Link 后应在 500ms 内 arm；GUI 的
-  **Link+Arm** 一次点击背靠背发送两帧，避免落入该窗口。
-- `System.GetStatus` 的 flags bit4 是**车型能力** `HasIMU`，host `status`
-  输出渲染为 `imu_cap`；遥测 flags bit4 才是 IMU 健康，输出仍为 `imu`。
-- 遥测为 `EVT System.Telemetry` 的 16 字节载荷（见
-  `pkg/protocol/telemetry.go` / `host/gui/protocol.py`）。
+| Channel | 方向 | 载荷 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `0x01 PROTO_TX` | PC → Pi | 原始 `pkg/protocol` 帧 (`AA 55 ... ED`) | 透传控制/调参指令，与直连串口完全同格式 |
+| `0x02 PROTO_RX` | Pi → PC | 原始 `pkg/protocol` 帧 (`RSP`/`EVT`) | 原样回传 STM32 响应与 10Hz 遥测 |
+| `0x03 AGENT_CMD` | PC → Pi | JSON 信令 | 订阅心跳、`set_owner`、`set_vision`（模式/Kp/Kd）、`reset_tracker` |
+| `0x04 AGENT_RSP` | Pi → PC | JSON 状态 | 回显当前控制权、视觉插件状态与当前参数 |
+| `0x05 MEDIA_FRAME` | Pi → PC | `[4B metaLen BE][JSON Meta][原始 JPEG]` | 遥测 + 控制指令 + 检测框/决策 + 图像同帧封装（零 Base64 膨胀） |
 
-## host/ioctl
+- **容错重组**：按 `(Channel, FrameID)` 填槽重组，乱序/重复安全，丢包超过 `250ms` 自动淘汰残帧，无需 `EndMarker`，绝不串帧或卡死。
+- **按需推流**：PC 自动每 `1s` 发 `subscribe` 心跳，断联 `3.5s` 自动过期；无视频订阅者时树莓派跳过 JPEG 编码与发包。
+
+---
+
+## 四、`edge/agent`（树莓派边缘车端中枢）
+
+`edge/agent` 独占树莓派连接 STM32 的串口，服务全部 4 套固件：
 
 ```bash
-go build -o /tmp/ioctl ./host/ioctl
-/tmp/ioctl -port /dev/rfcomm0 ping
-/tmp/ioctl -port /dev/rfcomm0 status
-/tmp/ioctl -port /dev/rfcomm0 mode link
-/tmp/ioctl -port /dev/rfcomm0 arm 1
-/tmp/ioctl -port /dev/rfcomm0 drive 40 10
-/tmp/ioctl -port /dev/rfcomm0 wheel 30 -30
-/tmp/ioctl -port /dev/rfcomm0 pid 300 0 0        # 循迹 PID，增益 ×1000，0..10000
-/tmp/ioctl -port /dev/rfcomm0 speedpid 500 800 0 # 编码器速度环 PID
-/tmp/ioctl -port /dev/rfcomm0 closedloop 1       # 1=闭环，0=开环直通
-/tmp/ioctl -port /dev/rfcomm0 maxpulses 370 370  # 左右满速 50ms 脉冲数
-/tmp/ioctl -port /dev/rfcomm0 level 50
-/tmp/ioctl -port /dev/rfcomm0 servo 0 90         # ch0 转向舵机，ch1 声波舵机
-/tmp/ioctl -port /dev/rfcomm0 servo-pulse 0 1500 # 脉宽单位：微秒
-/tmp/ioctl -port /dev/rfcomm0 sonar
-/tmp/ioctl -port /dev/rfcomm0 stop
+# 1) akeman / arcade / tt：纯串口中继 + 遥测转发（零 OpenCV/ORT 依赖）
+go run ./edge/agent -port /dev/ttyUSB0 -listen :9000
+
+# 2) follow 模式 C：树莓派作为唯一主上位机独立运行（不开网络端口，零 JPEG/UDP 开销）
+go run -tags ort ./edge/agent \
+  -port /dev/ttyUSB0 -listen "" \
+  -vision -camera 0 -rotate 180 -track-mode gimbal \
+  -model vision/models/ultraface/version-RFB-320.onnx
+
+# 3) follow 模式 B：本地视觉闭环 + 向 PC 开放 UDP 控制/调参/图传
+go run -tags ort ./edge/agent \
+  -port /dev/ttyUSB0 -listen :9000 \
+  -vision -camera 0 -rotate 180 -track-mode gimbal \
+  -model vision/models/ultraface/version-RFB-320.onnx
 ```
 
-- `-port` 默认 `/dev/rfcomm0`，`-baud` 默认 `115200`，
-  `-timeout` 默认 `1.5s`。
-- 成功（结果码 `OK`）退出码 `0`，固件返回非 `OK` 退出码 `1`，
-  参数错误 `2`，串口/超时 `3`。
-- `status` 额外打印 `mode/armed/level/flags` 的解读；Status 的 bit4 是能力
-  位，显示为 `imu_cap`（遥测同名位 `imu` 才是 IMU 健康）。
-- `mode link` 与 `arm 1` 是两条独立进程；因 disarmed Link 也会在默认
-  500ms 后超时，两步需连续执行。更稳妥的是用 GUI 的 Link+Arm 一键。
-- `servo <ch>`：`0` = `Steering.SetAngle`，`1` = `Sonar.SetServoAngle`。
-- `servo-pulse <ch> <us>`：仅 `ch 0`（`Steering.SetPulse`），**线上单位是微秒
-  (µs)**；固件内部再换算成 ns。
+**控制权仲裁规则**：
+- **`STOP`（`System.Stop` / `Chassis.Stop`）永远最高优先**：PC 随时发急停立即中止本地视觉输出、切回 `owner=pc` 并转发给 STM32；
+- **`owner=vision`**：树莓派本地 100ms 闭环控制 STM32（不受 Wi-Fi 延迟影响）；PC 可看实时画面、调 `Kp/Kd`、查状态；误发的运动写指令回 `RESULT_BUSY` 防打架；
+- **`owner=pc`**：PC 的 `PROTO_TX` 指令直通 STM32，树莓派视觉仅做检测与图传、不下发动作。
 
-## host/desktop（canonical 上位机）
+---
+
+## 五、`host/desktop`（唯一原生 Qt 桌面上位机）
+
+`host/desktop/` 内部 7 个核心文件职责严格分离，零重叠：
+
+| 文件 | 职责 |
+| :--- | :--- |
+| `protocol.py` | STM32 帧编解码与 CRC-8（由 `scripts/gen-protocol.py --check` 校验） |
+| `relay.py` | 与 `pkg/relay` 对齐的 Python 中继 UDP 分片与 `MEDIA_FRAME` 编解码（零外部依赖） |
+| `client.py` | 统一客户端 `CarClient`（`SerialClient` 别名）：透明收发 `serial://` 与 `udp://` |
+| `autotune.py` | 速度环 FOPDT 辨识 + IMC + 闭环自动整定纯算法 |
+| `ground_station.py` | 地面站核心引擎（无 GUI 依赖）：状态缓存、150ms 保活、Demo 仿真、日志/CSV |
+| `dashboard_qt.py` | **原生 Qt 界面本体**（PyQt5/PySide6）：底盘态势 + **视觉与树莓派实时渲染** + 示波器 + PID/Auto-Tune + 日志 |
+| `main.py` / `run.sh` | **统一薄启动入口**：无 Qt 环境可跑 `--self-test`/`--list-ports`，启动 GUI 时直接转调 `dashboard_qt.py` |
 
 ```bash
-python3 -m pip install -r host/desktop/requirements.txt
-python3 host/desktop/main.py --port /dev/rfcomm0
+python3 host/desktop/main.py --demo                             # 离线仿真
+python3 host/desktop/main.py --port /dev/ttyUSB0 --baud 115200  # 模式 A：PC 直连 STM32
+python3 host/desktop/main.py --port udp://192.168.1.50:9000     # 模式 B：连树莓派 car-agent
 python3 host/desktop/main.py --list-ports
 python3 host/desktop/main.py --self-test
 python3 -m unittest discover -s host/desktop -p 'test_*.py'
 ```
 
-功能：连接/状态、油门/转向/左右轮、Level、显式 UART Link 驾驶（150ms
-续期）、Manual/Line/Auto/Link、Armed、急停、循迹 PID、速度环 PID、
-闭环开关、`MaxPulses`、遥测开关、转向/声呐舵机、日志/CSV、速度/距离/偏航
-曲线。协议细节见 [`desktop/README.md`](desktop/README.md)。
+详细界面说明见 [`desktop/README.md`](desktop/README.md)。
 
-安全：UART 驾驶必须显式进入 Link + Armed；收到 `NOT_ARMED`、遥测离开
-Link、断线或急停时自动退出并停车；调参只影响当前开机周期。
+---
 
-## host/pi4b
+## 六、`host/ioctl` 与 `host/gamepad`
+
+两者底层均通过 `pkg/transport.Open` 接入，**同样支持直连串口与经树莓派 `udp://` 透传**：
 
 ```bash
-go build -o /tmp/pi4b ./host/pi4b
-/tmp/pi4b                 # 默认 /dev/serial0, 115200
-/tmp/pi4b -port /dev/ttyUSB0
-```
+# ioctl 单条命令
+go run ./host/ioctl -port /dev/ttyUSB0 status
+go run ./host/ioctl -port udp://192.168.1.50:9000 ping
+go run ./host/ioctl -port udp://192.168.1.50:9000 stop
+# 常用子命令：ping / status / mode offboard / arm 1 / drive 40 10 / wheel 30 -30 /
+# pid / speedpid / closedloop / maxpulses / level / servo 0 90 / servo-pulse 0 1500 / sonar / stop
 
-交互命令与 `ioctl` 相同（`drive`、`wheel`、`stop`、`mode`、`arm`、`pid`、
-`speedpid`、`closedloop`、`maxpulses`、`level`、`servo`、`servo-pulse`、
-`sonar`、`status`、`ping`），另有 `help` 与 `q`/`quit`/`exit`。每条命令后
-会把刚到达的遥测事件打印成一行；没有持续后台接收。
-
-## host/gui（legacy）
-
-`host/gui` 保留为历史 Tk 调参界面，不再新增功能；新功能使用
-`host/desktop`。它仍可通过 `python3 host/gui/ui.py` 运行，协议常量与
-Go 端一致，并提供 Link+Arm 一键/单独 Arm/STOP 与结果码显示。
-
-```bash
-python3 host/gui/ui.py            # 或 python3 host/gui/pid.py
-python3 -m unittest discover -s host/gui -p 'test_*.py'
-```
-
-`simulator.py` 是历史 9 字节 PS2 演示帧，仅存档参考，不兼容当前协议。
-
-## host/gamepad
-
-`gamepad` 保留了手柄依赖（`github.com/simulatedsimian/joystick`），已改用
-`pkg/protocol` 并每 50ms 发一帧 `Chassis.SetDrive`（即使摇杆不动也发，因此
-能持续刷新 Link 心跳）。使用前需先进入 Link 并 arm；两条 ioctl 命令需在
-500ms 内连续执行（或用 GUI 的 Link+Arm 一键）：
-
-```bash
-/tmp/ioctl -port /dev/rfcomm0 mode link
-/tmp/ioctl -port /dev/rfcomm0 arm 1
+# gamepad 手柄 20Hz 驾驶（需先 Offboard+Arm）
 go run ./host/gamepad -port /dev/rfcomm0
+go run ./host/gamepad -port udp://192.168.1.50:9000
 ```
 
-手柄退出时发送 `System.Stop`；若蓝牙掉线，固件 500ms Link 超时也会停车。
+---
 
-## host/bluetooth（canonical 蓝牙工具）
+## 七、`host/bluetooth`（蓝牙配置工具）
 
 ```bash
-python3 host/bluetooth/btctl.py --help
 python3 host/bluetooth/btctl.py doctor
-python3 host/bluetooth/btctl.py ports
 python3 host/bluetooth/btctl.py at-scan --port /dev/ttyUSB0
-python3 host/bluetooth/btctl.py at-console --port /dev/ttyUSB0 --baud 38400
-python3 host/bluetooth/btctl.py configure --port /dev/ttyUSB0
-python3 host/bluetooth/btctl.py configure --port /dev/ttyUSB0 --apply
-python3 host/bluetooth/btctl.py bind --mac AA:BB:CC:DD:EE:FF          # dry-run
-python3 host/bluetooth/btctl.py bind --mac AA:BB:CC:DD:EE:FF --apply  # sudo rfcomm
-python3 host/bluetooth/btctl.py unbind --device 0 --apply
+python3 host/bluetooth/btctl.py bind --mac AA:BB:CC:DD:EE:FF --apply
 python3 host/bluetooth/btctl.py link-test --port /dev/rfcomm0
 python3 host/bluetooth/btctl.py --self-test
 ```
 
-- `configure` 会持久化模块参数，默认 dry-run，`--apply` 才写；
-  `bind/unbind` 默认只打印命令，`--apply` 才执行 `sudo`。
-- 旧脚本已归档到 `host/bluetooth/legacy/`，不要再引用。
-- 详细接线/AT 模式/常见问题见
-  [`bluetooth/Configuration.md`](bluetooth/Configuration.md)。
-- `link-test` 发送 `System.Ping`，验证 HC-05 SPP + STM32 UART1 + 协议应答；
-  不驱动电机。驾驶仍需 `host/desktop` 显式 Link+Armed。
+详细 AT 配置与排障见 [`bluetooth/Configuration.md`](bluetooth/Configuration.md)。
 
-之后 `ioctl` / desktop / 手柄默认使用 `/dev/rfcomm0`；树莓派 GPIO UART 用
-`/dev/serial0`（`pi4b` 默认）。
+---
 
-## 命令权限（固件执行，host 只负责展示结果码）
+## 八、STM32 协议与权限速查（固件执行，host 只展示结果码）
 
-| 命令 | 非 Link | Link |
-|------|---------|------|
-| `System.Stop`、`Chassis.Stop` | 接受；停车并 disarm | 接受；停车并 disarm（留在 Link，可重新 arm） |
+- 帧格式：`AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 0xED`，CRC-8 多项式 `0x07` 初值 `0`，Golden Ping（seq `0x2A`）= `AA 55 01 01 00 01 2A 00 0C ED`。
+- 响应首字节结果码：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、`3 BAD_PARAM`、`4 BUSY`、`5 NOT_ARMED`、`6 UNSUPPORTED`。
+
+| 命令 | 非 Offboard | Offboard |
+| :--- | :--- | :--- |
+| `System.Stop`、`Chassis.Stop` | 接受；停车并 disarm | 接受；停车并 disarm（留在 Offboard） |
 | `Ping/Status/SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | 接受（只读） | 接受 |
-| `SetPID/SetLevel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、`Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
-| `SetReady(true)` (arm) | 拒绝 `NOT_ARMED`（PS2 用 START arm） | 接受 |
-| `SetMode(manual/line/auto)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Link + disarm |
-| `SetMode(link)` | 需固件允许 Link（默认允许） | — |
-| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED`（只能走 Link） | 接受并锁存最后驱动；超过 `LinkTimeoutMs`（默认 500ms）无新帧则超时停车 |
-| `System.Reset` | `UNSUPPORTED`（本版不实现） | 同左 |
-
-即：**非 Link 只读 + 急停；调参在 disarm 或 Link 时允许；驱动只允许在
-Link 且 armed（固件锁存最后一条驱动到 `LinkTimeoutMs` 默认 500ms
-超时/Stop/模式切换）。** 急停结果码永远是 `OK`，即使其他命令被拒绝。
-Link 心跳只由 Drive/Wheel、`SetMode(Link)`、`SetReady(true)` 刷新，`Ping/
-Status/调参`不保活；超时对 disarmed Link 同样生效。Arcade 无转向舵机/IMU，
-`Steering.*`/`IMU.ResetYaw` 返回 `UNSUPPORTED`；`SetPID` 与
-`SetSpeedPID` 每项增益须在 `0..10000`（×1000），`SetMaxPulses` 必须 >0，
-越界 `BAD_PARAM`。速度环默认开启，首次标定请先 `closedloop 0` 或架起
-车轮；`MaxPulses` 未实测前不得声称速度稳定。
+| `SetPID/SetLevel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、`Steering.*`（含 `0x04 Gimbal`）、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
+| `SetReady(true)` (arm) | 拒绝 `NOT_ARMED` | 接受 |
+| `SetMode(rc/auto-line/auto-avoid)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Offboard + disarm |
+| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED` | 接受并锁存；超 `LinkTimeoutMs`（500ms）无新帧自动停车 |

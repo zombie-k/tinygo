@@ -39,7 +39,7 @@ IMU (DEV=0x05): 0x01 ReadYaw / 0x02 ResetYaw
 三、遥测载荷（16 字节，>BBbbHHHhhh）
 --------------------------------------------------------------------------------
 偏移   类型   字段              说明
-0      u8     mode             0 Manual / 1 Line / 2 Auto / 3 Link
+0      u8     mode             0 RC / 1 AutoLine / 2 AutoAvoid / 3 Offboard
 1      u8     flags            bit0 armed, bit1 ps2, bit2 avoiding,
                               bit3 obstacle, bit4 imu, bit5 line,
                               bit6 link, bit7 failsafe
@@ -56,7 +56,7 @@ IMU (DEV=0x05): 0x01 ReadYaw / 0x02 ResetYaw
 --------------------------------------------------------------------------------
 Ping 请求：       AA 55 01 01 00 01 2A 00 0C ED
 Ping 成功应答：   AA 55 01 02 00 01 01 01 00 E5 ED
-进入 Link：       AA 55 01 01 00 10 02 01 03 5B ED
+进入 Offboard：   AA 55 01 01 00 10 02 01 03 5B ED
 SetDrive(50,20)： AA 55 01 01 01 01 03 02 32 14 D4 ED
 
 五、Parser 行为
@@ -131,16 +131,31 @@ EVT_OBSTACLE = 0x21
 EVT_MODE_CHANGED = 0x22
 EVT_ERROR = 0x23
 
-# 遥测 flags 位定义（与 firmware/internal/comm/statusFlags 一致）。
-# FLAG_READY/FLAG_ERROR 是旧名兼容别名；新代码使用 FLAG_ARMED/FLAG_FAILSAFE。
+# 运行模式枚举（与 pkg/protocol/enums.go 与 schema.json 严格一致）
+MODE_RC = 0
+MODE_AUTO_LINE = 1
+MODE_AUTO_AVOID = 2
+MODE_OFFBOARD = 3
+
+MODE_NAMES = {
+    MODE_RC: "RC",
+    MODE_AUTO_LINE: "AutoLine",
+    MODE_AUTO_AVOID: "AutoAvoid",
+    MODE_OFFBOARD: "Offboard",
+}
+
+# 遥测 flags 位定义（与 pkg/protocol/enums.go 与 schema.json 严格一致）。
+# FLAG_PS2/FLAG_IMU/FLAG_READY/FLAG_ERROR 为历史兼容别名。
 FLAG_ARMED = 1 << 0
-FLAG_PS2 = 1 << 1
+FLAG_PS2_OK = 1 << 1
 FLAG_AVOIDING = 1 << 2
 FLAG_OBSTACLE = 1 << 3
-FLAG_IMU = 1 << 4
+FLAG_IMU_OK = 1 << 4
 FLAG_LINE_ACTIVE = 1 << 5
 FLAG_LINK = 1 << 6
 FLAG_FAILSAFE = 1 << 7
+FLAG_PS2 = FLAG_PS2_OK
+FLAG_IMU = FLAG_IMU_OK
 FLAG_READY = FLAG_ARMED
 FLAG_ERROR = FLAG_FAILSAFE
 
@@ -167,6 +182,33 @@ RESULT_NAMES = {
     RESULT_UNSUPPORTED: "UNSUPPORTED",
 }
 
+TELEMETRY_V1_LEN = 16
+TELEMETRY_LEN = 24
+ANGLE_INVALID = 0xFF
+
+FLAG2_CLOSED_LOOP = 1 << 0
+FLAG2_STALL = 1 << 1
+FLAG2_HAS_GIMBAL_YAW = 1 << 2
+
+# 故障锁存原因枚举（与 pkg/protocol/enums.go 与 schema.json 严格一致）
+FAILSAFE_NONE = 0
+FAILSAFE_DISARMED = 1
+FAILSAFE_PS2_LOST = 2
+FAILSAFE_LINK_LOST = 3
+FAILSAFE_MODE_CHANGE = 4
+FAILSAFE_PROTOCOL = 5
+FAILSAFE_STALL = 6
+
+FAILSAFE_REASON_NAMES = {
+    FAILSAFE_NONE: "NONE",
+    FAILSAFE_DISARMED: "DISARMED",
+    FAILSAFE_PS2_LOST: "PS2_LOST",
+    FAILSAFE_LINK_LOST: "LINK_LOST",
+    FAILSAFE_MODE_CHANGE: "MODE_CHANGE",
+    FAILSAFE_PROTOCOL: "PROTOCOL",
+    FAILSAFE_STALL: "STALL",
+}
+
 
 def crc8(data: bytes) -> int:
     """计算 CRC-8/ATM：多项式 0x07，初值 0，MSB 优先，无反射、无结果异或。"""
@@ -189,27 +231,53 @@ def encode_request(dev: int, cmd: int, seq: int, payload: bytes = b"") -> bytes:
     return SYNC + body + bytes([crc8(body), TAIL])
 
 
-def encode_telemetry_payload(mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r):
-    """按 >BBbbHHHhhh 打包 16 字节大端遥测载荷（供模拟器/测试侧生成数据）。"""
-    return struct.pack(">BBbbHHHhhh", mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r)
+def encode_telemetry_payload(
+    mode,
+    flags,
+    throttle,
+    turn,
+    dist,
+    ir,
+    line,
+    yaw,
+    speed_l,
+    speed_r,
+    failsafe_reason=0,
+    level=0,
+    flags2=0,
+    pwm_l=0,
+    pwm_r=0,
+    pitch_deg=ANGLE_INVALID,
+    yaw_deg=ANGLE_INVALID,
+    sonar_deg=ANGLE_INVALID,
+    v1_only=False,
+):
+    """打包大端遥测载荷：默认 24 字节完整遥测（v1_only=True 时输出旧版 16 字节）。"""
+    base = struct.pack(">BBbbHHHhhh", mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r)
+    if v1_only:
+        return base
+    ext = struct.pack(
+        ">BBBbbBBB",
+        failsafe_reason & 0xFF,
+        level & 0xFF,
+        flags2 & 0xFF,
+        pwm_l,
+        pwm_r,
+        pitch_deg & 0xFF,
+        yaw_deg & 0xFF,
+        sonar_deg & 0xFF,
+    )
+    return base + ext
 
 
 def decode_telemetry(payload: bytes):
-    """解析遥测载荷，长度不足 16 字节时返回 None。
-
-    布局 >BBbbHHHhhh：
-      mode/flags        uint8
-      throttle/turn     int8（有符号，-100..100）
-      distance/ir/line uint16
-      yaw/speed_l/speed_r int16（有符号；yaw 单位为 0.01 度，
-      speed_l/r 为 50ms 编码器增量换算的 counts/s）
-    """
-    if len(payload) != 16:
+    """解析遥测载荷，兼容旧固件 16 字节（v1）与当前 24 字节完整遥测。"""
+    if len(payload) not in (TELEMETRY_V1_LEN, TELEMETRY_LEN):
         return None
-    mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r = struct.unpack(
-        ">BBbbHHHhhh", payload
+    mode, flags, throttle, turn, dist, ir, line, yaw, speed_l, speed_r = struct.unpack_from(
+        ">BBbbHHHhhh", payload, 0
     )
-    return {
+    out = {
         "mode": mode,
         "flags": flags,
         "throttle": throttle,
@@ -220,7 +288,34 @@ def decode_telemetry(payload: bytes):
         "yaw": yaw,
         "speed_l": speed_l,
         "speed_r": speed_r,
+        "has_ext": False,
+        "failsafe_reason": 0,
+        "level": 0,
+        "flags2": 0,
+        "pwm_l": 0,
+        "pwm_r": 0,
+        "pitch_deg": ANGLE_INVALID,
+        "yaw_deg": ANGLE_INVALID,
+        "sonar_deg": ANGLE_INVALID,
     }
+    if len(payload) == TELEMETRY_LEN:
+        fs_reason, level, flags2, pwm_l, pwm_r, pitch_deg, yaw_deg, sonar_deg = struct.unpack_from(
+            ">BBBbbBBB", payload, TELEMETRY_V1_LEN
+        )
+        out.update(
+            {
+                "has_ext": True,
+                "failsafe_reason": fs_reason,
+                "level": level,
+                "flags2": flags2,
+                "pwm_l": pwm_l,
+                "pwm_r": pwm_r,
+                "pitch_deg": pitch_deg,
+                "yaw_deg": yaw_deg,
+                "sonar_deg": sonar_deg,
+            }
+        )
+    return out
 
 
 class Parser:

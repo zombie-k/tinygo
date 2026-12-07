@@ -286,3 +286,34 @@ func TestGimbalDerivativeDampingBrakesApproach(t *testing.T) {
 		t.Fatalf("expected YawKd to brake approach: withD=%.3f >= noD=%.3f", trWithD.yawF, trNoD.yawF)
 	}
 }
+
+func TestTrackerUpdateParamsPreservesLockAndGimbal(t *testing.T) {
+	p := DefaultFaceParams(640, 480)
+	p.ApplyTrackMode(TrackGimbal)
+	p.BoxFilterMinCutoff = 0
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+
+	// 连续几帧追踪偏右下方目标，让云台离开 90° 中位并建立目标锁定
+	b := Box{X: 460, Y: 320, W: 60, H: 60, Score: 0.9}
+	for i := 0; i < 4; i++ {
+		tr.UpdateDebug(t0.Add(time.Duration(i*50)*time.Millisecond), []Box{b})
+	}
+	yawBefore := tr.yawF
+	pitchBefore := tr.pitchF
+	if yawBefore == float64(p.ForwardYaw) || pitchBefore == float64(p.ForwardPitch) {
+		t.Fatalf("expected gimbal to move off center before tuning: yaw=%.2f pitch=%.2f", yawBefore, pitchBefore)
+	}
+
+	// 热更新增益参数，不得重置云台角度或丢失目标锁定
+	p.YawGain = 80
+	p.PitchGain = 60
+	tr.UpdateParams(p)
+	if tr.yawF != yawBefore || tr.pitchF != pitchBefore {
+		t.Fatalf("UpdateParams reset gimbal: before=(%.2f,%.2f) after=(%.2f,%.2f)", yawBefore, pitchBefore, tr.yawF, tr.pitchF)
+	}
+	_, dec := tr.UpdateDebug(t0.Add(200*time.Millisecond), []Box{b})
+	if !dec.TrackLocked {
+		t.Fatal("expected target lock to be preserved across UpdateParams")
+	}
+}

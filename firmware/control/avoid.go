@@ -50,7 +50,7 @@ type AvoidInput struct {
 }
 
 // AvoidOutput 是一个避障 tick 的执行器命令。Avoiding 仅在 FSM 为 Idle 且
-// 把控制权交还 Auto 巡航时为 false；Left/Right 是最终轮速。
+// 把控制权交还 AutoAvoid 巡航时为 false；Left/Right 是最终轮速。
 type AvoidOutput struct {
 	Throttle   int16
 	Turn       int16

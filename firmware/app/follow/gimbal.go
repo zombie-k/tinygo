@@ -13,7 +13,7 @@ import "github.com/zombie-k/tinygo/firmware/control"
 //     2. 10ms 斜坡平滑（Slew Rate）：每拍最多推进 SlewDegPerTick（默认 1° = 100°/s），
 //        防止失联/急停回 90° 时舵机猛甩撞限位或扯断排线；
 //     3. 机械中位微调（Trim）：写入 PCA9685 前叠加 PitchTrim / YawTrim 修正舵盘安装偏差；
-//     4. 手动模式（MODE_MANUAL）PS2 十字键手控 + Circle/R3 一键回中，方便脱离树莓派标定行程。
+//     4. 手动模式（MODE_RC）PS2 十字键手控 + Circle/R3 一键回中，方便脱离树莓派标定行程。
 
 const (
 	gimbalDPadMask   uint16 = control.BTN_PAD_UP | control.BTN_PAD_DOWN | control.BTN_PAD_LEFT | control.BTN_PAD_RIGHT
@@ -69,7 +69,7 @@ func (g *Gimbal) Center() {
 	g.TargetYaw = 90
 }
 
-// UpdateManual 在 MODE_MANUAL 下响应 PS2 十字键与 Circle/R3 回中键：
+// UpdateManual 在 MODE_RC 下响应 PS2 十字键与 Circle/R3 回中键：
 //   - 十字键 Up / Down  ：抬头（Pitch-） / 低头（Pitch+）
 //   - 十字键 Left / Right：左转（Yaw-）   / 右转（Yaw+）
 //   - Circle 或 R3 边沿  ：双轴目标一键回中 90°

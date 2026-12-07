@@ -219,7 +219,7 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	}
 
 	if st.Mode != lastMode ||
-		(st.Armed && !lastArmed && st.Mode != control.MODE_LINK) ||
+		(st.Armed && !lastArmed && st.Mode != control.MODE_OFFBOARD) ||
 		(st.Failsafe && (!lastFailsafe || lastReason != control.FAILSAFE_DISARMED) &&
 			st.Reason == control.FAILSAFE_DISARMED) {
 		clearHostOverrides()
@@ -319,7 +319,26 @@ func ApplyAction(a comm.Action) {
 }
 
 func SendTelemetry(st *control.State, seq uint8) {
-	apprun.SendTelemetry(writeFrame, st, lastInputs, lastFrame, encTrk.CPSL, encTrk.CPSR, obstacle(), seq)
+	steerDeg := uint8(90)
+	if steerPulseSet {
+		deg := (lastSteerPulse - 500_000) * 180 / 2_000_000
+		if deg < 0 {
+			deg = 0
+		} else if deg > 180 {
+			deg = 180
+		}
+		steerDeg = uint8(deg)
+	}
+	sonDeg := uint8(90)
+	if sonarAngleSet && lastSonarAngle >= 0 && lastSonarAngle <= 180 {
+		sonDeg = uint8(lastSonarAngle)
+	}
+	servosSnap := apprun.ServoSnapshot{
+		PitchDeg: steerDeg,
+		YawDeg:   protocol.ANGLE_INVALID,
+		SonarDeg: sonDeg,
+	}
+	apprun.SendTelemetry(writeFrame, st, lastInputs, lastFrame, encTrk.CPSL, encTrk.CPSR, obstacle(), servosSnap, seq)
 }
 
 func obstacle() bool {

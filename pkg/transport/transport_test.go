@@ -1,4 +1,4 @@
-package link
+package transport
 
 import (
 	"os"
@@ -113,9 +113,9 @@ func TestPollQueuesFramesFromSingleRead(t *testing.T) {
 // 再解出匹配响应时立即返回响应，并把遥测压入队列供下一次 Poll 取用。
 func TestRequestQueuesNonMatchingFrames(t *testing.T) {
 	tel := telemetryFrame(3)
-	req := StatusFrame(7)
+	req := protocol.StatusFrame(7)
 	rsp := protocol.NewFrame(protocol.TYPE_RSP, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 7,
-		[]byte{protocol.RESULT_OK, MODE_LINK, 1, 50, 0})
+		[]byte{protocol.RESULT_OK, byte(protocol.MODE_OFFBOARD), 1, 50, 0})
 	port := &fakePort{chunks: [][]byte{concat(frameBytes(t, tel), frameBytes(t, rsp))}}
 	c := &Conn{port: port, timeout: time.Second}
 
@@ -151,7 +151,7 @@ func TestRequestPurgesStalePendingAndPreservesTrailing(t *testing.T) {
 	c.queueFrame(protocol.NewFrame(protocol.TYPE_RSP, protocol.DEV_SYSTEM,
 		protocol.CMD_SYSTEM_STATUS, 9, []byte{protocol.RESULT_BUSY}))
 
-	got, err := c.Request(StatusFrame(9))
+	got, err := c.Request(protocol.StatusFrame(9))
 	if err != nil {
 		t.Fatalf("Request: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestDiscardPending(t *testing.T) {
 // 队列改动没有放宽超时语义。
 func TestRequestTimesOut(t *testing.T) {
 	c := &Conn{port: &fakePort{}, timeout: 20 * time.Millisecond}
-	if _, err := c.Request(StatusFrame(1)); err != ErrTimeout {
+	if _, err := c.Request(protocol.StatusFrame(1)); err != ErrTimeout {
 		t.Fatalf("Request err = %v, want ErrTimeout", err)
 	}
 }
@@ -244,7 +244,7 @@ func TestLiveRFCommPing(t *testing.T) {
 	}
 	defer conn.Close()
 	t.Logf("link up after %s", time.Since(t0).Round(time.Millisecond))
-	rsp, err := conn.Request(PingFrame(1))
+	rsp, err := conn.Request(protocol.PingFrame(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,90 +252,4 @@ func TestLiveRFCommPing(t *testing.T) {
 		t.Fatalf("ping payload %v", rsp.Payload[:rsp.Len])
 	}
 	t.Logf("PING OK after %s", time.Since(t0).Round(time.Millisecond))
-}
-
-// TestStatusFlagNamesDistinguishesIMUCapability 验证 Status 的 bit4 渲染为
-// imu_cap（车型能力 HasIMU），而遥测同一位仍是 imu（IMU 健康）；其余位名
-// 两者一致，0 值返回 "-"。
-func TestStatusFlagNamesDistinguishesIMUCapability(t *testing.T) {
-	if got, want := StatusFlagNames(1<<4), "imu_cap"; got != want {
-		t.Fatalf("StatusFlagNames(bit4) = %q, want %q", got, want)
-	}
-	if got, want := FlagNames(1<<4), "imu"; got != want {
-		t.Fatalf("FlagNames(bit4) = %q, want %q", got, want)
-	}
-	if got, want := StatusFlagNames(0xFF),
-		"armed,ps2,avoid,obstacle,imu_cap,line,link,failsafe"; got != want {
-		t.Fatalf("StatusFlagNames(0xFF) = %q, want %q", got, want)
-	}
-	if got, want := FlagNames(0xFF),
-		"armed,ps2,avoid,obstacle,imu,line,link,failsafe"; got != want {
-		t.Fatalf("FlagNames(0xFF) = %q, want %q", got, want)
-	}
-	if got, want := StatusFlagNames(0), "-"; got != want {
-		t.Fatalf("StatusFlagNames(0) = %q, want %q", got, want)
-	}
-}
-
-// TestParseSpeedLoopCommands 锁定 CLI 到线上帧的映射：speedpid 三个大端
-// int16、closedloop 单字节、maxpulses 两个大端 u16，DEV/CMD 必须与固件一致。
-func TestParseSpeedLoopCommands(t *testing.T) {
-	f, err := ParseCommand([]string{"speedpid", "500", "800", "0"}, 1)
-	if err != nil {
-		t.Fatalf("speedpid: %v", err)
-	}
-	if f.Dev != protocol.DEV_CHASSIS || f.Cmd != protocol.CMD_CHASSIS_SET_SPEED_PID || f.Len != 6 {
-		t.Fatalf("speedpid frame = %+v", f)
-	}
-	want := []byte{0x01, 0xF4, 0x03, 0x20, 0x00, 0x00}
-	for i, b := range want {
-		if f.Payload[i] != b {
-			t.Fatalf("speedpid payload[%d] = 0x%02X, want 0x%02X", i, f.Payload[i], b)
-		}
-	}
-
-	f, err = ParseCommand([]string{"closedloop", "1"}, 2)
-	if err != nil {
-		t.Fatalf("closedloop: %v", err)
-	}
-	if f.Cmd != protocol.CMD_CHASSIS_SET_CLOSED_LOOP || f.Len != 1 || f.Payload[0] != 1 {
-		t.Fatalf("closedloop frame = %+v", f)
-	}
-	f, _ = ParseCommand([]string{"closedloop", "0"}, 2)
-	if f.Payload[0] != 0 {
-		t.Fatalf("closedloop 0 payload = %d", f.Payload[0])
-	}
-
-	f, err = ParseCommand([]string{"maxpulses", "400", "380"}, 3)
-	if err != nil {
-		t.Fatalf("maxpulses: %v", err)
-	}
-	if f.Cmd != protocol.CMD_CHASSIS_SET_MAX_PULSES || f.Len != 4 {
-		t.Fatalf("maxpulses frame = %+v", f)
-	}
-	wantP := []byte{0x01, 0x90, 0x01, 0x7C}
-	for i, b := range wantP {
-		if f.Payload[i] != b {
-			t.Fatalf("maxpulses payload[%d] = 0x%02X, want 0x%02X", i, f.Payload[i], b)
-		}
-	}
-}
-
-// TestParseSpeedLoopRejectsBadInputs 锁定本地参数校验：非法开关、0 量程、
-// 越界增益/量程都在发帧前报错，不占用串口。
-func TestParseSpeedLoopRejectsBadInputs(t *testing.T) {
-	bad := [][]string{
-		{"speedpid", "1", "2"},
-		{"speedpid", "1", "2", "40000"},
-		{"closedloop", "2"},
-		{"closedloop"},
-		{"maxpulses", "0", "370"},
-		{"maxpulses", "370", "0"},
-		{"maxpulses", "370", "65536"},
-	}
-	for _, words := range bad {
-		if _, err := ParseCommand(words, 1); err == nil {
-			t.Fatalf("ParseCommand(%v) succeeded, want error", words)
-		}
-	}
 }

@@ -6,7 +6,7 @@ host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide
 （firmware/comm/commander.go + pkg/protocol），不做“OK 但无动作”的假按钮。
 
 界面架构：
-  顶部栏   ：串口/波特率/Demo 连接 + Link+Arm / ARM / DISARM / 红色急停（Space）
+  顶部栏   ：串口/波特率/Demo 连接 + Offboard+Arm / ARM / DISARM / 红色急停（Space）
   状态横幅 ：遥测健康度、模式、ARMED、FAILSAFE、AVOID、OBSTACLE、LINK、PS2、IMU、闭环、
              当前固件权限（PERM_DRIVE / PERM_TUNE）+ TX/RX/TEL/ERR 计数
   左栏     ：2D 底盘态势图（声呐云台扇区 + 350mm 停车环、前轮转向偏角、5 路循迹 LED +
@@ -25,8 +25,8 @@ host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide
     摇杆松手/急停的“归零”立即下发，不经节流。
   - 键盘驾驶只在勾选启用、焦点不在输入框时生效；松键自动归零，忽略 autoRepeat；
     窗口失焦时自动清零。
-  - 驾驶命令仅在固件 Link+Armed 下生效（150ms 保活，固件 500ms 超时停车）；
-    调参/舵机仅在未武装或 Link 下生效，否则固件返回 BUSY。
+  - 驾驶命令仅在固件 Offboard+Armed 下生效（150ms 保活，固件 500ms 超时停车）；
+    调参/舵机仅在未武装或 Offboard 下生效，否则固件返回 BUSY。
 
 用法（Ubuntu 推荐直接用系统 python3-pyqt5）：
   /usr/bin/python3 host/desktop/dashboard_qt.py --demo
@@ -94,10 +94,10 @@ DRIVE_KEYS = {
     KEY["Key_D"]: "right", KEY["Key_Right"]: "right",
 }
 
-MODE_LABELS = {0: "Manual 手动", 1: "Line 循迹", 2: "Auto 避障", 3: "Link 上位机"}
+MODE_LABELS = {0: "RC 遥控", 1: "AutoLine 循迹", 2: "AutoAvoid 避障", 3: "Offboard 外部"}
 MODE_COLORS = {0: "#1d4ed8", 1: "#7c3aed", 2: "#b45309", 3: "#0f766e"}
 LINE_WEIGHTS = (-200, -100, 0, 100, 200)  # 与 firmware/control/line.go lineWeights 一致
-SONAR_STOP_MM = 350                       # 与 firmware/app/follow/gate.go / Auto 避障阈值一致
+SONAR_STOP_MM = 350                       # 与 firmware/app/follow/gate.go / AutoAvoid 避障阈值一致
 SEND_COALESCE_MS = 60                     # 滑条/摇杆写入合并节流周期
 LOG_TAGS = ("ALL", "TX", "RX", "ERR", "WARN", "TUNE", "SYS", "RAW")
 
@@ -188,29 +188,29 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     """按固件 control.HostAllows 规则推导当前权限。
 
     返回 (level, text, drive_ok, tune_ok)：
-      PERM_DRIVE：mode==Link 且 armed（否则 SetDrive/SetWheel 返回 UNSUPPORTED / NOT_ARMED）
-      PERM_TUNE ：!armed 或 mode==Link（否则调参/舵机/Level 返回 BUSY）
+      PERM_DRIVE：mode==Offboard 且 armed（否则 SetDrive/SetWheel 返回 UNSUPPORTED / NOT_ARMED）
+      PERM_TUNE ：!armed 或 mode==Offboard（否则调参/舵机/Level 返回 BUSY）
     """
     if not snap.get("connected"):
         return "off", "未连接：控件仅本地预览，不会下发任何帧。", False, False
     tel = snap["telemetry"]
-    link = tel["mode"] == 3
+    offboard = tel["mode"] == 3
     armed = tel["armed"]
-    tune_ok = (not armed) or link
+    tune_ok = (not armed) or offboard
     if tel["failsafe"] and not armed:
-        return "bad", "FAILSAFE：固件已因超时/急停解除武装。确认安全后点击「Link + Arm」重新进入。", False, True
-    if link and armed:
+        return "bad", "FAILSAFE：固件已因超时/急停解除武装。确认安全后点击「Offboard + Arm」重新进入。", False, True
+    if offboard and armed:
         if snap.get("uart_drive"):
-            return ("ok", "PERM_DRIVE ✔ Link+Armed：摇杆/键盘/轮控实时生效（150ms 保活，固件 500ms 无帧自动停车）；"
+            return ("ok", "PERM_DRIVE ✔ Offboard+Armed：摇杆/键盘/轮控实时生效（150ms 保活，固件 500ms 无帧自动停车）；"
                     "调参与舵机标定同样允许。", True, True)
-        return "warn", "Link+Armed，但上位机驾驶保活未开启：点击「Link + Arm」开启 150ms 续期。", False, True
-    if link:
-        return "warn", "Link 但未武装：驾驶命令将返回 NOT_ARMED；调参/舵机允许。点击「Link + Arm」开始驾驶。", False, True
+        return "warn", "Offboard+Armed，但上位机驾驶保活未开启：点击「Offboard + Arm」开启 150ms 续期。", False, True
+    if offboard:
+        return "warn", "Offboard 但未武装：驾驶命令将返回 NOT_ARMED；调参/舵机允许。点击「Offboard + Arm」开始驾驶。", False, True
     if not armed:
         return ("info", f"{tel['mode_name']} 未武装：PERM_TUNE ✔ 可调参、舵机/云台标定、Level；"
-                "驾驶需切到 Link 并武装。", False, True)
+                "驾驶需切到 Offboard 并武装。", False, True)
     return ("bad", f"{tel['mode_name']} 已武装（PS2/板载控制中）：调参/舵机返回 BUSY，驾驶返回 UNSUPPORTED。"
-            "先解除武装或切到 Link。", False, tune_ok)
+            "先解除武装或切到 Offboard。", False, tune_ok)
 
 
 # ============================================================================ 自绘控件
@@ -345,7 +345,7 @@ class JoystickPad(QtWidgets.QWidget):
         p.drawText(QtCore.QRectF(0, self.height() - 16, self.width(), 14), AlignCenter, txt)
         if not self.live:
             p.setPen(QtGui.QColor("#f59e0b"))
-            p.drawText(QtCore.QRectF(0, 2, self.width(), 14), AlignCenter, "预览：未 Link+Armed，不会驱动车轮")
+            p.drawText(QtCore.QRectF(0, 2, self.width(), 14), AlignCenter, "预览：未 Offboard+Armed，不会驱动车轮")
 
 
 class ChassisCanvas(QtWidgets.QWidget):
@@ -616,6 +616,111 @@ class ScopeCanvas(QtWidgets.QWidget):
 
 
 # ============================================================================ 主窗口
+class VisionCanvas(QtWidgets.QWidget):
+    """原生 Qt 视觉叠加渲染画布（零 OpenCV 依赖）：直接绘制树莓派推送的 JPEG + Meta 检测框/死区/误差线/HUD。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMinimumSize(420, 280)
+        self._pixmap: Optional[QtGui.QPixmap] = None
+        self._meta: Optional[Dict] = None
+        self._frame_count = 0
+
+    def update_media(self, meta: Optional[Dict], jpeg: bytes) -> None:
+        self._meta = meta
+        if jpeg:
+            img = QtGui.QImage.fromData(jpeg, "JPG")
+            if not img.isNull():
+                self._pixmap = QtGui.QPixmap.fromImage(img)
+                self._frame_count += 1
+        self.update()
+
+    def clear_media(self) -> None:
+        self._pixmap = None
+        self._meta = None
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        p = QtGui.QPainter(self)
+        p.setRenderHint(Antialiasing, True)
+        p.fillRect(self.rect(), QtGui.QColor("#020617"))
+
+        if self._pixmap is None or self._pixmap.isNull():
+            p.setPen(QtGui.QColor("#64748b"))
+            p.drawText(
+                self.rect(),
+                AlignCenter,
+                "等待树莓派 UDP 视频流...\n顶部端点输入 udp://<树莓派IP>:9000 并点击连接",
+            )
+            return
+
+        # 等比缩放绘制原始 JPEG
+        pm = self._pixmap
+        pw, ph = pm.width(), pm.height()
+        rw, rh = self.width(), self.height()
+        scale = min(rw / max(1, pw), rh / max(1, ph))
+        dw, dh = pw * scale, ph * scale
+        ox, oy = (rw - dw) / 2.0, (rh - dh) / 2.0
+        target_rect = QtCore.QRectF(ox, oy, dw, dh)
+        p.drawPixmap(target_rect, pm, QtCore.QRectF(0, 0, pw, ph))
+
+        meta = self._meta or {}
+        vis = meta.get("vision") or {}
+        fw = max(1, int(vis.get("frame_w") or pw))
+        fh = max(1, int(vis.get("frame_h") or ph))
+        sx, sy = dw / fw, dh / fh
+
+        # 1. 中心十字与云台死区框
+        cx, cy = ox + dw / 2.0, oy + dh / 2.0
+        dz_w = float(vis.get("deadzone") or 0.08) * dw / 2.0
+        dz_h = float(vis.get("vert_deadzone") or 0.08) * dh / 2.0
+        p.setPen(QtGui.QPen(QtGui.QColor("#eab308"), 1, DashLine))
+        p.setBrush(NoBrush)
+        p.drawRect(QtCore.QRectF(cx - dz_w, cy - dz_h, dz_w * 2, dz_h * 2))
+        p.setPen(QtGui.QPen(QtGui.QColor("#e2e8f0"), 1))
+        p.drawLine(QtCore.QPointF(cx - 12, cy), QtCore.QPointF(cx + 12, cy))
+        p.drawLine(QtCore.QPointF(cx, cy - 12), QtCore.QPointF(cx, cy + 12))
+
+        # 2. 候选框
+        sel_idx = int(vis.get("selected_index", -1))
+        for i, b in enumerate(vis.get("boxes") or []):
+            if vis.get("has_selected") and i == sel_idx:
+                continue
+            r = QtCore.QRectF(ox + b["x"] * sx, oy + b["y"] * sy, b["w"] * sx, b["h"] * sy)
+            p.setPen(QtGui.QPen(QtGui.QColor("#38bdf8"), 1))
+            p.drawRect(r)
+
+        # 3. 选中目标（原始框 + 滤波框 + 中心误差向量）
+        if vis.get("has_selected"):
+            rb = vis.get("raw_box") or {}
+            if rb.get("w", 0) > 0 and rb.get("h", 0) > 0:
+                p.setPen(QtGui.QPen(QtGui.QColor("#93c5fd"), 1, DotLine))
+                p.drawRect(QtCore.QRectF(ox + rb["x"] * sx, oy + rb["y"] * sy, rb["w"] * sx, rb["h"] * sy))
+            sb = vis.get("selected_box") or {}
+            if sb.get("w", 0) > 0 and sb.get("h", 0) > 0:
+                col = "#ef4444" if vis.get("state") == "VETO" else ("#f59e0b" if vis.get("track_locked") else "#22c55e")
+                p.setPen(QtGui.QPen(QtGui.QColor(col), 2.5))
+                p.drawRect(QtCore.QRectF(ox + sb["x"] * sx, oy + sb["y"] * sy, sb["w"] * sx, sb["h"] * sy))
+                tx = ox + (sb["x"] + sb["w"] / 2.0) * sx
+                ty = oy + (sb["y"] + sb["h"] / 2.0) * sy
+                p.setPen(QtGui.QPen(QtGui.QColor("#f472b6"), 1.8))
+                p.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(tx, ty))
+                p.setBrush(QtGui.QColor(col))
+                p.drawEllipse(QtCore.QPointF(tx, ty), 4, 4)
+
+        # 4. 顶部半透明 HUD 条
+        hud_rect = QtCore.QRectF(ox, oy, dw, 24)
+        p.fillRect(hud_rect, QtGui.QColor(15, 23, 42, 195))
+        p.setPen(QtGui.QColor("#f8fafc"))
+        hud_text = (
+            f" Owner:{meta.get('owner', '--')} | {vis.get('detector', '--')}/{vis.get('track_mode', '--')} "
+            f"[{vis.get('state', '--')}] | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | "
+            f"P:{vis.get('target_pitch', 90)}° Y:{vis.get('target_yaw', 90)}° "
+            f"Thr:{vis.get('target_throttle', 0)} Trn:{vis.get('target_turn', 0)}"
+        )
+        p.drawText(hud_rect, AlignLeft | AlignVCenter, hud_text)
+
+
 class QtGroundStationWindow(QtWidgets.QMainWindow):
     def __init__(self, gs: GroundStation, initial_port: str = "", initial_baud: int = 115200) -> None:
         super().__init__()
@@ -628,6 +733,8 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         self._keys: set = set()
         self._last_log_seq = -1
         self._last_log_filter = ""
+        self._last_media_seq = 0
+        self._agent_synced_once = False
         self._last_mode_id = -1
         self._last_level_synced: Optional[int] = None
         self._scope_paused = False
@@ -727,7 +834,8 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         top.setSpacing(8)
         self.cmb_port = QtWidgets.QComboBox()
         self.cmb_port.setEditable(True)
-        self.cmb_port.setMinimumWidth(170)
+        self.cmb_port.setMinimumWidth(210)
+        self.cmb_port.setToolTip("直连串口（如 /dev/ttyUSB0、/dev/rfcomm0）或树莓派中继（如 udp://192.168.1.50:9000）")
         self._refresh_ports(initial_port)
         self.cmb_baud = QtWidgets.QComboBox()
         for b in (9600, 57600, 115200, 230400, 460800, 921600):
@@ -738,7 +846,7 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
 
         btn_ref = QtWidgets.QPushButton("刷新")
         btn_ref.clicked.connect(lambda: self._refresh_ports(self.cmb_port.currentText()))
-        self.btn_conn = QtWidgets.QPushButton("连接串口")
+        self.btn_conn = QtWidgets.QPushButton("连接")
         self.btn_conn.setObjectName("btnPrimary")
         self.btn_conn.clicked.connect(self._on_connect_serial)
         btn_demo = QtWidgets.QPushButton("Demo 仿真")
@@ -746,13 +854,13 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         btn_disc = QtWidgets.QPushButton("断开")
         btn_disc.clicked.connect(self._on_disconnect)
 
-        btn_link = QtWidgets.QPushButton("Link + Arm")
+        btn_link = QtWidgets.QPushButton("Offboard + Arm")
         btn_link.setObjectName("btnPrimary")
-        btn_link.setToolTip("SetMode(Link) → SetReady(1) → 开启 150ms SetDrive 保活")
+        btn_link.setToolTip("SetMode(Offboard) → SetReady(1) → 开启 150ms SetDrive 保活")
         btn_link.clicked.connect(lambda: self._safe(self.gs.enter_link_and_arm))
         btn_arm = QtWidgets.QPushButton("ARM")
         btn_arm.setObjectName("btnArm")
-        btn_arm.setToolTip("System.SetReady(1)：固件仅在 Link 模式下接受")
+        btn_arm.setToolTip("System.SetReady(1)：固件仅在 Offboard 模式下接受")
         btn_arm.clicked.connect(lambda: self._safe(lambda: self.gs.set_ready(True)))
         btn_disarm = QtWidgets.QPushButton("DISARM")
         btn_disarm.setToolTip("System.SetReady(0)：解除武装（解除后允许调参）")
@@ -762,7 +870,7 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         btn_stop.setFocusPolicy(NoFocus)
         btn_stop.clicked.connect(self._on_stop)
 
-        top.addWidget(QtWidgets.QLabel("串口"))
+        top.addWidget(QtWidgets.QLabel("端点"))
         for w in (self.cmb_port, self.cmb_baud, btn_ref, self.btn_conn, btn_demo, btn_disc):
             top.addWidget(w)
         top.addStretch(1)
@@ -814,6 +922,7 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
 
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.addTab(self._build_tab_drive(), "驾驶与执行器")
+        self.tabs.addTab(self._build_tab_vision(), "视觉与树莓派")
         self.tabs.addTab(self._build_tab_scope(), "实时示波器")
         self.tabs.addTab(self._build_tab_pid(), "PID 与标定")
         self.tabs.addTab(self._build_tab_log(), "协议日志")
@@ -844,7 +953,7 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         lay.addWidget(grp_m)
 
         # 驾驶区：Drive / Wheel 切换
-        grp_d = QtWidgets.QGroupBox("UART 驾驶（仅 Link+Armed 生效）")
+        grp_d = QtWidgets.QGroupBox("UART 驾驶（仅 Offboard+Armed 生效）")
         vd = QtWidgets.QVBoxLayout(grp_d)
         sw = QtWidgets.QHBoxLayout()
         self.btn_page_drive = QtWidgets.QPushButton("Drive 油门/转向 (0x01)")
@@ -935,7 +1044,7 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         lay.addWidget(grp_d, 1)
 
         # 执行器与标定
-        grp_s = QtWidgets.QGroupBox("执行器与标定（PERM_TUNE：未武装或 Link）")
+        grp_s = QtWidgets.QGroupBox("执行器与标定（PERM_TUNE：未武装或 Offboard）")
         gs_ = QtWidgets.QGridLayout(grp_s)
         gs_.setVerticalSpacing(8)
         self.sl_lvl, self.sp_lvl = self._make_slider_pair(
@@ -1001,7 +1110,97 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         lay.addLayout(act)
         return page
 
-    # ------------------------------------------------------------------ Tab 2：示波器
+    # ------------------------------------------------------------------ Tab 2：视觉与树莓派
+    def _build_tab_vision(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+
+        self.lbl_agent = self._banner()
+        self.lbl_agent.setText("未通过 udp:// 连接树莓派 car-agent（直连串口时可在本页下方直测二维云台）")
+        lay.addWidget(self.lbl_agent)
+
+        self.vision_canvas = VisionCanvas()
+        lay.addWidget(self.vision_canvas, 1)
+
+        grp_ctrl = QtWidgets.QGroupBox("树莓派控制权仲裁与在线调参（仅 udp:// 连 car-agent 时生效）")
+        gl = QtWidgets.QGridLayout(grp_ctrl)
+        gl.setSpacing(6)
+
+        self.btn_own_vis = QtWidgets.QPushButton("树莓派视觉主导 (vision)")
+        self.btn_own_vis.clicked.connect(lambda: self._safe(lambda: self.gs.set_agent_owner("vision")))
+        self.btn_own_pc = QtWidgets.QPushButton("PC 远程接管 (pc)")
+        self.btn_own_pc.clicked.connect(lambda: self._safe(lambda: self.gs.set_agent_owner("pc")))
+        btn_rst_tr = QtWidgets.QPushButton("复位跟踪器 (回90°)")
+        btn_rst_tr.clicked.connect(lambda: self._safe(self.gs.reset_agent_tracker))
+
+        self.cmb_tmode = QtWidgets.QComboBox()
+        self.cmb_tmode.addItems(["gimbal", "cascade", "chassis"])
+        self.sp_ykp = QtWidgets.QDoubleSpinBox()
+        self.sp_ykp.setRange(0, 200)
+        self.sp_ykp.setValue(65.0)
+        self.sp_ykd = QtWidgets.QDoubleSpinBox()
+        self.sp_ykd.setRange(0, 100)
+        self.sp_ykd.setValue(14.0)
+        self.sp_pkp = QtWidgets.QDoubleSpinBox()
+        self.sp_pkp.setRange(0, 200)
+        self.sp_pkp.setValue(50.0)
+        self.sp_pkd = QtWidgets.QDoubleSpinBox()
+        self.sp_pkd.setRange(0, 100)
+        self.sp_pkd.setValue(10.0)
+        btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
+        btn_apply_vis.setObjectName("btnPrimary")
+        btn_apply_vis.clicked.connect(
+            lambda: self._safe(
+                lambda: self.gs.set_agent_vision(
+                    track_mode=self.cmb_tmode.currentText(),
+                    yaw_kp=self.sp_ykp.value(),
+                    yaw_kd=self.sp_ykd.value(),
+                    pitch_kp=self.sp_pkp.value(),
+                    pitch_kd=self.sp_pkd.value(),
+                )
+            )
+        )
+
+        gl.addWidget(self.btn_own_vis, 0, 0, 1, 2)
+        gl.addWidget(self.btn_own_pc, 0, 2, 1, 2)
+        gl.addWidget(btn_rst_tr, 0, 4, 1, 2)
+
+        gl.addWidget(QtWidgets.QLabel("模式"), 1, 0)
+        gl.addWidget(self.cmb_tmode, 1, 1)
+        gl.addWidget(QtWidgets.QLabel("Yaw Kp/Kd"), 1, 2)
+        gl.addWidget(self.sp_ykp, 1, 3)
+        gl.addWidget(self.sp_ykd, 1, 4)
+        gl.addWidget(btn_apply_vis, 1, 5)
+
+        gl.addWidget(QtWidgets.QLabel("Pitch Kp/Kd"), 2, 2)
+        gl.addWidget(self.sp_pkp, 2, 3)
+        gl.addWidget(self.sp_pkd, 2, 4)
+        lay.addWidget(grp_ctrl)
+
+        grp_gm = QtWidgets.QGroupBox("二维云台直测（CMD_STEERING_GIMBAL 0x04，直连串口或 PC 接管下可用）")
+        hg = QtWidgets.QHBoxLayout(grp_gm)
+        self.sp_gm_p = self._make_spin(0, 180, 90, 72)
+        self.sp_gm_y = self._make_spin(0, 180, 90, 72)
+        btn_gm_send = QtWidgets.QPushButton("下发 Pitch/Yaw")
+        btn_gm_send.clicked.connect(
+            lambda: self._safe(lambda: self.gs.set_gimbal_angle(self.sp_gm_p.value(), self.sp_gm_y.value()))
+        )
+        btn_gm_mid = QtWidgets.QPushButton("双轴回中 90°")
+        btn_gm_mid.clicked.connect(self._on_gimbal_center)
+        for w in (QtWidgets.QLabel("Pitch°"), self.sp_gm_p, QtWidgets.QLabel("Yaw°"), self.sp_gm_y, btn_gm_send, btn_gm_mid):
+            hg.addWidget(w)
+        hg.addStretch(1)
+        lay.addWidget(grp_gm)
+        return page
+
+    def _on_gimbal_center(self) -> None:
+        self.sp_gm_p.setValue(90)
+        self.sp_gm_y.setValue(90)
+        self._safe(lambda: self.gs.set_gimbal_angle(90, 90))
+
+    # ------------------------------------------------------------------ Tab 3：示波器
     def _build_tab_scope(self) -> QtWidgets.QWidget:
         page = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(page)
@@ -1276,6 +1475,9 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
 
     def _on_disconnect(self) -> None:
         self._reset_drive_ui()
+        self._last_media_seq = 0
+        self._agent_synced_once = False
+        self.vision_canvas.clear_media()
         self._safe(self.gs.disconnect)
 
     def _reset_drive_ui(self) -> None:
@@ -1386,7 +1588,8 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
                        pill_style(MODE_COLORS.get(mode_id, "#334155")) if live else PILL_OFF)
         self._set_pill("arm", "ARMED" if tel["armed"] else "DISARMED",
                        pill_style("#15803d", "#ffffff", "#22c55e") if tel["armed"] else PILL_OFF)
-        self._set_pill("fs", "FAILSAFE!" if tel["failsafe"] else "FAILSAFE", PILL_BAD if tel["failsafe"] else PILL_OFF)
+        fs_label = f"FS:{tel.get('failsafe_reason_name', 'ON')}" if (tel["failsafe"] and tel.get("has_ext") and tel.get("failsafe_reason", 0) != 0) else ("FAILSAFE!" if tel["failsafe"] else "FAILSAFE")
+        self._set_pill("fs", fs_label, PILL_BAD if tel["failsafe"] else PILL_OFF)
         self._set_pill("avoid", "避障中" if tel["avoiding"] else "AVOID", PILL_WARN if tel["avoiding"] else PILL_OFF)
         self._set_pill("obs", "障碍!" if tel["obstacle"] else "OBSTACLE", PILL_BAD if tel["obstacle"] else PILL_OFF)
         self._set_pill("link", "LINK", PILL_OK if tel["link_ok"] else PILL_OFF)
@@ -1448,7 +1651,12 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         lbits = "".join("●" if tel["line_mask"] & (1 << i) else "○" for i in range(5))
         err = line_error(tel["line_mask"])
         self.card["line"].setText(f"{lbits} {'--' if err is None else f'{err:+d}'}")
-        self.card["cmd"].setText(f"{tel['throttle']:+d} / {tel['turn']:+d}")
+        if tel.get("has_ext"):
+            self.card["cmd"].setText(
+                f"T:{tel['throttle']:+d}/{tel['turn']:+d} · PWM:{tel['pwm_l']:+d}/{tel['pwm_r']:+d}"
+            )
+        else:
+            self.card["cmd"].setText(f"{tel['throttle']:+d} / {tel['turn']:+d}")
         ir = tel["ir_mask"]
         self.card["ir"].setText(f"{'■' if ir & 1 else '□'} {'■' if ir & 2 else '□'} · L{lvl}")
 
@@ -1464,6 +1672,36 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         self.btn_at.setEnabled(not at["running"])
         if at["curve_y"]:
             self.sc_tune.set_series([("Step", "#14b8a6", at["curve_y"])], ref_y=at["curve_sp"])
+
+        # ---- 视觉流与树莓派中枢状态刷新
+        if snap.get("is_udp"):
+            ag = snap.get("agent") or {}
+            owner = ag.get("owner", "--")
+            has_vis = ag.get("has_vision", False)
+            tmode = ag.get("track_mode", "--")
+            self.lbl_agent.setStyleSheet(BANNER_STYLES["ok"] if owner == "vision" else BANNER_STYLES["warn"])
+            self.lbl_agent.setText(
+                f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉插件: {'启用 (' + tmode + ')' if has_vis else '纯中继'}"
+            )
+            if ag and not self._agent_synced_once:
+                self._agent_synced_once = True
+                if tmode in ("gimbal", "cascade", "chassis"):
+                    self.cmb_tmode.setCurrentText(tmode)
+                if ag.get("yaw_kp"):
+                    self.sp_ykp.setValue(float(ag["yaw_kp"]))
+                if ag.get("yaw_kd"):
+                    self.sp_ykd.setValue(float(ag["yaw_kd"]))
+                if ag.get("pitch_kp"):
+                    self.sp_pkp.setValue(float(ag["pitch_kp"]))
+                if ag.get("pitch_kd"):
+                    self.sp_pkd.setValue(float(ag["pitch_kd"]))
+            mseq, mmeta, mjpeg = self.gs.latest_media()
+            if mseq != self._last_media_seq:
+                self._last_media_seq = mseq
+                self.vision_canvas.update_media(mmeta, mjpeg)
+        else:
+            self.lbl_agent.setStyleSheet(BANNER_STYLES["off"])
+            self.lbl_agent.setText("未通过 udp:// 连接树莓派 car-agent（直连串口时可在本页下方直测二维云台）")
 
         # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
         flt = self.cmb_log.currentText()

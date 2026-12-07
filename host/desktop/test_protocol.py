@@ -66,6 +66,34 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(t["speed_l"], 12)
         self.assertEqual(t["speed_r"], -8)
 
+    def test_telemetry_extended_24b_and_v1_compat(self):
+        p24 = proto.encode_telemetry_payload(
+            3, proto.FLAG_ARMED | proto.FLAG_LINK, 25, -10, 650, 1, 0x04, 1500, 120, 115,
+            failsafe_reason=2, level=60, flags2=proto.FLAG2_CLOSED_LOOP | proto.FLAG2_HAS_GIMBAL_YAW,
+            pwm_l=32, pwm_r=-28, pitch_deg=85, yaw_deg=105, sonar_deg=90,
+        )
+        self.assertEqual(len(p24), 24)
+        t = proto.decode_telemetry(p24)
+        self.assertIsNotNone(t)
+        self.assertTrue(t["has_ext"])
+        self.assertEqual(t["failsafe_reason"], 2)
+        self.assertEqual(t["level"], 60)
+        self.assertEqual(t["flags2"], proto.FLAG2_CLOSED_LOOP | proto.FLAG2_HAS_GIMBAL_YAW)
+        self.assertEqual(t["pwm_l"], 32)
+        self.assertEqual(t["pwm_r"], -28)
+        self.assertEqual(t["pitch_deg"], 85)
+        self.assertEqual(t["yaw_deg"], 105)
+        self.assertEqual(t["sonar_deg"], 90)
+
+        p16 = proto.encode_telemetry_payload(3, 1, 10, 0, 500, 0, 0, 0, 0, 0, v1_only=True)
+        self.assertEqual(len(p16), 16)
+        t16 = proto.decode_telemetry(p16)
+        self.assertIsNotNone(t16)
+        self.assertFalse(t16["has_ext"])
+        self.assertEqual(t16["pitch_deg"], proto.ANGLE_INVALID)
+        self.assertEqual(t16["yaw_deg"], proto.ANGLE_INVALID)
+        self.assertEqual(t16["sonar_deg"], proto.ANGLE_INVALID)
+
     def test_parser_resync_after_bad_crc(self):
         good = proto.encode_request(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, 7)
         bad = bytearray(good)

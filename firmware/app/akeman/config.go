@@ -15,11 +15,11 @@ import (
 // 由 PCB V2 设计与实车标定固定。
 //
 // AkeMan 是完整底盘：阿克曼混控 + 转向舵机、MPU6050 yaw、前向 IR 与扫描
-// 声呐，因此开放 Manual、Line、Auto 避障与上位机 Link 四种模式。
+// 声呐，因此开放 RC、AutoLine、AutoAvoid 与外部接管 Offboard 四种模式。
 // 单位：速度/转向为百分比（[0,100] 或 [-100,100]），舵机脉宽 ns，距离 mm，
 // 角度 0.01°，时间 ms；PID 增益 ×1000。
 var cfg = control.Config{
-	DefaultMode:      control.MODE_MANUAL,       // 上电手动，操作员显式武装
+	DefaultMode:      control.MODE_RC,           // 上电手动，操作员显式武装
 	Chassis:          control.CHASSIS_ACKERMANN, // 阿克曼：内轮按转向比例减速
 	AllowAuto:        true,                      // 有 IR/IMU，支持自动避障
 	AllowLink:        true,
@@ -82,7 +82,7 @@ var cfg = control.Config{
 		ControlPeriodMs: 50, // 调度器 tick%5 = 50ms
 	},
 
-	StopOnLinkLoss: true, // PS2 连续失败锁存时同时 disarm；Link 超时总是 disarm
+	StopOnLinkLoss: true, // PS2 连续失败锁存时同时 disarm；Offboard 链路超时总是 disarm
 	LinkTimeoutMs:  500,  // Link 超过 500ms 无驾驶命令即判定失联
 }
 

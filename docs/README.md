@@ -33,7 +33,8 @@
 | [`vision-tracking-filter.md`](vision-tracking-filter.md) | ✅ 当前 | 视觉跟踪三层防抖滤波（One-Euro 框滤波、施密特死区滞回、油门斜率限幅与急停旁路）与连续时间 PD 原理及调参指南 |
 | [`vision-2d-gimbal-cascade.md`](vision-2d-gimbal-cascade.md) | ✅ 当前 | `vision/` 四柱分层目录重构、二维云台（Pitch+Yaw）快内环 + 差速底盘串级慢外环原理、`CMD_STEERING_GIMBAL` 协议、USB/OV5647 选型与 `VFOVDeg` 30 秒标定 |
 | [`yolo-optimization-plan.md`](yolo-optimization-plan.md) | ✅ 当前 | YOLOv8n 静态 INT8 量化、256 分辨率瘦身、YOLO11n/NCNN 评估方案与 `scripts/quantize-yolo-int8.py` |
-| [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical Tkinter 上位机与协议对应 |
+| [`host-architecture.md`](host-architecture.md) | ✅ 当前 | **上位机可插拔三层架构与 `pkg/relay` 中继协议设计**（模式 A/B/C、UDP 14B 分片复用、Meta+JPEG、`edge/agent` 仲裁与目录收口一览） |
+| [`../host/desktop/README.md`](../host/desktop/README.md) | ✅ 当前 | canonical 原生 Qt 桌面上位机（支持串口直连与树莓派 `udp://`） |
 | [`../host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md) | ✅ 当前 | HC-05 AT 配置、rfcomm 绑定与 Ping 链路测试 |
 
 状态含义：✅ 已创建并与当前代码核对。`verification.md` 中的实车项仍全部

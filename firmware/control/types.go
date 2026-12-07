@@ -1,18 +1,20 @@
 // Package control 是双车共用控制逻辑（纯 Go，主机可 go test）。
 package control
 
-// Mode 是顶层运行模式。
-type Mode uint8
+import "github.com/zombie-k/tinygo/pkg/protocol"
+
+// Mode 是顶层运行模式（类型别名直接指向 pkg/protocol.Mode，全仓单一真相源）。
+type Mode = protocol.Mode
 
 const (
-	// MODE_MANUAL 手动：PS2 直接驾驶，前向 IR 只限制前进速度。
-	MODE_MANUAL Mode = iota
-	// MODE_LINE 循迹：五路传感器误差 + PID 转向。
-	MODE_LINE
-	// MODE_AUTO 自动避障：定速巡航 + 非阻塞扫描避障 FSM（需 AllowAuto）。
-	MODE_AUTO
-	// MODE_LINK 上位机接管：只接受 Host 的 DriveSet/WheelSet（需 AllowLink）。
-	MODE_LINK
+	// MODE_RC 本地遥控：实体 PS2 手柄直接驾驶，前向 IR 只限制前进速度。
+	MODE_RC Mode = protocol.MODE_RC
+	// MODE_AUTO_LINE 板载自主循迹：五路传感器误差 + PID 转向。
+	MODE_AUTO_LINE Mode = protocol.MODE_AUTO_LINE
+	// MODE_AUTO_AVOID 板载自主避障：定速巡航 + 非阻塞扫描避障 FSM（需 AllowAuto）。
+	MODE_AUTO_AVOID Mode = protocol.MODE_AUTO_AVOID
+	// MODE_OFFBOARD 外部接管：交权给外部主机（PC / 树莓派），只接受外部 DriveSet/WheelSet（需 AllowLink）。
+	MODE_OFFBOARD Mode = protocol.MODE_OFFBOARD
 )
 
 // ChassisKind 选择该车的驱动混控方式。
@@ -57,27 +59,27 @@ const (
 	AVOID_TURN_ARC
 )
 
-// FailsafeReason 记录停车/失联的原因，供显示与上位机诊断。
-type FailsafeReason uint8
+// FailsafeReason 记录停车/失联的原因（类型别名直接指向 pkg/protocol.FailsafeReason，全仓单一真相源）。
+type FailsafeReason = protocol.FailsafeReason
 
 const (
 	// FAILSAFE_NONE 无故障。
-	FAILSAFE_NONE FailsafeReason = iota
+	FAILSAFE_NONE FailsafeReason = protocol.FAILSAFE_NONE
 	// FAILSAFE_DISARMED 操作员经 Stop 原语锁存（PS2 SELECT 或上位机 Stop）；
 	// 上电未武装是 Failsafe=false/Reason=None，不在本状态。
-	FAILSAFE_DISARMED
+	FAILSAFE_DISARMED FailsafeReason = protocol.FAILSAFE_DISARMED
 	// FAILSAFE_PS2_LOST PS2 连续读取失败（曾成功连接过才锁存）。
-	FAILSAFE_PS2_LOST
-	// FAILSAFE_LINK_LOST Link 模式下上位机超时。
-	FAILSAFE_LINK_LOST
-	// FAILSAFE_MODE_CHANGE SetMode 收到越界模式号（>MODE_LINK）并回退 Manual 时锁存。
-	FAILSAFE_MODE_CHANGE
+	FAILSAFE_PS2_LOST FailsafeReason = protocol.FAILSAFE_PS2_LOST
+	// FAILSAFE_LINK_LOST Offboard 模式下上位机超时。
+	FAILSAFE_LINK_LOST FailsafeReason = protocol.FAILSAFE_LINK_LOST
+	// FAILSAFE_MODE_CHANGE SetMode 收到越界模式号（>MODE_OFFBOARD）并回退 RC 时锁存。
+	FAILSAFE_MODE_CHANGE FailsafeReason = protocol.FAILSAFE_MODE_CHANGE
 	// FAILSAFE_PROTOCOL 上位机协议错误（预留给 comm 层；control 当前不设置）。
-	FAILSAFE_PROTOCOL
+	FAILSAFE_PROTOCOL FailsafeReason = protocol.FAILSAFE_PROTOCOL
 	// FAILSAFE_STALL 编码器闭环检测到堵转：PWM 持续偏高但轮子没有脉冲。
 	// 由 control.Update 在 SpeedState 锁存后设置，并立即撤销武装；只有
 	// START/SetReady(true) 能清除。
-	FAILSAFE_STALL
+	FAILSAFE_STALL FailsafeReason = protocol.FAILSAFE_STALL
 )
 
 // ServoConfig 保存转向舵机的脉宽标定，单位全部为 ns。
@@ -96,8 +98,8 @@ type ServoConfig struct {
 type Config struct {
 	DefaultMode      Mode        // 上电初始模式
 	Chassis          ChassisKind // 驱动混控方式
-	AllowAuto        bool        // 是否允许进入 Auto
-	AllowLink        bool        // 是否允许进入 Link
+	AllowAuto        bool        // 是否允许进入 AutoAvoid
+	AllowLink        bool        // 是否允许进入 Offboard
 	HasSteeringServo bool        // 是否有转向舵机
 	HasIMU           bool        // 是否有 MPU6050
 	HasEncoders      bool        // 是否有正交编码器（无编码器车型禁止上位机开启速度闭环）
@@ -122,7 +124,7 @@ type Config struct {
 	TurnToleranceCentiDeg     int32 // 到达判据容差（0.01°）
 	YawSign                   int32 // +1/-1 对齐 yaw 与转向方向；0 关闭 yaw 判据
 
-	// 直行航向保持（Auto 模式 Idle 巡航时用 IMU 修正无编码器左右轮转速差）。
+	// 直行航向保持（AutoAvoid 模式 Idle 巡航时用 IMU 修正无编码器左右轮转速差）。
 	// HeadingHoldKp <= 0 时关闭，保持开环直通兼容。
 	HeadingHoldKp               int32 // 比例增益：turn = err_centideg * Kp / 10000
 	HeadingHoldKi               int32 // 积分增益：自动吸收左右电机固有转速差（0=纯比例）
@@ -141,19 +143,19 @@ type Config struct {
 	// 其余量在 NewSpeedState 中归一化；两车 config.go 显式给出标定值。
 	Speed SpeedConfig
 
-	StopOnLinkLoss bool  // PS2 掉线锁存时是否额外 disarm；Link 超时总是 disarm
-	LinkTimeoutMs  int64 // Link 无格式正确驾驶帧的超时（ms）；<=0 时使用默认 500ms
+	StopOnLinkLoss bool  // PS2 掉线锁存时是否额外 disarm；Offboard 链路超时总是 disarm
+	LinkTimeoutMs  int64 // Offboard 无格式正确驾驶帧的超时（ms）；<=0 时使用默认 500ms
 }
 
 // Safety 是锁存式安全门。Armed 表示操作员意图；Failsafe 锁存一个停车原因。
-// START/SetReady(true) 清除全部锁存并武装；进入 Link 只清除 PS2Lost 但不武装；
+// START/SetReady(true) 清除全部锁存并武装；进入 Offboard 只清除 PS2Lost 但不武装；
 // PS2 恢复只清除 PS2Lost，且不会自动重新武装。
 type Safety struct {
 	Armed    bool           // 操作员已武装
 	Failsafe bool           // 有锁存的故障/停车原因
 	Reason   FailsafeReason // 锁存原因
 	PS2OK    bool           // 最近一次 PS2 读取是否成功
-	HostOK   bool           // Link 模式下上位机是否在线
+	HostOK   bool           // Offboard 模式下上位机是否在线
 }
 
 // PS2Input 是一帧 PS2 接收机采样。Buttons 是当前按下的按钮，Pressed 是自
@@ -171,7 +173,7 @@ type PS2Input struct {
 	Pressed   uint16 // 本 tick 新按下的按钮（单 tick 脉冲）
 }
 
-// HostInput 是 UART Link 收到的最新驾驶命令。Link 模式下 comm 处理器锁存
+// HostInput 是 UART Offboard 收到的最新驾驶命令。Offboard 模式下 comm 处理器锁存
 // 最后一条被接受的 Drive/Wheel 命令并每 tick 重放，因此 DriveSet/WheelSet
 // 可能描述的是锁存命令，而非本 tick 新收到的帧。
 type HostInput struct {
@@ -206,7 +208,7 @@ type Inputs struct {
 	// EncValid 只在硬件真正读取编码器增量的 tick 为真（每 5 个 10ms tick，
 	// 即 50ms）。速度环只在 EncValid 时推进，其余 tick 保持上周期 PWM。
 	EncValid bool
-	Host     HostInput // Link 命令
+	Host     HostInput // Offboard 命令
 }
 
 // FrameFlags 为 DriveFrame 附加显示/遥测信息。
@@ -241,7 +243,7 @@ type DriveFrame struct {
 	PWML       int16      // 左轮最终 PWM [-100,100]；闭环关闭时等于 Left
 	PWMR       int16      // 右轮最终 PWM [-100,100]；闭环关闭时等于 Right
 	Steering   int16      // 转向舵机指令 [-100,100]
-	SonarAngle int16      // 声呐舵机角度 [0,180]；-1 表示保持不动（仅 Link）
+	SonarAngle int16      // 声呐舵机角度 [0,180]；-1 表示保持不动（仅 Offboard）
 	Flags      FrameFlags // 显示/遥测标志
 }
 
@@ -310,7 +312,7 @@ type State struct {
 	PS2FailCount     uint8      // 连续 PS2 读取失败次数
 	PS2EverConnected bool       // PS2 是否成功读过帧（区分“未接”与“掉线”）
 	TelemetryEnabled bool       // 是否发送遥测
-	LinkStartMs      int64      // 进入 Link 的时间戳（ms）
+	LinkStartMs      int64      // 进入 Offboard 的时间戳（ms）
 	HeadingKp        int32      // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
 	HeadingKi        int32      // 运行时 Auto 航向保持 Ki
 	HeadingDeadband  int32      // 运行时 Auto 航向保持死区（0.01°）
@@ -330,7 +332,7 @@ func NewState(cfg Config) State {
 	}
 }
 
-// SetHeadingHold 在线更新 Auto 巡航 IMU 航向保持参数并清零积分，避免旧积分跳变。
+// SetHeadingHold 在线更新 AutoAvoid 巡航 IMU 航向保持参数并清零积分，避免旧积分跳变。
 func (st *State) SetHeadingHold(kp, ki, deadbandCentiDeg int32) {
 	st.HeadingKp = kp
 	st.HeadingKi = ki
@@ -346,8 +348,8 @@ const (
 	PERM_READ HostPermission = iota
 	// PERM_STOP 停车/急停，总是允许。
 	PERM_STOP
-	// PERM_TUNE 调参与执行器测试，仅未武装或 Link 模式允许。
+	// PERM_TUNE 调参与执行器测试，仅未武装或 Offboard 模式允许。
 	PERM_TUNE
-	// PERM_DRIVE 驾驶命令，仅 Link 模式允许（且还需已武装）。
+	// PERM_DRIVE 驾驶命令，仅 Offboard 模式允许（且还需已武装）。
 	PERM_DRIVE
 )

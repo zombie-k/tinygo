@@ -1,7 +1,7 @@
-// Command gamepad 用 Switch/Xbox 手柄在 Link 模式下以 20Hz 驱动小车。
+// Command gamepad 用 Switch/Xbox 手柄在 Offboard 模式下以 20Hz 驱动小车。
 //
-// 串口默认 /dev/rfcomm0 @115200；使用前必须先用 host/ioctl 进入 Link 并
-// 武装（ioctl -port /dev/rfcomm0 mode link；ioctl ... arm 1）。
+// 串口默认 /dev/rfcomm0 @115200；使用前必须先用 host/ioctl 进入 Offboard 并
+// 武装（ioctl -port /dev/rfcomm0 mode offboard；ioctl ... arm 1）。
 // 之后每个 50ms tick 都发一帧 Chassis.SetDrive（摇杆不动也发），固件锁存
 // 最后驱动并在 500ms 无新帧时超时停车，因此本程序退出或蓝牙掉线都会自动
 // 停车；退出前还会尽力补发 System.Stop。未满足 Link+armed 时固件返回
@@ -19,7 +19,8 @@ import (
 	"time"
 
 	"github.com/simulatedsimian/joystick"
-	"github.com/zombie-k/tinygo/host/link"
+	"github.com/zombie-k/tinygo/pkg/protocol"
+	"github.com/zombie-k/tinygo/pkg/transport"
 )
 
 const (
@@ -47,7 +48,7 @@ func main() {
 		log.Fatalf("手柄轴数不足: 需要轴 %d，实际 %d", AXIS_X, js.AxisCount())
 	}
 
-	conn, err := link.Open(*port, *baud, time.Second)
+	conn, err := transport.Open(*port, *baud, time.Second)
 	if err != nil {
 		log.Fatalf("无法连接小车 (%s): %v", *port, err)
 	}
@@ -63,7 +64,7 @@ func main() {
 		}
 	}()
 
-	log.Println("开始控制! 请先用 ioctl 进入 Link 并 arm。按 Ctrl+C 退出...")
+	log.Println("开始控制! 请先用 ioctl 进入 Offboard 并 arm。按 Ctrl+C 退出...")
 
 	// 初值取 1：摇杆回中映射为 0，首轮一般会打印一行初始状态。注意帧是
 	// 每 tick 都发的，这两个变量只影响日志是否刷新，不影响控制。
@@ -94,9 +95,9 @@ loop:
 		throttle := mapping(-int(state.AxisData[AXIS_Y]))
 		turn := mapping(int(state.AxisData[AXIS_X]))
 
-		// 每 tick 都发，即使数值未变：固件 Link 超时是 500ms，“仅变化时发送”
+		// 每 tick 都发，即使数值未变：固件 Offboard 链路超时是 500ms，“仅变化时发送”
 		// 会让车在摇杆保持不动时误判掉线而停车。
-		frame := link.DriveFrame(conn.NextSeq(), int8(throttle), int8(turn))
+		frame := protocol.DriveFrame(conn.NextSeq(), int8(throttle), int8(turn))
 		if err := conn.Send(frame); err != nil {
 			log.Printf("发送失败: %v", err)
 			break
@@ -108,8 +109,8 @@ loop:
 	}
 
 	// 退出前尽力补一帧急停（固件收到后停车并 disarm）；发送失败也不阻塞退出，
-	// 因为 500ms Link 超时是最终兜底。
-	_ = conn.Send(link.StopFrame(conn.NextSeq()))
+	// 因为 500ms Offboard 链路超时是最终兜底。
+	_ = conn.Send(protocol.StopFrame(conn.NextSeq()))
 	fmt.Println()
 }
 

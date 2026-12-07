@@ -1,0 +1,419 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zombie-k/tinygo/pkg/protocol"
+	"github.com/zombie-k/tinygo/pkg/relay"
+	"github.com/zombie-k/tinygo/pkg/transport"
+)
+
+type fakeCarPort struct {
+	mu     sync.Mutex
+	sent   []protocol.Frame
+	rxCh   chan protocol.Frame
+	seq    uint8
+	closed bool
+}
+
+func newFakeCarPort() *fakeCarPort {
+	return &fakeCarPort{rxCh: make(chan protocol.Frame, 32)}
+}
+
+func (f *fakeCarPort) Send(fr protocol.Frame) error {
+	f.mu.Lock()
+	f.sent = append(f.sent, fr)
+	f.mu.Unlock()
+	// 自动模拟 STM32 对所有 REQ 回 OK RSP
+	if fr.Type == protocol.TYPE_REQ {
+		rsp := protocol.Frame{
+			Type:    protocol.TYPE_RSP,
+			Dev:     fr.Dev,
+			Cmd:     fr.Cmd,
+			Seq:     fr.Seq,
+			Len:     1,
+			Payload: [protocol.MAX_PAYLOAD]byte{protocol.RESULT_OK},
+		}
+		select {
+		case f.rxCh <- rsp:
+		default:
+		}
+	}
+	return nil
+}
+
+func (f *fakeCarPort) Poll(wait time.Duration) (protocol.Frame, bool, error) {
+	select {
+	case fr := <-f.rxCh:
+		return fr, true, nil
+	case <-time.After(wait):
+		return protocol.Frame{}, false, nil
+	}
+}
+
+func (f *fakeCarPort) NextSeq() uint8 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	return f.seq
+}
+
+func (f *fakeCarPort) Close() error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeCarPort) lastSent() (protocol.Frame, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sent) == 0 {
+		return protocol.Frame{}, false
+	}
+	return f.sent[len(f.sent)-1], true
+}
+
+type fakeVisionHooks struct {
+	mu        sync.Mutex
+	trackMode string
+	yawKp     float64
+	yawKd     float64
+	pitchKp   float64
+	pitchKd   float64
+	resets    int
+}
+
+func (v *fakeVisionHooks) Status() (string, float64, float64, float64, float64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.trackMode, v.yawKp, v.yawKd, v.pitchKp, v.pitchKd
+}
+
+func (v *fakeVisionHooks) ApplyTuning(cmd relay.AgentCmd) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if cmd.TrackMode != "" {
+		v.trackMode = cmd.TrackMode
+	}
+	if cmd.YawKp != nil {
+		v.yawKp = *cmd.YawKp
+	}
+	if cmd.YawKd != nil {
+		v.yawKd = *cmd.YawKd
+	}
+	if cmd.PitchKp != nil {
+		v.pitchKp = *cmd.PitchKp
+	}
+	if cmd.PitchKd != nil {
+		v.pitchKd = *cmd.PitchKd
+	}
+	return nil
+}
+
+func (v *fakeVisionHooks) ResetTracker() {
+	v.mu.Lock()
+	v.resets++
+	v.mu.Unlock()
+}
+
+func TestHubRelayArbitrationStopPreemptAndLiveTuning(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal", yawKp: 65, yawKd: 14, pitchKp: 50, pitchKd: 10}
+	hub, err := NewHub(car, "127.0.0.1:0", vh)
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	if hub.Owner() != relay.OwnerVision {
+		t.Fatalf("expected default owner=vision, got %s", hub.Owner())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// 通过 pkg/transport 的 udp:// 透明连接 Hub
+	pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+	if err != nil {
+		t.Fatalf("transport.Open udp: %v", err)
+	}
+	defer pc.Close()
+
+	// 1. 视觉主导期间，只读 Ping 放行，但运动指令 Drive 必须被仲裁拒绝（RESULT_BUSY）
+	rsp, err := pc.Request(protocol.PingFrame(pc.NextSeq()))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("ping failed under vision owner: rsp=%+v err=%v", rsp, err)
+	}
+	rsp, err = pc.Request(protocol.DriveFrame(pc.NextSeq(), 20, 0))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_BUSY {
+		t.Fatalf("drive under vision owner want RESULT_BUSY, got rsp=%+v err=%v", rsp, err)
+	}
+
+	// 2. 在线调参 AGENT_CMD 生效
+	newKp := 72.0
+	rspCh := make(chan relay.AgentRsp, 2)
+	pc.SetAgentStatusHandler(func(ar relay.AgentRsp) {
+		select {
+		case rspCh <- ar:
+		default:
+		}
+	})
+	if err := pc.SendAgentCmd(relay.AgentCmd{Op: relay.OpSetVision, TrackMode: "cascade", YawKp: &newKp}); err != nil {
+		t.Fatalf("SendAgentCmd: %v", err)
+	}
+	// 触发一次 Poll 消费 UDP 响应
+	_, _, _ = pc.Poll(100 * time.Millisecond)
+	select {
+	case ar := <-rspCh:
+		if !ar.OK || ar.TrackMode != "cascade" || ar.YawKp != 72 {
+			t.Fatalf("unexpected AgentRsp: %+v", ar)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for AgentRsp")
+	}
+
+	// 3. 急停最高优先级：抢占控制权切回 PC 并把 STOP 送到 STM32
+	rsp, err = pc.Request(protocol.StopFrame(pc.NextSeq()))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("stop failed: rsp=%+v err=%v", rsp, err)
+	}
+	if hub.Owner() != relay.OwnerPC {
+		t.Fatalf("expected STOP to preempt owner to pc, got %s", hub.Owner())
+	}
+
+	// 4. 切回 PC 后，驾驶命令应直通 STM32 返回 RESULT_OK
+	rsp, err = pc.Request(protocol.DriveFrame(pc.NextSeq(), 25, 10))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("drive under pc owner failed: rsp=%+v err=%v", rsp, err)
+	}
+}
+
+func (f *fakeCarPort) sentSnapshot() []protocol.Frame {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]protocol.Frame, len(f.sent))
+	copy(out, f.sent)
+	return out
+}
+
+func TestHubModeCStandaloneZeroUDPOverhead(t *testing.T) {
+	car := newFakeCarPort()
+	hub, err := NewHub(car, "", nil)
+	if err != nil {
+		t.Fatalf("NewHub Mode C: %v", err)
+	}
+	if hub.LocalUDPAddr() != "" {
+		t.Fatalf("expected empty UDP addr in Mode C, got %q", hub.LocalUDPAddr())
+	}
+	if has, _ := hub.HasVideoSubscribers(); has {
+		t.Fatal("Mode C should never report video subscribers")
+	}
+}
+
+func TestHubStopPreemptsVisionStartupRace(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal", yawKp: 65, yawKd: 14, pitchKp: 50, pitchKd: 10}
+	hub, err := NewHub(car, "127.0.0.1:0", vh)
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+	if err != nil {
+		t.Fatalf("transport.Open udp: %v", err)
+	}
+	defer pc.Close()
+
+	// 等视觉循环刚发出第 1 帧启动帧后立即急停（此时仍处于 OffboardStartupFrames 帧间 sleep 窗口内）
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(car.sentSnapshot()) >= 1 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if rsp, err := pc.Request(protocol.StopFrame(pc.NextSeq())); err != nil || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("STOP failed: rsp=%+v err=%v", rsp, err)
+	}
+	// 等待足够长的时间，确认残留的启动帧（特别是 ArmFrame）绝不会被继续下发
+	time.Sleep(80 * time.Millisecond)
+
+	frames := car.sentSnapshot()
+	stopIdx := -1
+	for i, f := range frames {
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_STOP {
+			stopIdx = i
+		}
+	}
+	if stopIdx < 0 {
+		t.Fatal("expected CMD_SYSTEM_STOP to be sent to STM32")
+	}
+	if stopIdx != len(frames)-1 {
+		t.Fatalf("unexpected frames sent after STOP: stopIdx=%d total=%d tail=%+v", stopIdx, len(frames), frames[stopIdx+1:])
+	}
+}
+
+func TestHubMultiPeerReassemblyIsolated(t *testing.T) {
+	car := newFakeCarPort()
+	hub, err := NewHub(car, "127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	raddr, err := net.ResolveUDPAddr("udp", hub.LocalUDPAddr())
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	c1, err := net.DialUDP("udp", nil, raddr)
+	if err != nil {
+		t.Fatalf("dial c1: %v", err)
+	}
+	defer c1.Close()
+	c2, err := net.DialUDP("udp", nil, raddr)
+	if err != nil {
+		t.Fatalf("dial c2: %v", err)
+	}
+	defer c2.Close()
+
+	// 两个客户端使用相同的 FrameID=1 交错发送超 MTU 的多片 AGENT_CMD（用 JSON 空白填充超过 1200B）
+	pad := strings.Repeat(" ", relay.DefaultMTU+100)
+	p1 := []byte(`{"op":"get_state"}` + pad)
+	p2 := []byte(`{"op":"unknown_peer2"}` + pad)
+	chunks1, err := relay.Split(relay.ChanAgentCmd, 1, p1, relay.DefaultMTU)
+	if err != nil || len(chunks1) < 2 {
+		t.Fatalf("split p1: len=%d err=%v", len(chunks1), err)
+	}
+	chunks2, err := relay.Split(relay.ChanAgentCmd, 1, p2, relay.DefaultMTU)
+	if err != nil || len(chunks2) < 2 {
+		t.Fatalf("split p2: len=%d err=%v", len(chunks2), err)
+	}
+
+	// 交错发送：c1[0], c2[0], c1[1], c2[1]
+	_, _ = c1.Write(chunks1[0])
+	_, _ = c2.Write(chunks2[0])
+	_, _ = c1.Write(chunks1[1])
+	_, _ = c2.Write(chunks2[1])
+
+	readRsp := func(conn *net.UDPConn) relay.AgentRsp {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, relay.MaxPacketBytes)
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatalf("read rsp: %v", err)
+		}
+		pkt, err := relay.DecodeChunk(buf[:n])
+		if err != nil || pkt.Channel != relay.ChanAgentRsp {
+			t.Fatalf("decode rsp: pkt=%+v err=%v", pkt, err)
+		}
+		var rsp relay.AgentRsp
+		if err := json.Unmarshal(pkt.Payload, &rsp); err != nil {
+			t.Fatalf("unmarshal rsp: %v", err)
+		}
+		return rsp
+	}
+
+	rsp1 := readRsp(c1)
+	rsp2 := readRsp(c2)
+	if !rsp1.OK {
+		t.Fatalf("peer1 expected OK get_state, got %+v", rsp1)
+	}
+	if rsp2.OK || !strings.Contains(rsp2.Error, "unknown_peer2") {
+		t.Fatalf("peer2 expected isolated unknown_peer2 error, got %+v", rsp2)
+	}
+}
+
+func TestHubMediaEventDrivenDelivery(t *testing.T) {
+	car := newFakeCarPort()
+	hub, err := NewHub(car, "127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+	if err != nil {
+		t.Fatalf("transport.Open udp: %v", err)
+	}
+	defer pc.Close()
+
+	mediaCh := make(chan relay.MediaFrame, 2)
+	pc.SetMediaHandler(func(mf relay.MediaFrame) {
+		select {
+		case mediaCh <- mf:
+		default:
+		}
+	})
+
+	// 等订阅包抵达 Hub
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if ok, _ := hub.HasVideoSubscribers(); ok {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ok, _ := hub.HasVideoSubscribers(); !ok {
+		t.Fatal("expected video subscriber to be registered")
+	}
+
+	wantJPEG := []byte{0xFF, 0xD8, 0x11, 0x22, 0xFF, 0xD9}
+	hub.PublishMedia(relay.MediaFrame{
+		Meta: relay.FrameMeta{TimestampMs: 123456, Owner: relay.OwnerPC},
+		JPEG: wantJPEG,
+	})
+
+	// 触发 Poll 接收 UDP 数据并回调 onMedia
+	_, _, _ = pc.Poll(100 * time.Millisecond)
+	select {
+	case got := <-mediaCh:
+		if got.Meta.TimestampMs != 123456 || !bytes.Equal(got.JPEG, wantJPEG) {
+			t.Fatalf("unexpected media frame: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for event-driven media frame")
+	}
+}

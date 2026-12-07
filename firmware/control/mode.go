@@ -78,7 +78,7 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	UpdateSafety(st, in, cfg, nowMs)
 
 	// Line.Active 是只读状态位，与模式无关：每 tick 都按 Line 输入刷新，
-	// 使 Manual/Auto/Link 的状态与遥测也能看到实时见线情况。Line 模式
+	// 使 RC/AutoAvoid/Offboard 的状态与遥测也能看到实时见线情况。AutoLine 模式
 	// 随后由 UpdateLine 用同一输入再次更新，结果一致。
 	st.Line.Active = lineSensorActive(in.Line)
 
@@ -90,17 +90,17 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 
 	var f DriveFrame
 	switch st.Mode {
-	case MODE_LINE:
+	case MODE_AUTO_LINE:
 		f = updateLine(st, in, cfg, nowMs)
-	case MODE_AUTO:
+	case MODE_AUTO_AVOID:
 		f = updateAuto(st, in, cfg, nowMs)
-	case MODE_LINK:
+	case MODE_OFFBOARD:
 		f = updateLink(in, cfg)
-	case MODE_MANUAL:
+	case MODE_RC:
 		f = updateManual(st, in, cfg)
 	default:
-		// 模式被破坏/未知：回退 Manual 并 disarm。
-		SetMode(st, cfg, MODE_MANUAL, nowMs)
+		// 模式被破坏/未知：回退 RC 并 disarm。
+		SetMode(st, cfg, MODE_RC, nowMs)
 		f = updateManual(st, in, cfg)
 	}
 
@@ -148,32 +148,32 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 }
 
 // handleButtons 应用一帧 PS2 按钮。SELECT 是电平触发且优先级最高：它是
-// 急停，在 Link 下还会退出 Link，并返回 true 让 Update 在帧上置 FLAG_STOPPED。
+// 急停，在 Offboard 下还会退出 Offboard，并返回 true 让 Update 在帧上置 FLAG_STOPPED。
 // 其余按键都通过 Pressed 边沿触发，长按只生效一次（Pressed 必须是单 tick
 // 脉冲，见 PS2Input）。in.SuppressStart 时非 Link 路径的 START 被忽略，
 // 使同一 tick 的上位机 Stop 保持最终。
 func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool) {
 	if in.PS2.Buttons&BTN_SELECT != 0 {
 		Stop(st, nowMs)
-		if st.Mode == MODE_LINK {
-			// 急停直接退出 Link。Stop 刚保持了链路，这里由 SetMode 丢弃，
+		if st.Mode == MODE_OFFBOARD {
+			// 急停直接退出 Offboard。Stop 刚保持了链路，这里由 SetMode 丢弃，
 			// 之后操作员必须用 START 重新武装。
-			SetMode(st, cfg, MODE_MANUAL, nowMs)
+			SetMode(st, cfg, MODE_RC, nowMs)
 		}
 		return true
 	}
 
-	if st.Mode == MODE_LINK {
-		// Link 下忽略 START：武装由上位机负责。模式键会退出 Link 并由
-		// SetMode 完成 disarm；不支持 Auto 的车型（AllowAuto=false）忽略 R1/Square，
-		// 避免 Arcade/follow 在 Link 模式下误触导致意外退回 Manual。
+	if st.Mode == MODE_OFFBOARD {
+		// Offboard 下忽略 START：武装由上位机负责。模式键会退出 Offboard 并由
+		// SetMode 完成 disarm；不支持 AutoAvoid 的车型（AllowAuto=false）忽略 R1/Square，
+		// 避免 Arcade/follow 在 Offboard 模式下误触导致意外退回 RC。
 		switch {
 		case in.PS2.Pressed&BTN_L1 != 0:
-			SetMode(st, cfg, MODE_MANUAL, nowMs)
+			SetMode(st, cfg, MODE_RC, nowMs)
 		case in.PS2.Pressed&BTN_L2 != 0:
-			SetMode(st, cfg, MODE_LINE, nowMs)
+			SetMode(st, cfg, MODE_AUTO_LINE, nowMs)
 		case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
-			SetMode(st, cfg, MODE_AUTO, nowMs)
+			SetMode(st, cfg, MODE_AUTO_AVOID, nowMs)
 		}
 		return
 	}
@@ -197,11 +197,11 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 	// 保持 disarm。SetMode 会停掉各模式控制器，因此切换后必须重新按 START。
 	switch {
 	case in.PS2.Pressed&BTN_L1 != 0:
-		SetMode(st, cfg, MODE_MANUAL, nowMs)
+		SetMode(st, cfg, MODE_RC, nowMs)
 	case in.PS2.Pressed&BTN_L2 != 0:
-		SetMode(st, cfg, MODE_LINE, nowMs)
+		SetMode(st, cfg, MODE_AUTO_LINE, nowMs)
 	case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
-		SetMode(st, cfg, MODE_AUTO, nowMs)
+		SetMode(st, cfg, MODE_AUTO_AVOID, nowMs)
 	}
 
 	switch {

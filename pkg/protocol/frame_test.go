@@ -274,33 +274,58 @@ func TestMaxFrameSize(t *testing.T) {
 	}
 }
 
-// 用固定输入核对遥测 16 字节布局：端序、补码负数（-20、-9000、-100）与无效值约定。
+// 用固定输入核对遥测 24 字节布局：端序、补码负数（-20、-9000、-100、-35）与扩展 8 字节。
 func TestTelemetryGoldenLayout(t *testing.T) {
-	in := Telemetry{Mode: 2, Flags: 0x05, Throttle: 40, Turn: -20, DistanceMM: 1234, IRMask: 3, LineMask: 0x1F, YawCenti: -9000, EncL: 100, EncR: -100}
+	in := Telemetry{
+		Mode: MODE_AUTO_AVOID, Flags: FLAG_ARMED | FLAG_AVOIDING, Throttle: 40, Turn: -20, DistanceMM: 1234,
+		IRMask: 3, LineMask: 0x1F, YawCenti: -9000, EncL: 100, EncR: -100,
+		FailsafeReason: FAILSAFE_PS2_LOST, Level: 60, Flags2: FLAG2_CLOSED_LOOP | FLAG2_HAS_GIMBAL_YAW,
+		PWML: 42, PWMR: -35, PitchDeg: 85, YawDeg: 105, SonarDeg: 90,
+	}
 	f := EncodeTelemetry(in, 7)
-	if f.Type != TYPE_EVT || f.Dev != DEV_SYSTEM || f.Cmd != CMD_EVT_TELEMETRY || f.Seq != 7 || f.Len != 16 {
+	if f.Type != TYPE_EVT || f.Dev != DEV_SYSTEM || f.Cmd != CMD_EVT_TELEMETRY || f.Seq != 7 || f.Len != TELEMETRY_LEN {
 		t.Fatalf("frame header %+v", f)
 	}
-	want := []byte{0x02, 0x05, 0x28, 0xEC, 0x04, 0xD2, 0x00, 0x03, 0x00, 0x1F, 0xDC, 0xD8, 0x00, 0x64, 0xFF, 0x9C}
-	if !bytes.Equal(f.Payload[:16], want) {
-		t.Fatalf("payload % X, want % X", f.Payload[:16], want)
+	want := []byte{
+		0x02, 0x05, 0x28, 0xEC, 0x04, 0xD2, 0x00, 0x03,
+		0x00, 0x1F, 0xDC, 0xD8, 0x00, 0x64, 0xFF, 0x9C,
+		0x02, 0x3C, 0x05, 0x2A, 0xDD, 0x55, 0x69, 0x5A,
+	}
+	if !bytes.Equal(f.Payload[:TELEMETRY_LEN], want) {
+		t.Fatalf("payload % X, want % X", f.Payload[:TELEMETRY_LEN], want)
 	}
 }
 
-// 验证遥测编码后再解码得到完全相同的结构体（含负数字段）。
+// 验证遥测编码后再解码得到完全相同的结构体（含负数字段与扩展段），且兼容旧 16 字节帧。
 func TestTelemetryRoundTrip(t *testing.T) {
-	in := Telemetry{Mode: 2, Flags: 0x05, Throttle: 40, Turn: -20, DistanceMM: 1234, IRMask: 3, LineMask: 0x1F, YawCenti: -9000, EncL: 100, EncR: -100}
+	in := Telemetry{
+		Mode: MODE_AUTO_AVOID, Flags: FLAG_ARMED | FLAG_AVOIDING, Throttle: 40, Turn: -20, DistanceMM: 1234,
+		IRMask: 3, LineMask: 0x1F, YawCenti: -9000, EncL: 100, EncR: -100,
+		FailsafeReason: FAILSAFE_LINK_LOST, Level: 50, Flags2: FLAG2_CLOSED_LOOP,
+		PWML: 30, PWMR: -25, PitchDeg: 90, YawDeg: ANGLE_INVALID, SonarDeg: 75,
+	}
 	out, ok := DecodeTelemetry(EncodeTelemetry(in, 7))
 	if !ok || out != in {
-		t.Fatalf("ok=%v out=%+v", ok, out)
+		t.Fatalf("ok=%v out=%+v want=%+v", ok, out, in)
+	}
+
+	// 向后兼容：旧固件 16 字节帧应成功解码，角度默认 ANGLE_INVALID (0xFF)。
+	v1Frame := NewFrame(TYPE_EVT, DEV_SYSTEM, CMD_EVT_TELEMETRY, 9, []byte{
+		0x02, 0x05, 0x28, 0xEC, 0x04, 0xD2, 0x00, 0x03,
+		0x00, 0x1F, 0xDC, 0xD8, 0x00, 0x64, 0xFF, 0x9C,
+	})
+	v1, ok := DecodeTelemetry(v1Frame)
+	if !ok || v1.DistanceMM != 1234 || v1.EncR != -100 ||
+		v1.PitchDeg != ANGLE_INVALID || v1.YawDeg != ANGLE_INVALID || v1.SonarDeg != ANGLE_INVALID {
+		t.Fatalf("v1 compat decode failed: ok=%v v1=%+v", ok, v1)
 	}
 }
 
-// 验证 LEN 不是 16 的载荷一律拒绝解析，避免错位读取。
+// 验证 LEN 不是 16 或 24 的载荷一律拒绝解析，避免错位读取。
 func TestDecodeTelemetryRejectsWrongLength(t *testing.T) {
 	var p [MAX_PAYLOAD]byte
-	for _, n := range []uint8{0, 1, 15, 17, 32} {
-		if _, ok := DecodeTelemetry(Frame{Len: n, Payload: p}); ok {
+	for _, n := range []uint8{0, 1, 15, 17, 23, 25, 32} {
+		if _, ok := DecodeTelemetry(Frame{Type: TYPE_EVT, Dev: DEV_SYSTEM, Cmd: CMD_EVT_TELEMETRY, Len: n, Payload: p}); ok {
 			t.Fatalf("Len=%d decoded, want false", n)
 		}
 	}
@@ -441,5 +466,14 @@ func TestDecodeTelemetryChecksHeader(t *testing.T) {
 	}
 	if _, ok := DecodeTelemetry(Frame{Type: TYPE_EVT, Dev: DEV_CHASSIS, Cmd: CMD_EVT_TELEMETRY, Len: TELEMETRY_LEN, Payload: p}); ok {
 		t.Fatal("DecodeTelemetry accepted non-DEV_SYSTEM frame")
+	}
+}
+
+func TestModeIsAuto(t *testing.T) {
+	if MODE_RC.IsAuto() || MODE_OFFBOARD.IsAuto() {
+		t.Fatal("RC and Offboard must not report IsAuto")
+	}
+	if !MODE_AUTO_LINE.IsAuto() || !MODE_AUTO_AVOID.IsAuto() {
+		t.Fatal("AutoLine and AutoAvoid must report IsAuto")
 	}
 }

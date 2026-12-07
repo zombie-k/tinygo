@@ -25,7 +25,7 @@ func TestManualLevelAndTurn(t *testing.T) {
 func TestLineLeftTurnsLeft(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineKd: 0, LineLostMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
 	st := NewState(cfg)
-	st.Mode = MODE_LINE
+	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{NowMs: 0, Line: [5]bool{true, false, false, false, false}, PS2: PS2Input{Attempted: true, Present: true}}
@@ -50,7 +50,7 @@ func TestSafetyGate(t *testing.T) {
 func TestUpdateSafetyPS2LossStopsLine(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, StopOnLinkLoss: true}
 	st := NewState(cfg)
-	st.Mode = MODE_LINE
+	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
 	st.PS2EverConnected = true
 	st.Level = 50
@@ -145,7 +145,7 @@ func TestManualSonarAngleMapping(t *testing.T) {
 func TestLineLostLineSearchThenStop(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
 	st := NewState(cfg)
-	st.Mode = MODE_LINE
+	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -184,7 +184,7 @@ func TestLineLostLineSearchThenStop(t *testing.T) {
 func TestLineLostLineContinue(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_CONTINUE}
 	st := NewState(cfg)
-	st.Mode = MODE_LINE
+	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -200,7 +200,7 @@ func TestLineLostLineContinue(t *testing.T) {
 func TestLineLostLineStopIsImmediate(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_STOP}
 	st := NewState(cfg)
-	st.Mode = MODE_LINE
+	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
 	st.Level = 50
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -224,7 +224,7 @@ func TestAutoCruiseAndAvoid(t *testing.T) {
 		TurnToleranceCentiDeg: 500,
 	}
 	st := NewState(cfg)
-	st.Mode = MODE_AUTO
+	st.Mode = MODE_AUTO_AVOID
 	st.Armed = true
 	st.Level = 60
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
@@ -260,7 +260,7 @@ func TestAutoCruiseAndAvoid(t *testing.T) {
 func TestAutoDisarmedStops(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, AllowAuto: true, ObstacleDistThresholdMM: 350}
 	st := NewState(cfg)
-	st.Mode = MODE_AUTO
+	st.Mode = MODE_AUTO_AVOID
 	st.Level = 60 // 故意不武装
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
 
@@ -277,7 +277,7 @@ func TestAutoDisarmedStops(t *testing.T) {
 func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90, AllowAuto: true, StopOnLinkLoss: true, ObstacleDistThresholdMM: 350}
 	st := NewState(cfg)
-	st.Mode = MODE_AUTO
+	st.Mode = MODE_AUTO_AVOID
 	st.Armed = true
 	st.PS2EverConnected = true
 	st.Level = 50
@@ -297,14 +297,14 @@ func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
 	}
 }
 
-// Link 模式。
+// Offboard 模式。
 
 // 验证 Link 驾驶：DriveSet 按底盘混控，WheelSet 直接给轮速，
 // 无命令时全零，SonarAngle=-1 表示不动舵机。
 func TestLinkDriveAndWheel(t *testing.T) {
 	cfg := Config{Chassis: CHASSIS_ACKERMANN, MaxLevel: 90}
 	st := NewState(cfg)
-	st.Mode = MODE_LINK
+	st.Mode = MODE_OFFBOARD
 	st.Armed = true
 
 	in := Inputs{Host: HostInput{DriveSet: true, Throttle: 50, Turn: 10}}
@@ -332,20 +332,20 @@ func TestLinkDriveAndWheel(t *testing.T) {
 	}
 }
 
-// 验证 Link 下 START 被忽略：模式与武装状态都不变（上位机负责武装）。
+// 验证 Offboard 下 START 被忽略：模式与武装状态都不变（上位机负责武装）。
 func TestLinkStartIgnored(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
-	st.Mode = MODE_LINK
+	st.Mode = MODE_OFFBOARD
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_START}}
 	Update(&st, in, cfg, 0)
-	if st.Mode != MODE_LINK || !st.Armed {
+	if st.Mode != MODE_OFFBOARD || !st.Armed {
 		t.Fatalf("START must be ignored in Link: mode=%d armed=%v", st.Mode, st.Armed)
 	}
 }
 
-// 验证 Link 下模式键退出并 disarm；未开 AllowAuto 时 R1/Square 被忽略以防误退 Link。
+// 验证 Offboard 下模式键退出并 disarm；未开 AllowAuto 时 R1/Square 被忽略以防误退 Offboard。
 func TestLinkModeKeyExits(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -354,18 +354,18 @@ func TestLinkModeKeyExits(t *testing.T) {
 		want      Mode
 		wantArmed bool
 	}{
-		{"L1 to manual", BTN_L1, false, MODE_MANUAL, false},
-		{"L2 to line", BTN_L2, false, MODE_LINE, false},
-		{"R1 to auto", BTN_R1, true, MODE_AUTO, false},
-		{"Square to auto", BTN_SQUARE, true, MODE_AUTO, false},
-		{"R1 without auto stays in link", BTN_R1, false, MODE_LINK, true},
-		{"Square without auto stays in link", BTN_SQUARE, false, MODE_LINK, true},
+		{"L1 to manual", BTN_L1, false, MODE_RC, false},
+		{"L2 to line", BTN_L2, false, MODE_AUTO_LINE, false},
+		{"R1 to auto", BTN_R1, true, MODE_AUTO_AVOID, false},
+		{"Square to auto", BTN_SQUARE, true, MODE_AUTO_AVOID, false},
+		{"R1 without auto stays in link", BTN_R1, false, MODE_OFFBOARD, true},
+		{"Square without auto stays in link", BTN_SQUARE, false, MODE_OFFBOARD, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := Config{MaxLevel: 90, AllowAuto: c.allowAuto}
 			st := NewState(cfg)
-			st.Mode = MODE_LINK
+			st.Mode = MODE_OFFBOARD
 			st.Armed = true
 			st.LinkStartMs = 0
 			in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: c.key}}
@@ -380,7 +380,7 @@ func TestLinkModeKeyExits(t *testing.T) {
 // 验证未武装状态下循迹不会积累 PID 积分或提前耗尽丢线窗口。
 func TestUpdateLineDisarmedDoesNotWindUp(t *testing.T) {
 	cfg := Config{
-		DefaultMode:     MODE_LINE,
+		DefaultMode:     MODE_AUTO_LINE,
 		MaxLevel:        90,
 		LineKp:          300,
 		LineKi:          100,
@@ -400,15 +400,15 @@ func TestUpdateLineDisarmedDoesNotWindUp(t *testing.T) {
 	}
 }
 
-// 验证 Link 下 SELECT：急停锁存 Disarmed、退出到 Manual，且帧被清零。
+// 验证 Offboard 下 SELECT：急停锁存 Disarmed、退出到 RC，且帧被清零。
 func TestLinkSelectExitsAndStops(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
-	st.Mode = MODE_LINK
+	st.Mode = MODE_OFFBOARD
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Buttons: BTN_SELECT}}
 	f := Update(&st, in, cfg, 0)
-	if st.Mode != MODE_MANUAL {
+	if st.Mode != MODE_RC {
 		t.Fatalf("SELECT must exit Link, mode=%d", st.Mode)
 	}
 	if st.Armed || !st.Failsafe || st.Reason != FAILSAFE_DISARMED {
@@ -439,7 +439,7 @@ func TestStartClearsFailsafeAndArms(t *testing.T) {
 	}
 }
 
-// 验证 SuppressStart：同一 tick 已受理上位机 Stop 时，非 Link 的 START 不得
+// 验证 SuppressStart：同一 tick 已受理上位机 Stop 时，非 Offboard 的 START 不得
 // 重新武装，且必须保留 FAILSAFE_DISARMED 锁存。
 func TestSuppressStartKeepsDisarmed(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
@@ -479,9 +479,9 @@ func TestModeSwitchDisarms(t *testing.T) {
 		key  uint16
 		want Mode
 	}{
-		{"manual to line", MODE_MANUAL, BTN_L2, MODE_LINE},
-		{"line to manual", MODE_LINE, BTN_L1, MODE_MANUAL},
-		{"manual to auto", MODE_MANUAL, BTN_R1, MODE_AUTO},
+		{"manual to line", MODE_RC, BTN_L2, MODE_AUTO_LINE},
+		{"line to manual", MODE_AUTO_LINE, BTN_L1, MODE_RC},
+		{"manual to auto", MODE_RC, BTN_R1, MODE_AUTO_AVOID},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -515,7 +515,7 @@ func TestModeSwitchWinsOverSimultaneousStart(t *testing.T) {
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_START | BTN_L2}}
 	Update(&st, in, cfg, 0)
-	if st.Mode != MODE_LINE || st.Armed {
+	if st.Mode != MODE_AUTO_LINE || st.Armed {
 		t.Fatalf("mode=%d armed=%v; switch must win and leave the car disarmed", st.Mode, st.Armed)
 	}
 }
@@ -527,7 +527,7 @@ func TestR1RequiresAllowAuto(t *testing.T) {
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, Pressed: BTN_R1}}
 	Update(&st, in, cfg, 0)
-	if st.Mode != MODE_MANUAL {
+	if st.Mode != MODE_RC {
 		t.Fatalf("R1 without AllowAuto changed mode to %d", st.Mode)
 	}
 	if !st.Armed {
@@ -580,7 +580,7 @@ func TestLevelButtons(t *testing.T) {
 	}
 }
 
-// 验证未知模式回退 Manual 并 disarm，帧标注新模式与 ModeChanged。
+// 验证未知模式回退 RC 并 disarm，帧标注新模式与 ModeChanged。
 func TestUnknownModeFallsBackToManual(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 	st := NewState(cfg)
@@ -588,10 +588,10 @@ func TestUnknownModeFallsBackToManual(t *testing.T) {
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true}}
 	f := Update(&st, in, cfg, 0)
-	if st.Mode != MODE_MANUAL || st.Armed {
+	if st.Mode != MODE_RC || st.Armed {
 		t.Fatalf("mode=%d armed=%v", st.Mode, st.Armed)
 	}
-	if f.Mode != MODE_MANUAL || f.Flags&FLAG_MODE_CHANGED == 0 {
+	if f.Mode != MODE_RC || f.Flags&FLAG_MODE_CHANGED == 0 {
 		t.Fatalf("frame mode=%d flags=%08b", f.Mode, f.Flags)
 	}
 }
@@ -627,16 +627,16 @@ func TestSelectSetsStoppedFlag(t *testing.T) {
 }
 
 // 验证 State.Line.Active 每个 tick 都按 Line 输入刷新，而不是仅循迹模式：
-// Manual/Auto/Line/Link 下看到线为 true、全白为 false。
+// RC/AutoAvoid/AutoLine/Offboard 下看到线为 true、全白为 false。
 func TestLineActiveTracksInputInAllModes(t *testing.T) {
 	cases := []struct {
 		name string
 		mode Mode
 	}{
-		{"manual", MODE_MANUAL},
-		{"line", MODE_LINE},
-		{"auto", MODE_AUTO},
-		{"link", MODE_LINK},
+		{"manual", MODE_RC},
+		{"line", MODE_AUTO_LINE},
+		{"auto", MODE_AUTO_AVOID},
+		{"link", MODE_OFFBOARD},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

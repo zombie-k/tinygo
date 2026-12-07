@@ -12,7 +12,7 @@ import (
 // 底盘用 ArcadeMix。云台俯仰走已有的 DEV_STEERING，所以 HasSteeringServo 为真；
 // 这个“转向舵机”在本固件里是摄像头俯仰，不是前轮。水平云台不占这条命令。
 var cfg = control.Config{
-	DefaultMode:      control.MODE_MANUAL,
+	DefaultMode:      control.MODE_RC,
 	Chassis:          control.CHASSIS_ARCADE,
 	AllowAuto:        false, // 跟随不借用 Auto 的扫描和坦克转向
 	AllowLink:        true,
@@ -62,12 +62,12 @@ const (
 	// pitchChannel 接二维云台俯仰轴（实板 PCA9685 ch15；若俯仰与水平接反可与 yawChannel 互换）。
 	pitchChannel uint8 = 15
 	// sonarChannel 接超声扫描舵机（默认 PCA9685 ch1，需避免与云台 ch14/15 冲突）。
-	// Armed Manual 下由 PS2 右摇杆 RY 驱动，Link/未武装下支持上位机 CMD_SONAR_SET_SERVO。
+	// Armed RC 下由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持上位机 CMD_SONAR_SET_SERVO。
 	sonarChannel uint8 = 1
 	// HasSonarServoPWM=true 时向 PCA9685 sonarChannel 输出 PWM；false 时仅跳过舵机写，HC-SR04 仍用 PB10/11。
 	HasSonarServoPWM = true
 	// yawChannel 接二维云台水平轴（实板 PCA9685 ch14）。
-	// 收到 CMD_STEERING_GIMBAL 时按 [YAW_MIN_DEG, YAW_MAX_DEG] 驱动；未收到或退出 Link 时回 90° 中位。
+	// 收到 CMD_STEERING_GIMBAL 时按 [YAW_MIN_DEG, YAW_MAX_DEG] 驱动；未收到或退出 Offboard 时回 90° 中位。
 	yawChannel uint8 = 14
 
 	// 云台俯仰机械软硬限位（双端防护）：对应 [55°, 125°]，防 CSI 排线拉扯与舵机顶死。
@@ -85,7 +85,7 @@ const (
 	YAW_INVERT   bool = true // 本车水平舵机倒装：硬件输出层取反，使 PS2/上位机统一保持“>90° 向右、<90° 向左”
 
 	// 云台平滑与手动调试参数：10ms 主循环下每拍最多步进 1°（100°/s），防止失联回中猛甩；
-	// Manual 模式下按住 PS2 十字键每 20ms 步进 1°（50°/s），Circle / R3 一键回中。
+	// RC 模式下按住 PS2 十字键每 20ms 步进 1°（50°/s），Circle / R3 一键回中。
 	GIMBAL_SLEW_DEG_PER_TICK int   = 1
 	GIMBAL_MANUAL_STEP_TICKS uint8 = 2
 

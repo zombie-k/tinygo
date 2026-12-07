@@ -76,6 +76,36 @@
     "RESULT_NOT_ARMED": 5,
     "RESULT_UNSUPPORTED": 6
   },
+  "modes": {
+    "MODE_RC": 0,
+    "MODE_AUTO_LINE": 1,
+    "MODE_AUTO_AVOID": 2,
+    "MODE_OFFBOARD": 3
+  },
+  "failsafe_reasons": {
+    "FAILSAFE_NONE": 0,
+    "FAILSAFE_DISARMED": 1,
+    "FAILSAFE_PS2_LOST": 2,
+    "FAILSAFE_LINK_LOST": 3,
+    "FAILSAFE_MODE_CHANGE": 4,
+    "FAILSAFE_PROTOCOL": 5,
+    "FAILSAFE_STALL": 6
+  },
+  "telemetry_flags": {
+    "FLAG_ARMED": 1,
+    "FLAG_PS2_OK": 2,
+    "FLAG_AVOIDING": 4,
+    "FLAG_OBSTACLE": 8,
+    "FLAG_IMU_OK": 16,
+    "FLAG_LINE_ACTIVE": 32,
+    "FLAG_LINK": 64,
+    "FLAG_FAILSAFE": 128
+  },
+  "telemetry_flags2": {
+    "FLAG2_CLOSED_LOOP": 1,
+    "FLAG2_STALL": 2,
+    "FLAG2_HAS_GIMBAL_YAW": 4
+  },
   "python_desktop_aliases": {
     "CMD_CHASSIS_DRIVE": "CMD_CHASSIS_SET_DRIVE",
     "CMD_CHASSIS_WHEEL": "CMD_CHASSIS_SET_WHEEL",

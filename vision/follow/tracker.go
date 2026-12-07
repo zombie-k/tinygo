@@ -83,6 +83,34 @@ func NewTracker(p Params) *Tracker {
 	}
 }
 
+// UpdateParams 在线热更新跟踪参数，保留当前目标锁定、滤波状态与云台积分角度。
+// 仅当跟踪模式（YawEnabled / ChassisFollowEnabled）切换时重置微分与滞回记忆，避免切模式瞬间微分冲击。
+func (tr *Tracker) UpdateParams(p Params) {
+	modeChanged := tr.p.YawEnabled != p.YawEnabled || tr.p.ChassisFollowEnabled != p.ChassisFollowEnabled
+	tr.p = p
+	plo, phi := tr.pitchBounds()
+	tr.pitchF = clamp(tr.pitchF, plo, phi)
+	tr.pitch = int(math.Round(tr.pitchF))
+	ylo, yhi := tr.yawBounds()
+	tr.yawF = clamp(tr.yawF, ylo, yhi)
+	tr.yaw = int(math.Round(tr.yawF))
+	if modeChanged {
+		tr.hasPrevErr = false
+		tr.dErrFilt = 0
+		tr.hasPrevYawErr = false
+		tr.dYawFilt = 0
+		tr.hasPrevGimbalV = false
+		tr.dGimbalVErrFilt = 0
+		tr.hasPrevGimbalH = false
+		tr.dGimbalHErrFilt = 0
+		tr.horizHyst.reset()
+		tr.vertHyst.reset()
+		tr.gimbalHorizHyst.reset()
+		tr.gimbalVertHyst.reset()
+		tr.chassisYawHyst.reset()
+	}
+}
+
 // Update 根据这一拍的检测框计算油门、转向与云台目标角。
 func (tr *Tracker) Update(now time.Time, boxes []Box) Command {
 	cmd, _ := tr.UpdateDebug(now, boxes)

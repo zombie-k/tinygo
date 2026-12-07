@@ -4,13 +4,14 @@
 
 | 路径 | 跑在哪 | 包 |
 |------|--------|----|
-| `vision/follow` | 笔记本 `go test`；也被树莓派进程 import | `follow` |
-| `vision/follow/cmd/follow` | 树莓派。OpenCV 采集，ONNX Runtime 推理 | `main` |
-| `firmware/app/follow` | STM32。差速、俯仰、水平锁中 | `main`（TinyGo 入口，和 `akeman` 一样） |
+| `vision/follow` | 笔记本 `go test`；被 `edge/agent` 与 `cmd/preview` import | `follow` |
+| `vision/follow/cmd/preview` | Ubuntu PC 可视化调试工具（录像/本机相机/可选串口/3D 桥接） | `main` |
+| `edge/agent`（`-vision`） | 树莓派唯一车端中枢（模式 C 独跑 / 模式 B 中继 + 视觉插件） | `main` |
+| `firmware/app/follow` | STM32。差速、双轴云台、声呐舵机 | `main`（TinyGo 入口，和 `akeman` 一样） |
 
 ```bash
-go test ./vision/detect/... ./vision/follow/ -count=1
-go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
+go test ./vision/detect/... ./vision/follow/... -count=1
+go run -tags ort ./vision/follow/cmd/preview -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx
 ```
 
@@ -38,7 +39,7 @@ linkrun.go  RunLink
     │  sched.go       100ms 驾驶、俯仰变化立刻发、200ms PING
     │  linkframes.go  组已有协议帧，不新造命令号
     ▼
-host/link → UART → firmware/app/follow
+pkg/transport → UART → firmware/app/follow
 ```
 
 `cmd/follow/main.go` 不写控制律。它按三个入口把上面的函数接起来：
@@ -117,10 +118,9 @@ Ctrl+C 取消 `context`。`RunLink` 和 `RunBench` 在退出时走 `sendStop`：
 | `filter.go` | 无 | 三层防抖滤波：One-Euro 框滤波、施密特死区滞回、油门斜率限幅 |
 | `geometry.go` | 无 | 单目双估距、IoU 连续性锁存与恒速预测 |
 | `tracker.go` | 无 | `Tracker` 状态机、二维云台快内环与底盘串级慢外环 |
-| `vehicle/` | 无 | 树莓派串口组帧（含 `CMD_STEERING_GIMBAL` 双轴原子帧）、节拍调度与 `RunLink`/`RunBench` |
+| `sched.go` | 无 | 100ms 驾驶/云台节拍与 200ms 探活判定（零协议/串口依赖） |
 | `bridge/` | 无 | PC 调试用 WebSocket/SSE/JSON 3D 仿真桥接服务 |
-| `cmd/follow/` | `ort` | 树莓派入口（`detect` + `capture` + `follow` + `follow/vehicle`） |
-| `cmd/follow-preview/` | `ort` | PC 无串口调试入口（`detect` + `capture` + `follow` + `follow/bridge`） |
+| `cmd/preview/` | `ort` | PC 可视化调试入口（`detect` + `capture` + `follow` + `follow/bridge` + 可选串口/UDP） |
 
 > 检测插件在 [`../detect/`](../detect/)，通用采图与三缓冲在 [`../capture/`](../capture/)，ONNX 权重在 [`../models/`](../models/)。详见 [`docs/vision-pluggable-detectors.md`](../../docs/vision-pluggable-detectors.md)、[`docs/vision-tracking-filter.md`](../../docs/vision-tracking-filter.md) 与 [`docs/vision-2d-gimbal-cascade.md`](../../docs/vision-2d-gimbal-cascade.md)。
 
