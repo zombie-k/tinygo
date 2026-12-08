@@ -170,7 +170,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		switch {
 		case in.PS2.Pressed&BTN_L1 != 0:
 			SetMode(st, cfg, MODE_RC, nowMs)
-		case in.PS2.Pressed&BTN_L2 != 0:
+		case in.PS2.Pressed&BTN_L2 != 0 && !cfg.DisallowLine:
 			SetMode(st, cfg, MODE_AUTO_LINE, nowMs)
 		case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
 			SetMode(st, cfg, MODE_AUTO_AVOID, nowMs)
@@ -198,7 +198,7 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 	switch {
 	case in.PS2.Pressed&BTN_L1 != 0:
 		SetMode(st, cfg, MODE_RC, nowMs)
-	case in.PS2.Pressed&BTN_L2 != 0:
+	case in.PS2.Pressed&BTN_L2 != 0 && !cfg.DisallowLine:
 		SetMode(st, cfg, MODE_AUTO_LINE, nowMs)
 	case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
 		SetMode(st, cfg, MODE_AUTO_AVOID, nowMs)
@@ -227,6 +227,7 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 			f.Flags |= FLAG_LINE_ACTIVE
 		}
 		st.PID.Reset()
+		st.Line.LastError = 0
 		st.Line.Lost = false
 		st.Line.LostSinceMs = 0
 		st.Line.HasLastMs = false
@@ -237,8 +238,8 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	if active {
 		f.Flags |= FLAG_LINE_ACTIVE
 	}
-	// 刚进入丢线搜索（误差从实测值跳变到 ±300）时清掉微分基线，避免大 Kd 引发单拍满舵猛甩。
-	if !active && !wasLost {
+	// 丢线入场（实测→±300）或重捕回线（±300→实测）均存在阶跃跳变，清掉微分基线避免大 Kd 反向猛甩。
+	if active == wasLost {
 		st.PID.ClearDerivative()
 	}
 
@@ -287,10 +288,11 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 // updateAuto 执行一个自动避障 tick。FSM 直接接收当前武装状态（未武装时
 // 复位）以及操作员速度档作为巡航油门；本函数只上报 FSM 要求的结果。
 func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
-	// 将运行时热调后的航向保持 PI 覆盖到本拍配置副本中（不改全局 cfg）。
+	// 将运行时热调后的航向保持 PID 覆盖到本拍配置副本中（不改全局 cfg）。
 	runCfg := cfg
 	runCfg.HeadingHoldKp = st.HeadingKp
 	runCfg.HeadingHoldKi = st.HeadingKi
+	runCfg.HeadingHoldKd = st.HeadingKd
 	runCfg.HeadingHoldDeadbandCentiDeg = st.HeadingDeadband
 	out := UpdateAvoid(&st.Avoid, AvoidInput{
 		NowMs:          nowMs,
@@ -300,7 +302,7 @@ func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		IRRight:        in.IRRight,
 		YawCentiDeg:    in.YawCentiDeg,
 		IMUOK:          in.IMUOK,
-		Armed:          st.Armed,
+		Armed:          st.Armed && !st.Failsafe,
 		CruiseThrottle: st.Level,
 		Config:         runCfg,
 	})

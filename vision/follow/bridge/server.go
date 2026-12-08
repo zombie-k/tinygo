@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -187,10 +188,13 @@ func (b *Server) Start(addr string) (string, error) {
 	mux.HandleFunc("/state", b.handleState)
 	mux.HandleFunc("/", b.handleRoot)
 
+	b.mu.Lock()
 	b.ln = ln
 	b.srv = &http.Server{Handler: mux}
+	srv := b.srv
+	b.mu.Unlock()
 	go func() {
-		_ = b.srv.Serve(ln)
+		_ = srv.Serve(ln)
 	}()
 	return ln.Addr().String(), nil
 }
@@ -199,13 +203,14 @@ func (b *Server) Start(addr string) (string, error) {
 func (b *Server) Close() error {
 	b.mu.Lock()
 	b.closed = true
+	srv := b.srv
 	for ch := range b.subs {
 		delete(b.subs, ch)
 		close(ch)
 	}
 	b.mu.Unlock()
-	if b.srv != nil {
-		return b.srv.Close()
+	if srv != nil {
+		return srv.Close()
 	}
 	return nil
 }
@@ -217,6 +222,10 @@ func (b *Server) Publish(frame Frame) {
 		return
 	}
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
 	b.latest = payload
 	for ch := range b.subs {
 		select {
@@ -369,13 +378,27 @@ func (b *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var writeMu sync.Mutex
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		buf := make([]byte, 256)
 		for {
-			if _, err := conn.Read(buf); err != nil {
+			op, pl, err := readWSClientFrame(rw.Reader)
+			if err != nil {
 				return
+			}
+			switch op {
+			case 0x8: // Close
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+				_ = writeWSControlFrame(rw, 0x8, nil)
+				writeMu.Unlock()
+				return
+			case 0x9: // Ping -> Pong
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+				_ = writeWSControlFrame(rw, 0xA, pl)
+				writeMu.Unlock()
 			}
 		}
 	}()
@@ -384,8 +407,11 @@ func (b *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer b.unsubscribe(ch)
 
 	if len(latest) > 0 {
+		writeMu.Lock()
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if err := writeWSTextFrame(rw, latest); err != nil {
+		err := writeWSTextFrame(rw, latest)
+		writeMu.Unlock()
+		if err != nil {
 			return
 		}
 	}
@@ -398,12 +424,80 @@ func (b *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			writeMu.Lock()
 			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if err := writeWSTextFrame(rw, payload); err != nil {
+			err := writeWSTextFrame(rw, payload)
+			writeMu.Unlock()
+			if err != nil {
 				return
 			}
 		}
 	}
+}
+
+func readWSClientFrame(r *bufio.Reader) (byte, []byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := hdr[0] & 0x0F
+	masked := (hdr[1] & 0x80) != 0
+	length := uint64(hdr[1] & 0x7F)
+	switch length {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = uint64(ext[0])<<8 | uint64(ext[1])
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = 0
+		for _, b := range ext {
+			length = (length << 8) | uint64(b)
+		}
+	}
+	if length > 64*1024 {
+		return 0, nil, io.ErrShortBuffer
+	}
+	var maskKey [4]byte
+	if masked {
+		if _, err := io.ReadFull(r, maskKey[:]); err != nil {
+			return 0, nil, err
+		}
+	}
+	var payload []byte
+	if length > 0 {
+		payload = make([]byte, length)
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return 0, nil, err
+		}
+		if masked {
+			for i := range payload {
+				payload[i] ^= maskKey[i%4]
+			}
+		}
+	}
+	return opcode, payload, nil
+}
+
+func writeWSControlFrame(rw *bufio.ReadWriter, opcode byte, payload []byte) error {
+	if len(payload) > 125 {
+		payload = payload[:125]
+	}
+	hdr := [2]byte{0x80 | (opcode & 0x0F), byte(len(payload))}
+	if _, err := rw.Write(hdr[:]); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		if _, err := rw.Write(payload); err != nil {
+			return err
+		}
+	}
+	return rw.Flush()
 }
 
 func writeWSTextFrame(rw *bufio.ReadWriter, payload []byte) error {

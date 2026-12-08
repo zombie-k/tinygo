@@ -96,8 +96,6 @@ func main() {
 		stopped := appBatch.Stop || frame.Flags&control.FLAG_STOPPED != 0
 		if stopped {
 			clearHostOverrides()
-		} else if appState.Failsafe || (appState.Mode != control.MODE_OFFBOARD && appState.Mode != control.MODE_RC) {
-			clearHostGimbal()
 		}
 		ApplyDrive(&appState, frame)
 		if !stopped && appState.Armed == prevArmed && appState.Mode == prevMode {

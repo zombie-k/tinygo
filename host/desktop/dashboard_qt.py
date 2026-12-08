@@ -1430,8 +1430,8 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
         target = QtWidgets.QApplication.focusWidget() or self
         if obj is not target or not self.isActiveWindow():
             return False
-        # 正在输入数字/文本时不劫持按键（可编辑 QComboBox 的焦点在其内部 QLineEdit 上）
-        if isinstance(target, (QtWidgets.QSpinBox, QtWidgets.QLineEdit)):
+        # 正在输入数字/文本时不劫持按键（涵盖 QSpinBox / QDoubleSpinBox 与 QLineEdit）
+        if isinstance(target, (QtWidgets.QAbstractSpinBox, QtWidgets.QLineEdit)):
             return False
         key = ev.key()
         if key == KEY["Key_Space"]:
@@ -1471,6 +1471,9 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
             self.gs.log("ERR", f"非法波特率: {self.cmb_baud.currentText()}")
             return
         if port:
+            self._last_media_seq = 0
+            self._agent_synced_once = False
+            self.vision_canvas.clear_media()
             self._safe(lambda: self.gs.connect_serial(port, baud))
 
     def _on_disconnect(self) -> None:
@@ -1687,13 +1690,13 @@ class QtGroundStationWindow(QtWidgets.QMainWindow):
                 self._agent_synced_once = True
                 if tmode in ("gimbal", "cascade", "chassis"):
                     self.cmb_tmode.setCurrentText(tmode)
-                if ag.get("yaw_kp"):
+                if ag.get("yaw_kp") is not None:
                     self.sp_ykp.setValue(float(ag["yaw_kp"]))
-                if ag.get("yaw_kd"):
+                if ag.get("yaw_kd") is not None:
                     self.sp_ykd.setValue(float(ag["yaw_kd"]))
-                if ag.get("pitch_kp"):
+                if ag.get("pitch_kp") is not None:
                     self.sp_pkp.setValue(float(ag["pitch_kp"]))
-                if ag.get("pitch_kd"):
+                if ag.get("pitch_kd") is not None:
                     self.sp_pkd.setValue(float(ag["pitch_kd"]))
             mseq, mmeta, mjpeg = self.gs.latest_media()
             if mseq != self._last_media_seq:

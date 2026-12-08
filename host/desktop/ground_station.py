@@ -162,9 +162,9 @@ class GroundStation:
         self.closed_loop: bool = True
         self.telemetry_enabled: bool = True
         self.line_pid: List[int] = [300, 0, 800]
-        self.speed_pid: List[int] = [500, 800, 0]
+        self.speed_pid: List[int] = [180, 50, 0]
         self.max_pulses: List[int] = [370, 370]
-        self.heading_pi: List[int] = [180, 25, 100]  # [Kp, Ki, DeadbandCentiDeg]
+        self.heading_pi: List[int] = [85, 15, 150]  # [Kp, Ki, DeadbandCentiDeg] 与 TT 优化默认值对齐
 
         # 遥测与历史曲线（60s @ 10Hz = 600 点）
         self.t0: float = time.monotonic()
@@ -217,6 +217,8 @@ class GroundStation:
             except Exception:
                 pass
         self.disconnect()
+        if self._bg_thread.is_alive() and threading.current_thread() is not self._bg_thread:
+            self._bg_thread.join(timeout=0.5)
 
     @staticmethod
     def list_ports() -> List[str]:
@@ -275,7 +277,7 @@ class GroundStation:
         y = max(0, min(180, int(yaw)))
         self._send_cmd(
             proto.DEV_STEERING,
-            proto.CMD_STEERING_GIMBAL,
+            proto.CMD_STEERING_SET_GIMBAL,
             struct.pack(">BB", p, y),
             f"Gimbal(P={p}°,Y={y}°)",
         )
@@ -311,8 +313,11 @@ class GroundStation:
     def disconnect(self) -> None:
         with self._lock:
             self.uart_drive = False
+            self.wheel_mode = False
             self.cmd_throttle = 0
             self.cmd_turn = 0
+            self.cmd_wheel_l = 0
+            self.cmd_wheel_r = 0
             self.demo_mode = False
         self.client.disconnect()
 
@@ -397,9 +402,12 @@ class GroundStation:
         self.set_ready(True)
         with self._lock:
             self.uart_drive = True
+            self.wheel_mode = False
             self._drive_enabled_at = time.monotonic()
             self.cmd_throttle = 0
             self.cmd_turn = 0
+            self.cmd_wheel_l = 0
+            self.cmd_wheel_r = 0
             self._demo_last_drive = time.monotonic()
         self.send_drive(0, 0)
 
@@ -407,6 +415,7 @@ class GroundStation:
         """最高优先级急停：清零目标、中止正在运行的实机 Auto-Tune、退出 UART 驾驶并下发 Chassis.Stop。"""
         with self._lock:
             self.uart_drive = False
+            self.wheel_mode = False
             self.cmd_throttle = 0
             self.cmd_turn = 0
             self.cmd_wheel_l = 0
@@ -418,7 +427,10 @@ class GroundStation:
             active_target = self._autotune_target
         if active_target is not None:
             try:
-                active_target.stop()
+                if hasattr(active_target, "stop_async"):
+                    active_target.stop_async()
+                else:
+                    active_target.stop()
             except Exception as exc:
                 with self._lock:
                     self._append_log("ERR", f"Auto-Tune 急停发送失败: {exc}")
@@ -605,11 +617,13 @@ class GroundStation:
                 ml, mr = res["model_left"], res["model_right"]
 
                 # 用最优参数生成一条平滑的闭环阶跃响应曲线供仪表盘绘制
+                # max_pulses_50ms 已是实测带载稳态值，load_factor 置 1.0 避免二次衰减。
                 sim_eval = autotune.SimulatedPlant(
                     max_pulses_l=float(ml["max_pulses_50ms"]),
                     max_pulses_r=float(mr["max_pulses_50ms"]),
                     tau_s=max(0.08, 0.5 * (ml["tau_s"] + mr["tau_s"])),
                     dead_time_s=max(0.02, 0.5 * (ml["theta_s"] + mr["theta_s"])),
+                    load_factor=1.0,
                 )
                 t_c, yl_c, yr_c, _ = sim_eval.run_closed_loop_step(
                     ml["max_pulses_50ms"], mr["max_pulses_50ms"],
@@ -635,7 +649,7 @@ class GroundStation:
             finally:
                 with self._lock:
                     self._autotune_target = None
-                if reopen_serial and not self._stop.is_set():
+                if reopen_serial and not self._stop.is_set() and not self.demo_mode and not self.client.connected:
                     try:
                         self.client.connect(port, baud)
                     except Exception:
@@ -883,21 +897,23 @@ class GroundStation:
                 self._step_demo(now - last_demo)
                 last_demo = now
 
-            # UART Offboard 驾驶 150ms 保活续期（固件超时 500ms）
-            if self.connected and self.uart_drive and (now - last_keepalive >= 0.15):
-                try:
-                    with self._lock:
-                        wm = self.wheel_mode
-                        thr, trn = self.cmd_throttle, self.cmd_turn
-                        wl, wr = self.cmd_wheel_l, self.cmd_wheel_r
-                    if wm:
-                        self.send_wheel(wl, wr)
-                    else:
-                        self.send_drive(thr, trn)
-                except Exception:
-                    with self._lock:
-                        self.uart_drive = False
-                last_keepalive = now
+            # UART Offboard 驾驶 150ms 保活续期（固件超时 500ms；锁内二次校验 uart_drive 防急停竞态）
+            if now - last_keepalive >= 0.15:
+                with self._lock:
+                    should_send = self.connected and self.uart_drive
+                    wm = self.wheel_mode
+                    thr, trn = self.cmd_throttle, self.cmd_turn
+                    wl, wr = self.cmd_wheel_l, self.cmd_wheel_r
+                if should_send:
+                    try:
+                        if wm:
+                            self.send_wheel(wl, wr)
+                        else:
+                            self.send_drive(thr, trn)
+                    except Exception:
+                        with self._lock:
+                            self.uart_drive = False
+                    last_keepalive = now
             time.sleep(0.03)
 
     # ------------------------------------------------------------------ 状态快照（供 Python/Web UI）

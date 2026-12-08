@@ -37,7 +37,18 @@ type subscriber struct {
 	lastSeen    time.Time
 }
 
-const subscriberTTL = 3500 * time.Millisecond
+const (
+	subscriberTTL      = 3500 * time.Millisecond
+	telemetryStaleTTL  = 1500 * time.Millisecond
+	visionCmdStaleTTL  = 300 * time.Millisecond
+	visionStartupGrace = 600 * time.Millisecond
+	maxUDPPeers        = 32
+)
+
+type stampedVisionCmd struct {
+	cmd follow.Command
+	at  time.Time
+}
 
 // Hub 是运行在树莓派上的唯一车端中枢，同时支持：
 //   - 模式 C（树莓派直连 STM32 独立运行）：listenAddr="" 或无 PC 订阅时零 JPEG 编码、零 UDP 发包；
@@ -60,9 +71,10 @@ type Hub struct {
 
 	stm32Mu     sync.RWMutex
 	stm32Tel    protocol.Telemetry
+	stm32TelAt  time.Time
 	hasSTM32Tel bool
 
-	visionCmdSlot capture.Slot[follow.Command]
+	visionCmdSlot capture.Slot[stampedVisionCmd]
 	mediaSlot     capture.Slot[relay.MediaFrame]
 	mediaNotify   chan struct{}
 }
@@ -129,8 +141,17 @@ func (h *Hub) SetOwner(next relay.Owner) error {
 	}
 	h.ownerMu.Unlock()
 
+	if next == relay.OwnerVision && prev != relay.OwnerVision {
+		h.visionCmdSlot.Store(stampedVisionCmd{})
+		if h.vision != nil {
+			h.vision.ResetTracker()
+		}
+	}
 	if prev == relay.OwnerVision && next == relay.OwnerPC {
 		_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
+	}
+	if next != prev {
+		h.broadcastAgentRsp()
 	}
 	return nil
 }
@@ -158,20 +179,20 @@ func (h *Hub) HasVideoSubscribers() (bool, int) {
 	return bestQ > 0, bestQ
 }
 
-// TelemetrySnapshot 返回最近一次收到的 STM32 遥测值拷贝；尚未收到时返回 nil。
+// TelemetrySnapshot 返回最近一次收到的新鲜 STM32 遥测值拷贝；尚未收到或已超时失效时返回 nil。
 func (h *Hub) TelemetrySnapshot() *protocol.Telemetry {
 	h.stm32Mu.RLock()
 	defer h.stm32Mu.RUnlock()
-	if !h.hasSTM32Tel {
+	if !h.hasSTM32Tel || time.Since(h.stm32TelAt) > telemetryStaleTTL {
 		return nil
 	}
 	cp := h.stm32Tel
 	return &cp
 }
 
-// SubmitVisionCommand 由本地视觉跟踪线程每帧调用，覆写最新视觉目标指令。
+// SubmitVisionCommand 由本地视觉跟踪线程每帧调用，覆写带时间戳的最新视觉目标指令。
 func (h *Hub) SubmitVisionCommand(cmd follow.Command) {
-	h.visionCmdSlot.Store(cmd)
+	h.visionCmdSlot.Store(stampedVisionCmd{cmd: cmd, at: time.Now()})
 }
 
 // PublishMedia 异步推送最新同步媒体帧（Meta + 可选 JPEG），永不阻塞调用方。
@@ -220,10 +241,14 @@ func (h *Hub) Run(ctx context.Context) error {
 		_ = h.udpConn.Close()
 	}
 	wg.Wait()
-	// 退出前确保安全停车
+	// 退出前确保安全停车：帧间留 15ms 间隔，避免 Stop 与 Mode(RC) 落入 STM32 同一 10ms 批处理被拒（RESULT_BUSY）。
 	if h.car != nil {
-		for _, f := range protocol.OffboardStopFrames(h.nextCarSeq) {
+		frames := protocol.OffboardStopFrames(h.nextCarSeq)
+		for i, f := range frames {
 			_ = h.sendCarFrame(f)
+			if i+1 < len(frames) {
+				time.Sleep(15 * time.Millisecond)
+			}
 		}
 	}
 	return nil
@@ -284,6 +309,7 @@ func (h *Hub) serialRxLoop(ctx context.Context) {
 		if tel, ok := protocol.DecodeTelemetry(fr); ok {
 			h.stm32Mu.Lock()
 			h.stm32Tel = tel
+			h.stm32TelAt = time.Now()
 			h.hasSTM32Tel = true
 			h.stm32Mu.Unlock()
 		}
@@ -302,6 +328,7 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 
 	var prev follow.Command
 	var lastDrive, lastGimbal, lastPing time.Time
+	var startupAt time.Time
 
 	for {
 		select {
@@ -348,10 +375,31 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 			}
 			lastDrive, lastGimbal, lastPing = time.Time{}, time.Time{}, time.Time{}
 			prev = follow.Command{}
+			startupAt = time.Now()
 		}
 
-		cmd, _ := h.visionCmdSlot.Load()
 		now := time.Now()
+		// 遥测健康看护：启动宽限期之后，一旦检测到 STM32 遥测失联或退出 Offboard/解除武装/触发故障
+		// （如操作员按 PS2 SELECT 急停），立即交还控制权给 PC 并停止继续发云台/底盘指令。
+		if !startupAt.IsZero() && now.Sub(startupAt) >= visionStartupGrace {
+			h.stm32Mu.RLock()
+			hasTel := h.hasSTM32Tel
+			tel := h.stm32Tel
+			telAt := h.stm32TelAt
+			h.stm32Mu.RUnlock()
+			if hasTel && (now.Sub(telAt) > telemetryStaleTTL || !tel.OffboardHealthy()) {
+				h.dropVisionToPC(gen)
+				continue
+			}
+		}
+
+		stamped, ok := h.visionCmdSlot.Load()
+		cmd := stamped.cmd
+		if !ok || stamped.at.IsZero() || now.Sub(stamped.at) > visionCmdStaleTTL {
+			// 推理卡顿/无新帧超过 300ms 时强制归零底盘运动，绝不用陈旧非零速度持续喂 STM32 500ms 链路看门狗。
+			cmd.Throttle = 0
+			cmd.Turn = 0
+		}
 		sinceDrive := now.Sub(lastDrive)
 		if lastDrive.IsZero() {
 			sinceDrive = follow.DrivePeriod
@@ -394,6 +442,21 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 	}
 }
 
+func (h *Hub) dropVisionToPC(gen uint64) {
+	h.ownerMu.Lock()
+	changed := h.owner == relay.OwnerVision && h.ownerGen == gen
+	if changed {
+		h.owner = relay.OwnerPC
+		h.ownerGen++
+		h.visionLinkReady = false
+	}
+	h.ownerMu.Unlock()
+	if changed {
+		_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
+		h.broadcastAgentRsp()
+	}
+}
+
 type peerReassembler struct {
 	r        *relay.Reassembler
 	lastSeen time.Time
@@ -419,6 +482,14 @@ func (h *Hub) udpRxLoop(ctx context.Context) {
 			continue
 		}
 		now := time.Now()
+		if now.Sub(lastPrune) > subscriberTTL {
+			for k, p := range peers {
+				if now.Sub(p.lastSeen) > subscriberTTL {
+					delete(peers, k)
+				}
+			}
+			lastPrune = now
+		}
 		var payload []byte
 		if pkt.TotalChunks == 1 {
 			payload = make([]byte, len(pkt.Payload))
@@ -427,27 +498,22 @@ func (h *Hub) udpRxLoop(ctx context.Context) {
 			key := raddr.String()
 			pr, ok := peers[key]
 			if !ok {
+				if len(peers) >= maxUDPPeers {
+					continue
+				}
 				pr = &peerReassembler{r: relay.NewReassembler(4, 250*time.Millisecond)}
 				peers[key] = pr
 			}
 			pr.lastSeen = now
 			var done bool
 			payload, done = pr.r.Feed(pkt, now)
-			if now.Sub(lastPrune) > subscriberTTL {
-				for k, p := range peers {
-					if now.Sub(p.lastSeen) > subscriberTTL {
-						delete(peers, k)
-					}
-				}
-				lastPrune = now
-			}
 			if !done {
 				continue
 			}
 		}
-		h.touchSubscriber(raddr)
 		switch pkt.Channel {
 		case relay.ChanProtoTx:
+			h.touchSubscriber(raddr)
 			h.handleProtoTx(payload, raddr)
 		case relay.ChanAgentCmd:
 			h.handleAgentCmd(payload, raddr)
@@ -462,15 +528,20 @@ func (h *Hub) handleProtoTx(raw []byte, raddr *net.UDPAddr) {
 		if !ok {
 			continue
 		}
-		// 1. 急停最高优先级（System.Stop 或 Chassis.Stop）：无论当前谁持有控制权，立即切回 PC 并向 STM32 急停。
-		if (fr.Dev == protocol.DEV_SYSTEM && fr.Cmd == protocol.CMD_SYSTEM_STOP) ||
-			(fr.Dev == protocol.DEV_CHASSIS && fr.Cmd == protocol.CMD_CHASSIS_STOP) {
+		// 1. 急停最高优先级（TYPE_REQ 的 System.Stop 或 Chassis.Stop）：无论当前谁持有控制权，立即切回 PC 并向 STM32 急停。
+		if fr.Type == protocol.TYPE_REQ &&
+			((fr.Dev == protocol.DEV_SYSTEM && fr.Cmd == protocol.CMD_SYSTEM_STOP) ||
+				(fr.Dev == protocol.DEV_CHASSIS && fr.Cmd == protocol.CMD_CHASSIS_STOP)) {
 			h.ownerMu.Lock()
+			prevOwner := h.owner
 			h.owner = relay.OwnerPC
 			h.ownerGen++
 			h.visionLinkReady = false
 			h.ownerMu.Unlock()
 			_ = h.sendCarFrame(fr)
+			if prevOwner != relay.OwnerPC {
+				h.broadcastAgentRsp()
+			}
 			continue
 		}
 
@@ -494,8 +565,12 @@ func isMotionWriteFrame(f protocol.Frame) bool {
 			f.Cmd == protocol.CMD_STEERING_PULSE ||
 			f.Cmd == protocol.CMD_STEERING_CENTER ||
 			f.Cmd == protocol.CMD_STEERING_GIMBAL
+	case protocol.DEV_SONAR:
+		return f.Cmd == protocol.CMD_SONAR_SET_SERVO
 	case protocol.DEV_SYSTEM:
-		return f.Cmd == protocol.CMD_SYSTEM_SET_MODE || f.Cmd == protocol.CMD_SYSTEM_SET_READY
+		return f.Cmd == protocol.CMD_SYSTEM_SET_MODE ||
+			f.Cmd == protocol.CMD_SYSTEM_SET_READY ||
+			f.Cmd == protocol.CMD_SYSTEM_SET_TELEMETRY
 	default:
 		return false
 	}
@@ -529,15 +604,22 @@ func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 		key := raddr.String()
 		s, ok := h.subs[key]
 		if !ok {
-			s = &subscriber{addr: raddr, jpegQuality: 70}
-			h.subs[key] = s
+			if len(h.subs) >= maxUDPPeers {
+				h.pruneSubsLocked(time.Now())
+			}
+			if len(h.subs) < maxUDPPeers {
+				s = &subscriber{addr: raddr, jpegQuality: 70}
+				h.subs[key] = s
+			}
 		}
-		s.lastSeen = time.Now()
-		if cmd.WantVideo != nil {
-			s.wantVideo = *cmd.WantVideo
-		}
-		if cmd.JPEGQuality >= 20 && cmd.JPEGQuality <= 95 {
-			s.jpegQuality = cmd.JPEGQuality
+		if s != nil {
+			s.lastSeen = time.Now()
+			if cmd.WantVideo != nil {
+				s.wantVideo = *cmd.WantVideo
+			}
+			if cmd.JPEGQuality >= 20 && cmd.JPEGQuality <= 95 {
+				s.jpegQuality = cmd.JPEGQuality
+			}
 		}
 		h.subMu.Unlock()
 		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
@@ -548,6 +630,7 @@ func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 		h.subMu.Unlock()
 
 	case relay.OpSetOwner:
+		h.touchSubscriber(raddr)
 		if err := h.SetOwner(cmd.Owner); err != nil {
 			h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
 			return
@@ -555,6 +638,7 @@ func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
 
 	case relay.OpSetVision:
+		h.touchSubscriber(raddr)
 		if h.vision == nil {
 			h.sendAgentRsp(raddr, h.buildAgentRsp(false, "vision plugin not enabled"))
 			return
@@ -566,12 +650,14 @@ func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
 
 	case relay.OpResetTracker:
+		h.touchSubscriber(raddr)
 		if h.vision != nil {
 			h.vision.ResetTracker()
 		}
 		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
 
 	case relay.OpGetState:
+		h.touchSubscriber(raddr)
 		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
 
 	default:
@@ -600,18 +686,42 @@ func (h *Hub) sendAgentRsp(raddr *net.UDPAddr, rsp relay.AgentRsp) {
 	h.sendTo(raddr, relay.ChanAgentRsp, raw)
 }
 
+func (h *Hub) broadcastAgentRsp() {
+	raw, err := json.Marshal(h.buildAgentRsp(true, ""))
+	if err != nil {
+		return
+	}
+	h.broadcastToSubscribers(relay.ChanAgentRsp, raw, false)
+}
+
+func (h *Hub) pruneSubsLocked(now time.Time) {
+	for k, s := range h.subs {
+		if now.Sub(s.lastSeen) > subscriberTTL {
+			delete(h.subs, k)
+		}
+	}
+}
+
 func (h *Hub) touchSubscriber(raddr *net.UDPAddr) {
 	if raddr == nil {
 		return
 	}
+	now := time.Now()
 	h.subMu.Lock()
 	key := raddr.String()
 	s, ok := h.subs[key]
 	if !ok {
-		s = &subscriber{addr: raddr, jpegQuality: 70}
-		h.subs[key] = s
+		if len(h.subs) >= maxUDPPeers {
+			h.pruneSubsLocked(now)
+		}
+		if len(h.subs) < maxUDPPeers {
+			s = &subscriber{addr: raddr, jpegQuality: 70}
+			h.subs[key] = s
+		}
 	}
-	s.lastSeen = time.Now()
+	if s != nil {
+		s.lastSeen = now
+	}
 	h.subMu.Unlock()
 }
 
@@ -642,10 +752,11 @@ func (h *Hub) broadcastToSubscribers(ch relay.Channel, payload []byte, videoOnly
 	}
 	now := time.Now()
 	var targets []*net.UDPAddr
-	h.subMu.Lock()
-	for k, s := range h.subs {
+	hasExpired := false
+	h.subMu.RLock()
+	for _, s := range h.subs {
 		if now.Sub(s.lastSeen) > subscriberTTL {
-			delete(h.subs, k)
+			hasExpired = true
 			continue
 		}
 		if videoOnly && !s.wantVideo {
@@ -653,7 +764,12 @@ func (h *Hub) broadcastToSubscribers(ch relay.Channel, payload []byte, videoOnly
 		}
 		targets = append(targets, s.addr)
 	}
-	h.subMu.Unlock()
+	h.subMu.RUnlock()
+	if hasExpired {
+		h.subMu.Lock()
+		h.pruneSubsLocked(now)
+		h.subMu.Unlock()
+	}
 	if len(targets) == 0 {
 		return
 	}

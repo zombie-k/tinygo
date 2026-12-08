@@ -131,5 +131,15 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(snap4["logs"], [])
         self.assertGreater(snap4["log_seq"], snap3["log_seq"])
 
+    def test_set_gimbal_angle_and_arm_clears_stale_wheels(self):
+        # 回归：set_gimbal_angle 必须使用 CMD_STEERING_SET_GIMBAL，不得抛出 AttributeError
+        self.gs.set_gimbal_angle(80, 110)
+        # 回归：enter_link_and_arm 必须清零残留轮速与 wheel_mode，防止解锁后意外蹿车
+        self.gs.set_wheel_target(40, -40)
+        self.gs.enter_link_and_arm()
+        self.assertFalse(self.gs.wheel_mode)
+        self.assertEqual(self.gs.cmd_wheel_l, 0)
+        self.assertEqual(self.gs.cmd_wheel_r, 0)
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,7 @@ const DriveHoldMs int64 = 500
 // Drive/Wheel 用 *AtMs 判断是否仍新鲜；舵机角度一直保持到下一条命令。
 type Assign struct {
 	Armed bool
-	Mode  uint8
+	Mode  protocol.Mode
 	Level uint8
 
 	Throttle int8
@@ -85,8 +85,8 @@ func SendReport(uart *machine.UART, nowMs int64, r Report) {
 	if r.PS2OK {
 		flags |= 1 << 1
 	}
-	if State.Mode == 3 {
-		flags |= 1 << 6
+	if State.Mode == protocol.MODE_OFFBOARD {
+		flags |= protocol.FLAG_LINK
 	}
 	f := protocol.EncodeTelemetry(protocol.Telemetry{
 		Mode:       State.Mode,
@@ -97,6 +97,10 @@ func SendReport(uart *machine.UART, nowMs int64, r Report) {
 		YawCenti:   0,
 		EncL:       r.Left,
 		EncR:       r.Right,
+		Level:      State.Level,
+		PitchDeg:   protocol.ANGLE_INVALID,
+		YawDeg:     protocol.ANGLE_INVALID,
+		SonarDeg:   protocol.ANGLE_INVALID,
 	}, State.telemSeq)
 	State.telemSeq++
 	n := protocol.Encode(f, tx[:])
@@ -185,18 +189,25 @@ func applySystem(uart *machine.UART, f protocol.Frame, p []byte) {
 	case protocol.CMD_SYSTEM_STATUS:
 		var s [5]byte
 		s[0] = protocol.RESULT_OK
-		s[1] = State.Mode
+		s[1] = byte(State.Mode)
 		if State.Armed {
 			s[2] = 1
+			s[4] |= protocol.FLAG_ARMED
+		}
+		if State.Mode == protocol.MODE_OFFBOARD {
+			s[4] |= protocol.FLAG_LINK
 		}
 		s[3] = State.Level
 		replyPayload(uart, f, s[:])
 	case protocol.CMD_SYSTEM_SET_MODE:
-		if len(p) < 1 || p[0] > 3 {
+		if len(p) < 1 || p[0] > byte(protocol.MODE_OFFBOARD) {
 			reply(uart, f, protocol.RESULT_BAD_PARAM)
 			return
 		}
-		State.Mode = p[0]
+		State.Mode = protocol.Mode(p[0])
+		State.Armed = false
+		State.driveMs = 0
+		State.wheelMs = 0
 		reply(uart, f, protocol.RESULT_OK)
 	case protocol.CMD_SYSTEM_SET_READY:
 		if len(p) < 1 {
@@ -205,7 +216,7 @@ func applySystem(uart *machine.UART, f protocol.Frame, p []byte) {
 		}
 		switch p[0] {
 		case 1:
-			if State.Mode != 3 {
+			if State.Mode != protocol.MODE_OFFBOARD {
 				reply(uart, f, protocol.RESULT_NOT_ARMED)
 				return
 			}

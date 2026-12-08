@@ -80,10 +80,16 @@ func UARTReceiverTask(uart *machine.UART, mailbox *protocol.Mailbox) {
 }
 
 // DrainMailbox 从邮箱弹出最多 MAX_BATCH 帧到调用方栈数组，返回弹出数量。
-// 若满队期间发生过带外紧急 Stop，保证在当拍批次末尾注入一条 System.Stop，绝不丢失急停。
+// 若满队期间发生过带外紧急 Stop，预留末槽并在当拍批次末尾注入 System.Stop，
+// 既绝不丢失急停，也不覆盖已弹出帧导致丢 RSP。
 func DrainMailbox(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame) int {
+	hasStop := mailbox.TakeEmergencyStop()
+	limit := len(dst)
+	if hasStop && limit > 0 {
+		limit--
+	}
 	n := 0
-	for n < len(dst) {
+	for n < limit {
 		f, ok := mailbox.Pop()
 		if !ok {
 			break
@@ -91,7 +97,10 @@ func DrainMailbox(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame
 		dst[n] = f
 		n++
 	}
-	if mailbox.TakeEmergencyStop() {
+	if !hasStop {
+		hasStop = mailbox.TakeEmergencyStop()
+	}
+	if hasStop {
 		stopFrame := protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 0, nil)
 		if n < len(dst) {
 			dst[n] = stopFrame
@@ -153,6 +162,7 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 		}
 		if r.FailCount >= failLimit {
 			r.Present = false
+			r.Pad.Reset()
 			r.Buttons, r.Pressed = 0, 0
 			r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
 		}
@@ -194,6 +204,7 @@ func (r *PS2Reader) Recover(nowMs, intervalMs int64, armed bool) {
 		r.Present = true
 		r.OK = false
 		r.FailCount = 0
+		r.Pad.Reset()
 		r.Buttons, r.Pressed = 0, 0
 		r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
 	}
@@ -289,28 +300,57 @@ func (r *DisplayRunner) Busy() bool {
 
 // Service 推进一拍显示调度：超时强断 → 定时重绘 → 非阻塞启动 DMA → 5 次失败/超时降级关闭。
 func (r *DisplayRunner) Service(nowMs, drawIntervalMs, flushIntervalMs, dmaAbortMs int64, draw func(*oled.Device)) {
+	r.serviceDMA(nowMs, dmaAbortMs)
 	if !r.OK || r.Dev == nil {
 		return
-	}
-	if r.dmaInFlight {
-		if !r.Dev.Busy() {
-			// 上一帧 DMA 干净完成，清零失败计数
-			r.dmaInFlight = false
-			r.fails = 0
-		} else if nowMs-r.dmaStartMs >= dmaAbortMs {
-			oled.AbortDMA()
-			r.dmaInFlight = false
-			r.recordFail()
-			if !r.OK {
-				return
-			}
-		}
 	}
 	if nowMs-r.lastDrawMs >= drawIntervalMs {
 		r.lastDrawMs = nowMs
 		draw(r.Dev)
 		r.dirty = true
 	}
+	r.tryStartFlush(nowMs, flushIntervalMs)
+}
+
+// ServiceWithState 是零闭包分配版本：通过 allowStart 控制是否允许启动新绘制/DMA 刷新
+// （如避障扫描期置 false），但始终运行 DMA 完成检测与 100ms 卡死强断看门狗，
+// 防止避障期间在途 OLED DMA 卡死锁住整个 I2C1 总线。
+func (r *DisplayRunner) ServiceWithState(
+	nowMs, drawIntervalMs, flushIntervalMs, dmaAbortMs int64,
+	allowStart bool,
+	st *control.State,
+	draw func(*oled.Device, *control.State),
+) {
+	r.serviceDMA(nowMs, dmaAbortMs)
+	if !allowStart || !r.OK || r.Dev == nil {
+		return
+	}
+	if nowMs-r.lastDrawMs >= drawIntervalMs {
+		r.lastDrawMs = nowMs
+		draw(r.Dev, st)
+		r.dirty = true
+	}
+	r.tryStartFlush(nowMs, flushIntervalMs)
+}
+
+func (r *DisplayRunner) serviceDMA(nowMs, dmaAbortMs int64) {
+	if !r.OK || r.Dev == nil || !r.dmaInFlight {
+		return
+	}
+	if !r.Dev.Busy() {
+		// 上一帧 DMA 干净完成，清零失败计数
+		r.dmaInFlight = false
+		r.fails = 0
+		return
+	}
+	if nowMs-r.dmaStartMs >= dmaAbortMs {
+		oled.AbortDMA()
+		r.dmaInFlight = false
+		r.recordFail()
+	}
+}
+
+func (r *DisplayRunner) tryStartFlush(nowMs, flushIntervalMs int64) {
 	if !r.dirty || nowMs-r.lastFlushMs < flushIntervalMs {
 		return
 	}
@@ -417,7 +457,7 @@ func SendTelemetry(
 	if st.Speed.Enabled() {
 		flags2 |= protocol.FLAG2_CLOSED_LOOP
 	}
-	if st.Speed.Locked() {
+	if st.IsStalled() {
 		flags2 |= protocol.FLAG2_STALL
 	}
 	if servos.HasGimbalYaw {

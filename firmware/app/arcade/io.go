@@ -33,7 +33,7 @@ var (
 	servos     *servo.Controller
 	lineSensor *line.Sensor
 
-	lastSonarAngle   int16
+	lastSonarAngle   int16 = control.SONAR_CENTER_DEG
 	sonarAngleSet    bool
 	sonarMuteUntilMs int64
 
@@ -118,10 +118,13 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.NowMs = nowMs
 
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 && nowMs >= sonarMuteUntilMs {
-			sonarFlt.Push(mm, nowMs)
+		mm := sonar.TryRead()
+		if nowMs >= sonarMuteUntilMs {
+			if mm >= 0 {
+				sonarFlt.Push(mm, nowMs)
+			}
+			sonar.Trigger()
 		}
-		sonar.Trigger()
 	}
 	in.SonarMM, in.SonarValid = sonarFlt.Reading(nowMs, cfg.SonarValidWindowMs)
 
@@ -156,15 +159,18 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 	lastFrame = f
 
 	if st.Armed && !st.Failsafe {
-		drive.SetSpeed(f.PWML, f.PWMR)
+		if f.Flags&control.FLAG_BRAKE != 0 {
+			drive.Brake()
+		} else {
+			drive.SetSpeed(f.PWML, f.PWMR)
+		}
 	} else {
 		drive.Stop()
 	}
 
 	if st.Mode != lastMode ||
 		(st.Armed && !lastArmed && st.Mode != control.MODE_OFFBOARD) ||
-		(st.Failsafe && (!lastFailsafe || lastReason != control.FAILSAFE_DISARMED) &&
-			st.Reason == control.FAILSAFE_DISARMED) {
+		(st.Failsafe && (!lastFailsafe || lastReason != st.Reason)) {
 		clearHostOverrides()
 	}
 	lastMode = st.Mode
@@ -242,7 +248,5 @@ func writeFrame(f protocol.Frame) {
 }
 
 func ServiceDisplay(nowMs int64, st *control.State) {
-	dispRun.Service(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, func(d *oled.Device) {
-		Draw(d, st)
-	})
+	dispRun.ServiceWithState(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, true, st, Draw)
 }

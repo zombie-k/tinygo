@@ -275,6 +275,14 @@ def cmd_configure(args) -> int:
         f"AT+NAME={args.name}",
         f"AT+PSWD={args.pin}",
     ]
+    # 先校验参数（含 dry-run），防止非法参数在打开串口后才报错泄漏句柄或注入 AT 命令
+    if not args.name or len(args.name) > 32 or any(ord(c) < 32 or ord(c) > 126 for c in args.name):
+        raise ValueError("--name 必须为 1..32 位可见 ASCII 字符且不含控制符")
+    if not (len(args.pin) == 4 and args.pin.isdigit()):
+        raise ValueError("--pin 必须为 4 位数字")
+    if args.target_baud <= 0:
+        raise ValueError("--target-baud 必须 > 0")
+
     print(f"端口 {args.port} @ AT 波特率 {args.at_baud}")
     print("将写入以下配置（持久化到模块）：")
     for item in plan:
@@ -288,14 +296,6 @@ def cmd_configure(args) -> int:
     except RuntimeError as exc:
         print(f"错误: {exc}")
         return 1
-
-    # 校验参数，防止 --name/--pin 含 \r\n 造成 AT 命令注入或非法模块配置
-    if not args.name or len(args.name) > 32 or any(ord(c) < 32 or ord(c) > 126 for c in args.name):
-        raise ValueError("--name 必须为 1..32 位可见 ASCII 字符且不含控制符")
-    if not (len(args.pin) == 4 and args.pin.isdigit()):
-        raise ValueError("--pin 必须为 4 位数字")
-    if args.target_baud <= 0:
-        raise ValueError("--target-baud 必须 > 0")
 
     ok = True
     try:

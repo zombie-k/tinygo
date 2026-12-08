@@ -1,9 +1,10 @@
-# STM32 双车固件规则
+# STM32 生产固件规则（与 AGENTS.md 保持一致）
 
-- Target：`bluepill`（STM32F103C8T6）。
-- 正式入口仅 `app/stm32/akeman` 与 `app/stm32/arcade`。
-- 引脚以 `pkg/board` 为准；AkeMan `Tracking5=PC1`，Arcade `Tracking5=PC14`。
-- 舵机脉宽/角度用 `pkg/servoctrl`，勿再复制 Min/MaxPulse 常量到入口。
-- PS2 用 `pkg/remote`；OLED 用 `pkg/display`。
-- 修改后运行：`tinygo build -target=bluepill ./app/stm32/<car>`。
-- 实验目录可引用学习，禁止未经说明的大规模搬迁/删除。
+- Target：`./targets/bluepill-4k.json`（akeman/arcade/tt）与 `./targets/bluepill-follow.json`（follow），勿直接用 `-target=bluepill`（2KB 默认栈）。
+- 正式入口：`firmware/app/akeman`、`firmware/app/arcade`、`firmware/app/tt`、`firmware/app/follow`。
+- 引脚以 `firmware/board/board.go` 为唯一真相（双车共板，`Tracking5=PC14`，`EncL=TIM2 PA0/PA1`，`EncR=TIM3 PA6/PA7`，`AIN1=PB14`，`AIN2=PB15`）。
+- 共享运行时与看门狗在 `firmware/internal/apprun`、`firmware/board/iwdg`。
+- 驱动包名：`firmware/driver/{motor,servo,ps2,oled,sonar,line,mpu6050,encoder,i2cbus,dwt}`（单数 `driver`，`sonar`/`line`）。
+- 已测勿毁：`firmware/driver/ps2/playstation.go`、`firmware/driver/{oled,dwt}` 时序/DMA 行为。
+- 协议单一真相源：`pkg/protocol/schema.json`（修改后跑 `python3 scripts/gen-protocol.py --check`）。
+- 修改后运行：`./scripts/build.sh` 与 `./scripts/test.sh`。

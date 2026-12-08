@@ -86,6 +86,12 @@ func TankMix(speed int16, turnLeft bool) (left, right int16) {
 func TurnPulseNs(turn int16, cfg ServoConfig) int32 {
 	t := int64(Clamp100(int32(turn)))
 	center := int64(cfg.MidPulseNs) + int64(cfg.TrimNs)
+	if center < int64(cfg.MinPulseNs) {
+		center = int64(cfg.MinPulseNs)
+	}
+	if center > int64(cfg.MaxPulseNs) {
+		center = int64(cfg.MaxPulseNs)
+	}
 
 	var pulse int64
 	switch {

@@ -242,7 +242,7 @@ func sweepKi(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 
 func verify(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder,
 	signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32) {
-	banner(disp, "6 VERIFY", "Kp="+itoa(int(kp)), "Ki="+itoa(int(ki)), "step 40")
+	banner(disp, "6 VERIFY", "Kp="+itoa(int(kp)), "Ki="+itoa(int(ki)), "step "+i16toa(stepTarget))
 	demo.WriteLine("[tune] stage=verify")
 	_, _ = trial(disp, led, m, encL, encR, signL, signR, maxL, maxR, minPWM, kp, ki, 0, "verify")
 	// 再用 70% 看一看过冲
@@ -292,6 +292,7 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 		samples           int32
 	)
 	setL := int32(target) * cfg.MaxPulsesL / 100
+	setR := int32(target) * cfg.MaxPulsesR / 100
 
 	for i := 0; i < warmupN+measureN; i++ {
 		dl, dr := sample(encL, encR)
@@ -311,12 +312,18 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 			continue
 		}
 		samples++
-		spL, _ := st.Speeds()
-		e := setL - spL
-		iae += abs32(e)
+		spL, spR := st.Speeds()
+		eL := setL - spL
+		eR := setR - spR
+		e := (eL + eR) / 2
+		iae += (abs32(eL) + abs32(eR)) / 2
 		if spL > setL {
-			o := spL - setL
-			if o > over {
+			if o := spL - setL; o > over {
+				over = o
+			}
+		}
+		if spR > setR {
+			if o := spR - setR; o > over {
 				over = o
 			}
 		}
@@ -329,7 +336,7 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 		havePrev = true
 		// 后 1/3 当稳态
 		if i >= warmupN+measureN*2/3 {
-			steady += abs32(e)
+			steady += (abs32(eL) + abs32(eR)) / 2
 		}
 	}
 	m.Stop()

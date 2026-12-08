@@ -1,5 +1,6 @@
 // 本文件是编码器闭环速度环：把“轮速百分比目标”换算成每 50ms 的编码器
-// 脉冲目标，用前馈 + 增量式 PID 修正 PWM，再施加限幅、斜率、死区与堵转保护。
+// 脉冲目标，用前馈 + 位置式 P/D + 持久化条件积分修正 PWM，再施加防反接制动、
+// 限幅、斜率、死区与堵转保护。
 //
 // 全局数据流（先看这里）：
 //
@@ -330,16 +331,30 @@ func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, s
 		minAllowed = -100
 	}
 
-	// 条件积分抗饱和：仅作用于持久积分累加器 *corr，P/D 项保持即时响应。
+	// 条件积分抗饱和：同步纳入防反接制动（plugging）零钳位边界，避免超速滑行期积分负向深卷。
+	effMinAllowed := minAllowed
+	effMaxAllowed := maxAllowed
+	minI := int64(-100-int32(target)) * 1000
+	maxI := int64(100-int32(target)) * 1000
+	if target > 0 {
+		if effMinAllowed < 0 {
+			effMinAllowed = 0
+		}
+		minI = -int64(target) * 1000
+	} else if target < 0 {
+		if effMaxAllowed > 0 {
+			effMaxAllowed = 0
+		}
+		maxI = -int64(target) * 1000
+	}
+
 	tentativeOut := int64(target)*1000 + int64(*corr) + pMillis + iMillis + dMillis
-	if (tentativeOut > int64(maxAllowed)*1000 && iMillis > 0) ||
-		(tentativeOut < int64(minAllowed)*1000 && iMillis < 0) {
+	if (tentativeOut > int64(effMaxAllowed)*1000 && iMillis > 0) ||
+		(tentativeOut < int64(effMinAllowed)*1000 && iMillis < 0) {
 		iMillis = 0
 	}
 
 	nextI := int64(*corr) + iMillis
-	minI := int64(-100-int32(target)) * 1000
-	maxI := int64(100-int32(target)) * 1000
 	if nextI > maxI {
 		nextI = maxI
 	} else if nextI < minI {

@@ -106,8 +106,9 @@ func Stop(st *State, nowMs int64) {
 	st.Armed = false
 	st.Failsafe = true
 	st.Reason = FAILSAFE_DISARMED
-	// 停车立即清空速度环目标/误差/锁存，保证下一次武装从零开始。
+	// 停车立即清空速度环与循迹丢线方向记忆，保证下一次武装从干净状态开始。
 	st.Speed.Reset()
+	st.Line.LastError = 0
 	if st.Mode == MODE_OFFBOARD {
 		st.LinkStartMs = nowMs
 		st.HostOK = true
@@ -123,6 +124,7 @@ func Stop(st *State, nowMs int64) {
 func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
 	invalid := mode > MODE_OFFBOARD
 	if invalid ||
+		(mode == MODE_AUTO_LINE && cfg.DisallowLine) ||
 		(mode == MODE_AUTO_AVOID && !cfg.AllowAuto) ||
 		(mode == MODE_OFFBOARD && !cfg.AllowLink) {
 		mode = MODE_RC

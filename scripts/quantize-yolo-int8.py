@@ -178,28 +178,29 @@ def quantize_static_int8(
             return None if nxt is None else {self._inp: nxt}
 
     pre_path = str(Path(output_path).with_suffix(".prep.onnx"))
-    print(f"[1/3] 预处理模型（shape inference & 优化）: {model_path}")
-    quant_pre_process(model_path, pre_path, skip_symbolic_shape=False)
-
-    exclude_nodes = find_tail_nodes_to_exclude(pre_path)
-    print(f"[2/3] 执行静态 INT8 QDQ 量化（校准集 {len(tensors)} 帧，排除尾部敏感节点 {len(exclude_nodes)} 个）...")
-    quantize_static(
-        model_input=pre_path,
-        model_output=output_path,
-        calibration_data_reader=_ListReader(tensors, input_name),
-        quant_format=QuantFormat.QDQ,
-        activation_type=QuantType.QUInt8,
-        weight_type=QuantType.QInt8,
-        per_channel=True,
-        calibrate_method=CalibrationMethod.MinMax,
-        op_types_to_quantize=["Conv"],
-        nodes_to_exclude=exclude_nodes,
-    )
-
     try:
-        os.remove(pre_path)
-    except OSError:
-        pass
+        print(f"[1/3] 预处理模型（shape inference & 优化）: {model_path}")
+        quant_pre_process(model_path, pre_path, skip_symbolic_shape=False)
+
+        exclude_nodes = find_tail_nodes_to_exclude(pre_path)
+        print(f"[2/3] 执行静态 INT8 QDQ 量化（校准集 {len(tensors)} 帧，排除尾部敏感节点 {len(exclude_nodes)} 个）...")
+        quantize_static(
+            model_input=pre_path,
+            model_output=output_path,
+            calibration_data_reader=_ListReader(tensors, input_name),
+            quant_format=QuantFormat.QDQ,
+            activation_type=QuantType.QUInt8,
+            weight_type=QuantType.QInt8,
+            per_channel=True,
+            calibrate_method=CalibrationMethod.MinMax,
+            op_types_to_quantize=["Conv"],
+            nodes_to_exclude=exclude_nodes,
+        )
+    finally:
+        try:
+            os.remove(pre_path)
+        except OSError:
+            pass
     print(f"[3/3] 量化完成 -> {output_path}")
 
 

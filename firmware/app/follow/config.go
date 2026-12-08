@@ -16,7 +16,9 @@ var cfg = control.Config{
 	Chassis:          control.CHASSIS_ARCADE,
 	AllowAuto:        false, // 跟随不借用 Auto 的扫描和坦克转向
 	AllowLink:        true,
+	DisallowLine:     true, // follow 未接五路循迹传感器，禁止切入 MODE_AUTO_LINE
 	HasSteeringServo: true,
+	HasGimbal:        true, // 具备俯仰+水平二维云台，支持 CMD_STEERING_GIMBAL
 	HasIMU:           false,
 	HasEncoders:      true,
 	HasSonarServo:    true,
@@ -29,7 +31,7 @@ var cfg = control.Config{
 	ObstacleDistThresholdMM: 350, // 声呐 <350mm 停车；等于 350 仍可通行
 	SonarValidWindowMs:      200,
 
-	// 云台俯仰安全行程硬限位（55°..125° 对应约 1.111ms..1.889ms），保护短 CSI 排线与机械端点。
+	// 云台俯仰安全行程硬限位（与 PITCH_MIN_DEG..PITCH_MAX_DEG 保持精确联动），保护短 CSI 排线与机械端点。
 	Servo: control.ServoConfig{
 		MinPulseNs: PITCH_MIN_PULSE_NS,
 		MidPulseNs: 1_500_000,
@@ -70,15 +72,15 @@ const (
 	// 收到 CMD_STEERING_GIMBAL 时按 [YAW_MIN_DEG, YAW_MAX_DEG] 驱动；未收到或退出 Offboard 时回 90° 中位。
 	yawChannel uint8 = 14
 
-	// 云台俯仰机械软硬限位（双端防护）：对应 [55°, 125°]，防 CSI 排线拉扯与舵机顶死。
+	// 云台俯仰机械软硬限位（以实车标定为准）：脉宽限位由角度常数推导，避免角度/脉宽两套口径漂移。
 	PITCH_MIN_DEG      int   = 15
 	PITCH_MAX_DEG      int   = 175
-	PITCH_MIN_PULSE_NS int32 = 1_111_000
-	PITCH_MAX_PULSE_NS int32 = 1_889_000
+	PITCH_MIN_PULSE_NS int32 = 500_000 + 2_000_000*int32(PITCH_MIN_DEG)/180
+	PITCH_MAX_PULSE_NS int32 = 500_000 + 2_000_000*int32(PITCH_MAX_DEG)/180
 	PITCH_TRIM_DEG     int   = 0
 	PITCH_INVERT       bool  = false // 俯仰舵机反向安装时设为 true（物理角 = 180 - 逻辑角）
 
-	// 云台水平机械软硬限位（双端防护）：对应 [30°, 150°]，防水平旋转缠绕排线与顶死机械端点。
+	// 云台水平机械软硬限位（以实车标定为准）：[10°, 170°]，防水平旋转缠绕排线与顶死机械端点。
 	YAW_MIN_DEG  int  = 10
 	YAW_MAX_DEG  int  = 170
 	YAW_TRIM_DEG int  = 0

@@ -40,11 +40,18 @@ func runRemoteUDP(udpAddr string, headless bool, saveDir string, bridgeSrv *brid
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// 后台持续 Poll 以驱动 udpPort 读循环（同时接收 PROTO_RX / AGENT_RSP / MEDIA_FRAME）
+	// 后台持续 Poll 以驱动 udpPort 读循环（退出前等待协程结束再 Close，避免并发关闭竞态）
+	pollCtx, pollCancel := context.WithCancel(ctx)
+	pollDone := make(chan struct{})
 	go func() {
-		for ctx.Err() == nil {
+		defer close(pollDone)
+		for pollCtx.Err() == nil {
 			_, _, _ = conn.Poll(20 * time.Millisecond)
 		}
+	}()
+	defer func() {
+		pollCancel()
+		<-pollDone
 	}()
 
 	var win *gocv.Window
@@ -58,8 +65,9 @@ func runRemoteUDP(udpAddr string, headless bool, saveDir string, bridgeSrv *brid
 	var lastSeq uint64
 	var curOwner relay.Owner = relay.OwnerVision
 	var lastMat gocv.Mat
+	hasLastMat := false
 	defer func() {
-		if !lastMat.Empty() {
+		if hasLastMat {
 			_ = lastMat.Close()
 		}
 	}()
@@ -67,7 +75,8 @@ func runRemoteUDP(udpAddr string, headless bool, saveDir string, bridgeSrv *brid
 
 	for ctx.Err() == nil {
 		mf, seq, ok := latest.LoadSeq()
-		if ok && seq != lastSeq {
+		gotFrame := ok && seq != lastSeq
+		if gotFrame {
 			lastSeq = seq
 			curOwner = mf.Meta.Owner
 			detName, params, boxes, cmd, dec, fps, inferMs := mediaToOverlayInputs(mf.Meta)
@@ -85,13 +94,18 @@ func runRemoteUDP(udpAddr string, headless bool, saveDir string, bridgeSrv *brid
 					cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Yaw, fps, inferMs)
 			} else if len(mf.JPEG) > 0 {
 				img, err := gocv.IMDecode(mf.JPEG, gocv.IMReadColor)
-				if err == nil && !img.Empty() {
-					drawDecisionOverlay(&img, detName, params, boxes, cmd, dec, fps, inferMs)
-					win.IMShow(img)
-					if !lastMat.Empty() {
-						_ = lastMat.Close()
+				if err == nil {
+					if img.Empty() {
+						_ = img.Close()
+					} else {
+						drawDecisionOverlay(&img, detName, params, boxes, cmd, dec, fps, inferMs)
+						win.IMShow(img)
+						if hasLastMat {
+							_ = lastMat.Close()
+						}
+						lastMat = img
+						hasLastMat = true
 					}
-					lastMat = img
 				}
 			}
 		}
@@ -112,7 +126,7 @@ func runRemoteUDP(udpAddr string, headless bool, saveDir string, bridgeSrv *brid
 				_ = conn.SendAgentCmd(relay.AgentCmd{Op: relay.OpSetOwner, Owner: next})
 				fmt.Printf("preview: requested remote owner=%s\n", next)
 			case 's', 'S':
-				if !lastMat.Empty() {
+				if hasLastMat {
 					snapCount++
 					out := filepath.Join(saveDir, fmt.Sprintf("follow_remote_%03d.png", snapCount))
 					if gocv.IMWrite(out, lastMat) {
@@ -120,7 +134,7 @@ func runRemoteUDP(udpAddr string, headless bool, saveDir string, bridgeSrv *brid
 					}
 				}
 			}
-		} else if !ok || seq == lastSeq {
+		} else if !gotFrame {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}

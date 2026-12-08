@@ -11,11 +11,13 @@ examples=(
   bluetooth
   ps2
   motor
+  motor_l298n
   motor_lr
   manual_ps2
   manual_motor_sonar
   motor_calib
   motor_bisect
+  speed_pid_tune
   turn_calib
   sonar
   line

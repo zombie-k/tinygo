@@ -117,6 +117,9 @@ func enterOffboard(ctx context.Context, conn *transport.Conn) error {
 			return fmt.Errorf("startup dev=0x%02X cmd=0x%02X result=%d", f.Dev, f.Cmd, code)
 		}
 	}
+	if _, err := conn.Request(protocol.TelemetryEnableFrame(conn.NextSeq(), true)); err != nil {
+		return fmt.Errorf("enable telemetry: %w", err)
+	}
 	conn.DiscardPending()
 	return nil
 }
@@ -158,9 +161,13 @@ func drainTelemetry(conn *transport.Conn, grace time.Time, lastTelAt *time.Time,
 
 func sendOffboardStop(conn *transport.Conn) error {
 	var first error
-	for _, f := range protocol.OffboardStopFrames(conn.NextSeq) {
+	frames := protocol.OffboardStopFrames(conn.NextSeq)
+	for i, f := range frames {
 		if err := conn.Send(f); err != nil && first == nil {
 			first = err
+		}
+		if i+1 < len(frames) {
+			time.Sleep(15 * time.Millisecond)
 		}
 	}
 	return first

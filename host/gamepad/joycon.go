@@ -104,13 +104,13 @@ loop:
 		}
 		if throttle != lastThrottle || turn != lastTurn {
 			lastThrottle, lastTurn = throttle, turn
-			log.Printf("\r油门：%-4d 转向：%-4d   ", throttle, turn)
+			fmt.Printf("\r油门：%-4d 转向：%-4d   ", throttle, turn)
 		}
 	}
 
-	// 退出前尽力补一帧急停（固件收到后停车并 disarm）；发送失败也不阻塞退出，
-	// 因为 500ms Offboard 链路超时是最终兜底。
+	// 退出前尽力补一帧急停（固件收到后停车并 disarm），短暂等待刷出避免立即 Close 截断。
 	_ = conn.Send(protocol.StopFrame(conn.NextSeq()))
+	time.Sleep(50 * time.Millisecond)
 	fmt.Println()
 }
 

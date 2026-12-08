@@ -63,6 +63,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 TARGET="${TARGET:-./firmware/app/akeman}"
+# 剥离尾部斜杠（如 Shell Tab 补全产生的 firmware/app/follow/），防止静默回退 2KB 栈 target。
+TARGET="${TARGET%/}"
 TGT=bluepill
 case "$TARGET" in
 *firmware/app/follow|*/follow)
@@ -72,6 +74,13 @@ case "$TARGET" in
 	TGT=./targets/bluepill-4k.json
 	;;
 esac
+
+# 检查 TinyGo STM32F103 节拍定时器补丁（与 build.sh 对齐，防 TIM4 冲突）。
+TICK_FILE="$(tinygo env TINYGOROOT)/src/machine/machine_stm32f103.go"
+if [[ -f "$TICK_FILE" ]] && grep -q 'stm32\.TIM4' "$TICK_FILE" && ! grep -q 'stm32\.TIM1' "$TICK_FILE"; then
+	echo "ERROR: TinyGo F103 节拍定时器仍在 TIM4（与电机 PWM 冲突），请先运行: ./scripts/patch-tinygo-f103-tick.sh" >&2
+	exit 1
+fi
 
 CLEAN=(env -u CGO_CPPFLAGS -u CGO_CFLAGS -u CGO_LDFLAGS -u PKG_CONFIG_PATH -u CPATH -u C_INCLUDE_PATH)
 

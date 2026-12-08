@@ -132,3 +132,27 @@ func TestFirstPacketIsBaseline(t *testing.T) {
 		t.Fatal("SELECT press after release should report an edge")
 	}
 }
+
+// TestMultiBitMaskEdges 验证多键组合掩码下的按位边沿语义：
+// 持续按住 A 键期间释放 B 键，不得误报 Pressed(A|B)，且必须正确报告 Released(A|B)。
+func TestMultiBitMaskEdges(t *testing.T) {
+	var s ButtonState
+	combo := uint16(crossMask | squareMask)
+	s.apply(0xFFFF)
+	s.apply(^combo) // 同时按下两键
+	if !s.Pressed(combo) {
+		t.Fatal("pressing both buttons should report Pressed(combo)")
+	}
+	// 保持 crossMask 按住，仅释放 squareMask
+	s.apply(^uint16(crossMask))
+	if s.Pressed(combo) {
+		t.Fatal("releasing one button while another in mask stays held must NOT report Pressed")
+	}
+	if !s.Released(combo) {
+		t.Fatal("releasing one button while another in mask stays held MUST report Released")
+	}
+	s.Reset()
+	if s.Down(crossMask) || s.Pressed(combo) || s.Released(combo) {
+		t.Fatal("Reset must clear baseline validity")
+	}
+}

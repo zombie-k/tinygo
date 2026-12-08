@@ -79,23 +79,23 @@ PING 每 200ms 一次，只说明线还通。它不刷新驾驶计时。只留 P
 
 ## 固件
 
-`firmware/app/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Link 超时 500ms，IWDG 硬件看门狗 1s，和另外三套一样。PS2 的 SELECT 仍然退出 Link 并解除武装。
+`firmware/app/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Offboard 超时 500ms，IWDG 硬件看门狗 1.5s，和另外三套一样。PS2 的 SELECT 仍然退出 Offboard 并解除武装。
 
-前进门控在调用 `control.Update` 之前改写这一拍的油门，速度环因此看到的是已经收过的目标。`control/link.go` 没有改。
+前进门控在调用 `control.Update` 之前改写这一拍的油门/轮速，速度环因此看到的是已经收过的目标。`control/link.go` 没有改。
 
 - 倒车不进门。
-- 正油门高于 30，且左或右红外触发：油门收到 30，并置障碍标志，再混控。
+- 正油门且左或右红外触发：油门限制到 `IRThrottleLimit`（`follow` 默认 `0`，即直接停车）并置障碍标志。
 - 之后油门仍大于 0，超声有效且距离 ≥ 0 并严格小于 350mm：左右轮都是 0，不把剩余转向混成原地转。等于 350mm 仍可通行。
 
-云台接在 PCA9685 上：
+云台与声呐舵机接在 PCA9685 上（以 `firmware/app/follow/config.go` 为准）：
 
-| 通道 | 作用 | 本期行为 |
+| 通道 | 作用 | 当前行为 |
 |------|------|----------|
-| 0 | 俯仰 | 执行树莓派发来的角度。没收到时停在 90° |
-| 1 | 超声舵机 | 锁在 90°，正前方。扫描命令被丢掉，门控才打得到车头 |
-| 2 | 水平 | 只发 1.5ms 中位脉宽。通道留着，不搜索 |
+| 15 | 俯仰（Pitch） | 执行树莓派/上位机 `CMD_STEERING_ANGLE` / `CMD_STEERING_GIMBAL`，限位 `[15°, 175°]`，未收到时停在 90° |
+| 14 | 水平（Yaw） | 执行二维云台 `CMD_STEERING_GIMBAL`，限位 `[10°, 170°]`，`YAW_INVERT=true`，退出 Offboard 回中 90° |
+| 1 | 超声舵机 | RC 模式由 PS2 右摇杆 RY 驱动，Offboard/未武装支持 `CMD_SONAR_SET_SERVO` |
 
-OLED 是 0x3C 的 8 行状态：模式、武装、声呐、红外、油门、转向、俯仰、障碍、编码器、PS2、故障原因。刷屏和舵机共用 I2C1，显示让路给舵机（带 100ms DMA 超时 abort 回退）。电机、编码器和速度环标定沿用 Arcade 那一组初值（满速 370 脉冲/50ms）。没标定之前，轮子不转先用已有的 `host/pi4b` 发 `closedloop 0`，不要把跟随油门调到 60 以上。`StallPWM` 是 60，堵转约 1 秒会锁存并解除武装。
+OLED 是 0x3C 的 8 行状态：模式、武装、声呐、红外、油门、转向、俯仰/水平、障碍、编码器、PS2、故障原因。刷屏和舵机共用 I2C1，显示让路给舵机（带 100ms DMA 超时 abort 回退）。电机、编码器和速度环标定沿用 Arcade 那一组初值（满速 370 脉冲/50ms，默认 `Kp=150, Ki=50, Kd=0`）。没标定之前，轮子不转先用 `host/ioctl` 或 `host/desktop/dashboard_qt.py` 发 `closedloop 0`，不要把跟随油门调到 60 以上。`StallPWM` 是 60，堵转约 1 秒会锁存并解除武装。
 
 ## 在笔记本 / Ubuntu PC 上
 
@@ -108,11 +108,13 @@ go test ./vision/follow/ ./firmware/app/follow/ -count=1
 静态照片打框用仓库里的 `lib/onnxruntime/`（1.22.0，不传 `-ort` 时按架构自选）和本机已经编好的 OpenCV。`-tags ort` 会把 gocv v0.35.0 编进来，它对着 OpenCV 4.8。树莓派上的 OpenCV 若比 4.8 新，把 gocv 升到对应版本，不要为了 DNN 重编 OpenCV。
 
 ```bash
-# 静态图测试
-go run -tags ort ./vision/follow/cmd/follow -image 照片.jpg \
+# Ubuntu PC 实时视频流可视化跟踪调试（支持无串口预览、-port 直连或 -udp 连接树莓派）
+go run -tags ort ./vision/follow/cmd/preview -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx
 
-# Ubuntu PC 实时视频流可视化跟踪调试（无串口、无 STM32 命令）
+# 树莓派生产车端中枢（模式 C 独立运行 / 模式 B 中继 + 视觉插件）
+go run -tags ort ./edge/agent -port /dev/ttyUSB0 -vision -camera 0 \
+  -model vision/models/yolo/yolov8n-320.onnx -track-mode gimbal
 go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx
 

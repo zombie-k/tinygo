@@ -114,8 +114,9 @@ func Open(kind Kind, modelPath, sharedLib string) (Detector, error) {
 	if modelPath == "" {
 		return nil, fmt.Errorf("missing ONNX model path")
 	}
-	if kind == "" {
-		kind = KindAuto
+	resolved, err := NormalizeKind(string(kind))
+	if err != nil {
+		return nil, err
 	}
 	if err := EnsureORT(sharedLib); err != nil {
 		return nil, err
@@ -125,7 +126,6 @@ func Open(kind Kind, modelPath, sharedLib string) (Detector, error) {
 		return nil, fmt.Errorf("inspect model %s: %w", modelPath, err)
 	}
 
-	resolved := kind
 	if resolved == KindAuto {
 		resolved, err = InferKind(ToTensorIOs(inputs), ToTensorIOs(outputs))
 		if err != nil {

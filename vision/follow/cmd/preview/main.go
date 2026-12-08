@@ -167,16 +167,17 @@ func main() {
 		}
 		win = gocv.NewWindow(title)
 		defer win.Close()
+		win.ResizeWindow(1080, 768)
 	}
-	win.ResizeWindow(1080, 768)
 
 	videoFrame := gocv.NewMat()
 	defer videoFrame.Close()
 	rotated := gocv.NewMat()
 	defer rotated.Close()
-	liveDisplay := gocv.NewMat()
+	var liveDisplay gocv.Mat
+	hasLiveDisplay := false
 	defer func() {
-		if !liveDisplay.Empty() {
+		if hasLiveDisplay {
 			_ = liveDisplay.Close()
 		}
 	}()
@@ -358,10 +359,13 @@ func main() {
 						fmt.Fprintf(os.Stderr, "preview: mat convert error: %v\n", err)
 						break
 					}
-					if !liveDisplay.Empty() {
+					cloned := m.Clone()
+					_ = m.Close()
+					if hasLiveDisplay {
 						_ = liveDisplay.Close()
 					}
-					liveDisplay = m
+					liveDisplay = cloned
+					hasLiveDisplay = true
 					displayFrame = liveDisplay
 				}
 				drawDecisionOverlay(&displayFrame, det.Name(), params, boxes, cmd, dec, fps, inferMs)
@@ -389,10 +393,14 @@ func main() {
 			case 'r', 'R':
 				if frameW > 0 && frameH > 0 {
 					tr = follow.NewTracker(params)
+					fwdYaw := params.ForwardYaw
+					if fwdYaw == 0 {
+						fwdYaw = 90
+					}
 					lastCmd = follow.Command{
-						Pitch:    90,
+						Pitch:    params.ForwardPitch,
 						PitchSet: true,
-						Yaw:      90,
+						Yaw:      fwdYaw,
 						YawSet:   params.YawEnabled,
 					}
 					if linkErr != nil {
@@ -401,7 +409,7 @@ func main() {
 					fmt.Println("preview: tracker reset")
 				}
 			case 's', 'S':
-				if !displayFrame.Empty() {
+				if hasLiveDisplay || (videoCap != nil && !displayFrame.Empty()) {
 					snapCount++
 					out := filepath.Join(*saveDir, fmt.Sprintf("follow_preview_%03d.png", snapCount))
 					if gocv.IMWrite(out, displayFrame) {

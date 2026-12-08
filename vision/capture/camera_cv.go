@@ -4,6 +4,7 @@ package capture
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -43,7 +44,8 @@ func RotateMat(src gocv.Mat, dst *gocv.Mat, deg int) (gocv.Mat, error) {
 // CopyMatIntoFrame 将 OpenCV Mat 的原始 BGR/BGRA 字节拷入复用的 detect.RawFrame，不分配新对象。
 func CopyMatIntoFrame(m gocv.Mat, dst *detect.RawFrame) bool {
 	w, h, ch := m.Cols(), m.Rows(), m.Channels()
-	if w <= 0 || h <= 0 || ch < 3 {
+	mt := m.Type()
+	if w <= 0 || h <= 0 || (mt != gocv.MatTypeCV8UC3 && mt != gocv.MatTypeCV8UC4) {
 		return false
 	}
 	data, err := m.DataPtrUint8()
@@ -107,11 +109,18 @@ func CaptureLatestWithRotate(ctx context.Context, camera string, rotateDeg int, 
 	rotated := gocv.NewMat()
 	defer rotated.Close()
 
+	const maxConsecutiveReadFails = 50
+	consecFails := 0
 	for ctx.Err() == nil {
 		if !cap.Read(&frame) || frame.Empty() {
+			consecFails++
+			if consecFails >= maxConsecutiveReadFails {
+				return fmt.Errorf("capture: camera %q read failed %d consecutive times", camera, consecFails)
+			}
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
+		consecFails = 0
 		out, err := RotateMat(frame, &rotated, normDeg)
 		if err != nil {
 			return err

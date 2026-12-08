@@ -1,5 +1,7 @@
 package detect
 
+import "sort"
+
 // ============================================================================
 // 所有检测模型共享的纯 Go 几何框运算（IoU / NMS / ClipBox）
 // ============================================================================
@@ -45,15 +47,9 @@ func NMS(boxes []Box, iouThresh float64) []Box {
 	for i := range order {
 		order[i] = i
 	}
-	for i := 0; i < len(order); i++ {
-		best := i
-		for j := i + 1; j < len(order); j++ {
-			if boxes[order[j]].Score > boxes[order[best]].Score {
-				best = j
-			}
-		}
-		order[i], order[best] = order[best], order[i]
-	}
+	sort.Slice(order, func(i, j int) bool {
+		return boxes[order[i]].Score > boxes[order[j]].Score
+	})
 	kept := make([]bool, len(boxes))
 	for i := range kept {
 		kept[i] = true
@@ -89,14 +85,22 @@ func ClipBox(b Box, frameW, frameH float64) Box {
 	y2 := b.Y + b.H
 	if x1 < 0 {
 		x1 = 0
+	} else if x1 > frameW {
+		x1 = frameW
 	}
 	if y1 < 0 {
 		y1 = 0
+	} else if y1 > frameH {
+		y1 = frameH
 	}
-	if x2 > frameW {
+	if x2 < 0 {
+		x2 = 0
+	} else if x2 > frameW {
 		x2 = frameW
 	}
-	if y2 > frameH {
+	if y2 < 0 {
+		y2 = 0
+	} else if y2 > frameH {
 		y2 = frameH
 	}
 	b.X = x1

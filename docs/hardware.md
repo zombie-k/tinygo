@@ -57,15 +57,15 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | LED | PC13 | 输出 | `machine.LED` |
 | 电机 PWM A（左） | PB8 | TIM4_CH3 | `MotorPWMTimer = TIM4`；TB6612 默认 20kHz（须 TinyGo 节拍补丁 TIM4→TIM1） |
 | 电机 PWM B（右） | PB9 | TIM4_CH4 | 同上 |
-| 左电机方向 AIN1 | PB15 | 输出 | `motor.NewTB6612(motor.Config{...})` |
-| 左电机方向 AIN2 | PB14 | 输出 | IN1=1/IN2=0 正转，0/1 反转，0/0 滑行，1/1 刹车 |
+| 左电机方向 AIN1 | PB14 | 输出 | `motor.NewTB6612(motor.Config{...})`（以 `firmware/board/board.go` 为准） |
+| 左电机方向 AIN2 | PB15 | 输出 | IN1=1/IN2=0 正转，0/1 反转，0/0 滑行，1/1 刹车 |
 | 右电机方向 BIN1 | PB13 | 输出 | 同上 |
 | 右电机方向 BIN2 | PB12 | 输出 | 同上 |
 | TB6612 STBY（可选） | PB0 | 输出（高有效） | PCB 默认 STBY 硬件上拉，`motorHasSTBY=false` 不配置 |
-| 左编码器 A | PA6 | TIM3_CH1，输入上拉 | 4 倍频 |
-| 左编码器 B | PA7 | TIM3_CH2，输入上拉 | 4 倍频 |
-| 右编码器 A | PA1 | TIM2，输入上拉 | 4 倍频；顺序按实物 AB 相 |
-| 右编码器 B | PA0 | TIM2，输入上拉 | 4 倍频 |
+| 左编码器 A | PA0 | TIM2_CH1，输入上拉 | 4 倍频（以 `firmware/board/board.go` 为准） |
+| 左编码器 B | PA1 | TIM2_CH2，输入上拉 | 4 倍频 |
+| 右编码器 A | PA6 | TIM3_CH1，输入上拉 | 4 倍频 |
+| 右编码器 B | PA7 | TIM3_CH2，输入上拉 | 4 倍频 |
 | 超声 Trig | PB10 | 输出 | HC-SR04 触发：2µs 低 + 10µs 高 |
 | 超声 Echo | PB11 | 输入下拉 | 回波上升/下降沿中断，DWT 测宽 |
 | PS2 CLK | PA5 | 输出 | 软件 SPI 时钟 |
@@ -159,7 +159,7 @@ goroutine 只解析字节并入 mailbox。
 |------|------|
 | 驱动模型 | **TB6612FNG**：PWM + 双 IN 方向 + STBY 使能 |
 | PWM | TIM4，默认 `PERIOD_20KHZ` → **20kHz**；TinyGo 节拍须改到 TIM1（见 `scripts/patch-tinygo-f103-tick.sh`） |
-| 方向 | 左：AIN1/AIN2=PB15/PB14；右：BIN1/BIN2=PB13/PB12 |
+| 方向 | 左：AIN1/AIN2=PB14/PB15；右：BIN1/BIN2=PB13/PB12（以 `firmware/board/board.go` 为准） |
 | 真值表 | IN1=1/IN2=0 正转；0/1 反转；0/0 滑行；1/1 短路刹车 |
 | STBY | 高有效；PCB 默认硬件上拉到 3.3V，`HasSTBY=false`；接 GPIO 时用 PB0 并置 true |
 | 速度 | -100..100；`>0` 正转、`<0` 反转、`0` 两方向脚低（滑行停车） |
@@ -174,8 +174,8 @@ goroutine 只解析字节并入 mailbox。
 
 | 项目 | 左 | 右 |
 |------|----|----|
-| 定时器 | TIM3 | TIM2 |
-| 引脚 | PA6（A）/ PA7（B） | PA1 / PA0 |
+| 定时器 | TIM2 | TIM3 |
+| 引脚 | PA0（A）/ PA1（B） | PA6（A）/ PA7（B） |
 | 模式 | 4 倍频（编码器模式 3） | 同左 |
 | 计数 | 16 位，ARR=0xFFFF；`Get()` 增量、`GetTotal()` 累计 | 同左 |
 | 采样 | 每 **50ms** 读一次增量，同时供速度环与 counts/s 遥测 | 同左 |
@@ -363,7 +363,7 @@ goroutine 只解析字节并入 mailbox。
 1. 所有地共地；3.3V 与 5V 不混接。
 2. I2C SCL/SDA 有上拉，OLED/PCA/MPU 地址正确（0x3C/0x40/0x68）。
 3. 电机方向脚/PWM 与 `board.go` 一致；TB6612 STBY 为高（硬件上拉或 PB0 配置）；H 桥电源与地正确。
-4. 编码器 A/B 上拉，TIM3 左、TIM2 右；手转轮看 counts，确认 `EncoderSign`。
+4. 编码器 A/B 上拉，TIM2 左（PA0/PA1）、TIM3 右（PA6/PA7）；手转轮看 counts，确认 `EncoderSign`。
 5. 超声 Trig/Echo 分别为 PB10/PB11；Echo 下拉。
 6. PS2 四线顺序 CLK/SEL/CMD/DAT = PA5/PA4/PA3/PA2，DAT 上拉。
 7. 循迹 5 路低有效、上拉；Tracking5 统一为 PC14；PA15/PB3/PB4
@@ -386,12 +386,12 @@ goroutine 只解析字节并入 mailbox。
 
 ## 17. 跟随车的云台
 
-`firmware/app/follow` 用同一块 PCB 的电机、超声、红外和 PS2。PCA9685 比阿克曼多占一个通道：
+`firmware/app/follow` 用同一块 PCB 的电机、超声、红外和 PS2。PCA9685 通道配置以 `firmware/app/follow/config.go` 为准：
 
 | 通道 | 接什么 | 跟随固件 |
 |------|--------|----------|
-| 0 | 云台俯仰舵机 | 树莓派的 `CMD_STEERING_ANGLE`。在 akeman 上这个命令号仍是前轮，不要烧错固件 |
-| 1 | 超声扫描舵机 | 锁在 90°，正前方 |
-| 2 | 云台水平舵机 | 只发 1.5ms 中位。本期不搜索 |
+| 15 | 云台俯仰舵机（Pitch） | `CMD_STEERING_ANGLE` / `CMD_STEERING_GIMBAL`，行程 `[15°, 175°]`（脉宽限位自动联动） |
+| 14 | 云台水平舵机（Yaw） | `CMD_STEERING_GIMBAL`（二维云台主动追踪），行程 `[10°, 170°]`，`YAW_INVERT=true` |
+| 1 | 超声扫描舵机 | RC 模式由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持 `CMD_SONAR_SET_SERVO` |
 
-舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md)。
+舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md) 与 [`vision-2d-gimbal-cascade.md`](vision-2d-gimbal-cascade.md)。

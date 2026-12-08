@@ -181,9 +181,9 @@ def evaluate_step(
     else:
         settling_time = times_s[0]
 
-    tail_start = max(1, int(len(actual_50ms) * 0.60))
+    tail_start = min(len(actual_50ms) - 1, max(0, int(len(actual_50ms) * 0.60)))
     steady_errs = [abs(setpoint_50ms - y) for y in actual_50ms[tail_start:]]
-    steady_err_pct = (sum(steady_errs) / len(steady_errs)) / setpoint_50ms * 100.0
+    steady_err_pct = (sum(steady_errs) / len(steady_errs)) / setpoint_50ms * 100.0 if steady_errs else 100.0
 
     # IAE、ITAE、过零次数
     iae = 0.0
@@ -381,6 +381,15 @@ class HardwareTarget:
             self.stop()
         finally:
             self.client.disconnect()
+
+    def stop_async(self) -> None:
+        """非阻塞急停：仅发送停车帧不调用 drain()，供 GUI 主线程安全调用避免阻塞或与工作线程争抢队列。"""
+        if self.client.connected:
+            try:
+                self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
+                self.client.send(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
+            except Exception:
+                pass
 
     def stop(self) -> None:
         if self.client.connected:

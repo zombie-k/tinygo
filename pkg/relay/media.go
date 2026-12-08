@@ -87,10 +87,11 @@ func DecodeMediaFrame(raw []byte) (MediaFrame, error) {
 	if len(raw) < 4 {
 		return MediaFrame{}, errors.New("relay: media frame too short")
 	}
-	metaLen := int(binary.BigEndian.Uint32(raw[0:4]))
-	if metaLen <= 0 || 4+metaLen > len(raw) {
+	metaLenU32 := binary.BigEndian.Uint32(raw[0:4])
+	if metaLenU32 == 0 || uint64(metaLenU32) > uint64(len(raw)-4) {
 		return MediaFrame{}, errors.New("relay: invalid media meta length")
 	}
+	metaLen := int(metaLenU32)
 	var mf MediaFrame
 	if err := json.Unmarshal(raw[4:4+metaLen], &mf.Meta); err != nil {
 		return MediaFrame{}, err

@@ -140,10 +140,13 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.NowMs = nowMs
 
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 && nowMs >= sonarMuteUntilMs {
-			sonarFlt.Push(mm, nowMs)
+		mm := sonar.TryRead()
+		if nowMs >= sonarMuteUntilMs {
+			if mm >= 0 {
+				sonarFlt.Push(mm, nowMs)
+			}
+			sonar.Trigger()
 		}
-		sonar.Trigger()
 	}
 	in.SonarMM, in.SonarValid = sonarFlt.Reading(nowMs, cfg.SonarValidWindowMs)
 
@@ -173,7 +176,11 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 func ApplyDrive(st *control.State, f control.DriveFrame) {
 	lastFrame = f
 	if st.Armed && !st.Failsafe {
-		drive.SetSpeed(f.PWML, f.PWMR)
+		if f.Flags&control.FLAG_BRAKE != 0 {
+			drive.Brake()
+		} else {
+			drive.SetSpeed(f.PWML, f.PWMR)
+		}
 	} else {
 		drive.Stop()
 	}
@@ -200,12 +207,9 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 		setSonarAngle(sonarAng)
 	}
 	switch {
-	case st.Failsafe:
-		pitchPulse = false
-		gimbal.Center()
 	case st.Mode == control.MODE_RC:
 		// 手动模式允许用 PS2 十字键（Up/Down/Left/Right）与 Circle/R3 实时手摇测试二维云台，
-		// 即使未武装也可安全标定限位与排线余量；未按方向键时保留上位机调参目标。
+		// 即使未武装或急停后也可安全标定限位与排线余量；进入 Failsafe 的边沿已在上方 clearHostOverrides() 归中。
 		if lastInputs.PS2.Present {
 			if lastInputs.PS2.Buttons&gimbalDPadMask != 0 ||
 				lastInputs.PS2.Pressed&gimbalCenterMask != 0 {
@@ -369,7 +373,5 @@ func SendTelemetry(st *control.State, seq uint8) {
 }
 
 func ServiceDisplay(nowMs int64, st *control.State) {
-	dispRun.Service(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, func(d *oled.Device) {
-		Draw(d, st)
-	})
+	dispRun.ServiceWithState(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, true, st, Draw)
 }

@@ -21,10 +21,16 @@ type Sensor struct {
 }
 
 // NewSensor 把最多五个传感器引脚配置为上拉输入。引脚少于五个时，剩余
-// 槽位保持 machine.Pin 零值，Read 仍会返回对应（无效）引脚的电平。
+// 槽位设为 machine.NoPin，Read 跳过未配置槽位，避免误读 PA0（编码器引脚）。
 func NewSensor(pins ...machine.Pin) *Sensor {
 	t := &Sensor{}
+	for i := range t.pins {
+		t.pins[i] = machine.NoPin
+	}
 	for i := 0; i < len(pins) && i < len(t.pins); i++ {
+		if pins[i] == machine.NoPin {
+			continue
+		}
 		pins[i].Configure(machine.PinConfig{Mode: machine.PinInputPullup})
 		t.pins[i] = pins[i]
 	}
@@ -32,10 +38,14 @@ func NewSensor(pins ...machine.Pin) *Sensor {
 }
 
 // Read 逐路读取五个引脚，返回原始电平数组（true = 高电平）。
-// 这里只采样，不计算循迹误差；低有效取反与偏差计算属于应用层职责。
+// 未配置的槽位返回 true（与上拉空闲高电平一致，低有效取反后视为未见线）。
 func (t *Sensor) Read() [5]bool {
 	var raw [5]bool
 	for i := range t.pins {
+		if t.pins[i] == machine.NoPin {
+			raw[i] = true
+			continue
+		}
 		raw[i] = t.pins[i].Get()
 	}
 	return raw

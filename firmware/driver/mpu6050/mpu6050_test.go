@@ -162,19 +162,39 @@ func TestNewReturnsConfigureError(t *testing.T) {
 	}
 }
 
-// TestConfigureSetsDLPFAndWhoAmI 验证初始化写入 PWR_MGMT_1 + CONFIG(DLPF) + SMPLRT_DIV 共 3 次配置，
-// 且 WhoAmI 返回芯片 ID。
+// TestConfigureSetsDLPFAndWhoAmI 验证初始化写入 PWR_MGMT_1 + CONFIG(DLPF) + SMPLRT_DIV +
+// GYRO_CONFIG + ACCEL_CONFIG 共 5 次配置，且 WhoAmI 返回芯片 ID。
 func TestConfigureSetsDLPFAndWhoAmI(t *testing.T) {
 	bus := &fakeI2C{}
 	d, err := New(bus)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if bus.writes != 3 {
-		t.Fatalf("configure writes=%d, want 3 (PWR_MGMT_1, CONFIG, SMPLRT_DIV)", bus.writes)
+	if bus.writes != 5 {
+		t.Fatalf("configure writes=%d, want 5 (PWR_MGMT_1, CONFIG, SMPLRT_DIV, GYRO_CONFIG, ACCEL_CONFIG)", bus.writes)
 	}
 	id, err := d.WhoAmI()
 	if err != nil || id != 0x68 {
 		t.Fatalf("WhoAmI=(0x%02X, %v), want (0x68, nil)", id, err)
+	}
+}
+
+// TestUpdateRecoveryAfterOutageDoesNotSpikeYaw 验证 I2C 失败后清除 lastTime，
+// 恢复首帧重建基线而非把整个断联窗口乘到当前角速度上引发航向跳变。
+func TestUpdateRecoveryAfterOutageDoesNotSpikeYaw(t *testing.T) {
+	bus := &fakeI2C{}
+	setRaw(&bus.data, 12, 10000) // ~76 °/s
+	d, err := New(bus)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	d.Update() // 基线
+	bus.fail = true
+	d.Update() // I2C 失败，应清零 lastTime
+	time.Sleep(40 * time.Millisecond)
+	bus.fail = false
+	d.Update() // 恢复首帧：仅重建基线，不得把 40ms 断联期积分进 yaw
+	if got := d.GetYawCentiDeg(); got != 0 {
+		t.Fatalf("recovery first read integrated outage window: yaw=%d centideg, want 0", got)
 	}
 }

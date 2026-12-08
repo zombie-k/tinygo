@@ -29,6 +29,13 @@ func (s *ButtonState) apply(raw uint16) {
 	s.current = raw
 }
 
+// Reset 清除基线有效标志，供掉线重连后重建按键边沿基线。
+func (s *ButtonState) Reset() {
+	s.current = 0
+	s.last = 0
+	s.valid = false
+}
+
 // Down 报告 mask 对应的按键当前是否被按住。首个有效包之前恒为 false。
 // 取反 ^current 后再与 mask 相与，即把低有效位转成“1=按下”。
 func (s *ButtonState) Down(mask uint16) bool {
@@ -38,20 +45,20 @@ func (s *ButtonState) Down(mask uint16) bool {
 	return ^s.current&mask != 0
 }
 
-// Pressed 报告自上一个有效包以来 mask 是否发生了按下边沿。
-// 位发生变化且当前为按下；释放和持续按住都不报。首个包只建立基线。
+// Pressed 报告自上一个有效包以来 mask 中是否有任一按键发生了按下边沿（高→低）。
+// 按位计算 (last &^ current) & mask，确保多键掩码下释放某键不会误报另一持续按住的键。
 func (s *ButtonState) Pressed(mask uint16) bool {
 	if !s.valid {
 		return false
 	}
-	return (s.last^s.current)&mask != 0 && ^s.current&mask != 0
+	return ((s.last &^ s.current) & mask) != 0
 }
 
-// Released 报告自上一个有效包以来 mask 是否发生了释放边沿。
-// 位发生变化且当前未按下；首个包只建立基线。
+// Released 报告自上一个有效包以来 mask 中是否有任一按键发生了释放边沿（低→高）。
+// 按位计算 (^last & current) & mask，确保多键掩码下持续按住某键不会屏蔽另一键的释放边沿。
 func (s *ButtonState) Released(mask uint16) bool {
 	if !s.valid {
 		return false
 	}
-	return (s.last^s.current)&mask != 0 && !s.Down(mask)
+	return ((^s.last & s.current) & mask) != 0
 }

@@ -1,4 +1,4 @@
-# TinyGo STM32 车队（`cursor/tinygo_refactor`）
+# TinyGo STM32 车队（`gemini/tinygo_refactor_v1`）
 
 自研 PCB + STM32F103C8T6。扁平共享驱动 + 共享运行时（`firmware/internal/apprun`）+ 薄车入口；PS2 / OLED（DMA）/ DWT 等已板测路径保留在 `firmware/driver/*`。`board.Akeman` 与 `board.Arcade` 引脚相同（`Tracking5 = PC14`）。
 
@@ -6,10 +6,10 @@
 
 | 入口 | 说明 |
 |------|------|
-| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器；IWDG 1s |
-| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机；IWDG 1s |
-| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU；IR；无编码器/转向舵机；IWDG 1s |
-| `firmware/app/follow` | 行人跟随差速；俯仰云台；水平锁中；350mm 超声门控；IWDG 1s |
+| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器；IWDG 1.5s |
+| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机；IWDG 1.5s |
+| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU（航向保持 PI）；IR；无编码器/转向舵机；IWDG 1.5s |
+| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch15 / Yaw ch14）+ 声呐舵机（ch1）；350mm 超声+IR 门控；IWDG 1.5s |
 
 ## 目录
 

@@ -313,6 +313,10 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return
 	}
+	if mode == control.MODE_AUTO_LINE && cfg.DisallowLine {
+		b.reply(f, protocol.RESULT_UNSUPPORTED)
+		return
+	}
 	if mode == control.MODE_AUTO_AVOID && !cfg.AllowAuto {
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return
@@ -549,6 +553,10 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 			b.reply(f, protocol.RESULT_BAD_PARAM)
 			return
 		}
+		if !cfg.HasEncoders {
+			b.reply(f, protocol.RESULT_UNSUPPORTED)
+			return
+		}
 		if !control.HostAllows(st, control.PERM_TUNE) {
 			b.reply(f, protocol.RESULT_BUSY)
 			return
@@ -616,6 +624,10 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		// 恒为 0、堵转阈值退化，因此视为非法参数。
 		if f.Len < 4 {
 			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		if !cfg.HasEncoders {
+			b.reply(f, protocol.RESULT_UNSUPPORTED)
 			return
 		}
 		if !control.HostAllows(st, control.PERM_TUNE) {
@@ -709,7 +721,7 @@ func (h *Handler) steering(b *Batch, f protocol.Frame, st *control.State, cfg co
 			b.reply(f, protocol.RESULT_BAD_PARAM)
 			return
 		}
-		if !cfg.HasSteeringServo {
+		if !cfg.HasGimbal {
 			b.reply(f, protocol.RESULT_UNSUPPORTED)
 			return
 		}

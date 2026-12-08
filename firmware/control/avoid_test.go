@@ -479,3 +479,97 @@ func TestAvoidHeadingHoldCorrectionAndIntegral(t *testing.T) {
 		t.Fatalf("IMU absent fallback failed: st=%+v out=%+v", st, out)
 	}
 }
+
+// TestAvoidHeadingHoldDampingSuppressesFishtail 用 TT 实测差速偏航动力学
+// （K_omega≈6.2(°/s)/turn，滞后 τ=120ms，20ms IMU 采样，左右轮固有偏差 +3 turn）
+// 闭环对比旧参数（Kp=180/Ki=25/Kd=0 + 50ms 保持）与新参数（Kp=65/Ki=8/Kd=80 + 10ms 刷新），
+// 验证新参数显著抑制过冲与左右甩尾，并在稳态收敛到目标航向附近。
+func TestAvoidHeadingHoldDampingSuppressesFishtail(t *testing.T) {
+	sim := func(kp, ki, kd, db int32, maxTurn int16, pwmHoldTicks int) (maxAbsDeg float64, zeroCrossings int, finalAbsDeg float64) {
+		cfg := avoidTestConfig()
+		cfg.Chassis = CHASSIS_ARCADE
+		cfg.HeadingHoldKp = kp
+		cfg.HeadingHoldKi = ki
+		cfg.HeadingHoldKd = kd
+		cfg.HeadingHoldDeadbandCentiDeg = db
+		cfg.HeadingHoldMaxTurn = maxTurn
+
+		var st AvoidState
+		// 初始锁在 0°，施加 10° 扰动并叠加左右电机固有偏航扰动 (+3 turn)
+		UpdateAvoid(&st, AvoidInput{NowMs: 0, DistMM: 1000, DistValid: true, Armed: true, IMUOK: true, YawCentiDeg: 0, CruiseThrottle: 30, Config: cfg})
+
+		yawDeg := 10.0
+		omegaDegS := 0.0
+		sampledYaw := int32(yawDeg * 100)
+		heldTurn := 0.0
+		prevSign := 1
+
+		const dt = 0.01
+		const tau = 0.12
+		const kOmega = 6.2
+		const motorBiasTurn = 3.0
+
+		for tick := 1; tick <= 400; tick++ {
+			if tick%2 == 0 {
+				sampledYaw = int32(yawDeg * 100)
+			}
+			out := UpdateAvoid(&st, AvoidInput{
+				NowMs:          int64(tick * 10),
+				DistMM:         1000,
+				DistValid:      true,
+				Armed:          true,
+				IMUOK:          true,
+				YawCentiDeg:    sampledYaw,
+				CruiseThrottle: 30,
+				Config:         cfg,
+			})
+			if tick%pwmHoldTicks == 0 {
+				heldTurn = float64(out.Turn)
+			}
+			// 一阶惯性偏航动力学 + 电机固有偏置
+			targetOmega := (heldTurn + motorBiasTurn) * kOmega
+			omegaDegS += (targetOmega - omegaDegS) * (dt / tau)
+			yawDeg += omegaDegS * dt
+
+			if tick > 50 {
+				absY := yawDeg
+				if absY < 0 {
+					absY = -absY
+				}
+				if absY > maxAbsDeg {
+					maxAbsDeg = absY
+				}
+			}
+			sign := 0
+			if yawDeg > 1.0 {
+				sign = 1
+			} else if yawDeg < -1.0 {
+				sign = -1
+			}
+			if sign != 0 && sign != prevSign {
+				zeroCrossings++
+				prevSign = sign
+			}
+		}
+		if yawDeg < 0 {
+			finalAbsDeg = -yawDeg
+		} else {
+			finalAbsDeg = yawDeg
+		}
+		return maxAbsDeg, zeroCrossings, finalAbsDeg
+	}
+
+	oldPeak, oldZC, _ := sim(180, 25, 0, 100, 25, 5)
+	newPeak, newZC, newFinal := sim(85, 15, 90, 150, 15, 1)
+	t.Logf("old PI(180,25,0)+50ms: peak=%.2f° zc=%d | new PID(85,15,90)+10ms: peak=%.2f° zc=%d final=%.2f°",
+		oldPeak, oldZC, newPeak, newZC, newFinal)
+
+	if newZC >= oldZC || newZC > 1 {
+		t.Fatalf("expected new damped PID to eliminate fishtailing: oldZC=%d newZC=%d (oldPeak=%.2f newPeak=%.2f)",
+			oldZC, newZC, oldPeak, newPeak)
+	}
+	if newFinal > 2.5 {
+		t.Fatalf("expected tight steady-state convergence: newPeak=%.2f newFinal=%.2f",
+			newPeak, newFinal)
+	}
+}

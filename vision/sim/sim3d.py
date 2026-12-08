@@ -139,12 +139,12 @@ class Sim3DApp:
             self._sliders.append(sl)
 
     def _on_slider(self, key: str, val: float) -> None:
-        if key == "disagree_pct":
-            self.world.params.disagree_ratio = float(val) / 100.0
-        elif key in ("max_throttle", "pitch_step"):
+        if key == "max_throttle":
             setattr(self.world.params, key, int(round(val)))
         else:
             setattr(self.world.params, key, float(val))
+            if key == "person_height_mm":
+                self.world.params.torso_center_mm = float(val) * 0.5
 
     def _on_scenario(self, label: str) -> None:
         self.world.reset(label)

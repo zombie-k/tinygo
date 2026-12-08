@@ -41,7 +41,7 @@ var (
 
 	lastSteerPulse   int32
 	steerPulseSet    bool
-	lastSonarAngle   int16
+	lastSonarAngle   int16 = control.SONAR_CENTER_DEG
 	sonarAngleSet    bool
 	sonarMuteUntilMs int64 // 声呐舵机转动到位前的回波屏蔽截止时间，防止运动中回波污染中值滤波
 
@@ -158,12 +158,15 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.NowMs = nowMs
 
 	// 先采样超声波，确保 sonarFlt 使用刚进入本拍的新鲜 nowMs，不被后续 PS2 读写延迟拉偏时间戳。
-	// 舵机刚大角度转动（>=5°）后 200ms 内丢弃运动中回波，防止正前方旧障碍污染目标扇区中值滤波。
+	// 舵机刚大角度转动（>=5°）后静音窗内丢弃旧回波且暂停新 Trigger，避免运动中触发的回波在解禁首拍混入滤波器。
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 && nowMs >= sonarMuteUntilMs {
-			sonarFlt.Push(mm, nowMs)
+		mm := sonar.TryRead()
+		if nowMs >= sonarMuteUntilMs {
+			if mm >= 0 {
+				sonarFlt.Push(mm, nowMs)
+			}
+			sonar.Trigger()
 		}
-		sonar.Trigger()
 	}
 	in.SonarMM, in.SonarValid = sonarFlt.Reading(nowMs, cfg.SonarValidWindowMs)
 
@@ -220,8 +223,7 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 
 	if st.Mode != lastMode ||
 		(st.Armed && !lastArmed && st.Mode != control.MODE_OFFBOARD) ||
-		(st.Failsafe && (!lastFailsafe || lastReason != control.FAILSAFE_DISARMED) &&
-			st.Reason == control.FAILSAFE_DISARMED) {
+		(st.Failsafe && (!lastFailsafe || lastReason != st.Reason)) {
 		clearHostOverrides()
 	}
 	lastMode = st.Mode
@@ -357,11 +359,8 @@ func writeFrame(f protocol.Frame) {
 }
 
 func ServiceDisplay(nowMs int64, st *control.State) {
-	// 避障扫描/转向关键期暂停启动新 OLED 刷新，避免与 MPU6050 航向积分及扫描舵机争抢 I2C1。
-	if st.Avoid.Phase != control.AVOID_IDLE {
-		return
-	}
-	dispRun.Service(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, func(d *oled.Device) {
-		Draw(d, st)
-	})
+	// 避障扫描/转向关键期暂停启动新 OLED 刷新，避免与 MPU6050 航向积分及扫描舵机争抢 I2C1；
+	// 但在途 DMA 的完成检测与 100ms 卡死强断仍必须持续执行。
+	allowStart := st.Avoid.Phase == control.AVOID_IDLE
+	dispRun.ServiceWithState(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, allowStart, st, Draw)
 }

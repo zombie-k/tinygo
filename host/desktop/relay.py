@@ -32,6 +32,7 @@ HEADER_LEN = struct.calcsize(HEADER_FMT)  # 14
 DEFAULT_MTU = 1200
 MAX_PACKET_BYTES = HEADER_LEN + 1472
 MAX_FRAME_BYTES = 2 << 20
+MAX_CHUNKS = 2048
 
 CHAN_PROTO_TX = 0x01
 CHAN_PROTO_RX = 0x02
@@ -80,7 +81,9 @@ def decode_chunk(raw: bytes) -> Optional[Packet]:
     m0, m1, ver, ch, fid, cidx, total, plen = struct.unpack_from(HEADER_FMT, raw, 0)
     if m0 != MAGIC0 or m1 != MAGIC1 or ver != VERSION:
         return None
-    if total == 0 or cidx >= total or len(raw) < HEADER_LEN + plen:
+    if ch < CHAN_PROTO_TX or ch > CHAN_MEDIA_FRAME:
+        return None
+    if total == 0 or total > MAX_CHUNKS or cidx >= total or len(raw) < HEADER_LEN + plen:
         return None
     return Packet(
         channel=ch,
@@ -96,9 +99,13 @@ def split_chunks(channel: int, frame_id: int, payload: bytes, mtu: int = DEFAULT
         raise ValueError("frame exceeds max size")
     if mtu <= 0:
         mtu = DEFAULT_MTU
+    if mtu > 0xFFFF:
+        raise ValueError("mtu exceeds uint16")
     if not payload:
         return [encode_chunk(channel, frame_id, 0, 1, b"")]
     total = (len(payload) + mtu - 1) // mtu
+    if total > MAX_CHUNKS or total > 0xFFFF:
+        raise ValueError("frame requires too many chunks")
     out: List[bytes] = []
     for i in range(total):
         part = payload[i * mtu : (i + 1) * mtu]
@@ -111,11 +118,15 @@ class Reassembler:
 
     def __init__(self, max_slots: int = 4, timeout_s: float = 0.25) -> None:
         self._max_slots = max(2, max_slots)
-        self._timeout_s = timeout_s
+        self._timeout_s = timeout_s if timeout_s > 0 else 0.25
         self._slots: Dict[Tuple[int, int], Dict] = {}
 
     def feed(self, pkt: Packet, now: Optional[float] = None) -> Optional[bytes]:
+        if pkt.total_chunks <= 0 or pkt.total_chunks > MAX_CHUNKS or pkt.chunk_idx < 0 or pkt.chunk_idx >= pkt.total_chunks:
+            return None
         if pkt.total_chunks == 1:
+            if len(pkt.payload) > MAX_FRAME_BYTES:
+                return None
             return pkt.payload
         ts = time.monotonic() if now is None else now
         expired = [k for k, s in self._slots.items() if ts - s["ts"] > self._timeout_s]
@@ -141,8 +152,8 @@ class Reassembler:
             del self._slots[key]
             return None
 
-        slot["ts"] = ts
         if slot["chunks"][pkt.chunk_idx] is None:
+            slot["ts"] = ts
             if slot["bytes"] + len(pkt.payload) > MAX_FRAME_BYTES:
                 del self._slots[key]
                 return None
@@ -160,6 +171,8 @@ class Reassembler:
 
 def encode_media_frame(meta: Dict, jpeg: bytes = b"") -> bytes:
     meta_bytes = json.dumps(meta, separators=(",", ":")).encode("utf-8")
+    if 4 + len(meta_bytes) + len(jpeg) > MAX_FRAME_BYTES:
+        raise ValueError("media frame exceeds max size")
     return struct.pack(">I", len(meta_bytes)) + meta_bytes + jpeg
 
 

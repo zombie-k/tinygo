@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/zombie-k/tinygo/pkg/relay"
@@ -26,6 +27,7 @@ type udpPort struct {
 	conn      *net.UDPConn
 	reasm     *relay.Reassembler
 	rxBuf     []byte
+	rxPending []byte
 	seq       atomic.Uint32
 	writeMu   sync.Mutex
 	closed    atomic.Bool
@@ -84,9 +86,6 @@ func (u *udpPort) sendSubscribe() error {
 }
 
 func (u *udpPort) sendChannel(ch relay.Channel, payload []byte) error {
-	if u.closed.Load() {
-		return net.ErrClosed
-	}
 	fid := u.seq.Add(1)
 	chunks, err := relay.Split(ch, fid, payload, relay.DefaultMTU)
 	if err != nil {
@@ -94,6 +93,9 @@ func (u *udpPort) sendChannel(ch relay.Channel, payload []byte) error {
 	}
 	u.writeMu.Lock()
 	defer u.writeMu.Unlock()
+	if u.closed.Load() {
+		return net.ErrClosed
+	}
 	for _, c := range chunks {
 		if _, err := u.conn.Write(c); err != nil {
 			return err
@@ -120,6 +122,14 @@ func (u *udpPort) SendAgentCmd(cmd relay.AgentCmd) error {
 }
 
 func (u *udpPort) Read(p []byte) (int, error) {
+	if len(u.rxPending) > 0 {
+		copied := copy(p, u.rxPending)
+		u.rxPending = u.rxPending[copied:]
+		if len(u.rxPending) == 0 {
+			u.rxPending = nil
+		}
+		return copied, nil
+	}
 	deadline := time.Now().Add(READ_SLICE)
 	for {
 		if u.closed.Load() {
@@ -131,6 +141,15 @@ func (u *udpPort) Read(p []byte) (int, error) {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
 				return 0, nil
+			}
+			// 远端 car-agent 尚未启动或刚重启时，已连接 UDP 会收到瞬态 ICMP Port Unreachable，
+			// 将其视作可恢复空读而非致命断开，等待保活订阅重连。
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				if !time.Now().Before(deadline) {
+					return 0, nil
+				}
+				time.Sleep(5 * time.Millisecond)
+				continue
 			}
 			return 0, err
 		}
@@ -145,6 +164,9 @@ func (u *udpPort) Read(p []byte) (int, error) {
 		switch pkt.Channel {
 		case relay.ChanProtoRx:
 			copied := copy(p, payload)
+			if copied < len(payload) {
+				u.rxPending = append(u.rxPending[:0], payload[copied:]...)
+			}
 			return copied, nil
 		case relay.ChanAgentRsp:
 			var rsp relay.AgentRsp
@@ -179,12 +201,13 @@ func (u *udpPort) Close() error {
 	close(u.stopCh)
 	<-u.doneCh
 	raw, _ := json.Marshal(relay.AgentCmd{Op: relay.OpUnsubscribe})
-	if chunks, err := relay.Split(relay.ChanAgentCmd, u.seq.Add(1), raw, relay.DefaultMTU); err == nil {
-		u.writeMu.Lock()
+	chunks, splitErr := relay.Split(relay.ChanAgentCmd, u.seq.Add(1), raw, relay.DefaultMTU)
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
+	if splitErr == nil {
 		for _, c := range chunks {
 			_, _ = u.conn.Write(c)
 		}
-		u.writeMu.Unlock()
 	}
 	return u.conn.Close()
 }

@@ -10,7 +10,10 @@ var (
 )
 
 func putBE16(dst []byte, v int16) {
-	u := uint16(v)
+	putBEU16(dst, uint16(v))
+}
+
+func putBEU16(dst []byte, u uint16) {
 	dst[0] = byte(u >> 8)
 	dst[1] = byte(u)
 }
@@ -116,9 +119,28 @@ func ClosedLoopFrame(seq uint8, enabled bool) Frame {
 // 各为大端 u16，必须 >0。仅 PERM_TUNE 受理。
 func MaxPulsesFrame(seq uint8, left, right uint16) Frame {
 	var p [4]byte
-	putBE16(p[0:], int16(left))
-	putBE16(p[2:], int16(right))
+	putBEU16(p[0:], left)
+	putBEU16(p[2:], right)
 	return NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_SET_MAX_PULSES, seq, p[:])
+}
+
+// HeadingPIFrame 构造 Chassis.SetHeadingPI：Auto 巡航 IMU 航向保持 Kp/Ki/死区(0.01°)。
+func HeadingPIFrame(seq uint8, kp, ki, deadbandCentiDeg int16) Frame {
+	var p [6]byte
+	putBE16(p[0:], kp)
+	putBE16(p[2:], ki)
+	putBE16(p[4:], deadbandCentiDeg)
+	return NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_SET_HEADING_PI, seq, p[:])
+}
+
+// SteeringCenterFrame 构造 Steering.Center（转向/云台回中）。
+func SteeringCenterFrame(seq uint8) Frame {
+	return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_CENTER, seq, nil)
+}
+
+// ResetYawFrame 构造 IMU.ResetYaw（清零 IMU 偏航积分）。
+func ResetYawFrame(seq uint8) Frame {
+	return NewFrame(TYPE_REQ, DEV_IMU, CMD_IMU_RESET_YAW, seq, nil)
 }
 
 // ServoAngleFrame 构造舵机角度请求：ch0 = Steering.SetAngle（转向/云台俯仰），
@@ -163,7 +185,7 @@ func ServoPulseFrame(seq, ch uint8, us uint16) (Frame, error) {
 		return Frame{}, ErrUnsupportedChannel
 	}
 	var p [2]byte
-	putBE16(p[:], int16(us))
+	putBEU16(p[:], us)
 	return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_PULSE, seq, p[:]), nil
 }
 
@@ -215,9 +237,10 @@ type Status struct {
 	Armed, Level, Flags uint8
 }
 
-// DecodeStatus 解析 System.Status 响应；载荷不足 5 字节或首字节不是 RESULT_OK 时返回 false。
+// DecodeStatus 解析 System.Status 响应；非 System.Status RSP、载荷不足 5 字节或首字节不是 RESULT_OK 时返回 false。
 func DecodeStatus(f Frame) (Status, bool) {
-	if f.Len < 5 || f.Payload[0] != RESULT_OK {
+	if f.Type != TYPE_RSP || f.Dev != DEV_SYSTEM || f.Cmd != CMD_SYSTEM_STATUS ||
+		f.Len < 5 || f.Payload[0] != RESULT_OK {
 		return Status{}, false
 	}
 	return Status{

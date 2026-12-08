@@ -51,12 +51,12 @@ func main() {
 	time.Sleep(time.Second)
 
 	for {
-		for _, angle := range []int{60, 90, 120} {
+		for _, angle := range []int{0, 90, 180} {
 			demo.WriteKV("[servo] ch0 angle", angle)
 			ctrl.SetAngle(STEERING_CHANNEL, angle)
 			time.Sleep(700 * time.Millisecond)
 		}
-		for _, angle := range []int{45, 90, 135} {
+		for _, angle := range []int{0, 90, 180} {
 			demo.WriteKV("[servo] ch1 angle", angle)
 			ctrl.SetAngle(SONAR_CHANNEL, angle)
 			time.Sleep(700 * time.Millisecond)

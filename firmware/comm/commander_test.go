@@ -12,7 +12,7 @@ import (
 func cfg() control.Config {
 	return control.Config{
 		MaxLevel: 90, AllowLink: true,
-		HasSteeringServo: true, HasIMU: true,
+		HasSteeringServo: true, HasGimbal: true, HasIMU: true,
 		HasEncoders: true, HasSonarServo: true,
 		Servo: control.ServoConfig{
 			MinPulseNs: 500_000,
@@ -26,6 +26,7 @@ func cfg() control.Config {
 func bareCfg() control.Config {
 	c := cfg()
 	c.HasSteeringServo = false
+	c.HasGimbal = false
 	c.HasIMU = false
 	c.Servo = control.ServoConfig{}
 	return c
@@ -1355,11 +1356,26 @@ func TestSteeringGimbalCommand(t *testing.T) {
 		wantResult(t, b, i, protocol.RESULT_BAD_PARAM)
 	}
 
-	// 无舵机车型报 Unsupported
-	noServo := bareCfg()
-	st2 := control.NewState(noServo)
+	// 无云台车型（即使有前轮转向舵机，如 AkeMan）报 Unsupported
+	noGimbal := cfg()
+	noGimbal.HasGimbal = false
+	st2 := control.NewState(noGimbal)
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 5, 90, 90),
-	}, &st2, noServo, 0)
+	}, &st2, noGimbal, 0)
 	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
+
+	// 无编码器车型禁止 SetSpeedPID / SetMaxPulses；DisallowLine 车型禁止 MODE_AUTO_LINE
+	noEnc := cfg()
+	noEnc.HasEncoders = false
+	noEnc.DisallowLine = true
+	st3 := control.NewState(noEnc)
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 6, 0, 100, 0, 50, 0, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 7, 1, 100, 1, 100),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 8, byte(control.MODE_AUTO_LINE)),
+	}, &st3, noEnc, 0)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.RESULT_UNSUPPORTED)
+	}
 }

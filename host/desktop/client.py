@@ -59,9 +59,12 @@ def parse_endpoint(raw: str) -> Tuple[str, str]:
         host, port_str = addr.rsplit(":", 1)
         if not host or not port_str.isdigit():
             raise ValueError(f"invalid udp endpoint: {raw}")
-        return "udp", f"{host}:{int(port_str)}"
+        port_num = int(port_str)
+        if port_num < 1 or port_num > 65535:
+            raise ValueError(f"invalid udp port (1..65535): {raw}")
+        return "udp", f"{host}:{port_num}"
     if s.startswith("serial://"):
-        dev = s[len("serial://") :]
+        dev = s[len("serial://") :].strip()
         if not dev:
             raise ValueError(f"invalid serial endpoint: {raw}")
         return "serial", dev
@@ -198,7 +201,18 @@ class SerialClient:
                     name="relay-udp-reader",
                 )
                 self._thread = t
-            self.send_agent_cmd({"op": relay.OP_SUBSCRIBE, "want_video": self._udp_want_video})
+            try:
+                self.send_agent_cmd({"op": relay.OP_SUBSCRIBE, "want_video": self._udp_want_video})
+            except Exception:
+                with self._lock:
+                    self._udp_sock = None
+                    self._udp_addr = None
+                    self._thread = None
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+                raise
             t.start()
             return
 
@@ -361,6 +375,14 @@ class SerialClient:
                     return
                 self.error_count += 1
                 self._put_event(FrameEvent("err", {"error": str(exc)}, time.time()))
+                with self._lock:
+                    if self._udp_sock is sock:
+                        self._udp_sock = None
+                        self._udp_addr = None
+                try:
+                    sock.close()
+                except Exception:
+                    pass
                 return
             pkt = relay.decode_chunk(data)
             if pkt is None:

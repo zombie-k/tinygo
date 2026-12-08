@@ -32,9 +32,12 @@ const (
 const (
 	TIM_CR1   = 0x00 // 控制寄存器 1
 	TIM_SMCR  = 0x08 // 从模式控制寄存器
+	TIM_SR    = 0x10 // 状态寄存器
+	TIM_EGR   = 0x14 // 事件产生寄存器
 	TIM_CCMR1 = 0x18 // 捕获/比较模式寄存器 1
 	TIM_CCER  = 0x20 // 捕获/比较使能寄存器
 	TIM_CNT   = 0x24 // 计数器
+	TIM_PSC   = 0x28 // 预分频器
 	TIM_ARR   = 0x2C // 自动重装寄存器
 )
 
@@ -89,9 +92,13 @@ func NewHardwareEncoder(timer int, pinA, pinB machine.Pin) *HardwareEncoder {
 	pinB.Configure(machine.PinConfig{Mode: machine.PinInputPullup})
 	enableClock(rccReg, clockBit)
 
-	// 先把定时器停掉并复位计数，ARR 设为满量程，让回绕间隔尽可能长。
+	// 先把定时器停掉并显式清零预分频器与计数器，通过 UG 装载影子寄存器后再清除状态标志。
 	reg16(base, TIM_CR1).Set(0)
+	reg16(base, TIM_PSC).Set(0)
 	reg16(base, TIM_ARR).Set(0xFFFF)
+	reg16(base, TIM_CNT).Set(0)
+	reg16(base, TIM_EGR).Set(0x0001)
+	reg16(base, TIM_SR).Set(0)
 
 	// 将 TI1 映射到 IC1、TI2 映射到 IC2，并开启最大输入滤波。
 	// 0xF1F1：CC1S=01（IC1←TI1），IC1F=1111（f_DTS/32 采样、连续 8 次一致），

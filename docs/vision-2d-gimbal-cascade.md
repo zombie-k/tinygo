@@ -112,17 +112,18 @@ flowchart LR
 | `PAYLOAD` | 2 字节 `[pitch_u8, yaw_u8]` | 范围均为 `0..180°`，越界返回 `RESULT_BAD_PARAM` |
 | 权限 | `PERM_TUNE` + `HasSteeringServo` | 未武装或 Link 模式可写，无舵机车型返回 `RESULT_UNSUPPORTED` |
 
-- 当 `Command.YawSet == true`（`gimbal`/`cascade` 模式）时，[`vision/follow/vehicle/runner.go`](../vision/follow/vehicle/runner.go) 自动发 2 字节 `GimbalFrame(seq, pitch, yaw)`；
+- 当 `Command.YawSet == true`（`gimbal`/`cascade` 模式）时，[`edge/agent/hub.go`](../edge/agent/hub.go) 与 [`vision/follow/cmd/preview/serial.go`](../vision/follow/cmd/preview/serial.go) 自动发 2 字节 `GimbalFrame(seq, pitch, yaw)`；
 - 当 `Command.YawSet == false`（`chassis` 模式）时，仍发 1 字节 `PitchFrame(seq, pitch)`，完全向后兼容旧固件。
 
 ### 3.2 STM32 固件（`firmware/app/follow`）
 
-- 通道分配（[`firmware/app/follow/config.go`](../firmware/app/follow/config.go)）：
-  - `pitchChannel = 0`（PCA9685 ch0），机械硬限位 `[55°, 125°]`；
-  - `yawChannel = 2`（PCA9685 ch2），机械硬限位 `[30°, 150°]`。
+- 通道分配（以 [`firmware/app/follow/config.go`](../firmware/app/follow/config.go) 为准）：
+  - `pitchChannel = 15`（PCA9685 ch15），机械限位 `[15°, 175°]`（脉宽硬限位由角度常数自动推导）；
+  - `yawChannel = 14`（PCA9685 ch14），机械限位 `[10°, 170°]`（`YAW_INVERT = true`）；
+  - `sonarChannel = 1`（PCA9685 ch1），支持 RC 右摇杆 `RY` 及上位机 `CMD_SONAR_SET_SERVO`。
 - I2C1 / OLED DMA 互斥与安全回中（[`firmware/app/follow/io.go`](../firmware/app/follow/io.go)）：
-  - `setPitchAngle` 与 `setYawAngle` 各自维护去重缓存，且在 `dispRun.Busy()`（OLED DMA 传输中）时跳过写入、不刷新缓存，下一 10ms 拍自动补写；
-  - 发生 `Stop` / `Failsafe` / 离开 `Link` / 解除武装时，`clearHostGimbal()` 将 **Pitch 与 Yaw 同时安全回中 90°**。
+  - `writePitchAngle` 与 `writeYawAngle` 各自维护去重缓存，且在 `dispRun.Busy()`（OLED DMA 传输中）时跳过写入、不刷新缓存，下一 10ms 拍自动补写；
+  - 发生 `Stop` / 进入 `Failsafe` 边沿 / 离开 `Offboard` 时，`clearHostOverrides()` 将 **Pitch 与 Yaw 同时安全回中 90°**。
 
 ---
 
@@ -132,13 +133,13 @@ flowchart LR
 
 ```bash
 # 模式 A：纯二维云台追脸（UltraFace，底盘 THR/TRN 恒为 0，HUD 实时观察 PIT/YAW）
-go run -tags ort ./vision/follow/cmd/follow-preview \
+go run -tags ort ./vision/follow/cmd/preview \
   -camera 0 \
   -model vision/models/ultraface/version-RFB-320.onnx \
   -track-mode gimbal
 
 # 模式 B：二维云台 + 底盘串级跟随（YOLOv8n，同时可连 -ws :8765 3D 预览）
-go run -tags ort ./vision/follow/cmd/follow-preview \
+go run -tags ort ./vision/follow/cmd/preview \
   -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx \
   -track-mode cascade \

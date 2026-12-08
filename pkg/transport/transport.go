@@ -13,6 +13,8 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zombie-k/tinygo/pkg/protocol"
@@ -46,7 +48,8 @@ const MAX_PENDING = 32
 type Conn struct {
 	port    portIO
 	dec     protocol.Decoder
-	seq     uint8
+	seq     atomic.Uint32
+	writeMu sync.Mutex
 	timeout time.Duration
 	buf     [64]byte
 	pending []protocol.Frame
@@ -121,20 +124,21 @@ func (c *Conn) waitConnected(deadline time.Time) error {
 // Close 关闭底层串口或 UDP 套接字。
 func (c *Conn) Close() error { return c.port.Close() }
 
-// NextSeq 返回下一个 8 位请求序号：从 1 开始，255 后回绕到 0 继续。
+// NextSeq 返回下一个 8 位请求序号：从 1 开始，255 后回绕到 0 继续（并发安全）。
 func (c *Conn) NextSeq() uint8 {
-	c.seq++
-	return c.seq
+	return uint8(c.seq.Add(1))
 }
 
 // Send 写出一个已构造好的帧，属 fire-and-forget：不等待响应。编码失败
-// （载荷超过 32 字节）或写入不足会返回错误。
+// （载荷超过 32 字节）或写入不足会返回错误；内部持写锁保证与并发 Request/Send 串行写出。
 func (c *Conn) Send(f protocol.Frame) error {
 	var buf [protocol.MAX_FRAME]byte
 	n := protocol.Encode(f, buf[:])
 	if n == 0 {
 		return errors.New("transport: frame encode failed (payload too large)")
 	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	// 串口写可能短写，循环直到整帧发送完毕。
 	for off := 0; off < n; {
 		m, err := c.port.Write(buf[off:n])

@@ -257,12 +257,12 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 注意：
 
 - 距离字段只在 `SonarValid` 且 `0 ≤ mm ≤ 65535` 时填有效值；否则
-  `0xFFFF`。驱动层的“最近有效值 + 150ms 有效窗”在这里体现。
+  `0xFFFF`。驱动层的“最近有效值 + 200ms 有效窗（60ms 触发周期）”在这里体现。
 - `encL/encR` 是每 **50ms** 的编码器增量换算成 counts/s 后的值，不是累计
   计数；同一增量供 50ms 闭环速度环使用，遥测读取缓存。
-- 速度环开启时，轮速目标（`SetWheel`/混控输出）经 PID 转为实际 PWM；
+- 速度环开启时，轮速目标（`SetWheel`/混控输出）经前馈 + 位置式 P/D + 条件积分转为实际 PWM；
   车辆实际是否运动仍由 armed/failsafe 门控。堵转会撤销武装并锁存
-  `FailsafeStall`（协议没有单独的原因字段，表现为 failsafe+停车）。
+  `FAILSAFE_STALL`（通过 24B 遥测 byte 16 `failsafe_reason` 与 byte 18 `FLAG2_STALL` 上报）。
 - 遥测只由主环 `uart.Write` 发送；编码使用固定 42B 栈缓冲，无堆分配。
 
 ## 6. 请求 / 响应 / 事件时序
@@ -456,16 +456,16 @@ SetClosedLoop/SetMaxPulses`、`System.Stop`、`Steering.SetAngle`、
 - `VER=0x01` 是当前唯一版本；任何不兼容的字段/命令语义变化必须升
   `VER`，并同步 Go、Python、host CLI 和本文档。
 - 命令/DEV 常量只追加，不重编号；结果码只追加。
-- 遥测固定 16B；扩展要用新 `CMD` 或新版本，不能偷偷加长。
+- 遥测当前为 24B（向下兼容旧版 16B v1 解码器）；后续扩展需保持前 24B 布局不变或升版本。
 - `SetPulse` 永远保持 **µs** 线单位；固件内部 ns 换算是实现细节。
 - 命令不写入 Flash；重启回到 `config.go` 默认值。
 
 ## 11. 相关文件
 
-- Go 实现：`pkg/protocol/frame.go`、`commands.go`、`telemetry.go`、`mailbox.go`
+- Go 实现：`pkg/protocol/frame.go`、`commands.go`、`enums.go`、`builders.go`、`telemetry.go`、`mailbox.go`
+- 单一真相源与校验：`pkg/protocol/schema.json`、`scripts/gen-protocol.py`
 - 命令处理：`firmware/comm/commander.go`
 - 权限/状态：`firmware/control/safety.go`
-- host 传输层：`host/internal/link/link.go`
-- Python 镜像：`host/gui/protocol.py`
-- Golden/单元测试：`pkg/protocol/frame_test.go`、`pkg/protocol/mailbox_test.go`、
-  `firmware/comm/commander_test.go`、`host/gui/test_protocol.py`
+- 统一传输层与中继：`pkg/transport/`、`pkg/relay/`、`edge/agent/`
+- Python 镜像：`host/desktop/protocol.py`、`host/desktop/relay.py`
+- Golden/单元测试：`pkg/protocol/*_test.go`、`firmware/comm/commander_test.go`、`host/desktop/test_protocol.py`

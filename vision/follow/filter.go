@@ -134,6 +134,7 @@ func (bf *boxOneEuro) reset() {
 // filter 输入原始选中框 b 与画幅尺寸，返回平滑并裁切在画幅内的目标框。
 func (bf *boxOneEuro) filter(b Box, dt, frameW, frameH, minCutoff, beta, dCutoff float64) Box {
 	if minCutoff <= 0 || frameW <= 0 || frameH <= 0 {
+		bf.reset()
 		return b
 	}
 	invW := 1.0 / frameW
@@ -180,37 +181,57 @@ func (bf *boxOneEuro) filter(b Box, dt, frameW, frameH, minCutoff, beta, dCutoff
 //	而是平滑推回 +0.03 以内再稳稳归零，彻底消除死区边缘抽搐。
 //	若 hystRatio <= 0 或 >= 1，则自动退化为普通无滞回死区（向后兼容）。
 type deadzoneHysteresis struct {
-	active bool
+	activeSign int // -1=负向激活，0=死区内静止，+1=正向激活
 }
 
 func (h *deadzoneHysteresis) reset() {
-	h.active = false
+	h.activeSign = 0
+}
+
+func signOf(v float64) int {
+	if v > 0 {
+		return 1
+	}
+	if v < 0 {
+		return -1
+	}
+	return 0
 }
 
 func (h *deadzoneHysteresis) apply(rawErr, deadzone, hystRatio float64) float64 {
+	s := signOf(rawErr)
 	if deadzone <= 0 {
-		h.active = rawErr != 0
+		h.activeSign = s
 		return rawErr
 	}
 	absErr := math.Abs(rawErr)
 	// 无效或关闭滞回时退化为标准单阈值死区
 	if hystRatio <= 0 || hystRatio >= 1 {
 		if absErr < deadzone {
-			h.active = false
+			h.activeSign = 0
 			return 0
 		}
-		h.active = true
+		h.activeSign = s
 		return rawErr
 	}
-	if h.active {
+	if h.activeSign != 0 {
+		// 若误差单帧越零翻号，需达到反向外门槛才允许激活反向输出，防止延迟下死区内过零抽搐。
+		if s != h.activeSign {
+			if absErr >= deadzone {
+				h.activeSign = s
+				return rawErr
+			}
+			h.activeSign = 0
+			return 0
+		}
 		if absErr <= deadzone*hystRatio {
-			h.active = false
+			h.activeSign = 0
 			return 0
 		}
 		return rawErr
 	}
 	if absErr >= deadzone {
-		h.active = true
+		h.activeSign = s
 		return rawErr
 	}
 	return 0

@@ -29,6 +29,9 @@ const (
 
 	// MaxFrameBytes 是重组后的单逻辑帧最大字节数（2MB，足够承载高清 JPEG + Meta，防恶意巨包 OOM）。
 	MaxFrameBytes = 2 << 20
+
+	// MaxChunks 是单逻辑帧允许的最大分片数（防 14B 恶意报文声明 TotalChunks=65535 引发内存放大 OOM）。
+	MaxChunks = 2048
 )
 
 // Channel 标识同一 UDP 端口上的逻辑通道。
@@ -89,11 +92,14 @@ func DecodeChunk(raw []byte) (Packet, error) {
 		return Packet{}, ErrUnsupportedVer
 	}
 	ch := Channel(raw[3])
+	if ch < ChanProtoTx || ch > ChanMediaFrame {
+		return Packet{}, ErrBadPacket
+	}
 	frameID := binary.BigEndian.Uint32(raw[4:8])
 	chunkIdx := binary.BigEndian.Uint16(raw[8:10])
 	totalChunks := binary.BigEndian.Uint16(raw[10:12])
 	plen := int(binary.BigEndian.Uint16(raw[12:14]))
-	if totalChunks == 0 || chunkIdx >= totalChunks || len(raw) < HeaderLen+plen {
+	if totalChunks == 0 || int(totalChunks) > MaxChunks || chunkIdx >= totalChunks || len(raw) < HeaderLen+plen {
 		return Packet{}, ErrBadPacket
 	}
 	return Packet{
@@ -113,11 +119,14 @@ func Split(ch Channel, frameID uint32, payload []byte, mtu int) ([][]byte, error
 	if mtu <= 0 {
 		mtu = DefaultMTU
 	}
+	if mtu > 0xFFFF {
+		return nil, ErrFrameTooLarge
+	}
 	if len(payload) == 0 {
 		return [][]byte{EncodeChunk(ch, frameID, 0, 1, nil)}, nil
 	}
 	total := (len(payload) + mtu - 1) / mtu
-	if total > 0xFFFF {
+	if total > MaxChunks || total > 0xFFFF {
 		return nil, ErrFrameTooLarge
 	}
 	out := make([][]byte, total)

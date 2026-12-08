@@ -100,9 +100,11 @@ type Config struct {
 	Chassis          ChassisKind // 驱动混控方式
 	AllowAuto        bool        // 是否允许进入 AutoAvoid
 	AllowLink        bool        // 是否允许进入 Offboard
-	HasSteeringServo bool        // 是否有转向舵机
+	DisallowLine     bool        // 是否禁止进入 AutoLine（未接循迹传感器的车型如 follow 置 true）
+	HasSteeringServo bool        // 是否有转向舵机（或云台俯仰舵机）
+	HasGimbal        bool        // 是否有二维云台（支持 CMD_STEERING_GIMBAL 双轴原子角）
 	HasIMU           bool        // 是否有 MPU6050
-	HasEncoders      bool        // 是否有正交编码器（无编码器车型禁止上位机开启速度闭环）
+	HasEncoders      bool        // 是否有正交编码器（无编码器车型禁止上位机开启速度闭环/改速度环参数）
 	HasSonarServo    bool        // 是否有超声扫描舵机（无扫描舵机车型拒绝 CMD_SONAR_SET_SERVO）
 
 	MaxLevel        int16 // 手动/循迹/巡航的最大速度档 [0,100]
@@ -128,7 +130,8 @@ type Config struct {
 	// HeadingHoldKp <= 0 时关闭，保持开环直通兼容。
 	HeadingHoldKp               int32 // 比例增益：turn = err_centideg * Kp / 10000
 	HeadingHoldKi               int32 // 积分增益：自动吸收左右电机固有转速差（0=纯比例）
-	HeadingHoldDeadbandCentiDeg int32 // 航向死区（0.01°），如 100 = 1.0°
+	HeadingHoldKd               int32 // 微分阻尼增益（基于实测偏航角速度）：dTerm = -yawRate_cdeg_s * Kd / 100000
+	HeadingHoldDeadbandCentiDeg int32 // 航向死区（0.01°），如 150 = 1.5°
 	HeadingHoldMaxTurn          int16 // 航向纠偏最大转向量（且不超过当前巡航油门）
 
 	LineKp          int32 // 循迹 PID 比例增益，×1000
@@ -297,6 +300,9 @@ type AvoidState struct {
 	CruiseIntegral  int64      // 航向保持积分累加器（0.01°·10ms），带抗饱和限幅
 	CruiseLastMs    int64      // 上一次航向保持计算时间戳（ms）
 	HasCruiseLastMs bool       // CruiseLastMs 是否有效
+	CruiseLastYaw   int32      // 上一次用于估算偏航角速度的原始 Yaw（0.01°）
+	CruiseLastYawMs int64      // CruiseLastYaw 对应时间戳（ms）
+	CruiseYawRate   int32      // 低通滤波后的有符号偏航角速度（0.01°/s，右转为正）
 }
 
 // State 是控制器的完整状态。Safety 内嵌，调用方可直接使用 st.Armed、
@@ -315,6 +321,7 @@ type State struct {
 	LinkStartMs      int64      // 进入 Offboard 的时间戳（ms）
 	HeadingKp        int32      // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
 	HeadingKi        int32      // 运行时 Auto 航向保持 Ki
+	HeadingKd        int32      // 运行时 Auto 航向保持 Kd（角速度阻尼，抑制差速车左右甩尾）
 	HeadingDeadband  int32      // 运行时 Auto 航向保持死区（0.01°）
 }
 
@@ -328,8 +335,15 @@ func NewState(cfg Config) State {
 		TelemetryEnabled: true,
 		HeadingKp:        cfg.HeadingHoldKp,
 		HeadingKi:        cfg.HeadingHoldKi,
+		HeadingKd:        cfg.HeadingHoldKd,
 		HeadingDeadband:  cfg.HeadingHoldDeadbandCentiDeg,
 	}
+}
+
+// IsStalled 报告当前是否处于堵转锁存（SpeedState 实时锁存或控制层已锁存 FAILSAFE_STALL），
+// 供 100ms 遥测稳定上报 FLAG2_STALL，避免下一拍目标归零清掉 SpeedState.locked 后漏报。
+func (st *State) IsStalled() bool {
+	return st.Speed.Locked() || (st.Failsafe && st.Reason == FAILSAFE_STALL)
 }
 
 // SetHeadingHold 在线更新 AutoAvoid 巡航 IMU 航向保持参数并清零积分，避免旧积分跳变。

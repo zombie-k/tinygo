@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 )
 
@@ -36,13 +37,18 @@ func ParseEndpoint(raw string) (Endpoint, error) {
 	if strings.HasPrefix(s, "udp://") {
 		addr := strings.TrimPrefix(s, "udp://")
 		addr = strings.TrimRight(addr, "/")
-		if _, _, err := net.SplitHostPort(addr); err != nil {
-			return Endpoint{}, fmt.Errorf("%w: %s (%v)", ErrInvalidEndpoint, raw, err)
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil || strings.TrimSpace(host) == "" {
+			return Endpoint{}, fmt.Errorf("%w: %s", ErrInvalidEndpoint, raw)
+		}
+		portNum, err := strconv.Atoi(portStr)
+		if err != nil || portNum < 1 || portNum > 65535 {
+			return Endpoint{}, fmt.Errorf("%w: invalid udp port in %s", ErrInvalidEndpoint, raw)
 		}
 		return Endpoint{Kind: EndpointUDP, Address: addr}, nil
 	}
 	if strings.HasPrefix(s, "serial://") {
-		dev := strings.TrimPrefix(s, "serial://")
+		dev := strings.TrimSpace(strings.TrimPrefix(s, "serial://"))
 		if dev == "" {
 			return Endpoint{}, fmt.Errorf("%w: %s", ErrInvalidEndpoint, raw)
 		}

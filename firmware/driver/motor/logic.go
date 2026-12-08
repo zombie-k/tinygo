@@ -92,8 +92,10 @@ type Calib struct {
 	Deadzone    int16 // |v|<Deadzone 当作 0，抑制爬行
 }
 
-// ApplyCalib 先可选对调左右，再按轮取反，最后加死区并限幅。
+// ApplyCalib 先限幅再可选对调左右与按轮取反（避免 -32768 取反溢出），最后加死区。
 func ApplyCalib(left, right int16, c Calib) (int16, int16) {
+	left = Normalize(left)
+	right = Normalize(right)
 	if c.SwapLR {
 		left, right = right, left
 	}

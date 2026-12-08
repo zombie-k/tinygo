@@ -22,6 +22,19 @@ import (
 	"github.com/zombie-k/tinygo/pkg/transport"
 )
 
+// visionConfig 统一承载视觉插件参数（ort 与 !ort 构建共享定义）。
+type visionConfig struct {
+	Enabled      bool
+	Camera       string
+	RotateDeg    int
+	DetectorKind string
+	ModelPath    string
+	ORTLib       string
+	TrackMode    string
+	YawSign      float64
+	PitchSign    float64
+}
+
 // visionRunner 将视觉插件的初始化与后台启动解耦，确保 Hub 完成挂载与 Owner 初始化后再启动推理协程。
 type visionRunner interface {
 	visionHooks
@@ -45,6 +58,13 @@ func defaultORT() string {
 }
 
 func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	port := flag.String("port", "/dev/ttyUSB0", "STM32 串口设备（如 /dev/ttyUSB0 或 /dev/serial0）")
 	baud := flag.Int("baud", 115200, "STM32 串口波特率")
 	listen := flag.String("listen", ":9000", "面向 PC 的 UDP 监听地址（留空 \"\" 即纯模式 C，不开网络端口）")
@@ -60,10 +80,23 @@ func main() {
 	pitchSign := flag.Float64("pitch-sign", 1, "俯仰云台方向符号：+1 或 -1")
 	flag.Parse()
 
+	ep, err := transport.ParseEndpoint(*port)
+	if err != nil {
+		return fmt.Errorf("car-agent: invalid -port %q: %w", *port, err)
+	}
+	if ep.Kind != transport.EndpointSerial {
+		return fmt.Errorf("car-agent: -port must be a local serial device, got %q", *port)
+	}
+	if *yawSign != 1 && *yawSign != -1 {
+		return fmt.Errorf("car-agent: -yaw-sign must be +1 or -1, got %v", *yawSign)
+	}
+	if *pitchSign != 1 && *pitchSign != -1 {
+		return fmt.Errorf("car-agent: -pitch-sign must be +1 or -1, got %v", *pitchSign)
+	}
+
 	conn, err := transport.Open(*port, *baud, 500*time.Millisecond)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "car-agent: open stm32 %s: %v\n", *port, err)
-		os.Exit(1)
+		return fmt.Errorf("car-agent: open stm32 %s: %w", *port, err)
 	}
 	defer conn.Close()
 
@@ -83,21 +116,15 @@ func main() {
 	}
 	vr, err := newVisionPlugin(vcfg)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return err
 	}
 
-	var vh visionHooks
-	if vr != nil {
-		vh = vr
-	}
-	hub, err := NewHub(conn, *listen, vh)
+	hub, err := NewHub(conn, *listen, vr)
 	if err != nil {
 		if vr != nil {
 			_ = vr.Close()
 		}
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return err
 	}
 
 	var visErr <-chan error
@@ -129,8 +156,5 @@ func main() {
 	if visDone != nil {
 		<-visDone
 	}
-	if runErr != nil {
-		fmt.Fprintln(os.Stderr, runErr)
-		os.Exit(1)
-	}
+	return runErr
 }

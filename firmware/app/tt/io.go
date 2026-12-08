@@ -37,7 +37,7 @@ var (
 	mpuCalibrated bool
 	yawCentiDeg   int32
 
-	lastSonarAngle   int16
+	lastSonarAngle   int16 = control.SONAR_CENTER_DEG
 	sonarAngleSet    bool
 	sonarMuteUntilMs int64
 
@@ -147,10 +147,13 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.NowMs = nowMs
 
 	if tick%SONAR_TRIGGER_TICKS == 0 {
-		if mm := sonar.TryRead(); mm >= 0 && nowMs >= sonarMuteUntilMs {
-			sonarFlt.Push(mm, nowMs)
+		mm := sonar.TryRead()
+		if nowMs >= sonarMuteUntilMs {
+			if mm >= 0 {
+				sonarFlt.Push(mm, nowMs)
+			}
+			sonar.Trigger()
 		}
-		sonar.Trigger()
 	}
 	in.SonarMM, in.SonarValid = sonarFlt.Reading(nowMs, cfg.SonarValidWindowMs)
 
@@ -179,10 +182,9 @@ func ReadInputs(tick uint32, nowMs int64) control.Inputs {
 	in.YawCentiDeg = yawCentiDeg
 	in.IMUOK = mpu != nil && mpuCalibrated && mpu.Healthy()
 
-	// TT 无编码器：每 50ms 置 EncValid=true，让开环速度环按 50ms 节拍推进斜坡限幅。
-	if tick%ENCODER_READ_TICKS == 0 {
-		in.EncValid = true
-	}
+	// TT 无编码器：每 10ms 置 EncValid=true，按 10ms 节拍推进开环斜坡（SlewLimit=6%/10ms），
+	// 保持起步浪涌保护等效于 30%/50ms，同时把航向保持纠偏的 PWM 响应滞后从 50ms 降到 10ms。
+	in.EncValid = true
 
 	in.PS2 = ps2Rdr.Input(tick%PS2_READ_TICKS == 0)
 
@@ -205,8 +207,7 @@ func ApplyDrive(st *control.State, f control.DriveFrame) {
 
 	if st.Mode != lastMode ||
 		(st.Armed && !lastArmed && st.Mode != control.MODE_OFFBOARD) ||
-		(st.Failsafe && (!lastFailsafe || lastReason != control.FAILSAFE_DISARMED) &&
-			st.Reason == control.FAILSAFE_DISARMED) {
+		(st.Failsafe && (!lastFailsafe || lastReason != st.Reason)) {
 		clearHostOverrides()
 	}
 	lastMode = st.Mode
@@ -293,11 +294,8 @@ func writeFrame(f protocol.Frame) {
 }
 
 func ServiceDisplay(nowMs int64, st *control.State) {
-	// 避障扫描/转向关键期暂停启动新 OLED 刷新，避免与 MPU6050 及扫描舵机争抢 I2C1。
-	if st.Avoid.Phase != control.AVOID_IDLE {
-		return
-	}
-	dispRun.Service(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, func(d *oled.Device) {
-		Draw(d, st)
-	})
+	// 避障扫描/转向关键期暂停启动新 OLED 刷新，避免与 MPU6050 及扫描舵机争抢 I2C1；
+	// 但在途 DMA 的完成检测与 100ms 卡死强断仍必须持续执行。
+	allowStart := st.Avoid.Phase == control.AVOID_IDLE
+	dispRun.ServiceWithState(nowMs, DRAW_INTERVAL_MS, FLUSH_INTERVAL_MS, DMA_ABORT_MS, allowStart, st, Draw)
 }

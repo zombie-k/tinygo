@@ -1,6 +1,7 @@
 // Package mpu6050 通过 I²C 驱动 MPU6050 六轴传感器，并把选定陀螺轴积分成 yaw。
-// 硬件接口：7 位地址 0x68，PWR_MGMT_1 写 0x00 选择内部 8 MHz 振荡器并唤醒；
-// 量程保持默认 ±2 g（16384 LSB/g）与 ±250 °/s（131.072 LSB/(°/s)）。
+// 硬件接口：7 位地址 0x68，PWR_MGMT_1 写 0x01（CLOCK_PLL_X）选择 X 轴陀螺 PLL 并唤醒；
+// 显式写入 GYRO_CONFIG=0x00（±250 °/s，131.072 LSB/(°/s)）与 ACCEL_CONFIG=0x00（±2 g，16384 LSB/g），
+// 防止 MCU 热重启后残留前次量程配置。
 // 时序：一次从 0x3B 起突发读 14 字节（三轴加速度+温度+三轴陀螺），保证同一
 // 采样帧；内部单位 µg 和 µ°/s，yaw 累加器 1e-6°，对外 0.01°。
 // 校准：Calibrate 取 256 次静止样本均值作零偏；积分时用 1.5 °/s 死区。
@@ -24,6 +25,8 @@ const ADDRESS uint16 = 0x68
 const (
 	SMPLRT_DIV      = 0x19 // 采样率分频器：SampleRate = GyroODR(1kHz) / (1 + SMPLRT_DIV)
 	CONFIG          = 0x1A // DLPF 低通滤波器配置（bit2..0）
+	GYRO_CONFIG     = 0x1B // 陀螺量程配置（0x00 = ±250 °/s）
+	ACCEL_CONFIG    = 0x1C // 加速度量程配置（0x00 = ±2 g）
 	ACCEL_XOUT_H    = 0x3B // Accel X out (high); burst 14B through gyro Z
 	ACCEL_XOUT_L    = 0x3C
 	GYRO_XOUT_H     = 0x43 // Gyro X out (high)
@@ -101,8 +104,8 @@ func New(bus drivers.I2C) (*Dev, error) {
 	return d, nil
 }
 
-// configure 唤醒设备并配置推荐 PLL 时钟源、42 Hz 数字低通滤波（抑制直流电机高频振动混叠）
-// 与 100 Hz 采样率。量程保持默认 ±2 g 与 ±250 °/s。
+// configure 唤醒设备并配置推荐 PLL 时钟源、42 Hz 数字低通滤波、100 Hz 采样率，
+// 并显式写入默认量程（±250 °/s 与 ±2 g），避免 MCU 热重启时残留旧量程。
 func (d *Dev) configure() error {
 	if err := d.bus.Tx(d.address, []byte{PWR_MGMT_1, CLOCK_PLL_X}, nil); err != nil {
 		return err
@@ -110,7 +113,13 @@ func (d *Dev) configure() error {
 	if err := d.bus.Tx(d.address, []byte{CONFIG, DLPF_42HZ}, nil); err != nil {
 		return err
 	}
-	return d.bus.Tx(d.address, []byte{SMPLRT_DIV, SMPLRT_100HZ}, nil)
+	if err := d.bus.Tx(d.address, []byte{SMPLRT_DIV, SMPLRT_100HZ}, nil); err != nil {
+		return err
+	}
+	if err := d.bus.Tx(d.address, []byte{GYRO_CONFIG, 0x00}, nil); err != nil {
+		return err
+	}
+	return d.bus.Tx(d.address, []byte{ACCEL_CONFIG, 0x00}, nil)
 }
 
 // WhoAmI 读取 WHO_AM_I (0x75) 寄存器，供诊断自检使用（原装芯片为 0x68，部分兼容片为 0x70/0x98）。
@@ -150,12 +159,11 @@ func (d *Dev) readSample() (sample, error) {
 	s.ax = int32(be16(buf[0], buf[1])) * 15625 / 256
 	s.ay = int32(be16(buf[2], buf[3])) * 15625 / 256
 	s.az = int32(be16(buf[4], buf[5])) * 15625 / 256
-	// 陀螺：raw * 15625 / 2048 * 1000 µ°/s = raw * 7629.39 µ°/s。
-	// ±250 °/s 档的灵敏度是 131.072 LSB/(°/s)，其倒数正好是 7629.39 µ°/s。
-	// 先除后乘是刻意为之：raw*15625*1000 会溢出 int32，分两步则安全。
-	s.gx = int32(be16(buf[8], buf[9])) * 15625 / 2048 * 1000
-	s.gy = int32(be16(buf[10], buf[11])) * 15625 / 2048 * 1000
-	s.gz = int32(be16(buf[12], buf[13])) * 15625 / 2048 * 1000
+	// 陀螺：raw * 15625000 / 2048 µ°/s = raw * 7629.3945 µ°/s（使用 int64 避免中间截断误差与 int32 溢出）。
+	// ±250 °/s 档的灵敏度是 131.072 LSB/(°/s)，其倒数正好是 7629.3945 µ°/s。
+	s.gx = int32(int64(be16(buf[8], buf[9])) * 15625000 / 2048)
+	s.gy = int32(int64(be16(buf[10], buf[11])) * 15625000 / 2048)
+	s.gz = int32(int64(be16(buf[12], buf[13])) * 15625000 / 2048)
 	return s, nil
 }
 
@@ -202,7 +210,7 @@ func (d *Dev) Calibrate() {
 		// 按 2ms 间隔采样，使 256 个样本覆盖约 0.5s 独立周期，避免连续读到同一锁存值。
 		time.Sleep(2 * time.Millisecond)
 	}
-	if n == 0 {
+	if n < 16 {
 		d.healthy = false
 		return
 	}
@@ -227,9 +235,10 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 	now := time.Now()
 	s, err := d.readSample()
 	if err != nil {
-		// 读取失败时清除上一角速度样本，避免恢复时把陈旧角速度纳入梯形积分；
-		// 不提前推进 lastTime，保持首帧不积分语义。
+		// 读取失败时清除上一角速度样本与时间基线，避免 I2C 恢复首帧把断联期间的长时间间隔
+		// 直接乘到当前角速度上引发航向角巨幅跳变。
 		d.hasPrevRot = false
+		d.lastTime = time.Time{}
 		return d.yawDegrees(), 0, 0, 0, 0, 0, 0
 	}
 

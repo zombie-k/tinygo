@@ -45,11 +45,13 @@ var cfg = control.Config{
 	TurnToleranceCentiDeg:     1600, // 16° 提前量（~3° 采样延迟 + ~13° 制动过冲），实车 45°/90° 均对齐目标
 	YawSign:                   1,
 
-	// TT 无编码器，低速(20~30%)左右电机固有转速差明显；启用 IMU 航向保持 PI 自动拉直。
-	HeadingHoldKp:               180, // 偏航 10° 产生约 18 转向纠偏
-	HeadingHoldKi:               25,  // 自动积分吸收左右电机固有转速差
-	HeadingHoldDeadbandCentiDeg: 100, // 1.0° 航向死区，抑制微小抖动
-	HeadingHoldMaxTurn:          25,  // 纠偏上限（且不超过当前巡航油门）
+	// TT 无编码器且差速角加速度大（25% 轮速即可 ~155°/s 旋转并带 ~13° 过冲）：
+	// 采用适中 Kp + 角速度阻尼 Kd（临界阻尼抑制左右甩尾）+ 慢 Ki（吸收左右电机固有转速差）。
+	HeadingHoldKp:               85,  // 偏航 10° 产生约 8.5 转向（左右轮差 17%），温和回正不猛甩
+	HeadingHoldKi:               15,  // 慢积分吸收左右轮固有偏差，配合条件抗饱和避免画龙
+	HeadingHoldKd:               90,  // 偏航角速度阻尼（100°/s 产生 -9 提前刹摆），抑制过冲甩尾
+	HeadingHoldDeadbandCentiDeg: 150, // 1.5° 航向死区，抑制小幅抖动
+	HeadingHoldMaxTurn:          15,  // 限制最大差速纠偏，防止低速内侧轮停转把车尾甩横
 
 	LineKp:          300,
 	LineKi:          0,
@@ -71,10 +73,10 @@ var cfg = control.Config{
 		Kp:              0,
 		Ki:              0,
 		Kd:              0,
-		SlewLimit:       30, // 开环斜坡限幅：每 50ms 最多变 30%，抑制起步浪涌
+		SlewLimit:       6, // 开环斜坡限幅：每 10ms 最多变 6%（等价原 30%/50ms 起步护流，但将航向 PWM 滞后由 50ms 降至 10ms）
 		StallPWM:        100,
 		StallCycles:     255,
-		ControlPeriodMs: 50,
+		ControlPeriodMs: 10,
 	},
 
 	StopOnLinkLoss: true,

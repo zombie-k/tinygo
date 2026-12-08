@@ -91,10 +91,13 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 	// 超时后进入 Cooldown（而非直接回 Idle），避免障碍仍在眼前时下一拍立刻死循环重入。
 	if st.Phase != AVOID_IDLE && st.Phase != AVOID_COOLDOWN && st.HasAvoidStart && in.NowMs-st.AvoidStartMs >= AVOID_MAX_TOTAL_MS {
 		st.Phase = AVOID_COOLDOWN
+		st.PhaseStartMs = in.NowMs
 		st.CooldownStartMs = in.NowMs
 		st.HasAvoidStart = false
 		st.CruiseYawSet = false
 		st.CruiseIntegral = 0
+		out.Avoiding = true
+		out.Brake = true
 		return out
 	}
 
@@ -321,8 +324,12 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 // 仍会结束转向。这里刻意不做最短角差归一化，否则 180° 目标会被折叠。
 func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 	if in.IMUOK && cfg.YawSign != 0 {
-		// 统一到“左转 delta 为负、右转 delta 为正”的约定。
-		delta := (in.YawCentiDeg - st.StartYaw) * cfg.YawSign
+		// 统一到“左转 delta 为负、右转 delta 为正”的约定，防御性归一化为 ±1。
+		sign := int32(1)
+		if cfg.YawSign < 0 {
+			sign = -1
+		}
+		delta := (in.YawCentiDeg - st.StartYaw) * sign
 		tolerance := cfg.TurnToleranceCentiDeg
 		if tolerance < 0 {
 			tolerance = 0
@@ -353,7 +360,7 @@ func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
 		out.Throttle = Clamp100(int32(cfg.ArcTurnThrottlePct))
 		out.Turn = turn
 		out.Steering = turn
-		out.Left, out.Right = AckermannMix(cfg.ArcTurnThrottlePct, turn)
+		out.Left, out.Right = mixWheels(cfg.Chassis, cfg.ArcTurnThrottlePct, turn)
 		return
 	}
 
@@ -374,6 +381,7 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 		st.CruiseYawSet = false
 		st.CruiseIntegral = 0
 		st.HasCruiseLastMs = false
+		st.CruiseYawRate = 0
 		return 0
 	}
 	if !st.CruiseYawSet {
@@ -382,6 +390,9 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 		st.CruiseIntegral = 0
 		st.CruiseLastMs = in.NowMs
 		st.HasCruiseLastMs = true
+		st.CruiseLastYaw = in.YawCentiDeg
+		st.CruiseLastYawMs = in.NowMs
+		st.CruiseYawRate = 0
 		return 0
 	}
 
@@ -399,7 +410,32 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 	st.HasCruiseLastMs = true
 
 	// err > 0 表示车向左偏，需要正 turn 向右纠偏；err < 0 表示车向右偏，需要负 turn 向左纠偏。
-	err := (st.CruiseYaw - in.YawCentiDeg) * cfg.YawSign
+	sign := int32(1)
+	if cfg.YawSign < 0 {
+		sign = -1
+	}
+
+	// 基于实测 Yaw 变化率估算有符号偏航角速度（0.01°/s，右转为正），经一阶低通（tau=40ms）平滑：
+	// 仅在 Yaw 变化或间隔 >=20ms 时更新，兼容 20ms MPU 采样与偶发 OLED DMA 保持拍，避免 0/2ω 锯齿。
+	if yawDtMs := in.NowMs - st.CruiseLastYawMs; yawDtMs > 0 && (in.YawCentiDeg != st.CruiseLastYaw || yawDtMs >= 20) {
+		if yawDtMs <= 200 {
+			rawRate := int64(in.YawCentiDeg-st.CruiseLastYaw) * int64(sign) * 1000 / yawDtMs
+			const maxRate int64 = 50000 // 限幅 ±500°/s
+			if rawRate > maxRate {
+				rawRate = maxRate
+			} else if rawRate < -maxRate {
+				rawRate = -maxRate
+			}
+			const tauMs int64 = 40
+			st.CruiseYawRate = int32((int64(st.CruiseYawRate)*tauMs + rawRate*yawDtMs) / (tauMs + yawDtMs))
+		} else {
+			st.CruiseYawRate = 0
+		}
+		st.CruiseLastYaw = in.YawCentiDeg
+		st.CruiseLastYawMs = in.NowMs
+	}
+
+	err := (st.CruiseYaw - in.YawCentiDeg) * sign
 	db := cfg.HeadingHoldDeadbandCentiDeg
 	if db < 0 {
 		db = 0
@@ -416,27 +452,46 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 		maxTurn = cruise
 	}
 
-	pTerm := (int64(err) * int64(cfg.HeadingHoldKp)) / 10000
+	// 统一在毫转向（×1000）精度下累加 P / I / D，避免三项各自整除截断丢失最多 ~3 个单位纠偏量。
+	pMilli := (int64(err) * int64(cfg.HeadingHoldKp)) / 10
 
-	var iTerm int64
+	// 微分阻尼（Derivative on Measurement）：车头向右甩（yawRate>0）时输出负向阻尼提前刹停摆头，
+	// 即使刚进入角度死区也持续压制残余角速度，避免冲出死区另一侧形成左右甩尾。
+	var dMilli int64
+	if cfg.HeadingHoldKd > 0 {
+		dMilli = -(int64(st.CruiseYawRate) * int64(cfg.HeadingHoldKd)) / 100
+	}
+
+	var iMilli int64
 	if cfg.HeadingHoldKi > 0 {
 		iLimit := int64(maxTurn) / 2
 		if iLimit < 1 && maxTurn > 0 {
 			iLimit = 1
 		}
 		maxInt := iLimit * 1_000_000 / int64(cfg.HeadingHoldKi)
-		// 按真实 dtMs/10 缩放积分步长，避免主循环超拍时等效 Ki 漂移。
-		nextInt := st.CruiseIntegral + int64(err)*dtMs/10
-		if nextInt > maxInt {
-			nextInt = maxInt
-		} else if nextInt < -maxInt {
-			nextInt = -maxInt
+		curIMilli := (st.CruiseIntegral * int64(cfg.HeadingHoldKi)) / 1000
+		preTotalMilli := pMilli + curIMilli + dMilli
+		maxTurnMilli := int64(maxTurn) * 1000
+		// 条件抗饱和：输出已顶到 ±maxTurn 且误差继续推向饱和侧时冻结积分，避免超调反推。
+		if err != 0 && !(preTotalMilli >= maxTurnMilli && err > 0) && !(preTotalMilli <= -maxTurnMilli && err < 0) {
+			nextInt := st.CruiseIntegral + int64(err)*dtMs/10
+			if nextInt > maxInt {
+				nextInt = maxInt
+			} else if nextInt < -maxInt {
+				nextInt = -maxInt
+			}
+			st.CruiseIntegral = nextInt
 		}
-		st.CruiseIntegral = nextInt
-		iTerm = (st.CruiseIntegral * int64(cfg.HeadingHoldKi)) / 1_000_000
+		iMilli = (st.CruiseIntegral * int64(cfg.HeadingHoldKi)) / 1000
 	}
 
-	total := pTerm + iTerm
+	totalMilli := pMilli + iMilli + dMilli
+	var total int64
+	if totalMilli >= 0 {
+		total = (totalMilli + 500) / 1000
+	} else {
+		total = (totalMilli - 500) / 1000
+	}
 	if total > int64(maxTurn) {
 		total = int64(maxTurn)
 	} else if total < -int64(maxTurn) {

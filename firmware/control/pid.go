@@ -1,9 +1,8 @@
-// 增量式 PID（循迹等共用）。
+// 位置式整数 PID（循迹等共用）。
 package control
 
-// 本文件是整数 PID：u = Kp·e + Ki·Σe + Kd·(e-e_prev)。
-// 增益约定 ×1000，输出同样 ×1000，调用方除回 1000；积分项按绝对值限幅
-// 做抗饱和。控制器无时间步长参数，默认按固定 tick 调用。
+// 本文件是带时间步长缩放的位置式整数 PID：u = Kp·e + Ki·Σ(e·dt/10) + Kd·(e-e_prev)·10/dt。
+// 增益约定 ×1000，输出同样 ×1000，调用方除回 1000；积分项按绝对值限幅做抗饱和。
 
 // PID 是带积分抗饱和的整数 PID 控制器。
 // 增益按约定 ×1000：ComputeError 的输出也按同样比例缩放。
@@ -20,6 +19,9 @@ type PID struct {
 // NewPID 构造 PID 控制器。增益 ×1000；maxIntegral 是积分累加和的绝对值
 // 上限（抗饱和）。
 func NewPID(kp, ki, kd, maxIntegral int32) PID {
+	if maxIntegral < 0 {
+		maxIntegral = -maxIntegral
+	}
 	return PID{
 		Kp:          kp,
 		Ki:          ki,

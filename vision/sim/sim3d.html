@@ -1020,9 +1020,9 @@
     }));
     const d = data.decision;
     const cmd = {
-      throttle: (data.cmd && data.cmd.throttle) || 0,
-      turn: (data.cmd && data.cmd.turn) || 0,
-      pitch: (data.cmd && data.cmd.pitch) || params.levelPitch
+      throttle: (data.cmd && data.cmd.throttle) ?? 0,
+      turn: (data.cmd && data.cmd.turn) ?? 0,
+      pitch: (data.cmd && data.cmd.pitch != null) ? data.cmd.pitch : params.levelPitch
     };
     tracker.pitch = cmd.pitch;
 
@@ -1159,7 +1159,7 @@
   document.getElementById("btnExportGo").addEventListener("click", () => {
     const personMM = Math.round(params.personHeightMM);
     const torsoMM = Math.round(personMM / 2);
-    const code = `// 由 sim3d.html 一键导出 — 可直接替换 vision/follow/law.go 中的 DefaultParams
+    const code = `// 由 sim3d.html 一键导出 — 可直接参考更新 vision/follow/params.go 中的 DefaultParams
 func DefaultParams(frameW, frameH float64) Params {
 \tconst personMM = ${personMM}
 \treturn Params{
@@ -1176,19 +1176,46 @@ func DefaultParams(frameW, frameH float64) Params {
 \t\tLostAfter:   ${Math.round(params.lostAfterMs)} * time.Millisecond,
 
 \t\tForwardPitch:      ${Math.round(params.forwardPitch)},
+\t\tMinPitch:          15,
+\t\tMaxPitch:          175,
 \t\tPitchStep:         ${Math.round(params.pitchStep)},
 \t\tPitchMaxDegPerSec: ${params.pitchMaxDegPerSec.toFixed(1)},
 \t\tPitchGain:         ${params.pitchGain.toFixed(1)},
-\t\tVertDeadzone:   ${params.vertDeadzone.toFixed(2)},
-\t\tPitchHold:      ${Math.round(params.pitchHoldMs)} * time.Millisecond,
-\t\tLevelPitch:     ${Math.round(params.levelPitch)},
-\t\tPitchSign:      ${Math.round(params.pitchSign)},
-\t\tCamHeightMM:    ${Math.round(params.camHeightMM)},
-\t\tTorsoCenterMM:  ${torsoMM}, // personMM / 2
-\t\tPersonHeightMM: personMM,
-\t\tVFOVDeg:        ${params.vfovDeg.toFixed(1)},
-\t\tDisagreeRatio:  ${params.disagreeRatio.toFixed(2)},
-\t\tMinPitchDeg:    ${params.minPitchDeg.toFixed(1)},
+\t\tPitchKd:           10.0,
+\t\tVertDeadzone:      ${params.vertDeadzone.toFixed(2)},
+\t\tPitchHold:         ${Math.round(params.pitchHoldMs)} * time.Millisecond,
+\t\tLevelPitch:        ${Math.round(params.levelPitch)},
+\t\tPitchSign:         ${Math.round(params.pitchSign)},
+\t\tCamHeightMM:       ${Math.round(params.camHeightMM)},
+\t\tTorsoCenterMM:     ${torsoMM}, // personMM / 2
+\t\tPersonHeightMM:    personMM,
+\t\tVFOVDeg:           ${params.vfovDeg.toFixed(1)},
+\t\tDisagreeRatio:     ${params.disagreeRatio.toFixed(2)},
+\t\tMinPitchDeg:       ${params.minPitchDeg.toFixed(1)},
+
+\t\t// 二维云台水平轴与串级底盘默认值（完整保留）
+\t\tChassisFollowEnabled:  true,
+\t\tYawEnabled:            false,
+\t\tForwardYaw:            90,
+\t\tMinYaw:                10,
+\t\tMaxYaw:                170,
+\t\tYawGain:               65.0,
+\t\tYawKd:                 14.0,
+\t\tYawMaxDegPerSec:       80.0,
+\t\tYawSign:               1,
+\t\tGimbalDeadzone:        0.08,
+\t\tChassisYawDeadzoneDeg: 6.0,
+\t\tChassisYawGain:        1.2,
+\t\tChassisYawKd:          0.18,
+\t\tChassisTurnOnlyYawDeg: 35.0,
+
+\t\t// 三层防抖滤波默认值（禁止省略，避免粘回后静默关闭滤波）
+\t\tBoxFilterMinCutoff:     1.8,
+\t\tBoxFilterBeta:          3.0,
+\t\tBoxFilterDCutoff:       1.5,
+\t\tDeadzoneHysteresis:     0.5,
+\t\tThrottleMaxAccelPerSec: 35.0,
+\t\tThrottleMaxDecelPerSec: 120.0,
 \t}
 }`;
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1216,7 +1243,7 @@ func DefaultParams(frameW, frameH float64) Params {
   let lastTs = performance.now();
   let lastBridgeRxMs = 0;
   function loop(ts) {
-    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    const dt = Math.max(0, Math.min(0.05, (ts - lastTs) / 1000));
     lastTs = ts;
     if (!paused) {
       if (scenario === "live") {

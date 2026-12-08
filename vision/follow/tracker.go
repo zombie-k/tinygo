@@ -95,19 +95,15 @@ func (tr *Tracker) UpdateParams(p Params) {
 	tr.yawF = clamp(tr.yawF, ylo, yhi)
 	tr.yaw = int(math.Round(tr.yawF))
 	if modeChanged {
-		tr.hasPrevErr = false
-		tr.dErrFilt = 0
-		tr.hasPrevYawErr = false
-		tr.dYawFilt = 0
-		tr.hasPrevGimbalV = false
-		tr.dGimbalVErrFilt = 0
-		tr.hasPrevGimbalH = false
-		tr.dGimbalHErrFilt = 0
-		tr.horizHyst.reset()
-		tr.vertHyst.reset()
-		tr.gimbalHorizHyst.reset()
-		tr.gimbalVertHyst.reset()
-		tr.chassisYawHyst.reset()
+		tr.resetControlMemory()
+		// 清理 HOLD 期可能被重放的旧模式底盘指令与 Yaw 标志
+		if !p.ChassisFollowEnabled {
+			tr.last.Throttle = 0
+			tr.last.Turn = 0
+			tr.thSlew.resetToZero()
+		}
+		tr.last.YawSet = p.YawEnabled
+		tr.last.Yaw = tr.yaw
 	}
 }
 
@@ -154,9 +150,14 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	} else {
 		tr.velCX, tr.velCY, tr.velW, tr.velH = 0, 0, 0, 0
 		tr.hasVel = false
-		// 多目标场景切换新目标时清空滤波与微分历史，防止旧目标拖尾与跨目标微分冲击。
-		if !locked && len(boxes) > 1 {
+		// 多目标切换（!locked && len(boxes)>1）或跨 LostAfter 超时空档时清空滤波与微分历史；
+		// 单目标在 LostAfter 窗口内快速移动（IoU 暂时为 0）仍属同一目标，保留微分阻尼与滤波连续性。
+		timedOut := tr.seen && now.Sub(tr.lastSeen) >= p.LostAfter
+		if (!locked && len(boxes) > 1) || timedOut {
 			tr.resetControlMemory()
+			if timedOut {
+				tr.thSlew.resetToZero()
+			}
 		}
 	}
 
@@ -300,8 +301,9 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 		thRaw := throttleFromHeight(p, hRatio)
 		// 大偏角安全策略：保护前向固定超声/IR，偏角过大先原地转正，中等偏角按余弦衰减油门。
 		thRaw = scaleThrottleForYaw(p, thRaw, yawOffsetDeg)
-		// 双估距 VETO：仅在底盘不转、双轴云台均已稳住且云台近似正前（<10°）时允许否决油门。
-		if chassisYawErrDeg == 0 && !pitchMoved && !yawMoved && math.Abs(yawOffsetDeg) < 10.0 &&
+		// 双估距 VETO：仅在底盘不转、双轴云台误差已归零且本拍未动且近似正前（<10°）时允许否决油门，
+		// 避免 30-60 FPS 下慢速平滑步进 <0.5°/帧时误判 pitchMoved==false 而间歇切断油门。
+		if chassisYawErrDeg == 0 && gVErr == 0 && gHErr == 0 && !pitchMoved && !yawMoved && math.Abs(yawOffsetDeg) < 10.0 &&
 			!bottomClipped && !topClipped && disagree {
 			thRaw = 0
 			state = "VETO"
@@ -311,7 +313,7 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 	default: // TrackChassis（经典单轴俯仰 + 底盘直接追 horizErr）
 		turn = tr.directChassisTurn(rawErr, err, seenDt)
 		thRaw := throttleFromHeight(p, hRatio)
-		if err == 0 && !pitchMoved && !bottomClipped && !topClipped && disagree {
+		if err == 0 && gVErr == 0 && !pitchMoved && !bottomClipped && !topClipped && disagree {
 			thRaw = 0
 			state = "VETO"
 		}

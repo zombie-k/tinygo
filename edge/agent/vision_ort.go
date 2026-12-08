@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -17,18 +18,6 @@ import (
 	"github.com/zombie-k/tinygo/vision/follow"
 	"gocv.io/x/gocv"
 )
-
-type visionConfig struct {
-	Enabled      bool
-	Camera       string
-	RotateDeg    int
-	DetectorKind string
-	ModelPath    string
-	ORTLib       string
-	TrackMode    string
-	YawSign      float64
-	PitchSign    float64
-}
 
 type visionPlugin struct {
 	mu           sync.Mutex
@@ -62,7 +51,30 @@ func (v *visionPlugin) Status() (string, float64, float64, float64, float64) {
 	return string(v.mode), v.params.YawGain, v.params.YawKd, v.params.PitchGain, v.params.PitchKd
 }
 
+func validateGain(name string, p *float64) error {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 500 {
+		return fmt.Errorf("invalid %s: %v (want finite [0, 500])", name, v)
+	}
+	return nil
+}
+
 func (v *visionPlugin) ApplyTuning(cmd relay.AgentCmd) error {
+	if err := validateGain("yaw_kp", cmd.YawKp); err != nil {
+		return err
+	}
+	if err := validateGain("yaw_kd", cmd.YawKd); err != nil {
+		return err
+	}
+	if err := validateGain("pitch_kp", cmd.PitchKp); err != nil {
+		return err
+	}
+	if err := validateGain("pitch_kd", cmd.PitchKd); err != nil {
+		return err
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if cmd.TrackMode != "" {
@@ -73,16 +85,16 @@ func (v *visionPlugin) ApplyTuning(cmd relay.AgentCmd) error {
 		v.mode = m
 		v.params.ApplyTrackMode(m)
 	}
-	if cmd.YawKp != nil && *cmd.YawKp >= 0 {
+	if cmd.YawKp != nil {
 		v.params.YawGain = *cmd.YawKp
 	}
-	if cmd.YawKd != nil && *cmd.YawKd >= 0 {
+	if cmd.YawKd != nil {
 		v.params.YawKd = *cmd.YawKd
 	}
-	if cmd.PitchKp != nil && *cmd.PitchKp >= 0 {
+	if cmd.PitchKp != nil {
 		v.params.PitchGain = *cmd.PitchKp
 	}
-	if cmd.PitchKd != nil && *cmd.PitchKd >= 0 {
+	if cmd.PitchKd != nil {
 		v.params.PitchKd = *cmd.PitchKd
 	}
 	if v.tr != nil {
@@ -100,6 +112,12 @@ func (v *visionPlugin) ResetTracker() {
 func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
 	if !cfg.Enabled {
 		return nil, nil
+	}
+	if cfg.YawSign != 1 && cfg.YawSign != -1 {
+		return nil, fmt.Errorf("agent: invalid yaw-sign %v (want +1 or -1)", cfg.YawSign)
+	}
+	if cfg.PitchSign != 1 && cfg.PitchSign != -1 {
+		return nil, fmt.Errorf("agent: invalid pitch-sign %v (want +1 or -1)", cfg.PitchSign)
 	}
 	rot, err := capture.NormalizeRotateDeg(cfg.RotateDeg)
 	if err != nil {
@@ -147,13 +165,21 @@ func (v *visionPlugin) Start(ctx context.Context, hub *Hub) <-chan error {
 
 func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detector, camera string, rot int) error {
 	var frames capture.FrameSlot
+	camCtx, camCancel := context.WithCancel(ctx)
 	camErr := make(chan error, 1)
 	go func() {
-		err := capture.CaptureLatestWithRotate(ctx, camera, rot, &frames)
+		err := capture.CaptureLatestWithRotate(camCtx, camera, rot, &frames)
 		if errors.Is(err, context.Canceled) {
 			err = nil
 		}
 		camErr <- err
+	}()
+	camExited := false
+	defer func() {
+		camCancel()
+		if !camExited {
+			<-camErr
+		}
 	}()
 
 	var lastSeq uint64
@@ -166,6 +192,7 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 	for ctx.Err() == nil {
 		select {
 		case err := <-camErr:
+			camExited = true
 			return err
 		default:
 		}
@@ -290,12 +317,14 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 			})
 		}
 	}
-	<-camErr
 	return nil
 }
 
 func encodeRawFrameJPEG(raw detect.RawFrame, quality int) []byte {
-	if raw.W <= 0 || raw.H <= 0 || len(raw.Pix) == 0 {
+	if raw.W <= 0 || raw.H <= 0 || len(raw.Pix) == 0 || (raw.Ch != 3 && raw.Ch != 4) {
+		return nil
+	}
+	if raw.Stride > 0 && raw.Stride != raw.W*raw.Ch {
 		return nil
 	}
 	matType := gocv.MatTypeCV8UC3

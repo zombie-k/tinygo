@@ -41,7 +41,13 @@ func NewReassembler(maxSlots int, timeout time.Duration) *Reassembler {
 
 // Feed 喂入一个已解码的分片。当该逻辑帧全部分片收齐时返回 (payload, true)；否则返回 (nil, false)。
 func (r *Reassembler) Feed(pkt Packet, now time.Time) ([]byte, bool) {
+	if pkt.TotalChunks == 0 || int(pkt.TotalChunks) > MaxChunks || pkt.ChunkIdx >= pkt.TotalChunks {
+		return nil, false
+	}
 	if pkt.TotalChunks == 1 {
+		if len(pkt.Payload) > MaxFrameBytes {
+			return nil, false
+		}
 		out := make([]byte, len(pkt.Payload))
 		copy(out, pkt.Payload)
 		return out, true
@@ -95,9 +101,9 @@ func (r *Reassembler) Feed(pkt Packet, now time.Time) ([]byte, bool) {
 		r.slots[idx] = reasmSlot{}
 		return nil, false
 	}
-	s.updatedAt = now
 	ci := int(pkt.ChunkIdx)
 	if !s.got[ci] {
+		s.updatedAt = now
 		if s.totalBytes+len(pkt.Payload) > MaxFrameBytes {
 			r.slots[idx] = reasmSlot{}
 			return nil, false

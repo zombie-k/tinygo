@@ -4,7 +4,7 @@ package control
 // 本文件实现手动模式映射：
 // 油门 = LY * level / 100，转向 = LX * SteeringGainPct / 100，
 // 前向 IR 触发时只把油门限制到 IRThrottleLimit（默认 30），倒车不受限；
-// RY 映射声呐舵机 0..180°（LY=0 时正前方 90°）。
+// RY 映射声呐舵机 0..180°（RY=0 时正前方 90°）。
 
 // updateManual 执行一个手动 tick。油门按操作员速度档缩放，转向不缩放：
 // 转向权限只由 SteeringGainPct 决定，因此慢速也能打满舵。PS2Input.LY 必须
@@ -30,11 +30,11 @@ func updateManual(st *State, in Inputs, cfg Config) DriveFrame {
 	return f
 }
 
-// sonarAngleFromStick 把 LY 摇杆 [-100,100] 映射为声呐舵机角 [0,180]，
-// 公式 angle=(ly+100)*180/200：0 摇杆对应正前方 90°。
+// sonarAngleFromStick 把 RY 摇杆 [-100,100] 映射为声呐舵机角 [0,180]，
+// 公式 angle=(ry+100)*180/200：0 摇杆对应正前方 90°。
 // PS2 驱动报出的 ±90 范围对应 9..171，与旧 SetFromStick 的脉宽跨度一致。
-func sonarAngleFromStick(ly int16) int16 {
-	angle := (int32(ly) + 100) * 180 / 200
+func sonarAngleFromStick(ry int16) int16 {
+	angle := (int32(ry) + 100) * 180 / 200
 	if angle < 0 {
 		angle = 0
 	} else if angle > 180 {

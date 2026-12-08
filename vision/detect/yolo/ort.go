@@ -3,8 +3,10 @@
 package yolo
 
 import (
+	"errors"
 	"fmt"
 	"image"
+	"sort"
 
 	ort "github.com/yalue/onnxruntime_go"
 	"github.com/zombie-k/tinygo/vision/detect"
@@ -126,6 +128,9 @@ func (d *Detector) SetMinScore(score float64) {
 
 // Detect 对标准库 image.Image 执行前处理、推理与解码。
 func (d *Detector) Detect(img image.Image) ([]detect.Box, error) {
+	if d == nil || d.sess == nil || d.input == nil || d.output == nil {
+		return nil, errors.New("yolo: detector is closed")
+	}
 	if img == nil {
 		return nil, nil
 	}
@@ -136,6 +141,9 @@ func (d *Detector) Detect(img image.Image) ([]detect.Box, error) {
 
 // DetectBGR 直接对连续 BGR/BGRA 帧执行零分配双线性 letterbox 与推理。
 func (d *Detector) DetectBGR(frame detect.RawFrame) ([]detect.Box, error) {
+	if d == nil || d.sess == nil || d.input == nil || d.output == nil {
+		return nil, errors.New("yolo: detector is closed")
+	}
 	scale, padX, padY := FillInputBGR(frame, d.input.GetData(), d.inputSize)
 	return d.runAndDecode(scale, padX, padY, float64(frame.W), float64(frame.H))
 }
@@ -167,11 +175,20 @@ func (d *Detector) runAndDecode(scale, padX, padY, frameW, frameH float64) ([]de
 		minSc = DefaultDecodeMinScore
 	}
 	boxes := Decode(data, d.anchors, minSc)
-	boxes = detect.NMS(boxes, DefaultNMSIoU)
-	for i := range boxes {
-		boxes[i] = detect.ClipBox(MapBox(boxes[i], scale, padX, padY), frameW, frameH)
+	const maxPreNMSCandidates = 200
+	if len(boxes) > maxPreNMSCandidates {
+		sort.Slice(boxes, func(i, j int) bool { return boxes[i].Score > boxes[j].Score })
+		boxes = boxes[:maxPreNMSCandidates]
 	}
-	return boxes, nil
+	boxes = detect.NMS(boxes, DefaultNMSIoU)
+	valid := boxes[:0]
+	for _, b := range boxes {
+		cb := detect.ClipBox(MapBox(b, scale, padX, padY), frameW, frameH)
+		if cb.W > 0 && cb.H > 0 {
+			valid = append(valid, cb)
+		}
+	}
+	return valid, nil
 }
 
 // Close 幂等释放推理会话与张量资源。

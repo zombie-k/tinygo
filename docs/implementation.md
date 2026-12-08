@@ -717,14 +717,14 @@ turn=0: pulse = center
 
 - `servo.SetAngle(ch1, 0..180)`：线性映射到驱动器的 0.5–2.5ms，90°=1.5ms。
 - `ApplySafety` 在未 arm/failsafe 时强制 90°。
-- Automatic 扫描角 `[180,135,45,0]`；Manual 由 LY 控制；Line 保持 90°。
+- Automatic 扫描角 `[180,135,45,0]`；Manual 由 RY 控制；Line 保持 90°。
 - 两车都缓存角度（相同则跳过 I2C）。Arcade 在 `!Armed 或 Link` 下把主机
   `SetServoAngle` 写成持久覆盖；Link 下 `updateLink` 返回 `SonarAngle=-1`
   表示保持不动（disarm/failsafe 时安全帧仍写 90°）。
 
 ### 8.4 编码器
 
-- 左 TIM3（PA6/PA7）、右 TIM2（PA1/PA0），4 倍频，16 位 ARR=0xFFFF。
+- 左 TIM2（PA0/PA1）、右 TIM3（PA6/PA7）（以 `firmware/board/board.go` 为准），4 倍频，16 位 ARR=0xFFFF。
 - 驱动构造时校验定时器与引脚：TIM1=PA8/PA9、TIM2=PA0/PA1（顺序可交换，
   只改变计数方向）、TIM3=PA6/PA7、TIM4=PB6/PB7；不匹配启动 panic，避免
   运行期静默读到 0。
