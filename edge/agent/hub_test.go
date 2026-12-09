@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -161,6 +162,15 @@ func TestHubRelayArbitrationStopPreemptAndLiveTuning(t *testing.T) {
 	rsp, err = pc.Request(protocol.DriveFrame(pc.NextSeq(), 20, 0))
 	if err != nil || rsp.Payload[0] != protocol.RESULT_BUSY {
 		t.Fatalf("drive under vision owner want RESULT_BUSY, got rsp=%+v err=%v", rsp, err)
+	}
+	// 白名单校验：视觉主导期间调参写命令（如关闭速度闭环、改满速脉冲）同样必须被拒（RESULT_BUSY）
+	rsp, err = pc.Request(protocol.ClosedLoopFrame(pc.NextSeq(), false))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_BUSY {
+		t.Fatalf("SetClosedLoop under vision owner want RESULT_BUSY, got rsp=%+v err=%v", rsp, err)
+	}
+	rsp, err = pc.Request(protocol.MaxPulsesFrame(pc.NextSeq(), 1, 1))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_BUSY {
+		t.Fatalf("SetMaxPulses under vision owner want RESULT_BUSY, got rsp=%+v err=%v", rsp, err)
 	}
 
 	// 2. 在线调参 AGENT_CMD 生效
@@ -415,5 +425,26 @@ func TestHubMediaEventDrivenDelivery(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for event-driven media frame")
+	}
+}
+
+type failingCarPort struct{}
+
+func (failingCarPort) Send(protocol.Frame) error { return errors.New("serial disconnected") }
+func (failingCarPort) Poll(time.Duration) (protocol.Frame, bool, error) {
+	return protocol.Frame{}, false, errors.New("EIO: serial unplugged")
+}
+func (failingCarPort) NextSeq() uint8 { return 1 }
+func (failingCarPort) Close() error   { return nil }
+
+func TestHubExitsOnPersistentSerialError(t *testing.T) {
+	hub, err := NewHub(failingCarPort{}, "", nil)
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := hub.Run(ctx); err == nil {
+		t.Fatal("expected Hub.Run to return error on persistent serial failure")
 	}
 }

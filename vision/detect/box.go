@@ -1,6 +1,17 @@
 package detect
 
-import "sort"
+import (
+	"math"
+	"sort"
+)
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func isFiniteBox(b Box) bool {
+	return isFinite(b.X) && isFinite(b.Y) && isFinite(b.W) && isFinite(b.H) && isFinite(b.Score)
+}
 
 // ============================================================================
 // 所有检测模型共享的纯 Go 几何框运算（IoU / NMS / ClipBox）
@@ -8,6 +19,9 @@ import "sort"
 
 // IoU 计算两个矩形框的交并比（Intersection over Union），范围 [0, 1]。
 func IoU(a, b Box) float64 {
+	if !isFiniteBox(a) || !isFiniteBox(b) || a.W <= 0 || a.H <= 0 || b.W <= 0 || b.H <= 0 {
+		return 0
+	}
 	x1 := a.X
 	if b.X > x1 {
 		x1 = b.X
@@ -43,9 +57,14 @@ func NMS(boxes []Box, iouThresh float64) []Box {
 	if len(boxes) == 0 {
 		return nil
 	}
-	order := make([]int, len(boxes))
-	for i := range order {
-		order[i] = i
+	order := make([]int, 0, len(boxes))
+	for i, b := range boxes {
+		if isFiniteBox(b) && b.W > 0 && b.H > 0 {
+			order = append(order, i)
+		}
+	}
+	if len(order) == 0 {
+		return nil
 	}
 	sort.Slice(order, func(i, j int) bool {
 		return boxes[order[i]].Score > boxes[order[j]].Score
@@ -76,7 +95,10 @@ func NMS(boxes []Box, iouThresh float64) []Box {
 // ClipBox 将检测框裁切到 [0, frameW] × [0, frameH] 画幅范围内，
 // 防止贴边负坐标或越界扭曲面积比较与下游单目估距。
 func ClipBox(b Box, frameW, frameH float64) Box {
-	if frameW <= 0 || frameH <= 0 {
+	if !isFiniteBox(b) {
+		return Box{}
+	}
+	if !(frameW > 0 && frameH > 0) || !isFinite(frameW) || !isFinite(frameH) {
 		return b
 	}
 	x1 := b.X

@@ -1,11 +1,11 @@
-# 当前状态分析（2026-12-03 全栈安全与控制审计修复后）
+# 当前状态分析（2026-12-09 全栈重构与并发安全加固后）
 
-> **2026-12-03 同步说明**：当前生产入口已扩展为四车（`firmware/app/{akeman,arcade,tt,follow}`）并收敛至共享运行时 `firmware/internal/apprun`；已接入 STM32F103 IWDG 独立看门狗（标称 1500ms、先启动 LSI 后写分频/重装）、`AVOID_MAX_TOTAL_MS=10s` 避障总超时与 100ms 停稳短路刹车、速度环重构为“前馈+位置式 P/D+条件积分（消除 `corr` 饱和中毒反向急刹）”、PS2 真单次快读与有界恢复、OLED DMA NVIC/开漏恢复加固、`Decoder` 回退重同步与 `Mailbox` 带外急停，以及视觉跟随 `FrameSlot` 加锁、`[55°,125°]` 双端俯仰限位、采图时间戳与上位机 Auto-Tune 急停/Web 鉴权修复。下表其余历史修复记录保留供追溯。
+> **2026-12-09 同步说明**：当前生产入口为四套固件（`firmware/app/{akeman,arcade,tt,follow}`），全部收口至共享运行时 `firmware/internal/apprun`（`EarlyInit`/`InitI2C1`/`RunLoop`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）与统一 4KB 栈 target（`targets/bluepill-4k.json`），IWDG 独立看门狗为标称 **2500ms**；`UARTReceiverTask` 限制 32B/轮 + `Gosched`；`PS2Reader.Recover` 在 Offboard 跳过且指数退避（1s→8s）并在 `Reconfigure` 前喂狗；`i2cbus.EnterControl/LeaveControl` 增加物理 STOP/BUSY 空闲等待与 `I2C1.SWRST` + 9-clock 运行期自愈；`mpu6050` 消除 50Hz 堆逃逸；`control.Arm` 复位速度环消除 `FAILSAFE_STALL` 重武装二次锁死；`control/link.go` 统一 `OffboardObstacleGate`（30mm 滞回 + `FLAG_BRAKE`）；`comm` 阻断本地已武装车辆被外部 `SetMode(OFFBOARD)` 劫持，同批 Stop 后写命令均回 `RESULT_BUSY`；`Mailbox.TakeEmergencyStopFrame` 保留原始 `Dev/Seq`；`edge/agent` 切换白名单仲裁、Fail-Closed 遥测看门狗、串口连错 10 次退出与分片让路；`vision/detect` 与 `vision/follow` 完成 ORT 加锁、NaN/时间回跳/长停顿斜率限幅加固，并新增 `vision/follow/cmd/simstep`；`host/desktop` 拆分 `_tx_lock` 与 `_conn_gen` 消除急停/保活/异步重连竞态；`scripts/gen-protocol.py --check` 同步校验 24B 遥测与 `pkg/relay` 11 项常量。下表历史修复记录保留供追溯。
 
-- 基线：扁平共享落地后的工作树（`firmware/app/{akeman,arcade,tt,follow}` + `firmware/{board,control,comm,driver,internal/apprun}`
-  + `pkg/protocol` + `pkg/textfmt` + `host/*` + `vision/{follow,sim}`）；旧 `pkg/*`、`sensor/*` 在 `legacy/`。
+- 基线：四车共享架构工作树（`firmware/app/{akeman,arcade,tt,follow}` + `firmware/{board,control,comm,driver,internal/apprun}`
+  + `pkg/{protocol,relay,transport,textfmt}` + `edge/agent` + `host/*` + `vision/{capture,detect,follow,sim}`）；旧 `pkg/*`、`sensor/*`、`host/{gui,pi4b}` 已归档在 `legacy/`。
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2。
-- 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`。
+- 工具链：TinyGo 0.44.0 / Go 1.25.1 / 统一 `-target=./targets/bluepill-4k.json`（`./scripts/build.sh`）。
 - 本文只描述**当前代码事实**；需求条目见 [`requirements.md`](requirements.md)，实现细节见 `implementation.md`。
 - 设计动机与 As-built 见 [`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)；更早分析见 [`stm32-project/`](stm32-project/)（历史）。
 
@@ -23,27 +23,25 @@
 | 正式固件 | `firmware/app/akeman`、`firmware/app/arcade` | 唯一可烧录入口；两者都只装配硬件并跑 10ms 主循环 |
 | 共享层 | `firmware/{board,control,comm,driver}` | `control`/`comm` 为纯包；`driver` 为外设（单数包名） |
 | 共享纯包 | `pkg/protocol`、`pkg/textfmt` | 固件与上位机共用，可 host 测试 |
-| 上位机 | `host/desktop`（canonical）、`host/{ioctl,pi4b,gamepad}`、`host/bluetooth/btctl.py`、legacy `host/gui` | 默认串口 `/dev/rfcomm0` 或 `/dev/serial0` |
+| 上位机 | `host/desktop`（唯一原生 Qt 地面站）、`host/{ioctl,gamepad}`、`host/bluetooth/btctl.py`、`edge/agent`（树莓派中枢） | 默认 `serial://` 或 `udp://<pi-ip>:9000` |
 | 外设示例 | `firmware/examples/{oled,oled_demo,bluetooth,ps2,motor,motor_calib,sonar,line,mpu6050,servo,servo_ps2,encoder}` | 单外设实机冒烟/标定，不参与生产构建 |
 | 历史归档 | `legacy/**`、`docs/stm32-project/**` | 冻结快照，不参与正式构建，不保证可编译；生产禁止导入 |
 
-迁移前的旧固件入口目录（历史）只出现在归档与旧提交中。当前构建命令：
+迁移前的旧固件入口目录（历史）只出现在归档与旧提交中。当前统一构建命令（4KB 主栈 target）：
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/app/akeman
-tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/app/arcade
+./scripts/build.sh
 ```
 
 ## 2. 包职责
 
 | 包/文件 | 职责 | 主要依赖/边界 |
 |---------|------|----------------|
-| `firmware/app/akeman/main.go` | 启动、固定 10ms `time.Sleep` 网格、UART RX goroutine、主循环编排 | `machine`、`time`、`control`/`comm`/`driver`、protocol |
+| `firmware/app/akeman/main.go` | 启动（`apprun.EarlyInit`/`BootSequence`/`CalibrateMPU`）并委托 `apprun.RunLoop` 编排主循环 | `apprun`、`control`、`comm`、`protocol` |
 | `firmware/app/akeman/config.go` | AkeMan `control.Config` 值、引脚、周期/通道常量 | `board`、`control` |
-| `firmware/app/akeman/io.go` | 外设构造、MPU 校准、读传感器、写执行器、遥测/显示调度 | `driver/*`、`machine`、PCA9685 |
+| `firmware/app/akeman/io.go` | 外设构造（`apprun.InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、读传感器、写执行器、遥测/显示调度 | `driver/*`、`machine`、PCA9685 |
 | `firmware/app/akeman/ui.go` | 8 行 OLED 画面，只写 framebuffer | `driver/oled`、`textfmt` |
-| `firmware/app/akeman/uart.go` | UART 收包与少量命令辅助 | `comm`、`protocol` |
-| `firmware/app/arcade/{main,config,io,ui,uart}.go` | 同上；无 MPU/IR/转向舵机 | 同上 |
+| `firmware/app/{arcade,tt,follow}/{main,config,io,ui}.go` | 同上（已删除冗余 `uart.go` 与 `follow/gate.go`） | 同上；统一 `apprun.RunLoop` 与 `targets/bluepill-4k.json` |
 | `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG()` | 只导入 `machine`/`volatile`/`unsafe` |
 | `firmware/control` | 类型、混控、PID、循迹、安全门、模式仲裁、避障 FSM、Link | 纯包：不导入 `machine`/`time`/驱动 |
 | `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 导入 `control`、`pkg/protocol`；纯包 |

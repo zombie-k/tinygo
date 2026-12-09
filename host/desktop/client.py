@@ -96,7 +96,9 @@ class SerialClient:
         self._udp_fid = 0
         self._udp_want_video = True
         self._parser = proto.Parser()
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()     # 仅保护状态/统计/媒体快照（永不跨阻塞 I/O 持有，防 GUI 锁护航）
+        self._tx_lock = threading.Lock()  # 仅串行化串口/UDP 写出 I/O
+        self._conn_gen = 0                # 连接代数令牌：防止异步阻塞 open() 在 disconnect() 之后复活旧连接
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._seq = 0
@@ -166,11 +168,18 @@ class SerialClient:
         with self._lock:
             return dict(self._agent_state) if self._agent_state is not None else None
 
+    def stats(self) -> Tuple[int, int, int]:
+        with self._lock:
+            return self.tx_count, self.rx_count, self.error_count
+
     # ------------------------------------------------------------ 连接/断开
     def connect(self, port: str, baud: int = 115200) -> None:
         """打开统一端点（serial:///dev/ttyUSB0、裸串口路径或 udp://host:port）。"""
         kind, addr = parse_endpoint(port)
         self.disconnect()
+        with self._lock:
+            self._conn_gen += 1
+            gen = self._conn_gen
         if kind == "udp":
             host, uport = split_host_port(addr)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -182,6 +191,9 @@ class SerialClient:
             stop_evt = threading.Event()
             parser = proto.Parser()
             with self._lock:
+                if self._conn_gen != gen:
+                    sock.close()
+                    return
                 self._udp_sock = sock
                 self._udp_addr = (host, uport)
                 self._udp_fid = 0
@@ -205,9 +217,10 @@ class SerialClient:
                 self.send_agent_cmd({"op": relay.OP_SUBSCRIBE, "want_video": self._udp_want_video})
             except Exception:
                 with self._lock:
-                    self._udp_sock = None
-                    self._udp_addr = None
-                    self._thread = None
+                    if self._udp_sock is sock:
+                        self._udp_sock = None
+                        self._udp_addr = None
+                        self._thread = None
                 try:
                     sock.close()
                 except Exception:
@@ -223,6 +236,13 @@ class SerialClient:
         stop_evt = threading.Event()
         parser = proto.Parser()
         with self._lock:
+            if self._conn_gen != gen:
+                # 阻塞 open() 期间已触发 disconnect() 或更新的 connect()：立刻关闭废弃句柄避免僵尸连接复活
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                return
             self._ser = ser
             self._stop = stop_evt
             self._parser = parser
@@ -241,6 +261,7 @@ class SerialClient:
     def disconnect(self) -> None:
         """停止读线程并关闭串口或 UDP 套接字；幂等，可在任意线程调用。"""
         with self._lock:
+            self._conn_gen += 1
             stop_evt = self._stop
             stop_evt.set()
             ser, self._ser = self._ser, None
@@ -306,7 +327,8 @@ class SerialClient:
                 if stop_evt.is_set():
                     return
                 consec_err += 1
-                self.error_count += 1
+                with self._lock:
+                    self.error_count += 1
                 msg = str(exc)
                 # /dev/rfcomm0 刚建链或短暂抖动时 pyserial 常抛 "readiness to read"，容忍前 5 次短暂重试
                 if "readiness to read" in msg and consec_err <= 5:
@@ -328,7 +350,8 @@ class SerialClient:
             # 完整协议帧走 rx；同步头之外的字节（固件 printf 等）走 raw。
             packets, noise = parser.feed_ex(chunk)
             for pkt in packets:
-                self.rx_count += 1
+                with self._lock:
+                    self.rx_count += 1
                 self._put_event(FrameEvent("rx", pkt, time.time()))
             if noise:
                 self._emit_raw_lines(noise)
@@ -363,7 +386,19 @@ class SerialClient:
             if now - last_sub >= 1.0:
                 last_sub = now
                 try:
-                    self.send_agent_cmd({"op": relay.OP_SUBSCRIBE, "want_video": self._udp_want_video})
+                    # 显式使用本线程绑定的 (sock, uaddr)，避免重连竞态下把旧线程心跳写进新套接字。
+                    with self._lock:
+                        want_v = self._udp_want_video
+                        self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
+                        fid = self._udp_fid
+                    sub_raw = json.dumps(
+                        {"op": relay.OP_SUBSCRIBE, "want_video": want_v},
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                    chunks = relay.split_chunks(relay.CHAN_AGENT_CMD, fid, sub_raw)
+                    with self._tx_lock:
+                        for c in chunks:
+                            sock.sendto(c, uaddr)
                 except Exception:
                     pass
             try:
@@ -373,7 +408,8 @@ class SerialClient:
             except OSError as exc:
                 if stop_evt.is_set():
                     return
-                self.error_count += 1
+                with self._lock:
+                    self.error_count += 1
                 self._put_event(FrameEvent("err", {"error": str(exc)}, time.time()))
                 with self._lock:
                     if self._udp_sock is sock:
@@ -393,7 +429,8 @@ class SerialClient:
             if pkt.channel == relay.CHAN_PROTO_RX:
                 packets, _ = parser.feed_ex(payload)
                 for p in packets:
-                    self.rx_count += 1
+                    with self._lock:
+                        self.rx_count += 1
                     self._put_event(FrameEvent("rx", p, time.time()))
             elif pkt.channel == relay.CHAN_AGENT_RSP:
                 try:
@@ -420,28 +457,40 @@ class SerialClient:
             if sock is None or uaddr is None:
                 raise RuntimeError("未通过 udp:// 连接树莓派 car-agent")
             self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
-            chunks = relay.split_chunks(relay.CHAN_AGENT_CMD, self._udp_fid, raw)
+            fid = self._udp_fid
+        chunks = relay.split_chunks(relay.CHAN_AGENT_CMD, fid, raw)
+        with self._tx_lock:
             for c in chunks:
                 sock.sendto(c, uaddr)
 
     def send(self, dev: int, cmd: int, payload: bytes = b"") -> int:
-        """发送一条 REQ 帧（串口或 UDP 透明路由）；返回序号。"""
+        """发送一条 REQ 帧（串口或 UDP 透明路由）；返回序号。写 I/O 仅持 _tx_lock，不阻塞状态快照。"""
         with self._lock:
             self._seq = (self._seq + 1) & 0xFF
             seq = self._seq
             frame = proto.encode_request(dev, cmd, seq, payload)
-            if self._udp_sock is not None and self._udp_addr is not None:
+            sock = self._udp_sock
+            uaddr = self._udp_addr
+            ser = self._ser
+            fid = 0
+            if sock is not None and uaddr is not None:
                 self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
-                for c in relay.split_chunks(relay.CHAN_PROTO_TX, self._udp_fid, frame):
-                    self._udp_sock.sendto(c, self._udp_addr)
+                fid = self._udp_fid
+        if sock is not None and uaddr is not None:
+            chunks = relay.split_chunks(relay.CHAN_PROTO_TX, fid, frame)
+            with self._tx_lock:
+                for c in chunks:
+                    sock.sendto(c, uaddr)
+            with self._lock:
                 self.tx_count += 1
-            else:
-                ser = self._ser
-                if ser is None or not getattr(ser, "is_open", False):
-                    raise RuntimeError("串口/UDP 未连接")
+        else:
+            if ser is None or not getattr(ser, "is_open", False):
+                raise RuntimeError("串口/UDP 未连接")
+            with self._tx_lock:
                 written = ser.write(frame)
-                if written != len(frame):
-                    raise RuntimeError(f"串口短写: {written}/{len(frame)}")
+            if written != len(frame):
+                raise RuntimeError(f"串口短写: {written}/{len(frame)}")
+            with self._lock:
                 self.tx_count += 1
         pkt = {"type": proto.TYPE_REQ, "dev": dev, "cmd": cmd, "seq": seq, "payload": bytes(payload)}
         self._put_event(FrameEvent("tx", pkt, time.time(), frame))

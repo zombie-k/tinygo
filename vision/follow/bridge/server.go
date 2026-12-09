@@ -156,6 +156,8 @@ func MakeFrame(now time.Time, p follow.Params, boxes []follow.Box, cmd follow.Co
 	}
 }
 
+const maxBridgeSubs = 32
+
 // Server 提供实时 WebSocket / SSE / JSON 桥接服务。
 type Server struct {
 	simHTMLPath string
@@ -190,7 +192,11 @@ func (b *Server) Start(addr string) (string, error) {
 
 	b.mu.Lock()
 	b.ln = ln
-	b.srv = &http.Server{Handler: mux}
+	b.srv = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	srv := b.srv
 	b.mu.Unlock()
 	go func() {
@@ -244,18 +250,18 @@ func (b *Server) Publish(frame Frame) {
 	b.mu.Unlock()
 }
 
-func (b *Server) subscribe() (chan []byte, []byte) {
+func (b *Server) subscribe() (chan []byte, []byte, bool) {
 	ch := make(chan []byte, 2)
 	b.mu.Lock()
-	if b.closed {
+	if b.closed || len(b.subs) >= maxBridgeSubs {
 		close(ch)
 		b.mu.Unlock()
-		return ch, nil
+		return ch, nil, false
 	}
 	b.subs[ch] = struct{}{}
 	latest := b.latest
 	b.mu.Unlock()
-	return ch, latest
+	return ch, latest, true
 }
 
 func (b *Server) unsubscribe(ch chan []byte) {
@@ -317,16 +323,23 @@ func (b *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch, latest := b.subscribe()
+	ch, latest, okSub := b.subscribe()
+	if !okSub {
+		http.Error(w, "too many subscribers", http.StatusServiceUnavailable)
+		return
+	}
 	defer b.unsubscribe(ch)
 
 	if len(latest) > 0 {
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", latest)
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", latest); err != nil {
+			return
+		}
 		flusher.Flush()
 	}
 
 	ctx := r.Context()
-	keepalive := time.NewTicker(15 * time.Second)
+	// 2s 保活（短于 sim_core.py 5s 读超时，杜绝空闲 SSE 每 5s 假超时断连重连）
+	keepalive := time.NewTicker(2 * time.Second)
 	defer keepalive.Stop()
 
 	for {
@@ -334,13 +347,17 @@ func (b *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-keepalive.C:
-			_, _ = fmt.Fprint(w, ": ping\n\n")
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		case payload, ok := <-ch:
 			if !ok {
 				return
 			}
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}
@@ -403,7 +420,10 @@ func (b *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	ch, latest := b.subscribe()
+	ch, latest, okSub := b.subscribe()
+	if !okSub {
+		return
+	}
 	defer b.unsubscribe(ch)
 
 	if len(latest) > 0 {

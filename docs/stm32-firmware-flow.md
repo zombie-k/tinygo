@@ -11,26 +11,26 @@
 
 ```mermaid
 flowchart TB
-    subgraph Apps["生产固件入口 (package main, 四选一烧录)"]
+    subgraph Apps["生产固件入口 (package main, 统一 4KB 栈 targets/bluepill-4k.json)"]
         AK["firmware/app/akeman<br/>阿克曼 + 转向舵机 + 编码器 + MPU/IR"]
         AR["firmware/app/arcade<br/>差速 + 编码器 (无MPU/转向)"]
         TT["firmware/app/tt<br/>差速 TT 开环 + MPU/IR (无编码器)"]
-        FL["firmware/app/follow<br/>行人跟随差速 + 俯仰云台 + 350mm门控"]
+        FL["firmware/app/follow<br/>行人跟随差速 + 二维云台 + Offboard统一防撞门控"]
     end
 
     subgraph Runtime["共享运行时与板级层"]
-        RUN["firmware/internal/apprun<br/>BootSequence / TickGrid / UART邮箱<br/>PS2Reader / SonarFilter / DisplayRunner / Telemetry"]
+        RUN["firmware/internal/apprun<br/>EarlyInit / InitI2C1(SWRST自愈) / RunLoop(IWDG 2.5s)<br/>32B有界UART RX / PS2指数退避 / SonarServo / DisplayRunner / 24B遥测"]
         BRD["firmware/board<br/>Pins引脚表 / DisableJTAG / IWDG硬件看门狗"]
     end
 
     subgraph Pure["纯逻辑层 (无 machine 依赖, 可笔记本 go test)"]
-        COMM["firmware/comm<br/>协议帧解码分发 → 修改 State + 生成 Reply/Action"]
-        CTRL["firmware/control<br/>安全门 / 模式仲裁 / Manual / Line / Auto / Link / 速度环"]
-        PROTO["pkg/protocol<br/>AA 55 帧 / CRC-8 / 16B遥测 / SPSC邮箱"]
+        COMM["firmware/comm<br/>协议帧解码分发 → 防武装劫持 + Stop-wins 批隔离"]
+        CTRL["firmware/control<br/>安全门(Arm/Stop) / 模式仲裁 / Manual / Line / Auto / Link(Offboard门控) / 速度环"]
+        PROTO["pkg/protocol<br/>AA 55 帧 / CRC-8 / 24B遥测(兼容16B) / SPSC带外急停邮箱"]
     end
 
     subgraph Drivers["底层硬件驱动 (firmware/driver/*)"]
-        DRV["motor(TB6612 TIM4) | encoder(TIM2/3) | ps2(软SPI+DWT)<br/>sonar(EXTI+DWT) | line(5路GPIO) | oled(I2C1 DMA)<br/>servo(PCA9685 I2C1) | mpu6050(I2C1) | i2cbus"]
+        DRV["motor(TB6612 TIM4) | encoder(TIM2/3) | ps2(软SPI+DWT)<br/>sonar(EXTI+DWT) | line(5路GPIO) | oled(I2C1 DMA)<br/>servo(PCA9685 I2C1) | mpu6050(I2C1零分配) | i2cbus(EnterControl)"]
     end
 
     AK & AR & TT & FL --> RUN
@@ -51,9 +51,9 @@ flowchart TB
 | `TIM1` | TinyGo 系统节拍 (`time.Sleep` / `Now`) | 必须先执行 `scripts/patch-tinygo-f103-tick.sh` 迁出 `TIM4` |
 | `TIM2` / `TIM3` | 右编码器 (`PA0/PA1`) / 左编码器 (`PA6/PA7`) | `tt` 无编码器不占用 |
 | `TIM4` | TB6612 电机 PWM (`PB8/PB9`, 20kHz) | 切勿与未打补丁的 TinyGo 节拍冲突 |
-| `I2C1 (PB6/PB7)` | OLED (`0x3C` DMA) + PCA9685 (`0x40`) + MPU6050 (`0x68`) | 共享 400kHz 总线；OLED DMA 在途时跳过 MPU/舵机写入 |
+| `I2C1 (PB6/PB7)` | OLED (`0x3C` DMA) + PCA9685 (`0x40`) + MPU6050 (`0x68`) | 共享 400kHz 总线；控制事务经 `i2cbus.EnterControl/LeaveControl` 抢占 OLED 并等待物理 STOP/BUSY 空闲，卡死自动 `SWRST` + 9-clock 恢复 |
 | `UART1 (PA9/PA10)` | 上位机 / HC-05 蓝牙 / 树莓派 (115200 8N1) | USB-to-TTL 与蓝牙不可同时插在 `PA9/PA10` |
-| `IWDG (0x40003000)` | 芯片内部独立看门狗 (LSI ~40kHz) | 零引脚占用；启动校准后开启 1000ms，主循环每 10ms 喂狗 |
+| `IWDG (0x40003000)` | 芯片内部独立看门狗 (LSI ~40kHz) | 零引脚占用；启动校准后由 `apprun.RunLoop` 开启 **2500ms**，主循环每 10ms 喂狗（PS2 `Reconfigure` 前亦主动喂狗） |
 
 ---
 
@@ -61,16 +61,16 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    S0(["上电复位"]) --> S1["init()<br/>1. board.DisableJTAG() 释放 PA15/PB3/PB4<br/>2. UART1 115200 初始化<br/>3. PC13 LED 熄灭"]
+    S0(["上电复位"]) --> S1["init() → apprun.EarlyInit(pins)<br/>1. board.DisableJTAG() 释放 PA15/PB3/PB4<br/>2. 立即拉低 TB6612 四路方向脚防开机微动<br/>3. UART1 115200 初始化 + PC13 LED 熄灭"]
     S1 --> S2["apprun.BootSequence()<br/>等 1s 电源稳定 → LED 闪 6 次<br/>打印开机 banner → 开启 DWT 周期计数"]
-    S2 --> S3["setup() 硬件构造<br/>1. TB6612 PWM(20kHz) 并立即 Stop()<br/>2. 循迹/超声中断/红外/编码器/PS2<br/>3. oled.RecoverI2C(9时钟解锁SDA)<br/>4. I2C1 400kHz → PCA9685回90° → MPU → OLED"]
-    S3 --> S4["configurePS2()<br/>单次握手切红灯模拟模式<br/>(失败不致命，留给后台 1s 慢恢复)"]
+    S2 --> S3["setup() 硬件构造<br/>1. TB6612 PWM(20kHz) 并立即 Stop() + 再次 DisableJTAG<br/>2. 循迹/超声中断/红外/编码器/PS2<br/>3. apprun.InitI2C1 (9时钟解锁 + 400kHz + 注册 SWRST 运行期自愈)<br/>4. PCA9685回90° → MPU → OLED"]
+    S3 --> S4["ps2Rdr.Configure()<br/>单次握手切红灯模拟模式<br/>(失败不致命，留给非 Offboard 指数退避慢恢复)"]
     S4 --> S5{"本车是否带 MPU?<br/>(akeman / tt)"}
-    S5 -- "是" --> S6["calibrateMPU()<br/>探测健康 → 提示静止并阻塞 2s<br/>执行零偏校准 → 锁存 mpuCalibrated"]
+    S5 -- "是" --> S6["apprun.CalibrateMPU()<br/>探测健康 → 提示静止并阻塞 2s<br/>执行零偏校准 → 锁存 mpuCalibrated"]
     S5 -- "否" --> S7["跳过 MPU 校准"]
     S6 --> S7
-    S7 --> S8["初始化状态与通信<br/>st = control.NewState(cfg) (Level=0, Disarmed)<br/>启动唯一后台 goroutine: go uartReceiverTask(&mailbox)"]
-    S8 --> S9["board.EnableWatchdog(1000)<br/>启动 1000ms 硬件看门狗<br/>(必须放在 2s MPU 校准之后!)"]
+    S7 --> S8["apprun.RunLoop() 初始化状态与通信<br/>st = control.NewState(cfg) (Level=0, Disarmed)<br/>启动唯一后台 goroutine: go apprun.UARTReceiverTask(...)"]
+    S8 --> S9["board.EnableWatchdog(2500)<br/>启动 2500ms 硬件看门狗<br/>(必须放在 2s MPU 校准之后!)"]
     S9 --> S10(["进入 10ms 固定节拍主循环 TickGrid"])
 ```
 
@@ -83,21 +83,21 @@ flowchart TD
 ```mermaid
 flowchart TD
     T0(["grid.Next() 10ms 节拍到点"]) --> T1["board.FeedWatchdog()<br/>喂狗，防死锁复位"]
-    T1 --> T2["ReadInputs(tick, nowMs)<br/>• 每 10ms: 5路循迹 GPIO + 清 PS2 Pressed 边沿<br/>• 每 20ms: MPU6050 读偏航 (DMA忙则跳过)<br/>• 每 30~50ms: PS2 单次快读 ReadGamepadFast<br/>• 每 50ms: 红外 + 超声TryRead/三点中值滤波/Trigger + 编码器"]
-    T2 --> T3["apprun.DrainMailbox(&mailbox)<br/>每拍最多弹出 4 帧协议请求"]
-    T3 --> T4["comm.HandleBatch(frames, &st, cfg, nowMs)<br/>校验权限/模式 → 更新 State/PID/Level<br/>产出 HostInput + Replies + 延迟 Actions"]
+    T1 --> T2["ReadInputs(tick, nowMs)<br/>• 每 10ms: 5路循迹 GPIO + 清 PS2 Pressed 边沿<br/>• 每 20ms: MPU6050 经 i2cbus.EnterControl 读偏航 (零堆分配)<br/>• 每 30~50ms: PS2 单次快读 ReadGamepadFast<br/>• 每 50ms: 红外 + SonarServo.Poll(三点中值滤波+静音窗) + 编码器"]
+    T2 --> T3["apprun.DrainMailbox(&mailbox)<br/>每拍最多弹出 4 帧（含满队带外急停保留原始 Dev/Seq）"]
+    T3 --> T4["comm.HandleBatchInto(frames, &st, cfg, nowMs)<br/>校验权限/防武装劫持/Stop-wins 批隔离 → 更新 State/PID/Level<br/>产出 HostInput + Replies + 延迟 Actions"]
     T4 --> T5["control.Update(&st, in, cfg, nowMs)<br/>(见第 4 节内部 6 步流水线)"]
     T5 --> T6{"本拍是否触发 Stop?<br/>(Host Stop 或 PS2 SELECT)"}
     T6 -- "是" --> T7["clearHostOverrides()<br/>清除上位机舵机持久覆盖"]
-    T6 -- "否" --> T8["ApplyDrive(&st, frame)<br/>1. 仅 Armed && !Failsafe 写电机 PWML/PWMR，否则 Stop()<br/>2. 写转向/声呐舵机 (2°防抖 + DMA忙则跳过)"]
+    T6 -- "否" --> T8["ApplyDrive(&st, frame)<br/>1. apprun.ApplyMotor: 仅 Armed && !Failsafe 输出 Brake/PWML/PWMR，否则 Stop()<br/>2. 写转向/声呐/云台舵机 (i2cbus.EnterControl 抢占 + 2°防抖 + 累计>=5°静音窗)"]
     T7 --> T8
-    T8 --> T9{"无 Stop 且 Armed/Mode<br/>本拍未发生变化?"}
-    T9 -- "是" --> T10["执行延迟 Actions<br/>(上位机显式舵机定位 / ResetYaw)"]
+    T8 --> T9{"无 Stop 且 control.Update<br/>内部 Armed/Mode 未变化?"}
+    T9 -- "是" --> T10["执行延迟 Actions<br/>(上位机显式舵机/云台定位 / ResetYaw)"]
     T9 -- "否" --> T11["整批跳过 Actions<br/>(Stop-wins 契约：防安全归零后舵机再动)"]
     T10 --> T11
-    T11 --> T12["writeFrame(Replies)<br/>主循环作为唯一 UART 写者发出应答帧"]
-    T12 --> T13["servicePS2Recovery()<br/>仅在 Disarmed 且离线时，最多 1次/秒 重连 PS2"]
-    T13 --> T14["每 100ms: SendTelemetry()<br/>打包 16B 标准遥测帧经 UART1 发往上位机"]
+    T11 --> T12["apprun.WriteFrame(Replies)<br/>主循环作为唯一 UART 写者有界 TXE 发出应答帧"]
+    T12 --> T13["servicePS2Recovery()<br/>仅非 Offboard、Disarmed 且离线时指数退避(1s→8s)重连（Reconfigure 前喂狗）"]
+    T13 --> T14["每 100ms: SendTelemetry()<br/>打包 24B v2 标准遥测帧经 UART1 发往上位机"]
     T14 --> T15["ServiceDisplay()<br/>250ms 重绘显存 → 50ms 最小间隔启动 DMA<br/>DMA 超过 100ms 强制 Abort 防止卡死"]
     T15 --> T16["每 500ms 翻转心跳 LED → tick++"]
     T16 --> T0
@@ -115,7 +115,7 @@ flowchart LR
     U2 --> U3["3. 模式分支计算<br/>• Manual: LY×Level/100, LX转向, RY舵机<br/>• Line: 5路加权误差 → 真实dt变步长PID<br/>• Auto: 避障FSM (扫描+坦克转)<br/>• Link: 消费上位机锁存 Drive/Wheel"]
     U3 --> U4["4. ApplySafety 出口门<br/>若 !Armed || Failsafe:<br/>强制 Left=Right=PWM=0, 声呐=90°"]
     U4 --> U5["5. SpeedState 速度环 (50ms)<br/>• 闭环: 前馈 + 累计增量PID + 斜坡 + 死区<br/>• 开环(TT): 目标 + SlewLimit斜坡 + 死区"]
-    U5 --> U6["6. 堵转检测 (仅闭环)<br/>高PWM低脉冲超20拍→<br/>FailsafeStall + 再次 ApplySafety 归零"]
+    U5 --> U6["6. 堵转检测 (仅闭环)<br/>高PWM低脉冲超20拍→<br/>FailsafeStall + Speed.Reset() + 再次 ApplySafety 归零"]
 ```
 
 ### PS2 手柄按键速查（实车操作必看）
@@ -144,14 +144,14 @@ sequenceDiagram
     participant Main as 10ms 主循环 (唯一I2C/TX写者)
 
     Host->>RX: 串口字节流 (AA 55 ... CRC ED)
-    RX->>RX: Decoder.Feed() 逐字节解析 + CRC8校验
-    RX->>MB: Push(Frame) (满则丢新帧记溢出)
+    RX->>RX: 每轮最多消费 32B → Decoder.Feed() + CRC8校验 → runtime.Gosched()
+    RX->>MB: Push(Frame) (满则丢新帧记溢出；急停帧带外锁存并保留 Dev/Seq)
     Note over RX: 绝不碰 I2C、绝不写 UART、绝不改 State
 
     Main->>MB: DrainMailbox() 每拍最多取 4 帧
-    Main->>Main: comm.HandleBatch() → control.Update() → ApplyDrive()
-    Main->>Host: writeFrame(Reply RSP)
-    Main->>Host: 每 100ms SendTelemetry(16B EVT)
+    Main->>Main: comm.HandleBatchInto() → control.Update() → ApplyDrive()
+    Main->>Host: apprun.WriteFrame(Reply RSP)
+    Main->>Host: 每 100ms SendTelemetry(24B EVT)
 ```
 
 ---
@@ -170,7 +170,7 @@ flowchart TD
     D3 -- "否" --> D5{"dirty 且距上次刷新 >= 50ms?"}
     D4 --> D5
     D5 -- "是" --> D6["Dev.FlushAsync() 启动 DMA1_Ch6 (~23ms)"]
-    D6 -- "启动成功" --> D7["记录 dmaStartMs, fails=0<br/>(DMA 期间 MPU/舵机查 Busy() 自动让路)"]
+    D6 -- "启动成功" --> D7["记录 dmaStartMs, fails=0<br/>(控制事务经 i2cbus.EnterControl 抢占并等 STOP/BUSY 空闲，卡死触发 SWRST+9-clock 自愈)"]
     D6 -- "连续失败 5 次" --> D8["置 displayOK=false 降级关屏<br/>控制主循环继续正常运行"]
 ```
 
@@ -200,12 +200,12 @@ stateDiagram-v2
     Turn --> Idle: !Armed 或总耗时超 10s
 ```
 
-### 7.2 行人跟随前进门控（`firmware/app/follow/gate.go`）
+### 7.2 行人跟随统一 Offboard 前向防撞门控（`firmware/control/link.go`）
 
-在 `follow` 固件里，上位机发来的 `CMD_CHASSIS_DRIVE` 在进入 `control.Update` 前先经过门控：
-- **倒车（`throttle ≤ 0`）**：直接放行；
-- **前向 IR 触发且 `throttle > 30`**：油门钳位到 `30` 并置 `FLAG_OBSTACLE`；
-- **超声有效且 `0 ≤ dist < 350mm` 且 `throttle > 0`**：**油门与转向全部归零**（防止带着剩余转向原地乱转）。
+在 `follow` 固件里（`cfg.OffboardObstacleGate = true`），`CMD_CHASSIS_DRIVE` 与 `CMD_CHASSIS_WHEEL` 经混控落入统一轮速域后，在 `control/link.go` 中施加一致门控：
+- **倒车（`Left + Right < 0`）与纯原地旋转（`Left + Right == 0`）**：直接放行以便脱困；
+- **净前进（`Left + Right > 0`）且前向 IR 触发**：若 `IRThrottleLimit <= 0`（`follow` 默认 `0`）直接归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`；否则钳位轮速到 `IRThrottleLimit` 并置 `FLAG_OBSTACLE`；
+- **净前进且超声有效触发（`< 350mm`）**：锁存障碍标志、左右轮与转向全归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`（短路制动）；需目标退回 **`350mm + 30mm`（380mm）滞回阈值** 才解除锁存，防止边界抖动蹿车。
 
 ---
 
@@ -216,6 +216,6 @@ stateDiagram-v2
 | 按 `START` 后转向正常，但推右摇杆油门不动 | 开机 `Level=0`，未按 `△` 加档 | `firmware/control/types.go` (`NewState`)、`manual.go` (`updateManual`) |
 | 电机一转系统延时、节拍乱套或偶发重启 | TinyGo 未打 `TIM1` 补丁，与 `TIM4` PWM 冲突 | `scripts/patch-tinygo-f103-tick.sh`、`firmware/board/board.go` |
 | PS2 响应慢、偶发乱按或无操作乱转 | 坏包校验 / 阻塞重试 / 误按 `□` 进 `Auto` | `firmware/driver/ps2/playstation.go` (`ReadGamepadFast`)、`internal/apprun/runtime.go` |
-| 舵机抖动或偶尔不响应 | OLED DMA 占总线 / 摇杆未武装 / I2C1 冲突 | `firmware/app/<car>/io.go` (`setSonarAngle`)、`internal/apprun/runtime.go` (`DisplayRunner`) |
+| 舵机抖动或偶尔不响应 | OLED DMA 占总线 / 摇杆未武装 / I2C1 冲突 | `firmware/internal/apprun/runtime.go` (`SonarServo` / `DisplayRunner`)、`firmware/driver/i2cbus/bus.go` |
 | 闭环一给油就锁死停车 (`Stall`) | 编码器极性 `EncoderSign` 反了或 `MaxPulses` 未标定 | `firmware/control/speed.go` (`step`)、`firmware/app/<car>/config.go` |
 | 上位机收不到数据或乱码 | `PA9/PA10` 未交叉接 / 未共地 / 蓝牙与 USB-TTL 冲突 | `firmware/board/board.go`、`host/desktop/ground_station.py` |

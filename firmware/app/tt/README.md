@@ -19,18 +19,13 @@ Line / Auto / Link。
 
 | 文件 | 职责 |
 |------|------|
-| `main.go` | 启动、单 10ms 循环、UART RX goroutine |
+| `main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一初始化与 10ms 主循环 |
 | `config.go` | `control.Config`、周期常量 |
-| `io.go` | 外设构造、`ReadInputs`/`ApplyDrive`/遥测/显示 |
-| `ui.go` | 8 行 OLED |
-| `uart.go` | 收包 mailbox |
 
 ## 构建 / 烧录
 
 ```bash
-./scripts/build-cars.sh
-./scripts/flash-tt.sh
-# 或
+./scripts/build.sh
 ./scripts/flash.sh ./firmware/app/tt
 ```
 

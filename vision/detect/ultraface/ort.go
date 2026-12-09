@@ -3,8 +3,10 @@
 package ultraface
 
 import (
+	"errors"
 	"fmt"
 	"image"
+	"sync"
 
 	ort "github.com/yalue/onnxruntime_go"
 	"github.com/zombie-k/tinygo/vision/detect"
@@ -22,6 +24,7 @@ func init() {
 
 // Detector 是基于 ONNX Runtime 的 UltraFace 人脸检测器实现。
 type Detector struct {
+	mu            sync.Mutex
 	sess          *ort.AdvancedSession
 	opts          *ort.SessionOptions
 	input         *ort.Tensor[float32]
@@ -137,6 +140,11 @@ func (d *Detector) Target() detect.TargetProfile {
 
 // SetMinScore 设置解码置信度预筛下限，范围 (0, 1)。
 func (d *Detector) SetMinScore(score float64) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if score > 0 && score < 1 {
 		d.minScore = score
 	}
@@ -144,6 +152,14 @@ func (d *Detector) SetMinScore(score float64) {
 
 // Detect 对标准库 image.Image 执行前处理、推理与解码。
 func (d *Detector) Detect(img image.Image) ([]detect.Box, error) {
+	if d == nil {
+		return nil, errors.New("ultraface: detector is closed")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sess == nil || d.input == nil || d.scoresOut == nil || d.boxesOut == nil {
+		return nil, errors.New("ultraface: detector is closed")
+	}
 	if img == nil {
 		return nil, nil
 	}
@@ -156,6 +172,14 @@ func (d *Detector) Detect(img image.Image) ([]detect.Box, error) {
 
 // DetectBGR 直接对连续 BGR/BGRA 帧执行零分配双线性拉伸与推理。
 func (d *Detector) DetectBGR(frame detect.RawFrame) ([]detect.Box, error) {
+	if d == nil {
+		return nil, errors.New("ultraface: detector is closed")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sess == nil || d.input == nil || d.scoresOut == nil || d.boxesOut == nil {
+		return nil, errors.New("ultraface: detector is closed")
+	}
 	if !FillInputBGR(frame, d.input.GetData(), d.inputW, d.inputH) {
 		return nil, nil
 	}
@@ -179,6 +203,8 @@ func (d *Detector) Close() error {
 	if d == nil {
 		return nil
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	var err error
 	if d.sess != nil {
 		err = d.sess.Destroy()

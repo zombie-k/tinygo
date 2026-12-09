@@ -6,6 +6,6 @@
 - PS2：`ButtonState` 嵌入 `PlayStation`；`Down`/`Pressed`/`Released`
 - 协议：`pkg/protocol`（AA 55 … CRC ED）；遥测见 `telemetry.go`
 - 电机：TB6612，`firmware/driver/motor`
-- 构建：`./scripts/build.sh`；烧录：`./scripts/flash.sh ./firmware/app/akeman`
+- 构建：`./scripts/build.sh`（统一 4KB 栈 `targets/bluepill-4k.json`）；烧录：`./scripts/flash.sh ./firmware/app/akeman`；测试：`./scripts/test.sh`
 - 文档：`docs/README.md` 为 canonical 索引
 - 旧代码在 `legacy/`，禁止当权威实现

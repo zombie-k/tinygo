@@ -100,7 +100,7 @@ stateDiagram-v2
   OwnerPC --> OwnerVision: AGENT_CMD set_owner=vision
 
   state OwnerVision {
-    [*] --> VisionClosedLoop: 树莓派本地 100ms 控 STM32\nPC 只读/调参放行，运动写回 BUSY
+    [*] --> VisionClosedLoop: 树莓派本地 100ms 控 STM32\n白名单放行只读查询，其余写命令回 BUSY\nFail-Closed 遥测看门狗 + 串口连错 10 次退出
   }
   state OwnerPC {
     [*] --> PCRelay: PC PROTO_TX 直通 STM32\n树莓派视觉仅检测+图传，不输出动作
@@ -109,8 +109,9 @@ stateDiagram-v2
 
 ### 安全边界
 1. **急停绝对最高优先**：无论 `DEV_SYSTEM/CMD_SYSTEM_STOP` 还是 `DEV_CHASSIS/CMD_CHASSIS_STOP`，一旦到达立即抢占控制权切回 `OwnerPC` 并转发给 STM32。
-2. **闭环零网络抖动**：在 `OwnerVision` 模式下，视觉控制闭环跑在树莓派本地直连 STM32，Wi-Fi 抖动只影响 PC 预览，绝不引入控制环延迟。
-3. **无冲突仲裁**：`OwnerVision` 下如果 PC 误发 `Drive`/`Wheel`/`Gimbal` 帧，`agent` 返回标准 `RESULT_BUSY`（不把两路控制混在一起打架）；只读查询（`Ping`/`Status`/`Telemetry`）和 `AGENT_CMD`（调 `Kp/Kd`、切模式）始终放行。
+2. **闭环零网络抖动与视频分片让路**：在 `OwnerVision` 模式下，视觉控制闭环跑在树莓派本地直连 STM32；`ChanMediaFrame` 大 JPEG 分片按 8 包节拍释放 `udpMu` 并短休眠（250µs），避免阻塞遥测与急停 RSP。
+3. **白名单仲裁与 Fail-Closed 看护**：`OwnerVision` 下仅白名单放行明确只读请求（`Ping`/`Status`/`Sonar.Read`/`Line.Read`/`IMU.ReadYaw`），一切运动、舵机与调参写命令（含 `SetClosedLoop`/`SetMaxPulses`/`SetTelemetry`）均返回 `RESULT_BUSY`；宽限期后若从未收到遥测、遥测超时或 STM32 退出 Offboard+Armed，严格 Fail-Closed 交还控制权给 `OwnerPC`；连续 10 次串口错误主动退出 `Hub.Run` 供上层重启重连。
+4. **桌面端无锁护送与无急停/重连竞态**：`host/desktop/client.py` 拆分 `_lock`/`_tx_lock` 并引入 `_conn_gen` 代数令牌防止异步断连后僵尸句柄复活；`ground_station.py` 用 `_tx_lock` 串行化驾驶、150ms 保活与 `emergency_stop()`，杜绝急停后残留旧驾驶帧；`autotune.py` 在 UDP 模式下连接即下发 `OP_SET_OWNER: pc`。
 
 ---
 

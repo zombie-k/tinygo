@@ -106,6 +106,63 @@
     "FLAG2_STALL": 2,
     "FLAG2_HAS_GIMBAL_YAW": 4
   },
+  "telemetry_layout": {
+    "TELEMETRY_V1_LEN": 16,
+    "TELEMETRY_LEN": 24,
+    "ANGLE_INVALID": 255
+  },
+  "relay": {
+    "framing": {
+      "Magic0": 202,
+      "Magic1": 254,
+      "Version": 1,
+      "HeaderLen": 14,
+      "DefaultMTU": 1200,
+      "MaxFrameBytes": 2097152,
+      "MaxChunks": 2048
+    },
+    "channels": {
+      "ChanProtoTx": 1,
+      "ChanProtoRx": 2,
+      "ChanAgentCmd": 3,
+      "ChanAgentRsp": 4,
+      "ChanMediaFrame": 5
+    },
+    "owners": {
+      "OWNER_PC": "pc",
+      "OWNER_VISION": "vision"
+    },
+    "ops": {
+      "OP_SUBSCRIBE": "subscribe",
+      "OP_UNSUBSCRIBE": "unsubscribe",
+      "OP_SET_OWNER": "set_owner",
+      "OP_SET_VISION": "set_vision",
+      "OP_RESET_TRACKER": "reset_tracker",
+      "OP_GET_STATE": "get_state"
+    },
+    "agent_cmd_fields": [
+      "op",
+      "want_video",
+      "jpeg_quality",
+      "owner",
+      "track_mode",
+      "yaw_kp",
+      "yaw_kd",
+      "pitch_kp",
+      "pitch_kd"
+    ],
+    "agent_rsp_fields": [
+      "ok",
+      "error",
+      "owner",
+      "has_vision",
+      "track_mode",
+      "yaw_kp",
+      "yaw_kd",
+      "pitch_kp",
+      "pitch_kd"
+    ]
+  },
   "python_desktop_aliases": {
     "CMD_CHASSIS_DRIVE": "CMD_CHASSIS_SET_DRIVE",
     "CMD_CHASSIS_WHEEL": "CMD_CHASSIS_SET_WHEEL",

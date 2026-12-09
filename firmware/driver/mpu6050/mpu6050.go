@@ -76,9 +76,9 @@ type Dev struct {
 	prevRot        int32 // 上一有效拍的死区后角速度（µ°/s），用于梯形积分
 	hasPrevRot     bool
 
-	// reg 是寄存器读的 1 字节命令缓冲，复用以避免每次采样都新建切片产生
-	// 堆分配；I²C 事务是同步的，返回后即可再次改写。
+	// reg/buf 复用为设备内固定缓冲，避免每次 50Hz I²C 突发读通过 drivers.I2C 接口调用发生堆逃逸。
 	reg [1]byte
+	buf [14]byte
 
 	gyroDeadzone int32 // 单位 µ°/s；0 表示关闭死区
 
@@ -144,14 +144,14 @@ type sample struct {
 // 均为大端有符号 16 位。
 func (d *Dev) readSample() (sample, error) {
 	var s sample
-	var buf [14]byte // accel X/Y/Z、温度、gyro X/Y/Z
-	// 复用 Dev 里的 1 字节缓冲，避免每个采样点都分配一个 []byte{...}。
+	// 复用 Dev 里的固定缓冲，避免通过 drivers.I2C 接口调用时局部数组逃逸到堆（50Hz GC 抖动）。
 	d.reg[0] = ACCEL_XOUT_H
-	if err := d.bus.Tx(d.address, d.reg[:], buf[:]); err != nil {
+	if err := d.bus.Tx(d.address, d.reg[:], d.buf[:]); err != nil {
 		d.healthy = false
 		return s, err
 	}
 	d.healthy = true
+	buf := &d.buf
 
 	// 加速度：raw * 15625 / 256 µg = raw * 61.035 µg，
 	// 等价于 raw * 1000 / 16384 mg（16384 LSB/g）。

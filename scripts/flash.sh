@@ -67,10 +67,7 @@ TARGET="${TARGET:-./firmware/app/akeman}"
 TARGET="${TARGET%/}"
 TGT=bluepill
 case "$TARGET" in
-*firmware/app/follow|*/follow)
-	TGT=./targets/bluepill-follow.json
-	;;
-*firmware/app/akeman|*/akeman|*firmware/app/arcade|*/arcade|*firmware/app/tt|*/tt)
+*firmware/app/akeman|*/akeman|*firmware/app/arcade|*/arcade|*firmware/app/tt|*/tt|*firmware/app/follow|*/follow)
 	TGT=./targets/bluepill-4k.json
 	;;
 esac

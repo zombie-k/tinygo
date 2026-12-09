@@ -46,15 +46,15 @@ echo "== go test -race: concurrent packages =="
 go test -race -count=1 ./pkg/protocol ./pkg/relay ./pkg/transport ./edge/agent ./vision/capture ./vision/detect/... ./vision/follow/...
 
 # 4) 上位机 Go 工具编译检查（不运行、不需要串口）。
-echo "== go build: edge & host =="
-go build ./edge/agent ./host/ioctl ./host/gamepad
+echo "== go build: edge, host & simstep =="
+go build ./edge/agent ./host/ioctl ./host/gamepad ./vision/follow/cmd/simstep
 
 # 5) Python 语法/协议自检与单元测试；不需要 pyserial/matplotlib/显示器。
 echo "== protocol: schema check =="
 python3 scripts/gen-protocol.py --check
 
 echo "== python: syntax =="
-python3 -m py_compile host/desktop/*.py host/bluetooth/*.py vision/sim/*.py scripts/quantize-yolo-int8.py scripts/pi-gpio-check.py
+python3 -m py_compile host/desktop/*.py host/desktop/ui/*.py host/bluetooth/*.py vision/sim/*.py scripts/gen-protocol.py scripts/quantize-yolo-int8.py scripts/pi-gpio-check.py
 
 echo "== python: desktop self-test =="
 python3 host/desktop/main.py --self-test

@@ -158,7 +158,7 @@ TorsoCenterMM = PersonHeightMM / 2
 
 `PersonHeightMM` 是框的真实高度，给框高距离用。`TorsoCenterMM` 是这个框的中心离地高度，给俯仰距离用。`DefaultParams` 里身高 1700 mm，框中心是它的一半，850 mm。当人走近导致框底边贴近画面下沿（`b.Y + b.H >= 0.96 * FrameH`，即 `BottomClipped = true`）时，腿部已被画面裁掉，中心不再等于身高一半，控制律自动跳过本拍俯仰距离否决。
 
-框高距离不看云台。垂直视场默认 67°（Camera Module 3 Wide 的初值；若更换未知规格的 USB 摄像头或 OV5647，请按 [`docs/vision-2d-gimbal-cascade.md`](../docs/vision-2d-gimbal-cascade.md) §5 的 A4 纸 30 秒法实测 `VFOVDeg` 并更新 `params.go`），画面高 480 时焦距约 363 px：
+框高距离不看云台。当前垂直视场默认 `33.1°`（已按实测镜头标定，画面高 480 时焦距约 `807.6 px`；若更换为 Camera Module 3 Wide 约 67° 或其他未知规格 USB 摄像头/OV5647，请按 [`docs/vision-2d-gimbal-cascade.md`](../docs/vision-2d-gimbal-cascade.md) §5 的 A4 纸 30 秒法实测 `VFOVDeg` 并更新 `params.go`）：
 
 ```text
 框高距离 = 身高 × 焦距 / 框高像素

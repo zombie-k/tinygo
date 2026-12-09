@@ -1,12 +1,9 @@
 # 文档索引（唯一真相）
 
 > **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。**
-> 2026-11-28 已同步架构重构与桌面工具落地：`firmware/internal/apprun` 共享运行时、
-> `firmware/board/iwdg` 硬件看门狗、`pkg/protocol/schema.json` 协议单一真相源、
-> `host/desktop/autotune.py` 自动 PID 调参、`vision/follow/cmd/preview` PC 可视化调试、
-> `edge/agent` 树莓派车端中枢，以及 `vision/sim/sim3d.html` 3D 闭环仿真器；实车验证状态以 `verification.md` 为准。
+> 2026-12-09 已同步全栈架构重构与安全加固：四套固件彻底收敛至 `apprun/{app.go,peripherals.go,oled_ui.go}`（`App`/`AppSpec`，各车仅留 `config.go` + `main.go`，删去 4 份 `io.go`/`ui.go`/`uart.go`）与统一 4KB 栈 `targets/bluepill-4k.json`；`DrainMailboxWithStop` + 5 槽回包杜绝并发急停覆写；`i2cbus.EnterControl/LeaveControl` 接入 STM32 硬件 STOP/BUSY 空闲等待与 `SWRST`+9-clock 运行期自愈；`control.{Arm,Disarm}` 消除 `FAILSAFE_STALL` 重武装误触发，`control/link.go` 统一 `OffboardObstacleGate`（30mm 滞回 + `FLAG_BRAKE`），`avoid.go`/`speed.go` 热路径消除 64 位软除法；`firmware/comm` 按域拆分为 `batch.go`/`system.go`/`chassis.go`/`actuators.go`；`pkg/relay/reassembler.go` 改为槽位复用平铺缓冲；`edge/agent` 切白名单仲裁、Fail-Closed 遥测看门狗与串口致命错误退出；`host/desktop` 拆分 `demo_sim.py` 与 `ui/` 并接入异步写队列与急停优先通道；`scripts/gen-protocol.py --generate/--check` 真正从 `schema.json` 生成 `commands_gen.go` 与 `protocol_gen.py` 并校验 `pkg/relay` 与 `AgentCmd/Rsp` 字段；`vision/sim/sim_core.py` 删除手写 Python `Tracker`，直接驱动 Go `vision/follow/cmd/simstep`。实车验证状态以 `verification.md` 为准。
 > 代码路径以 `firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,comm,control,driver,internal/apprun}`、
-> `firmware/examples/*`、`pkg/protocol`、`pkg/textfmt`、`host/*`、`vision/{follow,sim}` 为准。
+> `firmware/examples/*`、`pkg/{protocol,relay,transport,textfmt}`、`edge/agent`、`host/*`、`vision/{capture,detect,follow,sim}` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，`docs/stm32-project/` 是更早历史
 > 快照；两者只用于追溯，**不得作为修改代码的依据**。
 
@@ -62,8 +59,7 @@
 寄存器/中断方案、`firmware/drivers`（复数）/`ultrasonic`/`tracking`、阻塞轮询
 OLED、5 ticker 调度等均已过时。当前 OLED 使用 `driver/oled`（原 oleddma）
 整帧 DMA（DMA1_Channel6/I2C1_TX；`Flush`/`FlushAsync`/`WaitIdle` +
-`i2cbus.RunControl` 抢占）。阿克曼与街机入口仍是 `firmware/app/akeman` 与
-`firmware/app/arcade`。行人跟随使用单独的差速入口 `firmware/app/follow`，不替换这两套。
+`i2cbus.EnterControl`/`RunControl` 抢占与物理 STOP/BUSY 等待及 `SWRST` 自愈）。四套固件入口统一使用 `targets/bluepill-4k.json` 与 `apprun.RunLoop`；行人跟随 `firmware/app/follow` 通过 `cfg.OffboardObstacleGate=true` 启用 `control/link.go` 统一防撞门控。
 
 ## 阅读顺序
 

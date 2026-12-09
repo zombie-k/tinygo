@@ -54,8 +54,9 @@ var cfg = control.Config{
 		ControlPeriodMs: 50,
 	},
 
-	StopOnLinkLoss: true,
-	LinkTimeoutMs:  500,
+	StopOnLinkLoss:       true,
+	LinkTimeoutMs:        500,
+	OffboardObstacleGate: true,
 }
 
 var pins = board.Akeman

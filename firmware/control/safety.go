@@ -97,6 +97,24 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 	}
 }
 
+// Arm 是统一显式武装原语（PS2 START 与 Offboard SetReady(true) 共用）：
+// 清除故障锁存、置位 Armed，并强制复位 SpeedState（释放堵转内部锁存，杜绝重武装首拍立刻二次触发 FAILSAFE_STALL）。
+func Arm(st *State) {
+	st.Armed = true
+	st.Failsafe = false
+	st.Reason = FAILSAFE_NONE
+	st.Speed.Reset()
+	st.OffboardObstacleLatched = false
+}
+
+// Disarm 是有序解除武装原语（PS2 START 撤防与 Offboard SetReady(false) 共用）：
+// 清除 Armed 并复位 SpeedState 与避障滞回锁存，不触发 Failsafe 锁存。
+func Disarm(st *State) {
+	st.Armed = false
+	st.Speed.Reset()
+	st.OffboardObstacleLatched = false
+}
+
 // Stop 是急停原语：总是 disarm 并锁存 FAILSAFE_DISARMED，且不改模式，因此
 // Offboard 中的上位机 Stop 仍保持链路，并重启链路丢失计时，给主机时间重新武装。
 // 非 Offboard 的武装路径是 PS2 START；Link 的武装路径是主机 SetReady(true)
@@ -109,6 +127,7 @@ func Stop(st *State, nowMs int64) {
 	// 停车立即清空速度环与循迹丢线方向记忆，保证下一次武装从干净状态开始。
 	st.Speed.Reset()
 	st.Line.LastError = 0
+	st.OffboardObstacleLatched = false
 	if st.Mode == MODE_OFFBOARD {
 		st.LinkStartMs = nowMs
 		st.HostOK = true
@@ -139,6 +158,7 @@ func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
 	st.Line = LineState{}
 	st.Avoid = AvoidState{}
 	st.Speed.Reset()
+	st.OffboardObstacleLatched = false
 
 	switch {
 	case enteringLink:

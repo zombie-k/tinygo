@@ -1,5 +1,0 @@
-{
-	"inherits": ["bluepill"],
-	"default-stack-size": 4096,
-	"linkerscript": "targets/bluepill-follow.ld"
-}

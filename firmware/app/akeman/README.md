@@ -8,11 +8,8 @@ PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向�
 
 | 文件 | 职责 |
 |------|------|
-| `main.go` | 启动、单 10ms 循环、UART RX goroutine、协议应答/遥测 |
+| `main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一初始化与 10ms 主循环 |
 | `config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 |
-| `io.go` | 外设构造、MPU 校准、`ReadInputs`/`ApplyDrive`/`SendTelemetry`/`ServiceDisplay` |
-| `ui.go` | 8 行 OLED 调试画面（只写 framebuffer，不直接 I2C） |
-| `uart.go` | 收包 mailbox 与少量命令辅助 |
 
 ## 循环
 
@@ -27,23 +24,14 @@ PCB V2 + STM32F103C8T6（bluepill）完整车：Ackermann 差速 + 前轮转向�
    输出）；舵机由 `ApplyDrive`（安全/控制帧）、`ApplyAction`（主机延迟动作）
    与构造初始化写入 → 执行 batch 动作：`SteeringAngle/Pulse/Center` → ch0，
    `SonarAngle` → ch1，`ResetYaw` → MPU，`SetPID/SetLevel` 已由 comm 应用
-   （无硬件动作）。主环在 `comm.HandleBatch` 之前记录 `prevArmed/prevMode`：
-   本拍任一方向 arm/模式变化（PS2 SELECT/START/模式键、Link 超时、上位机
-   `SetMode/SetReady`）都整批跳过动作；含被接受的 Stop（含重复 Stop/SELECT，
-   即使无状态迁移）时 stop-wins 丢弃本批全部动作（不限于更早帧），主机 Stop
-   还经 `SuppressStart` 抑制同拍 PS2 START 重新武装。Host 可调（disarmed
-   或 Link）时，动作写入的舵机位置会作为**持久覆盖**在后续拍继续生效；
-   armed 到非 Link、Stop 或切模式时清除覆盖，由控制帧（含安全中位）重新
-   接管。`SteeringAngle` 按 0..180 映射到标定转向范围，`SteeringPulse` 夹在
-   `MinPulseNs..MaxPulseNs`，两者都不会越过机械端点。
-5. 主环写应答帧。
-6. 慢路径 PS2 恢复：仅 disarm、无接收器时，≤1 次/秒 `Reconfigure()`。
-7. 100ms 遥测 EVT（`st.TelemetryEnabled` 时）。
-8. 250ms 重绘；最多每 50ms 启动一帧 OLED 整帧 DMA（DMA1_Channel6/I2C1_TX），忙时丢帧。
+   （无硬件动作）。主环在 `comm.HandleBatchInto` 之后、`control.Update` 之前记录 `prevArmed/prevMode`：
+   同批 `[SetMode/SetReady, Action]` 合法动作正常执行，仅当 `control.Update` 内部发生状态变化（PS2 SELECT/START/模式键、Link 超时、堵转）或含 Stop 时跳过动作；含 Stop 时同批后续写命令均回 `RESULT_BUSY` 且不改状态，主机 Stop 还经 `SuppressStart` 抑制同拍 PS2 START 重新武装。
+5. 主环写应答帧（经 `apprun.WriteFrame` 有界 TXE 发送）。
+6. 慢路径 PS2 恢复：仅非 Offboard、disarm、无接收器时指数退避（1s→8s）`Probe` + 喂狗后 `Reconfigure()`。
+7. 100ms 遥测 EVT（24B v2，`st.TelemetryEnabled` 时）。
+8. 250ms 重绘；最多每 50ms 启动一帧 OLED 整帧 DMA（DMA1_Channel6/I2C1_TX），忙时丢帧；MPU/舵机通过 `i2cbus.EnterControl/LeaveControl` 抢占并等待硬件 STOP/BUSY 空闲（卡死自动 `SWRST` + 9-clock 自愈）。
 
-UART RX goroutine 只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART、
-不碰外设。所有 I2C（OLED/PCA9685/MPU6050）都在主循环。转向/声呐舵机写入会
-缓存上一次值，相同则跳过 I2C。
+UART RX goroutine（`apprun.UARTReceiverTask`）每轮最多消费 32B 后主动 `runtime.Gosched()`，只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART、不碰外设。主循环内置 2500ms IWDG 硬件看门狗。
 
 主循环用 `time.Sleep` 对齐到固定 10ms 节拍（不用 `time.Ticker`：其
 `chan time.Time` 会把 zoneinfo/格式化运行时链进来，超出 Flash 预算）。
@@ -52,8 +40,10 @@ UART RX goroutine 只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART�
 ## 构建 / 烧录
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/app/akeman
-tinygo flash -target=bluepill ./firmware/app/akeman
+./scripts/build.sh
+./scripts/flash.sh ./firmware/app/akeman
+# 或手动指定 4KB 栈 target（勿用默认 2KB 的 -target=bluepill）
+tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/akeman.elf ./firmware/app/akeman
 ```
 
 ## 手柄

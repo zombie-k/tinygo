@@ -1,8 +1,8 @@
-# 验证记录（AkeMan / Arcade）
+# 验证记录（四套 STM32 固件与全栈主机）
 
-- 日期：2026-11-24（扁平重构文档同步；电脑侧复测）
+- 日期：2026-12-09（全栈架构重构后电脑侧全量复测）
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / Python 3（本机）
-- 目标：STM32F103C8T6（bluepill），PCB V2
+- 目标：STM32F103C8T6（bluepill），PCB V2，统一 4KB 栈 `targets/bluepill-4k.json`
 - 依据：设计 §13.3 的 14 项实车清单 + 新能力 A1–A10；需求 [`requirements.md`](requirements.md)
 
 > ## ⚠️ 当前状态：**not yet real-car verified / 未实车验证**
@@ -21,124 +21,68 @@
 | 操作系统 | Linux（本机） |
 | TinyGo | 0.44.0（LLVM 22.1.4） |
 | Go | 1.25.1 |
-| 目标 | `-target=bluepill` |
+| 目标 | `-target=./targets/bluepill-4k.json`（四车统一 4KB 主栈） |
 | 模块 | `github.com/zombie-k/tinygo` |
-| 生产入口 | `./firmware/app/akeman`、`./firmware/app/arcade` |
-| 基线版本 | 2026-11-23 工作树（Task 1–21 + 审计修复；旧包已归档 `legacy/`） |
+| 生产入口 | `./firmware/app/{akeman,arcade,tt,follow}` |
+| 基线版本 | 2026-12-09 `gemini/tinygo_refactor_v1` 工作树 |
 | 实车 | 未连接/未验证 |
 
 ## 2. 构建与测试命令
 
-### 2.1 两车构建 / 尺寸
+### 2.1 四车构建 / 尺寸
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman.elf ./firmware/app/akeman
-tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/app/arcade
+./scripts/build.sh
 ```
 
-预期：两条命令 exit 0，并打印 `code/data/bss/flash/ram` 表。当前实测见 §3。
+预期：exit 0，编译 `/tmp/{akeman,arcade,tt,follow}.elf` 并打印 `code/data/bss/flash/ram` 表。当前实测见 §3。
 
-### 2.2 Host 单元测试
+### 2.2 全量主机测试（Go + `-race` + 协议 schema + Python）
 
 ```bash
-go test -count=1 \
-  ./firmware/control \
-  ./firmware/comm \
-  ./pkg/protocol \
-  ./pkg/textfmt \
-  ./firmware/driver/motor \
-  ./firmware/driver/servo \
-  ./firmware/driver/mpu6050 \
-  ./firmware/driver/ps2 \
-  ./firmware/driver/sonar \
-  ./firmware/driver/line \
-  ./firmware/driver/i2cbus \
-  ./host/internal/link
+./scripts/test.sh
+go build -o /tmp/simstep ./vision/follow/cmd/simstep
 ```
 
-当前结果：12 个包全部 `ok`，218 个 Go 测试（见 §4）。
-OLED/DWT/encoder 依赖 TinyGo/`machine`，不在 host `go test` 范围。
+当前结果（2026-12-09 实测）：
+- `gofmt -l firmware pkg edge host vision`：**无输出**
+- 纯 Go 包（15 包）+ 宿主机可测驱动（7 包）：**全部 `ok`**
+- 并发包 `go test -race`（10 包，含 `pkg/{protocol,relay,transport}`、`edge/agent`、`vision/{capture,detect,follow}`）：**全部 `ok`**
+- `go build`：`edge/agent`、`host/ioctl`、`host/gamepad`、`vision/follow/cmd/simstep` 全部 exit 0
+- `python3 scripts/gen-protocol.py --check`：**OK**（同步校验 `schema.json`、24B 遥测与 `pkg/relay` 11 项常量）
+- Python 语法检查 + `desktop`/`bluetooth` 自检：**SELF-TEST PASS**
+- Python 单测：**38 tests OK**（`host/desktop` 23 + `host/bluetooth` 4 + `vision/sim` 11）
 
-### 2.3 Host 构建与 Python 协议测试
-
-```bash
-go build ./host/ioctl ./host/pi4b ./host/gamepad
-python3 host/desktop/main.py --self-test
-python3 host/bluetooth/btctl.py --self-test
-python3 -m unittest discover -s host/desktop -p 'test_*.py'
-python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
-python3 -m unittest discover -s host/gui -p 'test_*.py'
-```
-
-当前结果：`go build` exit 0；desktop/bluetooth 自检 PASS；Python
-`Ran 33 tests ... OK`（desktop 6 + bluetooth 4 + gui 23）；`scripts/test.sh`
-整体 exit 0。
-
-### 2.4 格式与静态检查
+### 2.3 一键脚本与烧录（需要实车）
 
 ```bash
-gofmt -l firmware pkg host
-grep -R "zombie-k/tinygo/pkg/\(board\|device\|display\|dwt\|encoder\|i2cbus\|ioctrl\|oleddma\|pid\|remote\|servoctrl\|tool\)\|zombie-k/tinygo/sensor/" firmware
-grep -R "zombie-k/tinygo/legacy" firmware pkg host
-```
-
-Task 21 + 审计修复最终结果（2026-11-23）：
-
-- `gofmt -l firmware pkg host` **无输出**（`pkg/oleddma` 旧包已归档，例外消除）。
-- 两条 `grep` 均无输出：生产代码不导入旧 `pkg/`、`sensor/`、`legacy/`。
-  字模已并入 `firmware/driver/oled`；生产不导入 `legacy/pkg/oleddma`。
-
-### 2.5 一键脚本与目录验收
-
-```bash
-scripts/build-cars.sh     # 两车构建 + -size short
-scripts/build-examples.sh # 8 个外设示例构建 + -size short
-scripts/test.sh           # gofmt + Go/Python 测试 + desktop/btctl 自检
-scripts/flash-akeman.sh   # 烧录 AkeMan（实车）
-scripts/flash-arcade.sh   # 烧录 Arcade（实车）
-```
-
-五个脚本均 `chmod +x`，内部 `cd` 到仓库根目录；`test.sh` 不构建两车/示例
-（分别由 `build-cars.sh`、`build-examples.sh` 负责）。最终目录验收：
-
-```bash
-find . -maxdepth 1 -type d -not -name '.git' -not -name '.' | sort
-# .claude .vscode docs firmware host legacy pkg scripts（.idea 本地未跟踪；
-# .superpowers 为本机流程记录，已忽略）
-grep -R "github.com/zombie-k/tinygo/legacy" firmware pkg host   # 无输出
-```
-
-`pkg/` 只剩 `protocol`、`textfmt`；根 `sensor/`、`firmware/compilecheck`
-已不存在。
-
-### 2.6 烧录（需要实车）
-
-```bash
-tinygo flash -target=bluepill ./firmware/app/akeman
-tinygo flash -target=bluepill ./firmware/app/arcade
+./scripts/build.sh                    # 四车构建（统一 targets/bluepill-4k.json）
+./scripts/build-examples.sh           # 外设示例构建
+./scripts/test.sh                     # 全量 gofmt + Go/-race + schema + Python 校验
+./scripts/flash.sh ./firmware/app/akeman
+./scripts/flash.sh ./firmware/app/arcade
+./scripts/flash.sh ./firmware/app/tt
+./scripts/flash.sh ./firmware/app/follow
 ```
 
 烧录前确认 SWD 可用、目标车已断电/复位；一次只接一辆车，避免串口混淆。
 
-## 3. 资源记录
+## 3. 资源记录（2026-12-09 实测）
 
-预算：Flash ≤ 63,000B；RAM ≤ 12,288B（12KB）。
+预算：Flash ≤ 63,000B；RAM ≤ 12,288B（静态 data+bss + 约 2.1KB OLED 堆 + 4KB 主栈，总计 ≤ 20KB 芯片 SRAM）。
 
-| 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | RAM 余量 | 结论 |
-|------|-----:|-----:|----:|-------------------:|----------------:|-----------:|---------:|------|
-| AkeMan | 36,148 | 1,792 | 2,520 | **37,940** | **4,312** | 25,060 | 7,972 | ✅ 通过 |
-| Arcade | 32,628 | 1,792 | 2,520 | **34,420** | **4,312** | 28,580 | 7,972 | ✅ 通过 |
+| 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | 静态 RAM 余量 | 结论 |
+|------|-----:|-----:|----:|-------------------:|----------------:|-----------:|--------------:|------|
+| AkeMan | 51,068 | 2,256 | 4,048 | **53,324** | **6,304** | 9,676 | 5,984 | ✅ 通过 |
+| Arcade | 51,068 | 2,256 | 4,048 | **53,324** | **6,304** | 9,676 | 5,984 | ✅ 通过 |
+| TT | 51,068 | 2,256 | 4,048 | **53,324** | **6,304** | 9,676 | 5,984 | ✅ 通过 |
+| Follow | 53,524 | 2,320 | 4,064 | **55,844** | **6,384** | 7,156 | 5,904 | ✅ 通过 |
 
 说明：
 
-- 这是 2026-11-23 在 TB6612/编码器闭环/OLED DMA 合入后的本机实测
-  TinyGo 构建产物；不是实车运行内存。
-- `-size short` 的 RAM 只含 data+bss；`newHardware` 与 OLED `Device` 在
-  TinyGo 堆上（`Device` ≤2100B：1024B 显存 + 1025B 发送缓冲 + 状态），
-  实际 RAM 估算 ≈6.4KB，仍低于 12,288B。`TestDeviceSizeBudget` 锁定上限。
-- 两车都用固定 `time.Sleep` 网格，不引入 ticker 的 zoneinfo/格式化运行时；
-  OI-10 已关闭。
-- 未在实车测量栈深度/中断嵌套的最坏情况。
+- 以上为 2026-12-09 在 `targets/bluepill-4k.json`、统一 `apprun.RunLoop`、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈与统一 Offboard 门控合入后的本机 TinyGo 实测产物；不是实车运行内存。
+- `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 7.9KB，加上 4KB 主栈合计约 11.9KB，远低于 20KB SRAM 上限。
+- 四车全部使用固定 `time.Sleep` 网格（`apprun.TickGrid`），不引入 `time.Ticker` 的 zoneinfo/格式化运行时；未在实车测量栈深度/中断嵌套最坏情况。
 
 ### 3.1 外设示例（仅编译，未实机）
 
@@ -188,22 +132,17 @@ tinygo flash -target=bluepill ./firmware/app/arcade
 - 实车电源/堵转/连续 10 分钟稳定性；
 - `legacy/`（含旧 `pkg/*`、`sensor/*`）不在生产路径，不要求测试，也不保证可编译。
 
-## 5. 电脑侧结论
+## 5. 电脑侧结论（2026-12-09 复测）
 
 | 检查 | 结果 | 证据/备注 |
 |------|------|-----------|
-| 两车 `tinygo build` | ✅ 通过 | 2026-11-23，尺寸见 §3 |
-| Host 单元测试 | ✅ 通过 | 12 包 218 个 Go 测试 |
-| Host CLI 构建 | ✅ 通过 | `ioctl`/`pi4b`/`gamepad` |
+| 四车 `tinygo build`（`./scripts/build.sh`） | ✅ 通过 | 统一 `targets/bluepill-4k.json`，尺寸见 §3 |
+| 全量主机测试（`./scripts/test.sh`） | ✅ 通过 | 15 纯包 + 7 驱动 + 10 并发包 `-race` + 38 Python 单测 |
+| 边缘与主机 CLI 构建 | ✅ 通过 | `edge/agent`、`host/ioctl`、`host/gamepad`、`vision/follow/cmd/simstep` |
+| 协议单一真相源校验 | ✅ 通过 | `python3 scripts/gen-protocol.py --check`（覆盖 24B 遥测与 `pkg/relay` 11 项常量） |
 | 桌面/蓝牙自检 | ✅ 通过 | `desktop/main.py --self-test`、`btctl.py --self-test` |
-| 外设示例构建 | ✅ 通过 | 8 个示例，尺寸见 §3.1；**未实机** |
-| Python 协议/工具测试 | ✅ 通过 | 33 tests（desktop 6 + bluetooth 4 + gui 23） |
-| 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg host` 无输出（旧包例外已消除） |
-| 生产不导入旧包/legacy | ✅ 通过 | 三条 grep 无输出（旧 `pkg`/`sensor`、`legacy`） |
-| 根目录布局 | ✅ 通过 | `.claude .vscode docs firmware host legacy pkg scripts`；`pkg` 只剩 `protocol`/`textfmt`；`sensor`、`firmware/compilecheck` 已删除/归档 |
-| 构建/测试脚本 | ✅ 通过 | `scripts/{build-cars,test,build-examples,flash-akeman,flash-arcade}.sh` 均 `chmod +x` |
-| 协议 golden/CRC | ✅ 通过 | `AA 55 01 01 00 01 2A 00 0C ED`、`CRC8("123456789")=0xF4` |
-| 资源预算 | ✅ 通过 | Flash 37,940/34,420；bss 4,312/4,312；OLED 堆约 2.1KB |
+| 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg edge host vision` 无输出 |
+| 资源预算 | ✅ 通过 | 统一 `apprun.App` 后 Flash 53.3K–55.8K（≤63KB）；静态 RAM 6.30K–6.38K |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
 ## 6. 实车清单（设计 §13.3，14 项 + 新能力 10 项）

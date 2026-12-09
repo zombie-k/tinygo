@@ -225,8 +225,7 @@ func TestPIDTuningWhileArmedRejected(t *testing.T) {
 	}
 }
 
-// 验证未武装时 SetPID 生效：0x03E8 按大端解析为 1000（×1000 增益约定），
-// 并下发对应的 ACTION_SET_PID 动作。
+// 验证未武装时 SetPID 直接更新 st.PID（不再额外占用 Action 队列槽位）。
 func TestPIDTuningWhileDisarmed(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -236,12 +235,12 @@ func TestPIDTuningWhileDisarmed(t *testing.T) {
 	if st.PID.Kp != 1000 || st.PID.Ki != 2 || st.PID.Kd != 3 {
 		t.Fatalf("PID = %+v", st.PID)
 	}
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_SET_PID, A: 1000, B: 2, C: 3}) {
-		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
+	if b.ActionN != 0 {
+		t.Fatalf("unexpected actions = %+v", b.Actions[:b.ActionN])
 	}
 }
 
-// 验证速度档 200 被夹到 cfg.MaxLevel=90，并产生夹紧后的 ACTION_SET_LEVEL。
+// 验证速度档 200 被夹到 cfg.MaxLevel=90（直接写入 st.Level，不再发死动作）。
 func TestLevelClampAndAction(t *testing.T) {
 	st := control.NewState(cfg())
 	b := NewHandler().HandleBatch([]protocol.Frame{
@@ -251,8 +250,8 @@ func TestLevelClampAndAction(t *testing.T) {
 	if st.Level != cfg().MaxLevel {
 		t.Fatalf("level = %d, want %d", st.Level, cfg().MaxLevel)
 	}
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_SET_LEVEL, A: int32(cfg().MaxLevel)}) {
-		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
+	if b.ActionN != 0 {
+		t.Fatalf("unexpected actions = %+v", b.Actions[:b.ActionN])
 	}
 }
 
@@ -404,16 +403,18 @@ func TestSetModeExitsLinkAndDisarms(t *testing.T) {
 }
 
 // TestSetModeRequiresDisarmOutsideLink：Link 之外已武装的车辆不允许切换
-// 模式（否则会绕过操作员的武装意图），返回 Busy 且模式不变。
+// 模式（包括切入 MODE_OFFBOARD，防止外部单批劫持本地已武装车辆），返回 Busy 且模式不变。
 func TestSetModeRequiresDisarmOutsideLink(t *testing.T) {
-	st := control.NewState(cfg())
-	st.Armed = true
-	b := NewHandler().HandleBatch([]protocol.Frame{
-		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_AUTO_LINE)),
-	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.RESULT_BUSY)
-	if st.Mode != control.MODE_RC {
-		t.Fatalf("mode changed while armed: %v", st.Mode)
+	for _, target := range []control.Mode{control.MODE_AUTO_LINE, control.MODE_OFFBOARD} {
+		st := control.NewState(cfg())
+		st.Armed = true
+		b := NewHandler().HandleBatch([]protocol.Frame{
+			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(target)),
+		}, &st, cfg(), 0)
+		wantResult(t, b, 0, protocol.RESULT_BUSY)
+		if st.Mode != control.MODE_RC || !st.Armed {
+			t.Fatalf("target=%v: mode=%v armed=%v", target, st.Mode, st.Armed)
+		}
 	}
 }
 
@@ -749,18 +750,24 @@ func TestStopClearsEarlierActions(t *testing.T) {
 	}
 }
 
-// TestActionAfterStopDiscarded 固化 stop-wins 契约：Stop 之后的帧虽被接受
-// （各命令本身合法），但它们追加的动作也必须被丢弃，整批不得执行任何动作。
+// TestActionAfterStopDiscarded 固化 stop-wins 契约：同批中 Stop 之后的修改/动作命令
+// 必须返回 RESULT_BUSY 且既不修改状态也不产生动作。
 func TestActionAfterStopDiscarded(t *testing.T) {
 	st := control.NewState(cfg())
+	st.Level = 30
 	b := NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 1),
 		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 2, 45),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 3, 80),
 	}, &st, cfg(), 0)
 	wantResult(t, b, 0, protocol.RESULT_OK)
-	wantResult(t, b, 1, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_BUSY)
+	wantResult(t, b, 2, protocol.RESULT_BUSY)
 	if b.ActionN != 0 {
 		t.Fatalf("post-stop action survived: %+v", b.Actions[:b.ActionN])
+	}
+	if st.Level != 30 {
+		t.Fatalf("post-stop SetLevel mutated state: got %d want 30", st.Level)
 	}
 
 	// 对照：不含 Stop 的批次仍正常产生动作。
@@ -1095,8 +1102,39 @@ func TestPIDGainRangeValidation(t *testing.T) {
 	if st.PID.Kp != 0 || st.PID.Ki != 10000 || st.PID.Kd != 0 {
 		t.Fatalf("boundary PID = %+v", st.PID)
 	}
-	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_SET_PID, A: 0, B: 10000, C: 0}) {
-		t.Fatalf("actions = %+v", b.Actions[:b.ActionN])
+	if b.ActionN != 0 {
+		t.Fatalf("unexpected actions = %+v", b.Actions[:b.ActionN])
+	}
+}
+
+func TestHandleBatchWithStopIntoPreservesAll4Replies(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	control.SetMode(&st, c, control.MODE_OFFBOARD, 0)
+	control.Arm(&st)
+	h := NewHandler()
+
+	frames := []protocol.Frame{
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 11),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 12),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_PING, 13),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 14, 30, 0),
+	}
+	extraStop := req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_STOP, 99)
+
+	var b Batch
+	h.HandleBatchWithStopInto(&b, frames, extraStop, true, &st, c, 100)
+	if !b.Stop || st.Armed || b.Host.DriveSet {
+		t.Fatalf("expected extraStop to win batch: stop=%v armed=%v host=%+v", b.Stop, st.Armed, b.Host)
+	}
+	if b.ReplyN != 5 {
+		t.Fatalf("expected all 4 normal replies + 1 extraStop reply = 5, got %d", b.ReplyN)
+	}
+	wantSeqs := []uint8{11, 12, 13, 14, 99}
+	for i, ws := range wantSeqs {
+		if !b.Replies[i].Valid || b.Replies[i].Frame.Seq != ws {
+			t.Fatalf("reply[%d] = %+v, want seq=%d", i, b.Replies[i], ws)
+		}
 	}
 }
 

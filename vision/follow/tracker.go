@@ -68,19 +68,31 @@ type Tracker struct {
 	thSlew         throttleSlewLimiter // 油门连续时间斜率限幅（目标 0 立即旁路急停）
 }
 
-// NewTracker 按参数 p 创建跟踪器，云台初始置于 ForwardPitch / ForwardYaw。
+// NewTracker 按参数 p 创建跟踪器，云台初始置于 ForwardPitch / ForwardYaw（按机械限位夹紧）。
 func NewTracker(p Params) *Tracker {
 	fy := p.ForwardYaw
 	if fy <= 0 && p.MinYaw == 0 && p.MaxYaw == 0 {
 		fy = 90
 	}
-	return &Tracker{
+	tr := &Tracker{
 		p:      p,
-		pitch:  p.ForwardPitch,
 		pitchF: float64(p.ForwardPitch),
-		yaw:    fy,
 		yawF:   float64(fy),
 	}
+	plo, phi := tr.pitchBounds()
+	tr.pitchF = clamp(tr.pitchF, plo, phi)
+	tr.pitch = int(math.Round(tr.pitchF))
+	ylo, yhi := tr.yawBounds()
+	tr.yawF = clamp(tr.yawF, ylo, yhi)
+	tr.yaw = int(math.Round(tr.yawF))
+	return tr
+}
+
+// SetPitch 将当前俯仰角直接同步到指定角度（按机械限位夹紧），供仿真/单元测试使用。
+func (tr *Tracker) SetPitch(deg int) {
+	plo, phi := tr.pitchBounds()
+	tr.pitchF = clamp(float64(deg), plo, phi)
+	tr.pitch = int(math.Round(tr.pitchF))
 }
 
 // UpdateParams 在线热更新跟踪参数，保留当前目标锁定、滤波状态与云台积分角度。
@@ -117,24 +129,31 @@ func (tr *Tracker) Update(now time.Time, boxes []Box) Command {
 func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	p := tr.p
 	dec := Decision{State: "IDLE", Mode: p.TrackMode(), SelectedIndex: -1}
-	if p.FrameW == 0 || p.FrameH == 0 {
+	if !(p.FrameW > 0 && p.FrameH > 0) || math.IsInf(p.FrameW, 0) || math.IsInf(p.FrameH, 0) {
 		return Command{}, dec
 	}
 	var dt float64
 	if !tr.lastUpdate.IsZero() {
-		if d := now.Sub(tr.lastUpdate).Seconds(); d > 0 {
-			dt = d
+		if now.Before(tr.lastUpdate) {
+			// 时间戳回跳（如 NTP/非单调 PTS）：绝不倒退 lastUpdate，避免后续 lost() 产生负 since 永久锁死在 HOLD。
+			dt = 0
+		} else {
+			dt = now.Sub(tr.lastUpdate).Seconds()
+			tr.lastUpdate = now
 		}
+	} else {
+		tr.lastUpdate = now
 	}
-	tr.lastUpdate = now
 
 	// 仅在未超过 LostAfter 时启用上一目标框（含恒速运动预测框）的 IoU 连续性锁存。
 	usePrev := tr.hasBox && tr.seen && now.Sub(tr.lastSeen) < p.LostAfter
 	predBox := tr.lastBox
+	hasPred := false
 	if usePrev && tr.hasVel {
 		predDt := now.Sub(tr.lastSeen).Seconds()
 		if predDt > 0 && predDt <= 0.5 {
 			predBox = predictBox(tr.lastBox, tr.velCX, tr.velCY, tr.velW, tr.velH, predDt, p.FrameW, p.FrameH)
+			hasPred = true
 		}
 	}
 	idx, b, locked, ok := pickIndex(p, boxes, tr.lastBox, predBox, usePrev)
@@ -150,10 +169,18 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	} else {
 		tr.velCX, tr.velCY, tr.velW, tr.velH = 0, 0, 0, 0
 		tr.hasVel = false
-		// 多目标切换（!locked && len(boxes)>1）或跨 LostAfter 超时空档时清空滤波与微分历史；
-		// 单目标在 LostAfter 窗口内快速移动（IoU 暂时为 0）仍属同一目标，保留微分阻尼与滤波连续性。
-		timedOut := tr.seen && now.Sub(tr.lastSeen) >= p.LostAfter
-		if (!locked && len(boxes) > 1) || timedOut {
+		// 仅统计通过置信度与高度门槛的合格候选框，避免低分噪点框在单目标高速瞬失 IoU 时误清滤波与 PD 阻尼。
+		qualified := 0
+		for _, cand := range boxes {
+			if isFiniteBox(cand) && cand.Score >= p.MinScore && cand.W > 0 && cand.H > 0 && cand.H/p.FrameH >= p.MinHeight {
+				qualified++
+				if qualified > 1 {
+					break
+				}
+			}
+		}
+		timedOut := tr.seen && (now.Sub(tr.lastSeen) >= p.LostAfter || now.Before(tr.lastSeen))
+		if (!locked && qualified > 1) || timedOut {
 			tr.resetControlMemory()
 			if timedOut {
 				tr.thSlew.resetToZero()
@@ -164,6 +191,11 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	// 原始框 b 留在 lastBox 供下拍 IoU 关联，平滑框 filteredBox 驱动全部控制律。
 	filteredBox := tr.boxFilter.filter(b, seenDt, p.FrameW, p.FrameH, p.BoxFilterMinCutoff, p.BoxFilterBeta, p.BoxFilterDCutoff)
 	cmd, dec := tr.commandFor(b, filteredBox, idx, locked, dt, seenDt)
+	dec.VelCX = tr.velCX
+	dec.HasPredBox = hasPred
+	if hasPred {
+		dec.PredBox = predBox
+	}
 	cmd.Seen = true
 	tr.last = cmd
 	tr.lastBox = b
@@ -216,7 +248,8 @@ func (tr *Tracker) lost(now time.Time, dt float64) (Command, Decision) {
 		return gimbalCmd(), dec
 	}
 	since := now.Sub(tr.lastSeen)
-	if since < p.LostAfter {
+	// 时间戳回跳（since < 0）按超时安全停车处理，绝不锁死在 HOLD 持续重放旧油门。
+	if since >= 0 && since < p.LostAfter {
 		prev := tr.last
 		prev.Seen = false
 		dec.State = "HOLD"
@@ -284,6 +317,7 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 	topClipped := (rawB.Y <= p.FrameH*0.04) || (b.Y <= p.FrameH*0.04)
 
 	var turn int8
+	var turnP, turnD float64
 	var th int8
 	var chassisYawErrDeg float64
 	state := "TRACK"
@@ -311,7 +345,7 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 		th = tr.thSlew.apply(thRaw, dt, p.ThrottleMaxAccelPerSec, p.ThrottleMaxDecelPerSec, p.MaxThrottle)
 
 	default: // TrackChassis（经典单轴俯仰 + 底盘直接追 horizErr）
-		turn = tr.directChassisTurn(rawErr, err, seenDt)
+		turn, turnP, turnD = tr.directChassisTurn(rawErr, err, seenDt)
 		thRaw := throttleFromHeight(p, hRatio)
 		if err == 0 && gVErr == 0 && !pitchMoved && !bottomClipped && !topClipped && disagree {
 			thRaw = 0
@@ -340,6 +374,8 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 		YawMoved:         yawMoved,
 		YawOffsetDeg:     yawOffsetDeg,
 		ChassisYawErrDeg: chassisYawErrDeg,
+		TurnP:            turnP,
+		TurnD:            turnD,
 	}
 	return Command{
 		Throttle: th,
@@ -352,7 +388,7 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 }
 
 // directChassisTurn 计算经典单轴模式（TrackChassis）的连续时间 PD 转向。
-func (tr *Tracker) directChassisTurn(rawErr, err, seenDt float64) int8 {
+func (tr *Tracker) directChassisTurn(rawErr, err, seenDt float64) (int8, float64, float64) {
 	p := tr.p
 	dTerm := 0.0
 	if tr.hasPrevErr && p.TurnKd > 0 && seenDt >= 0.005 && seenDt <= 0.5 {
@@ -369,11 +405,12 @@ func (tr *Tracker) directChassisTurn(rawErr, err, seenDt float64) int8 {
 	tr.prevErr = rawErr
 	tr.hasPrevErr = true
 
-	turnRaw := err*p.TurnGain + dTerm
 	if err == 0 {
-		turnRaw = 0
+		return 0, 0, 0
 	}
-	return int8(clamp(math.Round(turnRaw), float64(-p.MaxTurn), float64(p.MaxTurn)))
+	pTerm := err * p.TurnGain
+	turnRaw := pTerm + dTerm
+	return int8(clamp(math.Round(turnRaw), float64(-p.MaxTurn), float64(p.MaxTurn))), pTerm, dTerm
 }
 
 // cascadeChassisTurn 计算串级外环（TrackCascade）底盘转向：

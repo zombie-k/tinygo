@@ -202,3 +202,38 @@ func absInt(x int) int {
 	}
 	return x
 }
+
+func TestStallOver500msDoesNotBypassSlewLimiter(t *testing.T) {
+	p := DefaultParams(640, 480)
+	tr := NewTracker(p)
+	t0 := time.Unix(0, 0)
+	farBox := Box{X: 300, Y: 100, W: 40, H: 0.18 * 480, Score: 0.9}
+
+	tr.Update(t0, []Box{farBox})
+	// 推理卡顿 550ms 后恢复：先触发 timedOut -> resetToZero()，再经斜率限幅（dt 夹紧到 0.5s，35*0.5=17.5 < 25），不得直接飙满 25
+	cmd := tr.Update(t0.Add(550*time.Millisecond), []Box{farBox})
+	if cmd.Throttle >= p.MaxThrottle {
+		t.Fatalf("post-stall throttle bypassed slew limiter: got %d (MaxThrottle=%d)", cmd.Throttle, p.MaxThrottle)
+	}
+}
+
+func TestNaNBoxAndBackwardTimestampSafe(t *testing.T) {
+	p := DefaultParams(640, 480)
+	p.ApplyTrackMode(TrackCascade)
+	tr := NewTracker(p)
+	t0 := time.Unix(100, 0)
+	validBox := Box{X: 300, Y: 100, W: 60, H: 120, Score: 0.9}
+
+	tr.Update(t0, []Box{validBox})
+	nanBox := Box{X: math.NaN(), Y: 100, W: 60, H: 120, Score: 0.95}
+	cmd := tr.Update(t0.Add(50*time.Millisecond), []Box{nanBox})
+	if math.IsNaN(tr.pitchF) || math.IsNaN(tr.yawF) || cmd.Pitch < p.MinPitch || cmd.Pitch > p.MaxPitch {
+		t.Fatalf("NaN box poisoned tracker: pitchF=%v yawF=%v cmd=%+v", tr.pitchF, tr.yawF, cmd)
+	}
+
+	// 时间戳回跳（早于 lastSeen）+ 丢目标：不得锁死在 HOLD 重放旧油门，必须立即归零
+	cmdBack := tr.Update(t0.Add(-200*time.Millisecond), nil)
+	if cmdBack.Throttle != 0 || cmdBack.Turn != 0 {
+		t.Fatalf("backward timestamp replayed stale drive: %+v", cmdBack)
+	}
+}

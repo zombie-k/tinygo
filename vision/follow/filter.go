@@ -70,6 +70,12 @@ func (f *oneEuro1D) reset() {
 //   - 首帧或 dt 不在有效连续时间区间 [0.005s, 0.5s]（如首帧/1ms 合成单测/长暂停恢复）：
 //     直接以当前观测值重新初始化，避免除以极小 dt 炸出巨大速度或跨长暂停拖尾。
 func (f *oneEuro1D) filter(x, dt, minCutoff, beta, dCutoff float64) float64 {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		if f.initialized {
+			return f.xHat
+		}
+		return 0
+	}
 	if minCutoff <= 0 {
 		f.initialized = true
 		f.xHat = x
@@ -269,11 +275,18 @@ func (s *throttleSlewLimiter) apply(target int8, dt, maxAccelPerSec, maxDecelPer
 		s.val = 0
 		return 0
 	}
-	// 关闭限幅、首帧或非连续 dt（如 1ms 合成单测）时直接跟踪目标值。
-	if (maxAccelPerSec <= 0 && maxDecelPerSec <= 0) || !s.initialized || dt < 0.005 || dt > 0.5 {
+	// 关闭限幅、首帧或非连续微步（如 1ms 合成单测）时直接跟踪目标值；
+	// 注意 dt > 0.5（推理长卡顿后恢复）绝不可旁路限幅，否则会击穿 resetToZero() 瞬间猛蹿满油门。
+	if (maxAccelPerSec <= 0 && maxDecelPerSec <= 0) || !s.initialized || (dt > 0 && dt < 0.005) {
 		s.initialized = true
 		s.val = t
 		return target
+	}
+	if dt <= 0 {
+		return int8(clamp(math.Round(s.val), 0, float64(maxThrottle)))
+	}
+	if dt > 0.5 {
+		dt = 0.5
 	}
 	delta := t - s.val
 	if delta > 0 && maxAccelPerSec > 0 {

@@ -363,7 +363,16 @@ func (s *SpeedState) step(target int16, actual int32, corr, err1, err2 *int32, s
 	*corr = int32(nextI)
 
 	totalMillis := int64(target)*1000 + pMillis + nextI + dMillis
-	out := int32(Clamp100(int32(totalMillis / 1000)))
+	var out int32
+	switch {
+	case totalMillis >= 100_000:
+		out = 100
+	case totalMillis <= -100_000:
+		out = -100
+	default:
+		// 范围已收窄至 [-99999, 99999]，用 Cortex-M3 单周期硬件 int32 SDIV 替代 64 位软除法。
+		out = int32(totalMillis) / 1000
+	}
 	// 禁止超调时反向反接制动（plugging）：正转目标只允许降占空比至 0 滑行（反转对称），
 	// 防止高速超调瞬间 H 桥反向导通叠加反电动势产生大电流浪涌拉垮电源。
 	if target > 0 && out < 0 {

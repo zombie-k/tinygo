@@ -57,7 +57,7 @@ python3 scripts/quantize-yolo-int8.py \
 
 ```bash
 # PC 端用同一段录像对比 FP32 与 INT8 的 INF ms 与检测框稳定性
-go run -tags ort ./vision/follow/cmd/follow-preview -video walk_test.mp4 \
+go run -tags ort ./vision/follow/cmd/preview -video walk_test.mp4 \
   -model vision/models/yolo/yolov8n-320-int8.onnx
 ```
 
@@ -118,7 +118,7 @@ const (
 
 ## 5. 验收指标（决定是否上车的量化门槛）
 
-在树莓派 4B 上对同一段 30 秒实拍行人视频运行 `follow-preview -headless` 对比 FP32 与 INT8：
+在树莓派 4B 上对同一段 30 秒实拍行人视频运行 `cmd/preview -headless` 对比 FP32 与 INT8：
 
 1. **推理延迟 `INF ms`**：INT8 相对 FP32 明显下降（目标 Pi 4B 上 `< 90 ms/帧`，即 `≥ 11 fps`）。
 2. **框稳定性**：校准集上 Top-1 `person` 框与 FP32 的平均 IoU **≥ 0.85**，且无频繁误检/漏检闪断（`< 300ms`）。

@@ -178,7 +178,11 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 	defer func() {
 		camCancel()
 		if !camExited {
-			<-camErr
+			// CGo gocv.VideoCapture.Read() 不感知 ctx，若驱动卡死则限时放弃等待，避免阻塞 SIGTERM 优雅退出。
+			select {
+			case <-camErr:
+			case <-time.After(1 * time.Second):
+			}
 		}
 	}()
 

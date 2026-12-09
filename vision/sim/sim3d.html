@@ -234,11 +234,11 @@
       <div class="slider-row"><span>YOLO 推理帧率</span><input id="pFps" type="range" min="4" max="30" step="1" value="10"><span class="val" id="vFps">10 fps</span></div>
       <div class="slider-row"><span>CamHeight (mm)</span><input id="pCamH" type="range" min="100" max="600" step="10" value="200"><span class="val" id="vCamH">200</span></div>
       <div class="slider-row"><span>PersonH (mm)</span><input id="pPerH" type="range" min="1200" max="2000" step="20" value="1700"><span class="val" id="vPerH">1700</span></div>
-      <div class="slider-row"><span>VFOV (deg)</span><input id="pVfov" type="range" min="45" max="90" step="1" value="67"><span class="val" id="vVfov">67</span></div>
+      <div class="slider-row"><span>VFOV (deg)</span><input id="pVfov" type="range" min="25" max="90" step="0.1" value="33.1"><span class="val" id="vVfov">33.1</span></div>
       <div class="slider-row"><span>MaxThrottle (%)</span><input id="pMaxT" type="range" min="10" max="45" step="1" value="25"><span class="val" id="vMaxT">25</span></div>
       <div class="slider-row"><span>TurnGain (Kp)</span><input id="pTurnG" type="range" min="30" max="100" step="2" value="70"><span class="val" id="vTurnG">70</span></div>
       <div class="slider-row"><span>TurnKd (PD阻尼)</span><input id="pTurnKd" type="range" min="0" max="20" step="1" value="8"><span class="val" id="vTurnKd">8</span></div>
-      <div class="slider-row"><span>PitchRate (°/s)</span><input id="pPRate" type="range" min="5" max="60" step="1" value="25"><span class="val" id="vPRate">25</span></div>
+      <div class="slider-row"><span>PitchRate (°/s)</span><input id="pPRate" type="range" min="5" max="90" step="1" value="60"><span class="val" id="vPRate">60</span></div>
       <div class="slider-row"><span>Disagree (%)</span><input id="pDis" type="range" min="20" max="80" step="5" value="40"><span class="val" id="vDis">40</span></div>
       <div class="hint">左键拖动旋转 3D 视角，滚轮缩放；2D 青色虚线框 = Alpha-Beta 恒速预测框；选「场景 5」可用 WASD / 方向键控人。</div>
     </div>
@@ -484,8 +484,8 @@
     deadzone: 0.06, vertDeadzone: 0.06,
     nearHeight: 0.55, farHeight: 0.18, minHeight: 0.08, minScore: 0.45,
     lostAfterMs: 300, pitchHoldMs: 500,
-    forwardPitch: 90, levelPitch: 90, pitchStep: 2, pitchMaxDegPerSec: 25, pitchGain: 40, pitchSign: 1,
-    camHeightMM: 200, personHeightMM: 1700, vfovDeg: 67,
+    forwardPitch: 90, levelPitch: 90, pitchStep: 2, pitchMaxDegPerSec: 60, pitchGain: 50, pitchSign: 1,
+    camHeightMM: 200, personHeightMM: 1700, vfovDeg: 33.1,
     disagreeRatio: 0.40, minPitchDeg: 5,
   };
 
@@ -524,6 +524,8 @@
       ];
     } else if (scenario === "approach") {
       people = [{ id: "A", x: 2.2, y: 0.0, hMM: params.personHeightMM, wM: 0.46, color: "#34d399", trail: [] }];
+    } else if (scenario === "circle") {
+      people = [{ id: "A", x: 7.55, y: 0.0, hMM: params.personHeightMM, wM: 0.46, color: "#34d399", trail: [] }];
     } else {
       people = [{ id: "A", x: 2.4, y: 0.3, hMM: params.personHeightMM, wM: 0.46, color: "#34d399", trail: [] }];
     }
@@ -594,8 +596,8 @@
     // 1. 更新行人运动
     if (scenario === "circle") {
       const p = people[0];
-      p.x = 2.0 + 1.15 * Math.cos(t * 0.45);
-      p.y = 1.15 * Math.sin(t * 0.45);
+      p.x = 6.2 + 1.35 * Math.cos(t * 0.45);
+      p.y = 1.35 * Math.sin(t * 0.45);
     } else if (scenario === "zigzag") {
       const p = people[0];
       p.x = 1.6 + 0.18 * t;
@@ -1193,26 +1195,27 @@ func DefaultParams(frameW, frameH float64) Params {
 \t\tDisagreeRatio:     ${params.disagreeRatio.toFixed(2)},
 \t\tMinPitchDeg:       ${params.minPitchDeg.toFixed(1)},
 
-\t\t// 二维云台水平轴与串级底盘默认值（完整保留）
+\t\t// 二维云台水平轴与串级底盘默认值（与 vision/follow/params.go 对齐）
 \t\tChassisFollowEnabled:  true,
 \t\tYawEnabled:            false,
 \t\tForwardYaw:            90,
 \t\tMinYaw:                10,
 \t\tMaxYaw:                170,
+\t\tYawStep:               3,
 \t\tYawGain:               65.0,
 \t\tYawKd:                 14.0,
 \t\tYawMaxDegPerSec:       80.0,
 \t\tYawSign:               1,
 \t\tGimbalDeadzone:        0.08,
-\t\tChassisYawDeadzoneDeg: 6.0,
-\t\tChassisYawGain:        1.2,
-\t\tChassisYawKd:          0.18,
+\t\tChassisYawDeadzoneDeg: 8.0,
+\t\tChassisYawGain:        1.4,
+\t\tChassisYawKd:          0.20,
 \t\tChassisTurnOnlyYawDeg: 35.0,
 
 \t\t// 三层防抖滤波默认值（禁止省略，避免粘回后静默关闭滤波）
-\t\tBoxFilterMinCutoff:     1.8,
-\t\tBoxFilterBeta:          3.0,
-\t\tBoxFilterDCutoff:       1.5,
+\t\tBoxFilterMinCutoff:     1.2,
+\t\tBoxFilterBeta:          5.0,
+\t\tBoxFilterDCutoff:       1.0,
 \t\tDeadzoneHysteresis:     0.5,
 \t\tThrottleMaxAccelPerSec: 35.0,
 \t\tThrottleMaxDecelPerSec: 120.0,

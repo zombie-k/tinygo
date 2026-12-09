@@ -104,8 +104,9 @@ func TestMailboxFullPreservesEmergencyStop(t *testing.T) {
 	if m.TakeOverflow() {
 		t.Fatal("expected second TakeOverflow false")
 	}
-	if !m.TakeEmergencyStop() {
-		t.Fatal("expected TakeEmergencyStop true after full-ring stop")
+	stopFrame, ok := m.TakeEmergencyStopFrame()
+	if !ok || stopFrame.Dev != DEV_SYSTEM || stopFrame.Cmd != CMD_SYSTEM_STOP || stopFrame.Seq != 99 {
+		t.Fatalf("expected preserved emergency stop frame (seq=99), got ok=%v frame=%+v", ok, stopFrame)
 	}
 	if m.TakeEmergencyStop() {
 		t.Fatal("expected second TakeEmergencyStop false")

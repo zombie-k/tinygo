@@ -48,11 +48,17 @@ func CopyMatIntoFrame(m gocv.Mat, dst *detect.RawFrame) bool {
 	if w <= 0 || h <= 0 || (mt != gocv.MatTypeCV8UC3 && mt != gocv.MatTypeCV8UC4) {
 		return false
 	}
-	data, err := m.DataPtrUint8()
+	src := m
+	if !m.IsContinuous() {
+		// 非连续/带行填充 ROI Mat 的 DataPtrUint8 仅返回紧凑元素数，先拷贝为连续 Mat 避免静默丢帧。
+		src = m.Clone()
+		defer src.Close()
+	}
+	data, err := src.DataPtrUint8()
 	if err != nil {
 		return false
 	}
-	srcStep := m.Step()
+	srcStep := src.Step()
 	rowBytes := w * ch
 	if srcStep < rowBytes {
 		srcStep = rowBytes
@@ -117,7 +123,11 @@ func CaptureLatestWithRotate(ctx context.Context, camera string, rotateDeg int, 
 			if consecFails >= maxConsecutiveReadFails {
 				return fmt.Errorf("capture: camera %q read failed %d consecutive times", camera, consecFails)
 			}
-			time.Sleep(20 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
 			continue
 		}
 		consecFails = 0

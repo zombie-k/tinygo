@@ -136,7 +136,7 @@ func pickIndex(p Params, boxes []Box, prev, pred Box, hasPrev bool) (idx int, ch
 	const minTrackIoU = 0.20
 
 	for i, b := range boxes {
-		if b.Score < p.MinScore || p.FrameH == 0 || b.W <= 0 || b.H/p.FrameH < p.MinHeight {
+		if !isFiniteBox(b) || b.Score < p.MinScore || !(p.FrameH > 0) || b.W <= 0 || b.H <= 0 || b.H/p.FrameH < p.MinHeight {
 			continue
 		}
 		if hasPrev {
@@ -179,7 +179,18 @@ func better(p Params, a, b Box) bool {
 	return a.Score > b.Score
 }
 
+func isFiniteBox(b Box) bool {
+	return !math.IsNaN(b.X) && !math.IsInf(b.X, 0) &&
+		!math.IsNaN(b.Y) && !math.IsInf(b.Y, 0) &&
+		!math.IsNaN(b.W) && !math.IsInf(b.W, 0) &&
+		!math.IsNaN(b.H) && !math.IsInf(b.H, 0) &&
+		!math.IsNaN(b.Score) && !math.IsInf(b.Score, 0)
+}
+
 func clamp(v, lo, hi float64) float64 {
+	if math.IsNaN(v) {
+		return lo
+	}
 	if v < lo {
 		return lo
 	}

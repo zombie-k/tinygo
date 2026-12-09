@@ -50,7 +50,9 @@ func (m *Mailbox) Push(f Frame) bool {
 	if head-tail >= MAILBOX_CAP {
 		atomic.StoreUint32(&m.overflow, 1)
 		if isEmergencyStop(f) {
-			atomic.StoreUint32(&m.stopLatched, 1)
+			// 带外锁存同时保留原始 Dev 与 Seq，确保满队急停回包能与上位机请求精确配对。
+			packed := (uint32(1) << 16) | (uint32(f.Dev) << 8) | uint32(f.Seq)
+			atomic.StoreUint32(&m.stopLatched, packed)
 		}
 		return false
 	}
@@ -91,5 +93,23 @@ func (m *Mailbox) TakeOverflow() bool {
 
 // TakeEmergencyStop 原子读取并清除满队时锁存的带外急停标志。
 func (m *Mailbox) TakeEmergencyStop() bool {
-	return atomic.SwapUint32(&m.stopLatched, 0) != 0
+	_, ok := m.TakeEmergencyStopFrame()
+	return ok
+}
+
+// TakeEmergencyStopFrame 原子读取并清除满队时锁存的带外急停帧（保留原始 Dev 与 Seq）。
+func (m *Mailbox) TakeEmergencyStopFrame() (Frame, bool) {
+	v := atomic.SwapUint32(&m.stopLatched, 0)
+	if v == 0 {
+		return Frame{}, false
+	}
+	dev := uint8((v >> 8) & 0xFF)
+	seq := uint8(v & 0xFF)
+	cmd := uint8(CMD_SYSTEM_STOP)
+	if dev == DEV_CHASSIS {
+		cmd = CMD_CHASSIS_STOP
+	} else {
+		dev = DEV_SYSTEM
+	}
+	return NewFrame(TYPE_REQ, dev, cmd, seq, nil), true
 }

@@ -40,6 +40,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 import protocol as proto
+import relay
 from client import SerialClient
 
 CONTROL_PERIOD_S = 0.05  # 固件速度环周期 50ms
@@ -369,6 +370,9 @@ class HardwareTarget:
 
     def connect(self) -> None:
         self.client.connect(self.port, self.baud)
+        if self.client.is_udp:
+            # 经树莓派 car-agent 连接时先请求切换控制权到 pc，避免视觉主导期 SetMode/SetReady 被拒（RESULT_BUSY）
+            self.client.send_agent_cmd({"op": relay.OP_SET_OWNER, "owner": relay.OWNER_PC})
         time.sleep(0.2)
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING)
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY, bytes([1]))

@@ -146,8 +146,9 @@ type Config struct {
 	// 其余量在 NewSpeedState 中归一化；两车 config.go 显式给出标定值。
 	Speed SpeedConfig
 
-	StopOnLinkLoss bool  // PS2 掉线锁存时是否额外 disarm；Offboard 链路超时总是 disarm
-	LinkTimeoutMs  int64 // Offboard 无格式正确驾驶帧的超时（ms）；<=0 时使用默认 500ms
+	StopOnLinkLoss       bool  // PS2 掉线锁存时是否额外 disarm；Offboard 链路超时总是 disarm
+	LinkTimeoutMs        int64 // Offboard 无格式正确驾驶帧的超时（ms）；<=0 时使用默认 500ms
+	OffboardObstacleGate bool  // Offboard 模式下是否启用统一前向 IR/超声防撞门控（含滞回与短路制动）
 }
 
 // Safety 是锁存式安全门。Armed 表示操作员意图；Failsafe 锁存一个停车原因。
@@ -311,18 +312,19 @@ type State struct {
 	Mode  Mode  // 当前模式
 	Level int16 // 速度档 [0,MaxLevel]
 	Safety
-	PID              PID        // 循迹 PID 状态
-	Line             LineState  // 循迹记忆
-	Avoid            AvoidState // 避障 FSM 记忆
-	Speed            SpeedState // 编码器闭环速度环
-	PS2FailCount     uint8      // 连续 PS2 读取失败次数
-	PS2EverConnected bool       // PS2 是否成功读过帧（区分“未接”与“掉线”）
-	TelemetryEnabled bool       // 是否发送遥测
-	LinkStartMs      int64      // 进入 Offboard 的时间戳（ms）
-	HeadingKp        int32      // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
-	HeadingKi        int32      // 运行时 Auto 航向保持 Ki
-	HeadingKd        int32      // 运行时 Auto 航向保持 Kd（角速度阻尼，抑制差速车左右甩尾）
-	HeadingDeadband  int32      // 运行时 Auto 航向保持死区（0.01°）
+	PID                     PID        // 循迹 PID 状态
+	Line                    LineState  // 循迹记忆
+	Avoid                   AvoidState // 避障 FSM 记忆
+	Speed                   SpeedState // 编码器闭环速度环
+	PS2FailCount            uint8      // 连续 PS2 读取失败次数
+	PS2EverConnected        bool       // PS2 是否成功读过帧（区分“未接”与“掉线”）
+	TelemetryEnabled        bool       // 是否发送遥测
+	LinkStartMs             int64      // 进入 Offboard 的时间戳（ms）
+	HeadingKp               int32      // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
+	HeadingKi               int32      // 运行时 Auto 航向保持 Ki
+	HeadingKd               int32      // 运行时 Auto 航向保持 Kd（角速度阻尼，抑制差速车左右甩尾）
+	HeadingDeadband         int32      // 运行时 Auto 航向保持死区（0.01°）
+	OffboardObstacleLatched bool       // Offboard 超声门控滞回锁存：触发后需退回阈值+30mm 才解除
 }
 
 // NewState 构造初始控制器状态：未武装、速度档 0、避障 Idle、遥测开启，

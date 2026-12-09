@@ -47,7 +47,7 @@ class SimCoreTest(unittest.TestCase):
         b = Box(x=280, y=340, w=80, h=138, score=0.9)  # y+h=478 >= 460.8
         cmd, dec = tr.update(1000.0, [b])
         self.assertTrue(dec.bottom_clipped)
-        self.assertFalse(dec.dist_disagree)
+        self.assertEqual(dec.state, "TRACK")
         self.assertGreater(cmd.throttle, 0)
 
     def test_top_clipped_bypasses_pitch_veto(self):
@@ -58,7 +58,7 @@ class SimCoreTest(unittest.TestCase):
         b = Box(x=280, y=4, w=80, h=138, score=0.9)
         cmd, dec = tr.update(1000.0, [b])
         self.assertTrue(dec.top_clipped)
-        self.assertFalse(dec.dist_disagree)
+        self.assertEqual(dec.state, "TRACK")
         self.assertGreater(cmd.throttle, 0)
 
     def test_turn_pd_damping_reduces_turn_on_converging_target(self):

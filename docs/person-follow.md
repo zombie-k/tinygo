@@ -1,12 +1,13 @@
 # 行人跟随
 
-- 日期：2026-11-28（已同步零拷贝 BGR 管线、IoU 目标锁、半身裁切处理、PC 调试入口与 3D 仿真）
-- 状态：桌上的纯 Go 测试已通过，差速固件能编过 Blue Pill；**还没有架空，也没有上地**
-- 库：`vision/follow`（`package follow`。控制律、`UpdateDebug`、双线性预处理/解码、串口节拍。笔记本 `go test` 测这里）
-- 树莓派进程：`vision/follow/cmd/follow`（`package main`。OpenCV 采集 + ONNX Runtime，调用上面的库）
-- PC 可视化调试：`vision/follow/cmd/follow-preview`（`package main`。Ubuntu PC 摄像头/视频流实时叠加检测框与控制决策，不连串口）
-- 3D 闭环仿真：`vision/sim/sim3d.html`（浏览器离线运行，含小车/云台/行人/模拟相机 PiP，详见 [`vision-preview-and-sim.md`](vision-preview-and-sim.md)）
-- 固件：`firmware/app/follow`（STM32 的 TinyGo 入口，和 `akeman` 一样必须是 `package main`。不烧 `akeman` / `arcade` / `tt`）
+- 日期：2026-12-09（已同步零拷贝 BGR 管线、二维云台串级、统一 `control/link.go` Offboard 门控、`edge/agent` 车端中枢、`cmd/preview`、`cmd/simstep` 与 3D 仿真）
+- 状态：桌上的纯 Go 测试与 `-race` 已通过，差速固件能编过 Blue Pill（`targets/bluepill-4k.json`）；**还没有架空，也没有上地**
+- 库：`vision/follow`（`package follow`。控制律、`UpdateDebug`、三层防抖滤波、串口节拍。笔记本 `go test` 测这里）
+- 树莓派生产中枢：`edge/agent`（`package main`，`-tags ort` 挂载 OpenCV 采集 + ONNX Runtime + 控制权仲裁 + Fail-Closed 遥测看门狗）
+- PC 可视化调试：`vision/follow/cmd/preview`（`package main`。支持无串口摄像头/视频流实时叠加、`-port` 直连、`-udp` 远程预览与 `-ws :8765` 实时桥接）
+- 纯 Go 仿真步进器：`vision/follow/cmd/simstep`（NDJSON 单一真相源步进 CLI）
+- 3D 闭环仿真：`vision/sim/{sim3d.py,sim3d.html}`（详见 [`vision-preview-and-sim.md`](vision-preview-and-sim.md)）
+- 固件：`firmware/app/follow`（STM32 的 TinyGo 入口，与其余三车共用 `apprun.RunLoop` 与 `targets/bluepill-4k.json`）
 - 过程稿：`docs/superpowers/plans/2026-11-26-person-follow.md`。和本文或代码不一致时，以代码和本文为准；过程稿文首「最终决策」仍然约束实现，后文与它冲突的地方已经按文首改过
 
 树莓派看见人，差速车慢速把人保持在画面水平中央。云台有两个自由度，本期只动俯仰，水平锁在中位。系统不认识是哪一个人，只认 COCO 的 person。
@@ -15,9 +16,9 @@
 
 树莓派 4B 用已经编好的 OpenCV 从 CSI 取 BGR（`FrameSlot` 严格置换三缓冲，零每帧 RGBA 堆拷贝且杜绝采集覆盖推理内存的撕裂/竞态），经双线性 letterbox（`FillInputBGR`）送入 ONNX Runtime 跑 YOLOv8n/YOLO11n（自动按模型张量适配 `256/320/640` 分辨率，3 线程留出 1 核给采集与串口）。控制律是纯 Go，采用连续时间 PD 转向（`TurnKd`）、角速度限速云台（`PitchMaxDegPerSec`）与恒速预测 IoU 目标锁。底盘每 100ms 发一帧已有的 `CMD_CHASSIS_DRIVE`。检测慢的时候，发送循环继续用槽里的最新指令，不等推理返回；若采集帧序号超过 **300ms** 未刷新（相机卡死/断线），按 100ms 节拍向跟踪器喂空框，立即归零油门转向并平滑收回云台。
 
-STM32F103 跑 `firmware/app/follow`。它通过共享运行时 `firmware/internal/apprun` 把 TB6612、编码器、超声（带 3 样本中值滤波 `SonarFilter`）、红外、PS2、PCA9685 与 1s IWDG 硬件看门狗装进一条 10ms 循环。驾驶帧经 `ArcadeMix` 变成左右轮速。超声和红外的前进门控写在这套固件自己的 Link 路径里，不改 `firmware/control/link.go`。
+STM32F103 跑 `firmware/app/follow`。它通过共享运行时 `firmware/internal/apprun`（`apprun.RunLoop`）把 TB6612、编码器、超声（带 3 样本中值滤波 `SonarFilter` 与 `SonarServo`）、红外、PS2、PCA9685（经 `i2cbus.EnterControl` 抢占与 `SWRST` 自愈）与 **2.5s** IWDG 硬件看门狗装进一条 10ms 循环。驾驶帧经 `ArcadeMix` 变成左右轮速。超声和红外的前向防撞门控已统一收口至 `firmware/control/link.go`（`cfg.OffboardObstacleGate = true`，统一对 `DriveSet`/`WheelSet` 净前进施加 30mm 滞回与 `FLAG_BRAKE` 短路制动）。
 
-笔记本/Ubuntu PC 可跑 `go test`、用 `-image` 对静态照片打框、用 `vision/follow/cmd/follow-preview` 实时可视化查看视频流决策，或在浏览器打开 `vision/sim/sim3d.html` 做 3D 闭环仿真。上车推理只在树莓派上做。
+笔记本/Ubuntu PC 可跑 `go test`、用 `vision/follow/cmd/preview` 实时可视化查看视频流决策（`-ws :8765` 桥接 3D 仿真），或用 `vision/follow/cmd/simstep` 与 `vision/sim/{sim3d.py,sim3d.html}` 做 3D 闭环仿真。上车推理只在树莓派上做。
 
 ESP32-S3 本期不参与。图像不进 STM32。不做 SLAM，不做身份识别。
 
@@ -52,7 +53,7 @@ ESP32-S3 本期不参与。图像不进 STM32。不做 SLAM，不做身份识别
 
 框高距离用针孔模型：焦距由垂直视场角和画面高度算出，距离 = 身高 × 焦距 / 框高像素。两个距离的相对误差超过 40%，油门归零。贴着水平（俯角不到 5°）时 tan 不可靠，这一拍不核对，油门仍由框高决定。
 
-YOLOv8n 的 person 框是全身。人完整入画、脚在地面上时，框中心离地是身高的一半：默认身高 1700 mm，`TorsoCenterMM` 是 850 mm。镜头高度 200 mm 和 67° 视场仍是初值，不是这台车量出来的。差得太大时的反应是停车。上车前改 `DefaultParams`，并重跑 `TestPitchDistanceVeto`。
+YOLOv8n 的 person 框是全身。人完整入画、脚在地面上时，框中心离地是身高的一半：默认身高 1700 mm，`TorsoCenterMM` 是 850 mm。当前 `DefaultParams` 中 `VFOVDeg = 33.1°`（按实测 A4 纸标定后的默认值，镜头高 200 mm）；更换镜头后请按 [`vision-2d-gimbal-cascade.md`](vision-2d-gimbal-cascade.md) §5.3 重测 `VFOVDeg` 并重跑 `TestPitchDistanceVeto`。
 
 人消失之后：
 
@@ -79,13 +80,13 @@ PING 每 200ms 一次，只说明线还通。它不刷新驾驶计时。只留 P
 
 ## 固件
 
-`firmware/app/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Offboard 超时 500ms，IWDG 硬件看门狗 1.5s，和另外三套一样。PS2 的 SELECT 仍然退出 Offboard 并解除武装。
+`firmware/app/follow` 是差速。`turn > 0` 时左轮更快。10ms 一拍，Offboard 超时 500ms，IWDG 硬件看门狗 **2.5s**，统一使用 `targets/bluepill-4k.json` 和 `apprun.RunLoop`。PS2 的 SELECT 仍然退出 Offboard 并解除武装。
 
-前进门控在调用 `control.Update` 之前改写这一拍的油门/轮速，速度环因此看到的是已经收过的目标。`control/link.go` 没有改。
+前向防撞门控统一在 `firmware/control/link.go`（`cfg.OffboardObstacleGate = true`）的统一轮速域中生效，`CMD_CHASSIS_DRIVE` 与 `CMD_CHASSIS_WHEEL` 语义严格一致：
 
-- 倒车不进门。
-- 正油门且左或右红外触发：油门限制到 `IRThrottleLimit`（`follow` 默认 `0`，即直接停车）并置障碍标志。
-- 之后油门仍大于 0，超声有效且距离 ≥ 0 并严格小于 350mm：左右轮都是 0，不把剩余转向混成原地转。等于 350mm 仍可通行。
+- 倒车（`Left + Right < 0`）与纯原地旋转（`Left + Right == 0`）均放行脱困；
+- 净前进（`Left + Right > 0`）且左或右红外触发：`IRThrottleLimit <= 0`（`follow` 默认 `0`）时直接归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`；
+- 净前进且超声有效 `< 350mm`：左右轮与转向全归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`（短路制动），且带 **30mm 滞回**（退回 `≥ 380mm` 才解除锁存，防止阈值抖动蹿车）。
 
 云台与声呐舵机接在 PCA9685 上（以 `firmware/app/follow/config.go` 为准）：
 
@@ -115,8 +116,9 @@ go run -tags ort ./vision/follow/cmd/preview -camera 0 \
 # 树莓派生产车端中枢（模式 C 独立运行 / 模式 B 中继 + 视觉插件）
 go run -tags ort ./edge/agent -port /dev/ttyUSB0 -vision -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx -track-mode gimbal
-go run -tags ort ./vision/follow/cmd/follow-preview -camera 0 \
-  -model vision/models/yolo/yolov8n-320.onnx
+
+# 纯 Go NDJSON 单一真相源步进器（供外部仿真/回归验证）
+go build -o /tmp/simstep ./vision/follow/cmd/simstep
 
 # 浏览器 3D 闭环仿真
 xdg-open vision/sim/sim3d.html

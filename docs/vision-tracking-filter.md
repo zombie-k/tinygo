@@ -1,6 +1,6 @@
 # 视觉跟踪三层防抖滤波与连续时间控制原理
 
-本文档详细解析 [`vision/follow/filter.go`](../vision/follow/filter.go) 与 [`vision/follow/law.go`](../vision/follow/law.go) 中针对检测框抖动与指令跳变设计的**三层防抖架构**（One-Euro 框滤波 + 施密特死区滞回 + 油门斜率限幅）以及**连续时间 PD 转向 / 角速度云台**的数学原理、代码对应关系与现场调参方法。
+本文档详细解析 [`vision/follow/filter.go`](../vision/follow/filter.go) 与 [`vision/follow/tracker.go`](../vision/follow/tracker.go) 中针对检测框抖动与指令跳变设计的**三层防抖架构**（One-Euro 框滤波 + 施密特死区滞回 + 油门斜率限幅，含长卡顿 `dt > 0.5s` 限幅不旁路与 `NaN`/时间回跳安全守卫）以及**连续时间 PD 转向 / 角速度云台**的数学原理、代码对应关系与现场调参方法。
 
 > 相关文档：
 > - 可插拔检测器与 UltraFace 移植：[`vision-pluggable-detectors.md`](vision-pluggable-detectors.md)
@@ -27,14 +27,14 @@ YOLOv8n 与 UltraFace 都是**逐帧独立推理**的单帧目标检测器。即
 ```mermaid
 flowchart LR
     RAW["检测器输出 []Box"] --> PICK["pickIndex()<br/>IoU ≥ 0.20 + Alpha-Beta 恒速预测<br/>（使用原始框 lastBox 关联）"]
-    PICK -->|"原始选中框 rawB"| RAWOUT["Decision.RawSelected<br/>（follow-preview 画浅青细框）"]
+    PICK -->|"原始选中框 rawB"| RAWOUT["Decision.RawSelected<br/>（cmd/preview 画浅青细框）"]
     PICK -->|"原始选中框 rawB"| L1["第一层：boxOneEuro<br/>归一化 (cx, cy, w, h) 自适应低通<br/>静止低频稳态 / 快动高频跟手"]
     L1 -->|"平滑框 filteredBox"| L2H["第二层：horizHyst<br/>施密特触发死区滞回"]
     L1 -->|"平滑框 filteredBox"| L2V["第二层：vertHyst<br/>垂直死区滞回"]
     L1 -->|"平滑框 filteredBox"| TH["框高油门 + 双估距 VETO"]
     L2H -->|"err"| PD["连续时间 PD 转向<br/>P + 低通微分 D (tau=0.10s)"]
-    L2V -->|"verr"| PITCH["帧率无关角速度云台<br/>25°/s 限速"]
-    TH -->|"thRaw"| L3["第三层：throttleSlewLimiter<br/>加速 35/s、减速 120/s<br/>thRaw=0 旁路立刻急停"]
+    L2V -->|"verr"| PITCH["帧率无关角速度云台<br/>60°/s 限速"]
+    TH -->|"thRaw"| L3["第三层：throttleSlewLimiter<br/>加速 35/s、减速 120/s（dt>0.5s 夹紧不旁路）<br/>thRaw=0 旁路立刻急停"]
     PD --> CMD["Command (Throttle, Turn, Pitch)"]
     L3 --> CMD
     PITCH --> CMD
@@ -137,7 +137,7 @@ One-Euro Filter（Casiez et al., CHI 2012）的精妙之处在于**用“经过�
 
 ## 7. 参数速查与现场调参指南
 
-在 `follow-preview` 实时画面中，选中目标会同时画出两个框便于直接对比滤波效果：
+在 `cmd/preview` 实时画面中，选中目标会同时画出两个框便于直接对比滤波效果：
 - **浅青色细框**：检测器本拍输出的原始框（`Decision.RawSelected`）；
 - **亮绿色/金色粗框**：经 One-Euro 平滑后实际驱动控制律的稳态框（`Decision.Selected`）。
 

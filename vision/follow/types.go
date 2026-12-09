@@ -69,4 +69,9 @@ type Decision struct {
 	YawMoved         bool      // 本拍水平舵机是否移动
 	YawOffsetDeg     float64   // 云台水平相对车头正前的有符号偏角（右为正，度）
 	ChassisYawErrDeg float64   // 串级外环过死区后的底盘追随偏航角误差（右为正，度）
+	TurnP            float64   // 转向比例分量（诊断/仿真可视化）
+	TurnD            float64   // 转向微分阻尼分量（诊断/仿真可视化）
+	VelCX            float64   // 目标水平像素速度 (px/s)
+	HasPredBox       bool      // 本拍是否生成了恒速预测框
+	PredBox          Box       // Alpha-Beta 恒速预测框
 }

@@ -95,7 +95,7 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	case MODE_AUTO_AVOID:
 		f = updateAuto(st, in, cfg, nowMs)
 	case MODE_OFFBOARD:
-		f = updateLink(in, cfg)
+		f = updateLink(st, in, cfg)
 	case MODE_RC:
 		f = updateManual(st, in, cfg)
 	default:
@@ -128,12 +128,12 @@ func Update(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		}
 		f.PWML, f.PWMR = st.Speed.PWM()
 		if st.Speed.Locked() {
-			// 堵转：撤销武装并锁存专用原因，再跑一次安全门清零全部运动输出。
-			// 锁存只能由 START/SetReady(true) 清除；SpeedState 本身的 locked
-			// 会在下一 tick 目标清零时复位，但 Failsafe 保持。
+			// 堵转：撤销武装并锁存专用原因，立即复位 SpeedState 释放内部执行器锁，
+			// 避免重武装首拍带非零目标时立刻二次触发 FAILSAFE_STALL；Failsafe 锁存仍由 st.Failsafe/st.Reason 保持。
 			st.Armed = false
 			st.Failsafe = true
 			st.Reason = FAILSAFE_STALL
+			st.Speed.Reset()
 			f = ApplySafety(st, f)
 		}
 	} else if st.Speed.HasOpenLoopSlew() {
@@ -183,13 +183,10 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 	// 速度档在未武装时无害）；Link 已在上方忽略 START。
 	if in.PS2.Pressed&BTN_START != 0 && !in.SuppressStart {
 		if st.Armed {
-			st.Armed = false
+			Disarm(st)
 		} else {
-			// 武装代表操作员确认了当前安全状态：清除所有锁存原因，
-			// 包括 PS2Lost 与 LinkLost。
-			st.Armed = true
-			st.Failsafe = false
-			st.Reason = FAILSAFE_NONE
+			// 武装代表操作员确认了当前安全状态：清除所有锁存原因与速度环内部锁。
+			Arm(st)
 		}
 	}
 

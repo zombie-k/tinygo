@@ -45,7 +45,8 @@ vision/
 │   ├── slot.go / camera_cv.go / rotate.go / sched.go / linkframes.go / linkrun.go / bridge.go
 │   └── cmd/
 │       ├── follow/                  # 树莓派组合根：按需 blank-import 启用的模型插件
-│       └── follow-preview/          # PC 调试组合根：按需 blank-import 启用的模型插件
+│       └── preview/                 # PC 调试组合根：按需 blank-import 启用的模型插件
+│       └── simstep/                 # 纯 Go NDJSON 步进器（单一真相源）
 │
 └── sim/                             # 【仿真层】3D 闭环仿真器
 ```
@@ -68,7 +69,7 @@ flowchart LR
         LINK["camera_cv.go / slot.go<br/>linkrun.go / bridge.go"]
     end
 
-    subgraph CLI["组合根（cmd/follow & cmd/follow-preview）"]
+    subgraph CLI["组合根（edge/agent & cmd/preview）"]
         APP["blank import 启用插件<br/>detect.Open() → follow.Tracker"]
     end
 
@@ -203,7 +204,7 @@ $$d_{\text{box}} = \frac{H_{\text{real}} \cdot f}{h_{\text{box}}}, \qquad d_{\te
    - `ort.go`（`//go:build ort`）：实现 `detect.Detector`，并在 `init()` 调用 `detect.RegisterFactory(Kind, ...)`；
    - `retinaface_test.go`：写纯 Go 单元测试。
 2. 将权重放到 `vision/models/retinaface/*.onnx`。
-3. 在需要启用该插件的 `cmd/follow/main.go` 或 `cmd/follow-preview/main.go` 顶部增加一行：
+3. 在需要启用该插件的 `edge/agent/vision_ort.go` 或 `vision/follow/cmd/preview/main.go` 顶部增加一行：
    ```go
    _ "github.com/zombie-k/tinygo/vision/detect/retinaface"
    ```
@@ -221,18 +222,18 @@ go test -v ./vision/detect/... ./vision/follow/ -count=1
 go test -v -tags ort ./vision/detect/... -count=1
 
 # 3. PC 实时预览：UltraFace 人脸跟踪（默认 -detector auto 自动识别 + 自动用 DefaultFaceParams）
-go run -tags ort ./vision/follow/cmd/follow-preview \
+go run -tags ort ./vision/follow/cmd/preview \
   -camera 0 \
   -model vision/models/ultraface/version-RFB-320.onnx
 
 # 4. PC 实时预览：极速版 slim-320 + 3D 仿真桥接
-go run -tags ort ./vision/follow/cmd/follow-preview \
+go run -tags ort ./vision/follow/cmd/preview \
   -camera 0 \
   -model vision/models/ultraface/version-slim-320.onnx \
   -ws :8765
 
 # 5. PC 实时预览：切回 YOLOv8n 全身行人（只换 -model）
-go run -tags ort ./vision/follow/cmd/follow-preview \
+go run -tags ort ./vision/follow/cmd/preview \
   -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx
 

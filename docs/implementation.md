@@ -1,10 +1,10 @@
-# 实现说明（AkeMan / Arcade）
+# 实现说明（四车统一架构）
 
-- 日期：2026-11-28（同步 `apprun` 共享运行时、IWDG、速度环累计修正、视觉 PC 调试与 3D 仿真）
-- 适用代码：`firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,control,comm,driver,internal/apprun,examples}`、`pkg/protocol`、`pkg/textfmt`、`host/*`、`vision/{follow,sim}`
+- 日期：2026-12-09（全栈架构重构后同步：`apprun.RunLoop` 收口、统一 4KB 栈 target、`i2cbus.EnterControl` 硬件空闲等待与自愈、统一 Offboard 门控、桌面/中继并发加固）
+- 适用代码：`firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,control,comm,driver,internal/apprun,examples}`、`pkg/{protocol,relay,transport,textfmt}`、`edge/agent`、`host/*`、`vision/{capture,detect,follow,sim}`
 - 状态：与当前工作树核对；**未实车验证**（见 [`verification.md`](verification.md)）
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
-- 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
+- 工具链：TinyGo 0.44.0 / Go 1.25.1 / 统一 `-target=./targets/bluepill-4k.json`（勿用默认 2KB 的 `-target=bluepill`）
 
 > 本文讲“代码怎么跑、为什么这样写、怎么调”。**建议先配合可视化流程图导读 [`stm32-firmware-flow.md`](stm32-firmware-flow.md) 一起看**，能快速串联启动、10ms 主循环、安全门、UART 邮箱与 OLED DMA。需求编号与验收标准见
 > [`requirements.md`](requirements.md)；线序与接线见 [`hardware.md`](hardware.md)；
@@ -20,42 +20,40 @@
 
 | 路径 | 职责 | 为什么这样分层 |
 |------|------|----------------|
-| `firmware/app/akeman/main.go` | 启动、固定 10ms `time.Sleep` 网格、唯一 UART RX goroutine、主循环编排 | 入口只做“装配 + 调度”，不实现算法 |
+| `firmware/app/akeman/main.go` | 启动（`apprun.EarlyInit`/`BootSequence`/`CalibrateMPU`）并委托 `apprun.RunLoop` 编排主循环 | 四套固件消除主循环重复，统一 2500ms IWDG |
 | `firmware/app/akeman/config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 | 参数集中且是纯值；实车调参只改这里 |
-| `firmware/app/akeman/io.go` | 外设构造、MPU 校准、读传感器、写执行器、遥测/显示调度 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本文件 |
+| `firmware/app/akeman/io.go` | 外设构造（`apprun.InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、读传感器、写执行器、遥测/显示调度 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本文件 |
 | `firmware/app/akeman/ui.go` | 8 行 OLED 画面 | 只写 framebuffer，绝不直接碰 I2C |
-| `firmware/app/akeman/uart.go` | 收包 mailbox + 少量命令辅助 | 与 `comm` 配合，避免入口膨胀 |
-| `firmware/app/arcade/{main,config,io,ui,uart}.go` | 同上，Arcade 差异见下 | 两车共享纯控制核心，但不合并底盘算法 |
-| `firmware/app/follow` | 行人跟随差速固件：10ms 环、Link 前进门控、俯仰云台、水平锁中 | 组装现有驱动；不改三套旧入口，也不改 `control/link.go` |
-| `vision/follow` | 跟随库 `package follow`：控制律、YOLO 解码、串口节拍 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
-| `vision/follow/cmd/follow` | 树莓派进程 | 只做装配：OpenCV 采集、ONNX Runtime、调用 `vision/follow` |
-| `vision/follow/cmd/follow-preview` | Ubuntu PC 调试入口 | 无串口：摄像头/视频回放 + 检测框/死区/控制决策实时叠加渲染 |
-| `vision/sim/sim3d.html` | 浏览器 3D 闭环仿真 | 零依赖离线仿真：3D 小车/云台/行人/声呐 + 模拟相机 PiP |
-| `firmware/internal/apprun` | 四车共享运行时 | 启动序列、10ms `TickGrid`、UART 邮箱、OLED DMA 调度、`SonarFilter` 3 样本中值滤波 |
-| `firmware/control` | 模式仲裁、安全状态机、Manual/Line/Auto/Link、避障 FSM、PID、混控 | **纯包**：不导入 `machine`、驱动或 `time`；可 `go test` |
-| `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 纯包，只依赖 `control` 与 `pkg/protocol` |
+| `firmware/app/{arcade,tt}/{main,config,io,ui}.go` | 同上（已移除冗余 `uart.go`） | 四车共享纯控制核心与 `apprun.RunLoop` |
+| `firmware/app/follow` | 行人跟随差速固件：二维云台（Pitch+Yaw）+ 声呐舵机；`cfg.OffboardObstacleGate=true` 启用 `control/link.go` 统一防撞门控（已删除重复 `gate.go`/`uart.go`） | 统一走 `targets/bluepill-4k.json` 与 `apprun.RunLoop` |
+| `edge/agent` | 树莓派车端中枢（模式 C 独立运行 / 模式 B UDP 中继 + 可选 `-tags ort` 视觉插件） | 白名单控制权仲裁 + Fail-Closed 遥测看门狗 + 串口连错退出 |
+| `vision/follow` | 跟随库 `package follow`：连续时间 PD、三层防抖滤波、二维云台串级、NaN/时间回跳防护 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
+| `vision/follow/cmd/preview` | Ubuntu PC 可视化调试入口 | 支持无串口预览、`-port` 直连、`-udp` 远程预览与 `-ws :8765` 实时桥接 |
+| `vision/follow/cmd/simstep` | 纯 Go NDJSON 步进 CLI | 向 Python/HTML 仿真器暴露 `Tracker.UpdateDebug` 单一真相源 |
+| `vision/sim/{sim3d.py,sim3d.html}` | Python 版 + 浏览器版 3D 闭环仿真器 | 默认参数与 `vision/follow/params.go` 对齐（`VFOV=33.1°`），支持桥接反投影 |
+| `firmware/internal/apprun` | 四车共享运行时 | `EarlyInit`/`InitI2C1`(SWRST+9-clock)/`CalibrateMPU`/`RunLoop`(IWDG 2500ms)/32B 有界 UART RX/PS2 指数退避恢复/`SonarServo`/`ApplyMotor`/`OverrideGuard`/OLED DMA 调度/24B 遥测 |
+| `firmware/control` | 模式仲裁、安全状态机（`Arm`/`Stop`）、Manual/Line/Auto/Link（含统一 `OffboardObstacleGate` 30mm 滞回 + `FLAG_BRAKE`）、避障 FSM、PID、混控 | **纯包**：不导入 `machine`、驱动或 `time`；可 `go test` |
+| `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；防本地武装劫持 + Stop-wins 批隔离 | 纯包，只依赖 `control` 与 `pkg/protocol` |
 | `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`，均 `Tracking5=PC14`）、`DisableJTAG`、IWDG 硬件看门狗 | 引脚与看门狗真相只有一份 |
 | `firmware/driver/motor` | TB6612FNG 双 H 桥，20kHz、STBY 可选、Stop/Brake | 纯 `Direction/Duty` 可 host 测试 |
 | `firmware/driver/line` | 5 路循迹原始电平 | 驱动只读 GPIO；误差在 `control` |
 | `firmware/driver/sonar` | HC-SR04 触发、DWT 中断测宽、`TryRead()` 单次消费 | 中断只记录脉宽；主环消费一次 |
-| `firmware/driver/mpu6050` | MPU6050 读取、int64 偏航积分、`Healthy()` | 无零偏校准时不让控制层误信 yaw |
+| `firmware/driver/mpu6050` | MPU6050 读取（复用 `Dev.buf [14]byte` 零堆逃逸）、int64 偏航积分、`Healthy()` | 无零偏校准时不让控制层误信 yaw |
 | `firmware/driver/encoder` | TIM2/TIM3 四倍频编码器 | 硬件计数与“速度”语义分离 |
-| `firmware/driver/ps2` | PS2 读/配置；嵌入 `ButtonState`（`Down`/`Pressed`/`Released`） | 快路径单次；`ReadGamepad` 给启动/示例 |
-| `firmware/driver/oled` | SSD1306 双缓冲 + 整帧 DMA；`Flush`/`FlushAsync`/`WaitIdle` | 控制路径经 `i2cbus.RunControl` 可抢占显示 |
-| `firmware/driver/i2cbus` | I2C 总线控制优先锁 | 显示 DMA 与舵机/MPU 互斥 |
+| `firmware/driver/ps2` | PS2 读/配置；嵌入 `ButtonState`（`Down`/`Pressed`/`Released`） | 已测时序保持不动；`apprun` 负责非 Offboard 指数退避恢复与喂狗 |
+| `firmware/driver/oled` | SSD1306 双缓冲 + 整帧 DMA；`Flush`/`FlushAsync`/`WaitIdle` | 控制路径经 `i2cbus.EnterControl` 可抢占显示 |
+| `firmware/driver/i2cbus` | I2C 总线控制优先锁（`EnterControl`/`LeaveControl`）+ 硬件 STOP/BUSY 等待与 `busRecover` 自愈 | 杜绝 STM32F103 STOP→START 竞态与从机拉死 SDA |
 | `firmware/driver/servo` | PCA9685 通道校验、脉宽→tick | 通道越界直接忽略 |
 | `firmware/driver/dwt` | Cortex-M DWT 周期计数 | PS2/超声依赖 µs 级延时 |
-| `pkg/protocol` | 帧编解码、CRC-8、命令常量、16B 遥测、SPSC mailbox、`schema.json` 单一真相源 | 固件与上位机唯一共享协议（`scripts/gen-protocol.py --check` 校验） |
+| `pkg/protocol` | 帧编解码、CRC-8、命令常量、24B 遥测（兼容 16B v1）、带外急停保留 `Dev/Seq` 的 SPSC mailbox、`schema.json` 单一真相源 | 固件与上位机唯一共享协议（`scripts/gen-protocol.py --check` 覆盖遥测与 `pkg/relay`） |
 | `pkg/textfmt` | `Itoa`（支持负数）、`HexString`、`Clamp16` | 避免 `strconv`/`fmt` 进固件 Flash |
-| `host/ioctl` | 单条命令 CLI | 只用 `pkg/protocol`；默认 `/dev/rfcomm0` |
-| `host/pi4b` | 树莓派交互控制台 | 同一帧格式；默认 `/dev/serial0` |
-| `host/link` | 串口连接、命令构造、响应/遥测解析 | host 工具共用传输层 |
-| `host/desktop` | canonical Tkinter 上位机 + `autotune.py`（FOPDT+IMC+闭环寻优自动 PID 调参） | 显式 Link+Armed、150ms 续期、上位机自动调参 |
+| `host/ioctl` | 单条命令 CLI | 支持 `serial://` 与 `udp://` |
+| `pkg/transport` | Go 侧统一传输层（`serial://` 与 `udp://`） | `edge/agent`、`host/{ioctl,gamepad}`、`preview` 共用 |
+| `host/desktop` | 唯一原生 Qt 桌面上位机（`dashboard_qt.py`）+ `autotune.py` | 拆分 `_tx_lock` + `_conn_gen`；异步建链/断连；UDP 整定自动抢占 `pc` 控制权 |
 | `host/bluetooth` | `btctl.py`：扫描/配置/rfcomm/`link-test` | 配置默认 dry-run，`--apply` 才写 |
-| `firmware/examples` | 单外设实机示例（含 `oled`/`oled_demo`/`bluetooth`/`servo_ps2` 等） | 不是生产入口；`scripts/build-examples.sh` |
-| `host/gui` | legacy Tk 调参界面 | 保留参考，不再新增功能 |
-| `host/gamepad` | 蓝牙手柄，20Hz 发 `Chassis.SetDrive` | 只在 Link + armed 时能驱动 |
-| `legacy/` | 历史快照 | **生产固件不导入** |
+| `firmware/examples` | 单外设实机示例（含 `watchdog_dma`/`oled`/`oled_demo`/`bluetooth`/`servo_ps2` 等） | 不是生产入口；`scripts/build-examples.sh` |
+| `host/gamepad` | 蓝牙手柄，20Hz 发 `Chassis.SetDrive` | 支持 `serial://` 与 `udp://`，只在 Link + armed 时驱动 |
+| `legacy/` | 历史快照（含归档的 `legacy/host/{gui,pi4b,desktop_old_ui}`） | **生产固件不导入** |
 
 **依赖方向（单向）**
 
@@ -84,14 +82,16 @@ firmware/app/* ─> board / control / comm / driver ─> machine
 | 循环实现 | `time.Sleep` 固定网格 | 同左（`time.Sleep` 固定网格） |
 | Tracking5 | PC14 | PC14 |
 
-### 1.3 资源基线（2026-11-23 TB6612/速度环/DMA 后复测）
+### 1.3 资源基线（2026-12-09 统一 4KB 栈 `targets/bluepill-4k.json` 复测）
 
-预算 Flash ≤63,000B、RAM ≤12,288B。
+预算 Flash ≤63,000B、RAM ≤12,288B（静态 data+bss + 约 2.1KB OLED 堆 + 4KB 主栈）。
 
 | 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 实际 RAM 估算 |
 |------|-------------------:|----------------:|-----------:|--------------:|
-| AkeMan | **37,940** | **4,312** | 25,060 | ≈6.4KB |
-| Arcade | **34,420** | **4,312** | 28,580 | ≈6.4KB |
+| AkeMan | **53,324** | **6,304** | 9,676 | ≈8.4KB |
+| Arcade | **53,324** | **6,304** | 9,676 | ≈8.4KB |
+| TT | **53,324** | **6,304** | 9,676 | ≈8.4KB |
+| Follow | **55,844** | **6,384** | 7,156 | ≈8.5KB |
 
 说明：TinyGo 把 `newHardware` 与 OLED `Device` 放在堆上，`-size short` 的
 data+bss 不包含 OLED 的约 2.1KB（1024B 显存 + 1025B 发送缓冲 + 状态）。
@@ -120,7 +120,7 @@ RAM 估算 = 4,312 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.S
 | 10 | `main()`（AkeMan） | `calibrateMPU()`：先 `Update()` 探测，健康则提示并**阻塞 2s**，再 `Calibrate()` | 零偏必须在静止时标定；只有校准成功才锁存 `mpuCalibrated`，之后 `IMUOK = 存在 && 已校准 && Healthy` |
 | 11 | `main()` | `control.NewState(cfg)` | 状态：`DefaultMode`、level 0、disarmed、遥测开启、循迹 PID 与速度环标定载入 |
 | 12 | `main()` | 创建 `protocol.Mailbox`、`comm.NewHandler()`，启动唯一 UART RX goroutine | 硬件已构造完成，RX 线程只解析字节；不会 nil panic，也不碰 I2C |
-| 13 | `main()` | 启用 `board.EnableWatchdog(1000)`（1s IWDG）并进入 10ms 主循环，每拍调用 `board.FeedWatchdog()` | 启动校准完成后开启硬件看门狗，主循环卡死自动复位 |
+| 13 | `apprun.RunLoop()` | 启用 `board.EnableWatchdog(2500)`（2.5s IWDG）并进入 10ms 主循环，每拍调用 `board.FeedWatchdog()` | 启动校准完成后开启硬件看门狗，覆盖最坏 PS2 `Reconfigure` 耗时，主循环卡死自动复位 |
 
 启动失败策略：
 

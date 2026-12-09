@@ -4,6 +4,7 @@ package apprun
 
 import (
 	"machine"
+	"runtime"
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
@@ -11,10 +12,27 @@ import (
 	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/encoder"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
+	"github.com/zombie-k/tinygo/firmware/driver/motor"
+	"github.com/zombie-k/tinygo/firmware/driver/mpu6050"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
+	"github.com/zombie-k/tinygo/firmware/driver/servo"
+	"github.com/zombie-k/tinygo/firmware/driver/sonar"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
+
+// EarlyInit 执行四套固件共用的上电最早初始化：关闭 JTAG、拉低 TB6612 方向脚防微动、配置 UART1 与 LED。
+func EarlyInit(pins board.Pins) {
+	board.DisableJTAG()
+	for _, p := range [...]machine.Pin{pins.AIN1, pins.AIN2, pins.BIN1, pins.BIN2} {
+		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
+		p.Low()
+	}
+	pins.UART.Configure(machine.UARTConfig{BaudRate: 115200})
+	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
+	pins.LED.High()
+}
 
 // BootSequence 执行统一上电指示：等待 1s 电源稳定、LED 翻转 6 次、打印启动日志、
 // 启用 DWT 周期计数器。
@@ -61,6 +79,8 @@ func (g *TickGrid) Next() int64 {
 
 // UARTReceiverTask 是唯一的 UART 读者与 Mailbox 生产者：只解码字节并入队，
 // 不写 UART、不碰 I2C、不读写控制状态。
+// 每轮最多消费 32 字节后主动 runtime.Gosched()，防止持续串口噪声触发 resyncFromRaw
+// 耗时超过 87µs/B 导致 TinyGo 协作调度饿死 10ms 主控制循环与看门狗。
 func UARTReceiverTask(uart *machine.UART, mailbox *protocol.Mailbox) {
 	decoder := protocol.NewDecoder()
 	for {
@@ -68,28 +88,25 @@ func UARTReceiverTask(uart *machine.UART, mailbox *protocol.Mailbox) {
 			time.Sleep(time.Millisecond)
 			continue
 		}
-		b, err := uart.ReadByte()
-		if err != nil {
-			time.Sleep(time.Millisecond)
-			continue
+		for budget := 0; budget < 32 && uart.Buffered() > 0; budget++ {
+			b, err := uart.ReadByte()
+			if err != nil {
+				break
+			}
+			if f, ok := decoder.Feed(b); ok {
+				mailbox.Push(f)
+			}
 		}
-		if f, ok := decoder.Feed(b); ok {
-			mailbox.Push(f)
-		}
+		runtime.Gosched()
 	}
 }
 
-// DrainMailbox 从邮箱弹出最多 MAX_BATCH 帧到调用方栈数组，返回弹出数量。
-// 若满队期间发生过带外紧急 Stop，预留末槽并在当拍批次末尾注入 System.Stop，
-// 既绝不丢失急停，也不覆盖已弹出帧导致丢 RSP。
-func DrainMailbox(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame) int {
-	hasStop := mailbox.TakeEmergencyStop()
-	limit := len(dst)
-	if hasStop && limit > 0 {
-		limit--
-	}
+// DrainMailboxWithStop 从邮箱弹出最多 MAX_BATCH 帧到调用方数组，并将满队期间锁存的带外急停帧
+// 单独返回（永不覆写 dst[MAX_BATCH-1]），既绝不丢失急停也绝不丢失已弹出帧的 RSP。
+func DrainMailboxWithStop(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame) (int, protocol.Frame, bool) {
+	stopFrame, hasStop := mailbox.TakeEmergencyStopFrame()
 	n := 0
-	for n < limit {
+	for n < len(dst) {
 		f, ok := mailbox.Pop()
 		if !ok {
 			break
@@ -98,18 +115,9 @@ func DrainMailbox(mailbox *protocol.Mailbox, dst *[comm.MAX_BATCH]protocol.Frame
 		n++
 	}
 	if !hasStop {
-		hasStop = mailbox.TakeEmergencyStop()
+		stopFrame, hasStop = mailbox.TakeEmergencyStopFrame()
 	}
-	if hasStop {
-		stopFrame := protocol.NewFrame(protocol.TYPE_REQ, protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STOP, 0, nil)
-		if n < len(dst) {
-			dst[n] = stopFrame
-			n++
-		} else {
-			dst[len(dst)-1] = stopFrame
-		}
-	}
-	return n
+	return n, stopFrame, hasStop
 }
 
 // WriteFrame 将单帧编码进固定栈缓冲后经 UART 有界写出，全程零堆分配，防止背压挂死主循环。
@@ -131,6 +139,7 @@ type PS2Reader struct {
 	LX, LY       int16
 	RX, RY       int16
 	lastConfigMs int64
+	recoverShift uint8 // 慢恢复失败指数退避位移（0..3 -> 1×..8× intervalMs）
 }
 
 // Configure 执行开机握手，失败不致命。
@@ -188,25 +197,37 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 	r.LY = -r.Pad.GetStick(ps2.PSS_LY)
 }
 
-// Recover 仅在未武装且接收机离线时，最多每 intervalMs 做一次轻量 Probe（约 7ms）；
-// 确认接收机有应答后再跑完整 Reconfigure 握手，防止无手柄时每 1s 阻塞 ~500ms
-// 导致超声有效窗过期、Offboard 链路超时或看门狗风险。
-// 握手成功后清空断连前残留的按键/摇杆，待下一拍 ReadFast 确认后再置 OK。
-func (r *PS2Reader) Recover(nowMs, intervalMs int64, armed bool) {
-	if armed || r.Present || r.Pad == nil {
+// Recover 仅在非 Offboard、未武装且接收机离线时执行指数退避轻量 Probe + Reconfigure：
+//   - MODE_OFFBOARD 下完全跳过，避免 Reconfigure 阻塞击穿 500ms LinkTimeoutMs；
+//   - 进入 Reconfigure 前主动喂狗，避免不可改的 ConfigGamepad 最坏 ~1.4s 忙等触发 IWDG 复位；
+//   - 失败时指数退避（1s → 2s → 4s → 8s），防止休眠无线接收机持续每秒卡顿主循环。
+func (r *PS2Reader) Recover(nowMs, intervalMs int64, mode control.Mode, armed bool, feedWdg func()) {
+	if armed || mode == control.MODE_OFFBOARD || r.Present || r.Pad == nil {
 		return
 	}
-	if nowMs-r.lastConfigMs < intervalMs {
+	waitMs := intervalMs << r.recoverShift
+	if nowMs-r.lastConfigMs < waitMs {
 		return
 	}
 	r.lastConfigMs = nowMs
-	if r.Pad.Probe() && r.Pad.Reconfigure() == 0 {
+	if !r.Pad.Probe() {
+		return
+	}
+	if feedWdg != nil {
+		feedWdg()
+	}
+	if r.Pad.Reconfigure() == 0 {
 		r.Present = true
 		r.OK = false
 		r.FailCount = 0
+		r.recoverShift = 0
 		r.Pad.Reset()
 		r.Buttons, r.Pressed = 0, 0
 		r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
+		return
+	}
+	if r.recoverShift < 3 {
+		r.recoverShift++
 	}
 }
 
@@ -385,17 +406,15 @@ type ServoSnapshot struct {
 	HasGimbalYaw bool
 }
 
-// SendTelemetry 打包 24 字节完整遥测事件并通过 writeFn 发送。
-func SendTelemetry(
-	writeFn func(protocol.Frame),
+// BuildTelemetry 打包 24 字节完整遥测结构体。
+func BuildTelemetry(
 	st *control.State,
 	in control.Inputs,
 	frame control.DriveFrame,
 	encL, encR int16,
 	obstacle bool,
 	servos ServoSnapshot,
-	seq uint8,
-) {
+) protocol.Telemetry {
 	var t protocol.Telemetry
 	t.Mode = st.Mode
 
@@ -469,6 +488,177 @@ func SendTelemetry(
 	t.PitchDeg = servos.PitchDeg
 	t.YawDeg = servos.YawDeg
 	t.SonarDeg = servos.SonarDeg
+	return t
+}
 
-	writeFn(protocol.EncodeTelemetry(t, seq))
+// SendTelemetryUART 零闭包版本：直接将遥测帧经 UART 有界写出。
+func SendTelemetryUART(
+	uart *machine.UART,
+	st *control.State,
+	in control.Inputs,
+	frame control.DriveFrame,
+	encL, encR int16,
+	obstacle bool,
+	servos ServoSnapshot,
+	seq uint8,
+) {
+	t := BuildTelemetry(st, in, frame, encL, encR, obstacle, servos)
+	WriteFrame(uart, protocol.EncodeTelemetry(t, seq))
+}
+
+// CalibrateMPU 执行统一的 MPU6050 上电探测与静止零偏校准（akeman / tt 共用）。
+func CalibrateMPU(uart *machine.UART, mpu *mpu6050.Dev, delayMs int64) bool {
+	if mpu == nil {
+		uart.Write([]byte("[STM32] MPU6050 absent; IMU off\r\n"))
+		return false
+	}
+	mpu.Update()
+	if !mpu.Healthy() {
+		uart.Write([]byte("[STM32] MPU6050 not responding; IMU off\r\n"))
+		return false
+	}
+	uart.Write([]byte("[STM32] MPU6050 calibrating in 2s; keep still\r\n"))
+	time.Sleep(time.Duration(delayMs) * time.Millisecond)
+	mpu.Calibrate()
+	if !mpu.Healthy() {
+		uart.Write([]byte("[STM32] MPU6050 calibration failed; IMU off\r\n"))
+		return false
+	}
+	uart.Write([]byte("[STM32] MPU6050 calibrated\r\n"))
+	return true
+}
+
+// ApplyMotor 将 DriveFrame 统一施加到 TB6612（武装且无故障时输出 Brake/SetSpeed，否则滑行 Stop）。
+func ApplyMotor(drive *motor.TB6612, st *control.State, f control.DriveFrame) {
+	if st.Armed && !st.Failsafe {
+		if f.Flags&control.FLAG_BRAKE != 0 {
+			drive.Brake()
+		} else {
+			drive.SetSpeed(f.PWML, f.PWMR)
+		}
+		return
+	}
+	drive.Stop()
+}
+
+// OverrideGuard 监测模式切换、非 Offboard 武装边沿或新故障边沿，统一触发主机舵机覆盖清除。
+type OverrideGuard struct {
+	lastMode     control.Mode
+	lastArmed    bool
+	lastFailsafe bool
+	lastReason   control.FailsafeReason
+}
+
+// ShouldClear 在状态发生安全边界跳变时返回 true，并更新内部快照。
+func (g *OverrideGuard) ShouldClear(st *control.State) bool {
+	clear := st.Mode != g.lastMode ||
+		(st.Armed && !g.lastArmed && st.Mode != control.MODE_OFFBOARD) ||
+		(st.Failsafe && (!g.lastFailsafe || g.lastReason != st.Reason))
+	g.lastMode = st.Mode
+	g.lastArmed = st.Armed
+	g.lastFailsafe = st.Failsafe
+	g.lastReason = st.Reason
+	return clear
+}
+
+// ObstacleDetected 统一判定当前是否存在障碍（遥测 FLAG_OBSTACLE 共用）。
+func ObstacleDetected(f control.DriveFrame, in control.Inputs, thresholdMM int32) bool {
+	if f.Flags&control.FLAG_OBSTACLE != 0 || in.IRLeft || in.IRRight {
+		return true
+	}
+	return in.SonarValid && in.SonarMM >= 0 && in.SonarMM < thresholdMM
+}
+
+// SonarServo 统一管理四套固件的声呐舵机写入、I2C1 控制优先仲裁、防抖死区、
+// 累计 >=5° 跨角清空（防 2°–4° 连续微步绕过）及残留旧回波排空。
+type SonarServo struct {
+	Channel        uint8
+	Enabled        bool
+	BaseMs         int64
+	MsPerDeg       int64
+	MaxMuteMs      int64
+	LastAngle      int16
+	AngleSet       bool
+	lastResetAngle int16
+	MuteUntilMs    int64
+}
+
+// Init 初始化默认朝前 90° 与屏蔽标定参数。
+func (s *SonarServo) Init(channel uint8, enabled bool, baseMs, msPerDeg, maxMuteMs int64) {
+	s.Channel = channel
+	s.Enabled = enabled
+	s.BaseMs = baseMs
+	s.MsPerDeg = msPerDeg
+	s.MaxMuteMs = maxMuteMs
+	s.LastAngle = control.SONAR_CENTER_DEG
+	s.lastResetAngle = control.SONAR_CENTER_DEG
+	s.AngleSet = false
+	s.MuteUntilMs = 0
+}
+
+// Poll 读取超声波并在非静音窗推进三点中值滤波与新一轮 Trigger。
+func (s *SonarServo) Poll(flt *SonarFilter, nowMs int64) {
+	mm := sonar.TryRead()
+	if nowMs >= s.MuteUntilMs {
+		if mm >= 0 {
+			flt.Push(mm, nowMs)
+		}
+		sonar.Trigger()
+	}
+}
+
+// Set 通过 i2cbus.EnterControl 抢占式写入 PCA9685 声呐通道；累计偏离上次清空角 >=5° 时
+// 立即排空转动前残留回波、复位中值滤波器并设置运动静音窗。
+func (s *SonarServo) Set(servos *servo.Controller, flt *SonarFilter, angle int16, nowMs int64) {
+	if !s.Enabled || servos == nil {
+		return
+	}
+	if angle < 0 {
+		angle = 0
+	} else if angle > 180 {
+		angle = 180
+	}
+	diff := angle - s.LastAngle
+	if diff < 0 {
+		diff = -diff
+	}
+	if s.AngleSet && (diff == 0 || (diff < 2 && angle != control.SONAR_CENTER_DEG)) {
+		return
+	}
+	if !i2cbus.EnterControl() {
+		return
+	}
+	servos.SetAngle(s.Channel, int(angle))
+	i2cbus.LeaveControl()
+
+	s.LastAngle = angle
+	s.AngleSet = true
+
+	cumDiff := angle - s.lastResetAngle
+	if cumDiff < 0 {
+		cumDiff = -cumDiff
+	}
+	if diff >= 5 || cumDiff >= 5 {
+		_ = sonar.TryRead() // 排空转动前未消费的旧方向回波，避免静音窗结束后污染新角度
+		if flt != nil {
+			flt.Reset()
+		}
+		s.lastResetAngle = angle
+		muteDiff := diff
+		if cumDiff > muteDiff {
+			muteDiff = cumDiff
+		}
+		s.MuteUntilMs = nowMs + SonarMuteMs(muteDiff, s.BaseMs, s.MsPerDeg, s.MaxMuteMs)
+	}
+}
+
+// TelemetryAngle 返回遥测上报的声呐角度；未启用或未就绪时返回 90°/ANGLE_INVALID。
+func (s *SonarServo) TelemetryAngle() uint8 {
+	if !s.Enabled {
+		return protocol.ANGLE_INVALID
+	}
+	if s.AngleSet && s.LastAngle >= 0 && s.LastAngle <= 180 {
+		return uint8(s.LastAngle)
+	}
+	return uint8(control.SONAR_CENTER_DEG)
 }

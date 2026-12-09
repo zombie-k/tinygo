@@ -43,3 +43,28 @@ func TestRunControlPreempts(t *testing.T) {
 		t.Fatal("want unlocked after RunControl")
 	}
 }
+
+func TestEnterControlRecoversWhenHardwareStuck(t *testing.T) {
+	Unlock()
+	recovered := false
+	testWaitIdleHook = func() bool { return false }
+	SetBusRecover(func() { recovered = true })
+	defer func() {
+		testWaitIdleHook = nil
+		SetBusRecover(nil)
+	}()
+
+	if !EnterControl() {
+		t.Fatal("expected EnterControl to succeed")
+	}
+	if !Busy() {
+		t.Fatal("expected bus locked inside EnterControl")
+	}
+	if !recovered {
+		t.Fatal("expected busRecover to be invoked when hardware idle wait fails")
+	}
+	LeaveControl()
+	if Busy() {
+		t.Fatal("expected bus unlocked after LeaveControl")
+	}
+}

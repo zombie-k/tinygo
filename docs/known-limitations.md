@@ -6,9 +6,9 @@
 
 ## 1. 状态声明
 
-- 固件：四车生产入口（`akeman`/`arcade`/`tt`/`follow`）已完成 `firmware/internal/apprun` 共享运行时收敛、`board.EnableWatchdog(1000)` IWDG 接入、3 样本超声中值滤波与速度环累计修正修复；具体最新 Flash/RAM 体积需在本地 TinyGo 环境运行 `./scripts/build.sh` 复测并回填 `verification.md`。
-- 测试：桌面 Python 单测（含 `autotune.py`）与协议一致性校验（`scripts/gen-protocol.py --check`）通过；Go 单测需在本地执行 `./scripts/test.sh` 确认。
-- 实车：**0 项**通过。所有方向、PID、舵机 trim、`YawSign`、`LineOrder`、阈值、`MaxPulses`、TB6612 20kHz/STBY、IWDG 1s 喂狗余量、OLED DMA 与长稳均未验证。
+- 固件：四车生产入口（`akeman`/`arcade`/`tt`/`follow`）已完成 `apprun.RunLoop` 统一收敛、统一 4KB 栈 `targets/bluepill-4k.json`、`board.EnableWatchdog(2500)` IWDG 接入、`i2cbus.EnterControl` 硬件空闲等待与 `SWRST`+9-clock 自愈、3 样本超声中值滤波、统一 Offboard 防撞门控与 `FAILSAFE_STALL` 重武装复位修复；2026-12-09 最新 Flash/RAM 体积已回填 `verification.md`。
+- 测试：`./scripts/test.sh`（含 `gofmt`、Go 单测与 `-race`、`scripts/gen-protocol.py --check`、Python 38 项单测）与 `./scripts/build.sh` 均已通过。
+- 实车：**0 项**通过。所有方向、PID、舵机 trim、`YawSign`、`LineOrder`、阈值、`MaxPulses`、TB6612 20kHz/STBY、IWDG 2.5s 喂狗余量、OLED DMA 与长稳均未验证。
 
 ## 2. 未标定的参数（必须实车测量）
 
@@ -32,14 +32,14 @@
 | STBY 配置 | `HasSTBY=false` 但模块 STBY 未上拉 → 电机不转 | PCB 默认硬件上拉；文档标注 | 实测不转先查 STBY；接 GPIO 时置 true/PB0 |
 | 编码器闭环 | `MaxPulses`/PID 未标定 → 振荡或堵转锁存 | 默认开启；可 `closedloop 0`；堵转撤销武装 | 未标定前不得载人/高速；先架起车轮；建议用 `autotune.py` |
 | 编码器方向 | `EncoderSign` 错 → 正反馈 | 可运行时 `speedpid`/重编译修正 | 首次闭环前必须手推确认 |
-| 堵转锁存 | 误判导致中途停车 | `FailsafeStall` 锁存，需重新 arm；目标清零复位控制器 | 排查机械/编码器后再 arm；可调大 `StallCycles` |
-| IWDG 硬件看门狗 | 启动校准后启用 1000ms 超时；若单拍阻塞 >1s 会触发芯片复位 | 仅在 2s MPU 校准后开启，每 10ms 喂狗，OLED DMA 有 100ms abort 上限 | 先刷 `examples/watchdog_dma` 验证喂狗与超时复位行为 |
-| OLED 整帧 DMA | 与 PCA9685/MPU 抢 I2C；DMA 异常卡住 | 上电 `RecoverI2C` 9 时钟；100ms 超时 abort、阻塞回退、所有 I2C 访问先查 `hw.i2cBusy()` | 实车 I2C 异常时 `SetDMA(false)` 或改回页级路径 |
+| 堵转锁存 | 误判导致中途停车 | `FailsafeStall` 锁存并立即 `Speed.Reset()` 释放内部锁（`control.Arm` 重武装不再二次误触发） | 排查机械/编码器后再 arm；可调大 `StallCycles` |
+| IWDG 硬件看门狗 | 启动校准后启用 2500ms 超时（按最坏 60kHz LSI 仍 ≥1660ms 余量）；若单拍阻塞超时会触发芯片复位 | 仅在 2s MPU 校准后开启，每 10ms 喂狗，PS2 `Reconfigure` 前亦主动喂狗，OLED DMA 有 100ms abort 上限 | 先刷 `examples/watchdog_dma` 验证喂狗与超时复位行为 |
+| OLED 整帧 DMA | 与 PCA9685/MPU 抢 I2C；DMA 异常卡住 | 上电与运行期均支持 `RecoverI2C` 9 时钟 + `I2C1.SWRST`；控制事务经 `i2cbus.EnterControl` 抢占并等待物理 STOP/BUSY 空闲；DMA 有 100ms 超时 abort | 实车 I2C 异常时排查上拉/线长或降速至 100kHz |
 | 重烧后 OLED Init 失败 | 上一帧中途复位，OLED 拉住 SDA | 四车/示例在 I2C Configure 前 `RecoverI2C`；示例重试一次 | 仍失败查 0x3C/PB6/PB7/上拉/共地 |
 | DMA 帧率 | 400kHz 下约 23ms/帧，20Hz 理论值受丢帧限制 | 250ms 重绘 + 50ms 最小间隔；忙则丢帧 | 显示不是控制路径；必要时降低重绘频率 |
 | 堆内存 | `-size short` 不统计 OLED `Device` | `TestDeviceSizeBudget` ≤2100B；实际估算约 6.4KB | 新增堆对象前重新估算 RAM |
 | 闭环遥测语义 | `encL/encR` 是 50ms counts/s，不是累计 | 文档/协议已注明 | 上位机不得把它当累计里程 |
-| 行人跟随几何 | 摄像头高、躯干高、视场角、40% 距离差都是初值 | 差得过大时油门归零；近距半身裁切（底边 ≥96%）跳过否决 | 先用 `vision/sim/sim3d.html` 与 `follow-preview` 验证，再按 `docs/person-follow.md` 实测 `DefaultParams` |
+| 行人跟随几何 | 摄像头高、躯干高、40% 距离差等需按实车复核（`VFOVDeg` 默认 33.1°） | 差得过大时油门归零；近距半身裁切（底边 ≥96%）跳过否决 | 先用 `vision/sim/{sim3d.py,sim3d.html}` 与 `vision/follow/cmd/preview` 验证，再按 `docs/person-follow.md` 实测 `DefaultParams` |
 | 跟随未上地 | 帧率、轮向、俯仰方向、声呐打地都还没在车上看过 | 油门封顶 25；超声小于 350mm 停车；水平云台锁中；相机断流 300ms 停车 | 架空看完方向再上地；不要为了跟得上把油门调过 25 |
 
 ## 4. 原有未验证项（仍然有效）
@@ -50,14 +50,14 @@
 - 超声 4m/无效回波、3 样本中值滤波延迟、扫描舵机机械到位与角度标定。
 - 转向舵机机械端点/trim、声呐舵机 0/90/180 与车头方向。
 - 避障 FSM 实际转向角度、扫描时间（约 1.1–1.2s）、总时长硬上限（10s）与地面摩擦。
-- IWDG 硬件看门狗：代码已接入四车入口（1000ms），但尚未在 Blue Pill 实板验证 LSI 频偏与异常复现。
+- IWDG 硬件看门狗：代码已接入四车入口（2500ms），但尚未在 Blue Pill 实板验证 LSI 频偏与异常复现。
 - 参数不持久化：所有主机调参重启回默认值。
 
 ## 5. 上位机、蓝牙、调试与示例
 
-- `host/desktop`（含 `autotune.py` 自动调参）只通过离线仿真与单元测试；尚未在真实 STM32 + HC-05 链路上做长时间驾驶/调参验证。`host/gui` 是 legacy，不作为新功能依据。
+- `host/desktop`（唯一原生 Qt 地面站，含 `autotune.py` 自动调参）只通过离线仿真与单元测试；尚未在真实 STM32 + HC-05 链路上做长时间驾驶/调参验证。旧版 `host/gui` 已归档至 `legacy/host/`。
 - `host/bluetooth/btctl.py` 的 AT 扫描/配置/rfcomm/Ping 尚未在真实 HC-05 上逐项验证；`configure` 会持久化模块参数，必须先 dry-run 再 `--apply`。
-- `vision/follow/cmd/follow-preview` 与 `vision/sim/sim3d.html` 用于桌面算法验证与参数预演，不能替代树莓派真实帧率、光照与机械实车测试。
+- `vision/follow/cmd/preview`、`vision/follow/cmd/simstep` 与 `vision/sim/{sim3d.py,sim3d.html}` 用于桌面算法验证与参数预演，不能替代树莓派真实帧率、光照与机械实车测试。
 - `firmware/examples`（含 `watchdog_dma`/`oled`/`oled_demo`/`bluetooth`/`servo_ps2` 等）不是生产固件：不包含安全状态机、Link/权限、模式仲裁；不能替代 HW-01..HW-17 或 A1–A10。
 
 ## 6. 不得声称的内容

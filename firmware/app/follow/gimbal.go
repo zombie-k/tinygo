@@ -63,6 +63,14 @@ func (g *Gimbal) SetTargetYaw(angle int, cfg GimbalConfig) {
 	g.TargetYaw = clampInt(angle, cfg.YawMin, cfg.YawMax)
 }
 
+// SyncPitch 将俯仰目标角与当前角同步到指定逻辑角（经软限位夹紧），
+// 供 CMD_STEERING_PULSE 直测脉宽后同步状态，避免切回角度模式时无斜坡猛甩回旧角度。
+func (g *Gimbal) SyncPitch(angle int, cfg GimbalConfig) {
+	clamped := clampInt(angle, cfg.PitchMin, cfg.PitchMax)
+	g.TargetPitch = clamped
+	g.CurPitch = clamped
+}
+
 // Center 将俯仰与水平目标角均设为 90°（当前角会在后续 10ms 拍中经 Step 平滑回中，不猛甩）。
 func (g *Gimbal) Center() {
 	g.TargetPitch = 90
@@ -122,13 +130,15 @@ func (g *Gimbal) Step(cfg GimbalConfig) (pitchOut, yawOut int) {
 	g.CurPitch = stepTowardInt(g.CurPitch, g.TargetPitch, cfg.SlewDegPerTick)
 	g.CurYaw = stepTowardInt(g.CurYaw, g.TargetYaw, cfg.SlewDegPerTick)
 
-	pitchOut = mapServoAngle(g.CurPitch, cfg.PitchTrim, cfg.PitchInvert)
-	yawOut = mapServoAngle(g.CurYaw, cfg.YawTrim, cfg.YawInvert)
+	pitchOut = mapServoAngle(g.CurPitch, cfg.PitchTrim, cfg.PitchMin, cfg.PitchMax, cfg.PitchInvert)
+	yawOut = mapServoAngle(g.CurYaw, cfg.YawTrim, cfg.YawMin, cfg.YawMax, cfg.YawInvert)
 	return pitchOut, yawOut
 }
 
-func mapServoAngle(logical, trim int, invert bool) int {
-	a := logical + trim
+// mapServoAngle 先叠加机械中位微调 Trim 并在软限位 [lo, hi] 内夹紧，防止非零 Trim
+// 把舵机顶出保护 CSI 排线的机械软限位，再按需要做倒装映射。
+func mapServoAngle(logical, trim, lo, hi int, invert bool) int {
+	a := clampInt(logical+trim, lo, hi)
 	if invert {
 		a = 180 - a
 	}

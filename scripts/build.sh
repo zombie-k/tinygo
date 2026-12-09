@@ -14,5 +14,5 @@ fi
 "${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/akeman.elf ./firmware/app/akeman
 "${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/arcade.elf ./firmware/app/arcade
 "${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/tt.elf ./firmware/app/tt
-"${CLEAN[@]}" tinygo build -target=./targets/bluepill-follow.json -size short -o /tmp/follow.elf ./firmware/app/follow
+"${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/follow.elf ./firmware/app/follow
 echo "OK: /tmp/akeman.elf /tmp/arcade.elf /tmp/tt.elf /tmp/follow.elf"

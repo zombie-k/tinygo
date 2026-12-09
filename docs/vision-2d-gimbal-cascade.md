@@ -32,16 +32,13 @@ vision/
 │   ├── filter.go            # One-Euro 框滤波、施密特死区滞回、油门斜率限幅
 │   ├── geometry.go          # 单目双估距（针孔 vs 俯仰三角）、IoU 关联与恒速预测
 │   ├── tracker.go           # Tracker 状态机、二维云台快内环、底盘串级慢外环
-│   ├── vehicle/             # 【车端串口子包】只给树莓派 cmd/follow 使用
-│   │   ├── frames.go        # Startup / Stop / PitchFrame / GimbalFrame（CMD_STEERING_GIMBAL）
-│   │   ├── sched.go         # 100ms 驾驶/双轴云台、200ms PING 节拍
-│   │   └── runner.go        # RunLink / RunBench / 遥测掉线检测与安全停机
-│   ├── bridge/              # 【3D 调试桥接子包】只给 PC cmd/follow-preview 使用
+│   ├── sched.go             # 100ms 驾驶/双轴云台、200ms PING 节拍判定
+│   ├── bridge/              # 【3D 调试桥接子包】给 PC cmd/preview 使用（上限 32 订阅者、2s SSE 保活）
 │   │   └── server.go        # WebSocket / SSE / JSON 3D 仿真推流服务
 │   └── cmd/
-│       ├── follow/          # 树莓派生产组合根（零 HTTP/WS 依赖）
-│       └── follow-preview/  # PC 无串口可视化调试组合根（零串口/协议依赖）
-└── sim/                     # 【仿真层】3D 闭环仿真器
+│       ├── preview/         # PC 可视化调试组合根（支持无串口、-port 直连、-udp 远程预览与 -ws 桥接）
+│       └── simstep/         # 纯 Go NDJSON 单一真相源步进 CLI
+└── sim/                     # 【仿真层】3D 闭环仿真器（树莓派生产组合根位于顶层 edge/agent）
 ```
 
 ---
@@ -208,9 +205,9 @@ libcamerify go run -tags ort ./vision/follow/cmd/follow \
 
 ### 5.3 未知摄像头 `VFOVDeg` 30 秒物理标定法（A4 纸竖放法）
 
-[`vision/follow/params.go`](../vision/follow/params.go) 中默认 `VFOVDeg = 67` 是按树莓派 Camera Module 3 Wide（超广角）给出的初值。手头无规格书的普通 USB 摄像头（通常 45°–55°）或 65° 对角线镜头（4:3 垂直视角约 42°–50°），可用一张标准 A4 纸 30 秒实测：
+[`vision/follow/params.go`](../vision/follow/params.go) 中当前默认 `VFOVDeg = 33.1`（已按当前实测镜头标定；Pi Camera Module 3 Wide 超广角约 `67°`）。若更换无规格书的普通 USB 摄像头（通常 45°–55°）或 65° 对角线镜头（4:3 垂直视角约 42°–50°），可用一张标准 A4 纸 30 秒实测：
 
-1. 打开摄像头实时预览：`go run -tags ort ./vision/follow/cmd/follow-preview -camera 0`。
+1. 打开摄像头实时预览：`go run -tags ort ./vision/follow/cmd/preview -camera 0`。
 2. 将一张标准 **A4 纸竖直放置**（高度固定 $H = 29.7\,\text{cm}$），正对镜头前后移动，直到纸的**顶边与底边刚好贴满画面的最上沿与最下沿**。
 3. 用尺子量出此时**镜头前端到 A4 纸的垂直距离 $D$（厘米）**，按针孔几何公式计算：
    $$\text{VFOVDeg} = 2\cdot\arctan\!\left(\frac{H}{2D}\right)\cdot\frac{180}{\pi} = 2\cdot\arctan\!\left(\frac{29.7}{2D}\right)\cdot\frac{180}{\pi}$$

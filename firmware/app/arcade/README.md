@@ -8,11 +8,8 @@ PCB V2 + STM32F103C8T6（bluepill）。简易车：Arcade 混控、五路循迹�
 
 | 文件 | 职责 |
 |------|------|
-| `main.go` | 启动、单 10ms 循环、UART RX goroutine、协议应答/遥测 |
+| `main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一初始化与 10ms 主循环 |
 | `config.go` | `control.Config` 参数、`board.Arcade` 引脚、周期常量 |
-| `io.go` | 外设构造、`ReadInputs`/`ApplyDrive`/`SendTelemetry`/`ServiceDisplay` |
-| `ui.go` | 8 行 OLED 调试画面（只写 framebuffer，不直接 I2C） |
-| `uart.go` | 收包 mailbox 与少量命令辅助 |
 
 ## 循环
 
@@ -41,8 +38,10 @@ UART RX goroutine 只做 `protocol.Decoder.Feed` + `mailbox.Push`，不写 UART�
 ## 构建 / 烧录
 
 ```bash
-tinygo build -target=bluepill -size short -o /tmp/arcade.elf ./firmware/app/arcade
-tinygo flash -target=bluepill ./firmware/app/arcade
+./scripts/build.sh
+./scripts/flash.sh ./firmware/app/arcade
+# 或手动指定 4KB 栈 target（勿用默认 2KB 的 -target=bluepill）
+tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/arcade.elf ./firmware/app/arcade
 ```
 
 ## 手柄

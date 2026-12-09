@@ -290,8 +290,8 @@ func ToChannelsFirst(src []float32, channels, anchors int) []float32 {
 
 // MapBox 将模型输入坐标系下的框映回原始采集图像坐标系：先减灰边偏移，再除缩放因子。
 func MapBox(b detect.Box, scale, padX, padY float64) detect.Box {
-	if scale == 0 {
-		return b
+	if !(scale > 0) || math.IsInf(scale, 0) {
+		return detect.Box{}
 	}
 	b.X = (b.X - padX) / scale
 	b.Y = (b.Y - padY) / scale

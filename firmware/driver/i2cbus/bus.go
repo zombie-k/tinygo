@@ -22,12 +22,21 @@ import "sync/atomic"
 var locked uint32
 
 // displayPreempt：oled.New 时注册为 AbortDMA。
-// RunControl 先调它，把未完成的刷屏掐掉并 Unlock。
+// RunControl / EnterControl 先调它，把未完成的刷屏掐掉并 Unlock。
 var displayPreempt func()
+
+// busRecover：应用层注册的硬件总线恢复回调（SWRST + 9-clock RecoverI2C + Reconfigure），
+// 当 STOP 超时或从机拉死 SDA 时由 EnterControl 触发。
+var busRecover func()
 
 // SetDisplayPreempt 由显示驱动注册；传 nil 清除。
 func SetDisplayPreempt(fn func()) {
 	displayPreempt = fn
+}
+
+// SetBusRecover 注册 I2C1 硬件总线锁死恢复回调；传 nil 清除。
+func SetBusRecover(fn func()) {
+	busRecover = fn
 }
 
 func preemptDisplay() {
@@ -61,6 +70,31 @@ func Unlock() {
 	atomic.StoreUint32(&locked, 0)
 }
 
+// EnterControl 是零闭包分配的高优先级控制事务入口：
+// 1) 抢占在途低优先级 OLED DMA；
+// 2) 获取软件总线锁；
+// 3) 等待物理总线 STOP 完成且 SR2.BUSY==0（防 STM32F103 STOP→START 硬件竞态）；
+// 4) 若硬件仍卡死（从机拉低 SDA），触发 busRecover 恢复总线。
+// 返回 true 时调用方必须在短事务结束后调用 LeaveControl()。
+func EnterControl() bool {
+	preemptDisplay()
+	if !Lock() {
+		preemptDisplay()
+		if !Lock() {
+			return false
+		}
+	}
+	if !waitHardwareIdle() && busRecover != nil {
+		busRecover()
+	}
+	return true
+}
+
+// LeaveControl 释放由 EnterControl 获取的总线锁。
+func LeaveControl() {
+	Unlock()
+}
+
 // RunControl：高优先级短事务模板。
 //
 //	i2cbus.RunControl(func() {
@@ -68,17 +102,13 @@ func Unlock() {
 //	    mpu.Update()
 //	})
 //
-// 步骤：Abort 显示 → 持锁 → fn → 解锁。
+// 步骤：Abort 显示 → 持锁 → 等硬件 STOP 完成 → fn → 解锁。
 func RunControl(fn func()) {
-	preemptDisplay()
-	if !Lock() {
-		preemptDisplay()
-		if !Lock() {
-			return
-		}
+	if !EnterControl() {
+		return
 	}
 	fn()
-	Unlock()
+	LeaveControl()
 }
 
 // Run 即 RunControl（默认按控制优先级理解）。

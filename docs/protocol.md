@@ -1,12 +1,10 @@
 # UART 协议（pkg/protocol v1）
 
-- 日期：2026-11-23（审计修复后同步）
-- 适用：`firmware/app/akeman`、`firmware/app/arcade`、`host/ioctl`、`host/pi4b`、
-  `host/gamepad`、`host/gui/protocol.py`
-- 实现：`pkg/protocol`（Go）、`host/gui/protocol.py`（Python 镜像）
-- 物理层：UART1，115200 8N1，TTL；默认端口蓝牙 `/dev/rfcomm0`、
-  树莓派 `/dev/serial0`
-- 状态：代码与 host 测试一致；**未实车抓包验证**
+- 日期：2026-12-09（全栈架构重构与安全加固后同步）
+- 适用：`firmware/app/{akeman,arcade,tt,follow}`、`edge/agent`、`host/ioctl`、`host/gamepad`、`host/desktop/{protocol.py,relay.py}`
+- 实现：`pkg/protocol`（Go，单一真相源 `schema.json`）、`host/desktop/protocol.py`（Python 镜像，由 `scripts/gen-protocol.py --check` 交叉校验）
+- 物理层：UART1，115200 8N1，TTL；默认端口蓝牙 `/dev/rfcomm0`、树莓派 `/dev/serial0`（或经 `pkg/relay` UDP 透明中继）
+- 状态：代码与 host/Python/schema 校验一致；**未实车抓包验证**
 
 > 本协议是固件与上位机之间**唯一**的通信格式。旧的 22 字节 `pkg/ioctrl`
 > 协议和旧 8/9 字节演示帧已退出主路径，仅存在于 `legacy/` 与归档文档。
@@ -317,8 +315,9 @@ ioctl mode manual        -> OK；退出 Link + disarm
 - `System.Stop`/`Chassis.Stop` 永远 `OK`；Link 中保持 Link 并重启 grace，
   可再次 `SetReady(true)`；主机 Stop（`Batch.Stop`）与 PS2 SELECT
   （`FlagStopped`）都会清除主机舵机覆盖。**Stop 赢过整批**：本批所有已排队
-  动作都被丢弃（含 Stop 之后到达帧追加的动作），重复 Stop/SELECT 也跳过
+  动作都被丢弃，且同批中位于 Stop 之后的写命令（`SetMode`/`SetReady(1)`/底盘/舵机/声呐/IMU）全部返回 `RESULT_BUSY` 且不修改状态；重复 Stop/SELECT 也跳过
   动作批；主机 Stop 还通过 `SuppressStart` 抑制同拍 PS2 START 重新武装。
+- `Mailbox` 满队期间到达的急停帧通过带外锁存（`TakeEmergencyStopFrame`）保留原始 `Dev` 与 `Seq`，确保上位机回包精确配对。
 - 超过 `LinkTimeoutMs` 无有效驱动 → 停车、disarm、`Reason=LinkLost`、
   退回 Manual、复位 PID/Line/Avoid。
 - 进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm；
@@ -351,7 +350,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 | `System.SetReady(true)` | NOT_ARMED | NOT_ARMED | OK（arm） | OK |
 | `System.SetReady(false)` | OK（disarm） | OK（disarm） | OK（disarm） | OK（disarm） |
 | `System.SetMode(0/1/2)` | OK（只切模式，不 arm） | BUSY | OK（退出 Link + disarm） | OK（退出 Link + disarm） |
-| `System.SetMode(Link)` | OK（需 `AllowLink`；进入即 disarm） | OK（需 `AllowLink`；进入即 disarm） | OK（重置 grace） | OK（重置 grace + disarm） |
+| `System.SetMode(Link)` | OK（需 `AllowLink`；进入即 disarm） | **BUSY**（禁止劫持本地已武装车辆） | OK（重置 grace） | OK（重置 grace + disarm） |
 | `System.SetMode(Auto)` | 需 `AllowAuto` | 需 `AllowAuto` + BUSY | 需 `AllowAuto` + 退出 Link | 需 `AllowAuto` + 退出 Link |
 | `Chassis.SetDrive/SetWheel` | UNSUPPORTED | UNSUPPORTED | NOT_ARMED | OK（超过 `LinkTimeoutMs` 超时） |
 | `System.Reset` | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |
@@ -413,21 +412,9 @@ ioctl mode manual        -> OK；退出 Link + disarm
 GUI/gamepad 通过 `host/internal/link` 使用同一套帧；`gamepad` 发
 `Chassis.SetDrive` 和退出时的 `System.Stop`。
 
-### 8.2 `host/pi4b`
+### 8.2 `host/desktop`（唯一图形地面站）
 
-默认 `-port /dev/serial0`、115200；交互命令与 `ioctl` 相同，另有
-`help`、`q/quit/exit`。每条命令后把刚到达的遥测事件打印一行；没有持续
-后台接收。
-
-### 8.3 `host/gui`
-
-`protocol.py` 是 Go 协议的逐字节镜像（CRC、帧、遥测、速度环载荷）。
-`ui.py`/`pid.py` 使用 `Chassis.SetPID/SetWheel`、`SetSpeedPID/
-SetClosedLoop/SetMaxPulses`、`System.Stop`、`Steering.SetAngle`、
-`Sonar.SetServoAngle`，并提供 **Link+Arm** 一键（背靠背发送
-`SetMode(Link)` + `SetReady(1)`，避免 disarmed Link 超时窗口）、单独
-**Arm** 按钮与速度环调参区；响应结果码显示在连接栏。`simulator.py` 是旧
-9 字节演示，不兼容新固件、仅存档。
+`host/desktop/protocol.py` 与 `host/desktop/relay.py` 是 Go `pkg/protocol` / `pkg/relay` 的逐字节镜像，均纳入 `python3 scripts/gen-protocol.py --check` 强制校验（含 24B/16B 遥测常量与 11 项中继常量）。旧版 `host/gui/` 与 `host/pi4b/` 已归档至 `legacy/host/`，详见 [`host-architecture.md`](host-architecture.md)。
 
 ## 9. 错误处理与重同步
 
@@ -462,10 +449,10 @@ SetClosedLoop/SetMaxPulses`、`System.Stop`、`Steering.SetAngle`、
 
 ## 11. 相关文件
 
-- Go 实现：`pkg/protocol/frame.go`、`commands.go`、`enums.go`、`builders.go`、`telemetry.go`、`mailbox.go`
-- 单一真相源与校验：`pkg/protocol/schema.json`、`scripts/gen-protocol.py`
-- 命令处理：`firmware/comm/commander.go`
+- Go 实现：`pkg/protocol/frame.go`、`commands_gen.go`（自动生成）、`enums.go`、`builders.go`、`telemetry.go`、`mailbox.go`
+- 单一真相源与生成/校验：`pkg/protocol/schema.json`、`scripts/gen-protocol.py`（`--generate` / `--check`）
+- 命令处理：`firmware/comm/{batch,system,chassis,actuators}.go`
 - 权限/状态：`firmware/control/safety.go`
 - 统一传输层与中继：`pkg/transport/`、`pkg/relay/`、`edge/agent/`
-- Python 镜像：`host/desktop/protocol.py`、`host/desktop/relay.py`
+- Python 镜像：`host/desktop/protocol_gen.py`（自动生成）、`host/desktop/protocol.py`、`host/desktop/relay.py`
 - Golden/单元测试：`pkg/protocol/*_test.go`、`firmware/comm/commander_test.go`、`host/desktop/test_protocol.py`

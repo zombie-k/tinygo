@@ -6,12 +6,15 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| `protocol.py` | STM32 v1 串口帧编解码、CRC-8、24B/16B 遥测解析（经 `scripts/gen-protocol.py --check` 校验） |
-| `relay.py` | 与 Go `pkg/relay` 对齐的中继模式 UDP 14B 分片重组与 `MEDIA_FRAME` 编解码（纯标准库，零外部依赖） |
-| `client.py` | 统一客户端 `CarClient`（含 `parse_endpoint`、兼容别名 `SerialClient`）：透明支持 `serial://`（`/dev/ttyUSB0`、`/dev/rfcomm0`）与 `udp://<树莓派IP>:9000` |
-| `autotune.py` | 速度环 FOPDT 辨识 + IMC + 闭环坐标下降自动 PID 整定（支持 `--simulate` 离线验证） |
-| `ground_station.py` | 地面站核心引擎（无 GUI 依赖）：连接管理、150ms Offboard 保活、急停状态机、60s 遥测历史、树莓派中枢控制与 `--demo` 离线仿真 |
-| `dashboard_qt.py` | **原生 Qt 界面本体**（PySide6 / PyQt5 自动兼容）：2D 底盘态势图 + **视觉与树莓派实时渲染** + 示波器 + PID/Auto-Tune + 协议日志 |
+| `protocol_gen.py` | 由 `scripts/gen-protocol.py --generate` 从 `pkg/protocol/schema.json` 自动生成的协议常量 |
+| `protocol.py` | STM32 v1 串口帧编解码、CRC-8、24B/16B 遥测解析（导入 `protocol_gen`，经 `--check` 校验） |
+| `relay.py` | 与 Go `pkg/relay` 对齐的中继模式 UDP 14B 分片重组与 `MEDIA_FRAME` 编解码（常量与 `AgentCmd/Rsp` 字段均纳入 `--check` 校验） |
+| `client.py` | 统一客户端 `CarClient`（`SerialClient` 别名）：拆分 `_lock`/`_tx_lock`、`_conn_gen` 防止异步断连后句柄复活，透明支持 `serial://` 与 `udp://` |
+| `demo_sim.py` | 离线 `--demo` 差速物理与超声/循迹仿真模型（从 `ground_station.py` 剥离） |
+| `autotune.py` | 速度环 FOPDT 辨识 + IMC + 闭环坐标下降自动 PID 整定（支持 `--simulate`；UDP 模式自动发 `OP_SET_OWNER: pc` 抢占控制权） |
+| `ground_station.py` | 地面站核心引擎（无 GUI 依赖）：`_tx_lock` 串行化驾驶/150ms 保活/急停杜绝 TOCTOU、24B 遥测 `pitch_deg` 同步、60s 遥测历史与树莓派中枢控制 |
+| `ui/{qt_compat,styles,widgets,tabs}.py` | Qt 兼容层、QSS 样式与权限推导、4 个 `QPainter` 自绘画布、五大 Tab 布局混入 |
+| `dashboard_qt.py` | **原生 Qt 主窗口编排**：后台异步命令队列 + 急停优先旁路（零 GUI 阻塞）、导出至当前工作目录 |
 | `main.py` / `run.sh` | **统一薄启动入口**：无 Qt 环境可运行 `--self-test`/`--list-ports`，启动窗口时直接调用 `dashboard_qt.py` |
 
 ## 启动方式

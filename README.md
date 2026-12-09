@@ -6,26 +6,26 @@
 
 | 入口 | 说明 |
 |------|------|
-| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器；IWDG 1.5s |
-| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机；IWDG 1.5s |
-| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU（航向保持 PI）；IR；无编码器/转向舵机；IWDG 1.5s |
-| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch15 / Yaw ch14）+ 声呐舵机（ch1）；350mm 超声+IR 门控；IWDG 1.5s |
+| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器；统一 `apprun.RunLoop` + IWDG 2.5s |
+| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机；统一 `apprun.RunLoop` + IWDG 2.5s |
+| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU（航向保持 PI）；IR；无编码器/转向舵机；统一 `apprun.RunLoop` + IWDG 2.5s |
+| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch15 / Yaw ch14）+ 声呐舵机（ch1）；`control/link.go` 统一 350mm 超声（30mm 滞回 + `FLAG_BRAKE`）+ IR 门控；IWDG 2.5s |
 
 ## 目录
 
 ```text
-firmware/app/{akeman,arcade,follow,tt}  装配 + 主循环（package main）
-firmware/internal/apprun     四车共享启动序列、10ms 网格、UART 邮箱、OLED DMA 调度与超声中值滤波
+firmware/app/{akeman,arcade,follow,tt}  声明式薄车入口（仅 config.go + main.go；follow 另挂 gimbal.go，全由 apprun.App 统一驱动）
+firmware/internal/apprun     四车共享运行时：app.go(App/AppSpec/IWDG 2.5s)、peripherals.go、oled_ui.go、32B 有界 UART RX、DrainMailboxWithStop(5槽零覆写)、PS2 指数退避恢复、SonarServo、I2C1 SWRST 自愈
 firmware/board               引脚 + DisableJTAG + STM32 IWDG 硬件看门狗
-firmware/control             混控/PID/速度环/安全/模式/避障（纯包，可 go test）
-firmware/comm                协议 → Action（纯包）
-firmware/driver/*            motor ps2 oled dwt servo sonar line encoder mpu6050 i2cbus
+firmware/control             混控/PID/速度环/安全(Arm/Disarm/Stop)/模式/避障(32位硬件SDIV)/统一 Offboard 防撞门控（纯包，可 go test）
+firmware/comm                按域拆分（batch.go/system.go/chassis.go/actuators.go），防武装劫持与 Stop-wins 批隔离
+firmware/driver/*            motor ps2 oled dwt servo sonar line encoder mpu6050 i2cbus(EnterControl 硬件空闲等待与自愈)
 firmware/examples/*          单外设实机冒烟（含 watchdog_dma / motor_calib / speed_pid_tune）
-pkg/{protocol,relay,transport} 跨端共享库：STM32 串口协议与帧构造（schema.json）、中继 UDP 协议、纯 Go 统一传输层
-edge/agent                   树莓派边缘车端中枢（模式 C 独立运行 / 模式 B 中继 + 可选 `-tags ort` 视觉插件）
-host/{desktop,ioctl,gamepad,bluetooth}  PC 上位机：唯一原生 Qt 地面站（dashboard_qt.py）、CLI、手柄与蓝牙工具
-vision/follow                视觉跟踪算法库 + cmd/preview（PC 可视化调试）
-vision/sim/{sim3d.py,sim3d.html}  Python 版 + 浏览器版 3D 闭环仿真器（均支持 -ws 实时桥接）
+pkg/{protocol,relay,transport} 跨端共享库：schema.json 代码生成（commands_gen.go / protocol_gen.py）、中继 UDP（槽位复用平铺重组器）、纯 Go 统一传输层
+edge/agent                   树莓派边缘车端中枢（模式 C 独立运行 / 模式 B 中继 + 白名单仲裁 + Fail-Closed 遥测看门狗 + 可选 `-tags ort` 视觉插件）
+host/{desktop,ioctl,gamepad,bluetooth}  PC 上位机：唯一原生 Qt 地面站（dashboard_qt.py + demo_sim.py + ui/，异步写队列与急停优先通道）、CLI、手柄与蓝牙工具
+vision/follow                视觉跟踪算法库 + cmd/preview（PC 可视化调试）+ cmd/simstep（纯 Go NDJSON 真相源步进器）
+vision/sim/{sim3d.py,sim3d.html}  Python 版（直连 Go simstep，零重复控制律）+ 浏览器版 3D 闭环仿真器
 legacy/                      旧 app/pkg/sensor 快照
 ```
 
@@ -74,9 +74,9 @@ xdg-open vision/sim/sim3d.html
 | 保留自 bak（`ps2-oled-example-184a`） | 参考自 tinygo-claude |
 |--------------------------------------|----------------------|
 | `driver/ps2`（原 `pkg/remote/playstation.go`） | 目录分层、`pkg/protocol`、TB6612、host 思路 |
-| `driver/oled` + `i2cbus`（原 oleddma） | 遥测 16B 语义、命令表 |
+| `driver/oled` + `i2cbus`（`EnterControl` 抢占 + 硬件 STOP/BUSY 等待与 SWRST 自愈） | 遥测 24B（兼容 16B v1）语义、命令表 |
 | `driver/dwt` + `driver/sonar` DWT 测距 | — |
 | AkeMan 避障状态机思路 | **未**照搬旧 `firmware/examples/*` 为生产入口 |
 
-电机统一 **TB6612FNG**（默认 **20kHz** PWM，STBY 硬件上拉；需先执行 `scripts/patch-tinygo-f103-tick.sh` 将 TinyGo 系统节拍从 TIM4 迁至 TIM1）。
-OLED 仅 DMA 路径（`driver/oled`，带 100ms 墙钟卡死 abort 回退）；已删除会卡死的阻塞轮询实现。
+电机统一 **TB6612FNG**（默认 **20kHz** PWM，STBY 硬件上拉；需先执行 `scripts/patch-tinygo-f103-tick.sh` 将 TinyGo 系统节拍从 TIM4 迁至 TIM1）。四套固件统一使用 4KB 主栈 target（`targets/bluepill-4k.json`）。
+OLED 仅 DMA 路径（`driver/oled`，带 100ms 墙钟卡死 abort 回退）；控制事务统一经 `i2cbus.EnterControl/LeaveControl` 抢占 OLED 并等待物理 STOP/BUSY 空闲，卡死自动触发 `I2C1.SWRST` + 9-clock 恢复。

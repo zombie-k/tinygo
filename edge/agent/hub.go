@@ -38,11 +38,12 @@ type subscriber struct {
 }
 
 const (
-	subscriberTTL      = 3500 * time.Millisecond
-	telemetryStaleTTL  = 1500 * time.Millisecond
-	visionCmdStaleTTL  = 300 * time.Millisecond
-	visionStartupGrace = 600 * time.Millisecond
-	maxUDPPeers        = 32
+	subscriberTTL        = 3500 * time.Millisecond
+	telemetryStaleTTL    = 1500 * time.Millisecond
+	visionCmdStaleTTL    = 300 * time.Millisecond
+	visionStartupGrace   = 600 * time.Millisecond
+	maxUDPPeers          = 32
+	maxSerialConsecError = 10
 )
 
 type stampedVisionCmd struct {
@@ -207,20 +208,40 @@ func (h *Hub) PublishMedia(mf relay.MediaFrame) {
 	}
 }
 
-// Run 启动中枢全部后台协程（串口读回传、视觉控制调度、UDP 收包与媒体广播），直到 ctx 取消。
+// Run 启动中枢全部后台协程（串口读回传、视觉控制调度、UDP 收包与媒体广播），
+// 直到 ctx 取消或串口出现持续不可恢复错误（防 USB 串口热拔出后永久僵尸空转）。
 func (h *Hub) Run(ctx context.Context) error {
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	var fatalErrMu sync.Mutex
+	var fatalErr error
+	setFatal := func(err error) {
+		if err == nil {
+			return
+		}
+		fatalErrMu.Lock()
+		if fatalErr == nil {
+			fatalErr = err
+		}
+		fatalErrMu.Unlock()
+		cancelRun()
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		h.serialRxLoop(ctx)
+		if err := h.serialRxLoop(runCtx); err != nil {
+			setFatal(err)
+		}
 	}()
 
 	if h.vision != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			h.visionDriveLoop(ctx)
+			h.visionDriveLoop(runCtx)
 		}()
 	}
 
@@ -228,21 +249,21 @@ func (h *Hub) Run(ctx context.Context) error {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			h.udpRxLoop(ctx)
+			h.udpRxLoop(runCtx)
 		}()
 		go func() {
 			defer wg.Done()
-			h.mediaTxLoop(ctx)
+			h.mediaTxLoop(runCtx)
 		}()
 	}
 
-	<-ctx.Done()
+	<-runCtx.Done()
 	if h.udpConn != nil {
 		_ = h.udpConn.Close()
 	}
 	wg.Wait()
 	// 退出前确保安全停车：帧间留 15ms 间隔，避免 Stop 与 Mode(RC) 落入 STM32 同一 10ms 批处理被拒（RESULT_BUSY）。
-	if h.car != nil {
+	if h.car != nil && fatalErr == nil {
 		frames := protocol.OffboardStopFrames(h.nextCarSeq)
 		for i, f := range frames {
 			_ = h.sendCarFrame(f)
@@ -251,7 +272,7 @@ func (h *Hub) Run(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return fatalErr
 }
 
 func (h *Hub) nextCarSeq() uint8 {
@@ -291,8 +312,9 @@ func (h *Hub) sendVisionCarFrame(gen uint64, f protocol.Frame) bool {
 	return true
 }
 
-func (h *Hub) serialRxLoop(ctx context.Context) {
+func (h *Hub) serialRxLoop(ctx context.Context) error {
 	var encBuf [protocol.MAX_FRAME]byte
+	consecErr := 0
 	for ctx.Err() == nil {
 		if h.car == nil {
 			time.Sleep(50 * time.Millisecond)
@@ -300,9 +322,22 @@ func (h *Hub) serialRxLoop(ctx context.Context) {
 		}
 		fr, ok, err := h.car.Poll(20 * time.Millisecond)
 		if err != nil {
-			time.Sleep(20 * time.Millisecond)
+			consecErr++
+			if consecErr >= maxSerialConsecError {
+				h.ownerMu.RLock()
+				gen := h.ownerGen
+				h.ownerMu.RUnlock()
+				h.dropVisionToPC(gen)
+				return fmt.Errorf("agent: stm32 serial failed %d consecutive times: %w", consecErr, err)
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(20 * time.Millisecond):
+			}
 			continue
 		}
+		consecErr = 0
 		if !ok {
 			continue
 		}
@@ -320,6 +355,7 @@ func (h *Hub) serialRxLoop(ctx context.Context) {
 			}
 		}
 	}
+	return nil
 }
 
 func (h *Hub) visionDriveLoop(ctx context.Context) {
@@ -387,7 +423,8 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 			tel := h.stm32Tel
 			telAt := h.stm32TelAt
 			h.stm32Mu.RUnlock()
-			if hasTel && (now.Sub(telAt) > telemetryStaleTTL || !tel.OffboardHealthy()) {
+			// 严格 Fail-Closed：宽限期后若从未收到遥测、遥测超时或 STM32 离开 Offboard+Armed，均交还控制权给 PC。
+			if !hasTel || now.Sub(telAt) > telemetryStaleTTL || !tel.OffboardHealthy() {
 				h.dropVisionToPC(gen)
 				continue
 			}
@@ -545,8 +582,8 @@ func (h *Hub) handleProtoTx(raw []byte, raddr *net.UDPAddr) {
 			continue
 		}
 
-		// 2. 控制权仲裁：视觉闭环主导时，拒绝 PC 运动/舵机写命令并回 RESULT_BUSY，只读命令放行。
-		if h.Owner() == relay.OwnerVision && isMotionWriteFrame(fr) {
+		// 2. 控制权仲裁（白名单）：视觉闭环主导时，仅放行明确只读请求，拒绝一切运动/舵机/调参写命令并回 RESULT_BUSY。
+		if h.Owner() == relay.OwnerVision && !isReadOnlyFrame(fr) {
 			h.replyProtoBusy(fr, raddr)
 			continue
 		}
@@ -556,21 +593,19 @@ func (h *Hub) handleProtoTx(raw []byte, raddr *net.UDPAddr) {
 	}
 }
 
-func isMotionWriteFrame(f protocol.Frame) bool {
+func isReadOnlyFrame(f protocol.Frame) bool {
+	if f.Type != protocol.TYPE_REQ {
+		return false
+	}
 	switch f.Dev {
-	case protocol.DEV_CHASSIS:
-		return f.Cmd == protocol.CMD_CHASSIS_DRIVE || f.Cmd == protocol.CMD_CHASSIS_WHEEL
-	case protocol.DEV_STEERING:
-		return f.Cmd == protocol.CMD_STEERING_ANGLE ||
-			f.Cmd == protocol.CMD_STEERING_PULSE ||
-			f.Cmd == protocol.CMD_STEERING_CENTER ||
-			f.Cmd == protocol.CMD_STEERING_GIMBAL
-	case protocol.DEV_SONAR:
-		return f.Cmd == protocol.CMD_SONAR_SET_SERVO
 	case protocol.DEV_SYSTEM:
-		return f.Cmd == protocol.CMD_SYSTEM_SET_MODE ||
-			f.Cmd == protocol.CMD_SYSTEM_SET_READY ||
-			f.Cmd == protocol.CMD_SYSTEM_SET_TELEMETRY
+		return f.Cmd == protocol.CMD_SYSTEM_PING || f.Cmd == protocol.CMD_SYSTEM_STATUS
+	case protocol.DEV_SONAR:
+		return f.Cmd == protocol.CMD_SONAR_READ
+	case protocol.DEV_LINE:
+		return f.Cmd == protocol.CMD_LINE_READ
+	case protocol.DEV_IMU:
+		return f.Cmd == protocol.CMD_IMU_READ_YAW
 	default:
 		return false
 	}
@@ -778,11 +813,22 @@ func (h *Hub) broadcastToSubscribers(ch relay.Channel, payload []byte, videoOnly
 	if err != nil {
 		return
 	}
-	h.udpMu.Lock()
-	defer h.udpMu.Unlock()
+	const burstSize = 8
 	for _, addr := range targets {
-		for _, c := range chunks {
-			_, _ = h.udpConn.WriteToUDP(c, addr)
+		for start := 0; start < len(chunks); start += burstSize {
+			end := start + burstSize
+			if end > len(chunks) {
+				end = len(chunks)
+			}
+			// 按小批次持锁发送，避免大 JPEG 分片连续独占 udpMu 阻塞 ChanProtoRx 遥测与急停 RSP。
+			h.udpMu.Lock()
+			for _, c := range chunks[start:end] {
+				_, _ = h.udpConn.WriteToUDP(c, addr)
+			}
+			h.udpMu.Unlock()
+			if end < len(chunks) && ch == relay.ChanMediaFrame {
+				time.Sleep(250 * time.Microsecond)
+			}
 		}
 	}
 }

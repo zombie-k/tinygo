@@ -1,123 +1,295 @@
 //go:build tinygo
 
-// Command follow 是行人跟随的差速固件：组装电机、超声（三点中值滤波）、红外、
-// PS2、PCA9685 云台与共享 apprun 运行时，并启用 IWDG 硬件看门狗。
+// Command follow 是行人跟随差速固件入口：复用 apprun.App 通用运行时，仅挂载二维云台特化扩展。
 package main
 
 import (
-	"machine"
-	"time"
-
-	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/comm"
 	"github.com/zombie-k/tinygo/firmware/control"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
+	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/internal/apprun"
-	"github.com/zombie-k/tinygo/pkg/protocol"
+	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
 var (
-	uart = pins.UART
-	led  = pins.LED
+	app apprun.App
 
-	// 常驻状态与收发缓冲放在静态 BSS，避免压入主 goroutine 栈帧。
-	appState   control.State
-	appMailbox protocol.Mailbox
-	appHandler comm.Handler
-	appFrames  [comm.MAX_BATCH]protocol.Frame
-	appBatch   comm.Batch
+	// 二维云台状态（目标角 + 10ms 平滑当前角）；pitchPulse 仅用于上位机脉宽直测模式。
+	gimbal    = NewGimbal()
+	gimbalCfg = GimbalConfig{
+		PitchMin:        PITCH_MIN_DEG,
+		PitchMax:        PITCH_MAX_DEG,
+		PitchTrim:       PITCH_TRIM_DEG,
+		PitchInvert:     PITCH_INVERT,
+		YawMin:          YAW_MIN_DEG,
+		YawMax:          YAW_MAX_DEG,
+		YawTrim:         YAW_TRIM_DEG,
+		YawInvert:       YAW_INVERT,
+		SlewDegPerTick:  GIMBAL_SLEW_DEG_PER_TICK,
+		ManualStepTicks: GIMBAL_MANUAL_STEP_TICKS,
+	}
+	pitchPulse   bool
+	pitchPulseNs int32
+	pitchCached  bool
+	lastPitchKey int32
+	yawCached    bool
+	lastYawKey   int32
+
+	followExt = apprun.AppExtension{
+		OnSetup:          onGimbalSetup,
+		OnClearOverrides: onGimbalClearOverrides,
+		OnApplyDrive:     onGimbalApplyDrive,
+		OnApplyAction:    onGimbalApplyAction,
+		ServoTelemetry:   gimbalTelemetry,
+		DrawOLED:         drawFollowOLED,
+	}
+
+	spec = apprun.AppSpec{
+		Name:                  "Follow",
+		Version:               FIRMWARE_VERSION,
+		BootBanner:            "\r\n[STM32] follow firmware booting\r\n",
+		BootOLED:              "follow boot",
+		Pins:                  pins,
+		Config:                cfg,
+		MotorCalib:            motorCalib,
+		MotorHasSTBY:          MOTOR_HAS_STBY,
+		HasLine:               false,
+		HasIR:                 true,
+		HasSonarServoPWM:      HasSonarServoPWM,
+		SonarServoChan:        sonarChannel,
+		PauseOLEDOnAvoid:      false,
+		PS2ReadTicks:          PS2_READ_TICKS,
+		IRReadTicks:           IR_READ_TICKS,
+		SonarTriggerTicks:     SONAR_TRIGGER_TICKS,
+		EncoderReadTicks:      ENCODER_READ_TICKS,
+		PS2ReconfigIntervalMs: PS2_RECONFIG_INTERVAL_MS,
+		PS2FailLimit:          PS2_FAIL_LIMIT,
+		TelemetryIntervalMs:   TELEMETRY_INTERVAL_MS,
+		DrawIntervalMs:        DRAW_INTERVAL_MS,
+		FlushIntervalMs:       FLUSH_INTERVAL_MS,
+		DMAAbortMs:            DMA_ABORT_MS,
+		SonarServoBaseMs:      SONAR_SERVO_BASE_MS,
+		SonarServoMsPerDeg:    SONAR_SERVO_MS_PER_DEG,
+		SonarMuteMaxMs:        SONAR_MUTE_MAX_MS,
+		Ext:                   &followExt,
+	}
 )
 
 func init() {
-	board.DisableJTAG()
-	for _, p := range [...]machine.Pin{pins.AIN1, pins.AIN2, pins.BIN1, pins.BIN2} {
-		p.Configure(machine.PinConfig{Mode: machine.PinOutput})
-		p.Low()
-	}
-	uart.Configure(machine.UARTConfig{BaudRate: 115200})
-	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	led.High()
+	apprun.EarlyInit(pins)
 }
 
 func main() {
-	apprun.BootSequence(uart, led, "\r\n[STM32] follow firmware booting\r\n")
+	app.Run(&spec)
+}
 
-	setup()
-	configurePS2()
+func onGimbalSetup(p *apprun.Peripherals) {
+	pOut, yOut := gimbal.Step(gimbalCfg)
+	writePitchAngle(p, pOut)
+	writeYawAngle(p, yOut)
+}
 
-	appState = control.NewState(cfg)
-	go uartReceiverTask(&appMailbox)
+func onGimbalClearOverrides() {
+	pitchPulse = false
+	gimbal.Center()
+}
 
-	// 标称 1500ms（按 STM32F103 LSI 最快 60kHz 仍保证 ≥1000ms 余量）。
-	board.EnableWatchdog(1500)
-
-	grid := apprun.NewTickGrid(10 * time.Millisecond)
-	var tick uint32
-	lastTelemetryMs := int64(-TELEMETRY_INTERVAL_MS)
-
-	for {
-		nowMs := grid.Next()
-		board.FeedWatchdog()
-
-		in := ReadInputs(tick, nowMs)
-
-		n := apprun.DrainMailbox(&appMailbox, &appFrames)
-
-		appHandler.HandleBatchInto(&appBatch, appFrames[:n], &appState, cfg, nowMs)
-		in.Host = appBatch.Host
-		in.SuppressStart = appBatch.Stop
-
-		// 门控改的是这一拍交给 Update 的油门/轮速，不改 comm 里锁存的原命令。
-		// DriveSet 与 WheelSet 均须过门控，避免直控轮速绕过超声急停与前向 IR 保护。
-		obstacle := false
-		if appState.Mode == control.MODE_OFFBOARD {
-			if in.Host.WheelSet {
-				l, r, hit := GateWheel(in.Host.Left, in.Host.Right,
-					in.IRLeft, in.IRRight, in.SonarMM, in.SonarValid,
-					cfg.IRThrottleLimit, cfg.ObstacleDistThresholdMM)
-				in.Host.Left = l
-				in.Host.Right = r
-				obstacle = hit
-			} else if in.Host.DriveSet {
-				th, turn, hit := GateDrive(in.Host.Throttle, in.Host.Turn,
-					in.IRLeft, in.IRRight, in.SonarMM, in.SonarValid,
-					cfg.IRThrottleLimit, cfg.ObstacleDistThresholdMM)
-				in.Host.Throttle = th
-				in.Host.Turn = turn
-				obstacle = hit
+func onGimbalApplyDrive(p *apprun.Peripherals, st *control.State, in control.Inputs, _ control.DriveFrame) {
+	switch st.Mode {
+	case control.MODE_RC:
+		if in.PS2.Attempted && in.PS2.Present {
+			if in.PS2.Buttons&gimbalDPadMask != 0 || in.PS2.Pressed&gimbalCenterMask != 0 {
+				pitchPulse = false
 			}
+			gimbal.UpdateManual(in.PS2.Buttons, in.PS2.Pressed, gimbalCfg)
 		}
-
-		prevArmed, prevMode := appState.Armed, appState.Mode
-		frame := control.Update(&appState, in, cfg, nowMs)
-		if obstacle {
-			frame.Flags |= control.FLAG_OBSTACLE
-		}
-
-		stopped := appBatch.Stop || frame.Flags&control.FLAG_STOPPED != 0
-		if stopped {
-			clearHostOverrides()
-		}
-		ApplyDrive(&appState, frame)
-		if !stopped && appState.Armed == prevArmed && appState.Mode == prevMode {
-			for i := 0; i < appBatch.ActionN; i++ {
-				ApplyAction(appBatch.Actions[i])
-			}
-		}
-		if appBatch.ReplyN > 0 {
-			flushReplies(&appBatch)
-		}
-		servicePS2Recovery(nowMs, appState.Armed)
-		if nowMs-lastTelemetryMs >= TELEMETRY_INTERVAL_MS {
-			lastTelemetryMs = nowMs
-			if appState.TelemetryEnabled {
-				SendTelemetry(&appState, telemetrySeq)
-				telemetrySeq++
-			}
-		}
-		ServiceDisplay(nowMs, &appState)
-		if tick%50 == 0 {
-			led.Set(!led.Get())
-		}
-		tick++
+	case control.MODE_OFFBOARD:
+	default:
+		pitchPulse = false
+		gimbal.Center()
 	}
+
+	pOut, yOut := gimbal.Step(gimbalCfg)
+	if pitchPulse && control.HostAllows(st, control.PERM_TUNE) {
+		writePitchPulse(p, pitchPulseNs)
+	} else {
+		writePitchAngle(p, pOut)
+	}
+	writeYawAngle(p, yOut)
+}
+
+func onGimbalApplyAction(p *apprun.Peripherals, a comm.Action) bool {
+	switch a.Kind {
+	case comm.ACTION_STEERING_ANGLE:
+		pitchPulse = false
+		gimbal.SetTargetPitch(int(a.A), gimbalCfg)
+		return true
+	case comm.ACTION_STEERING_PULSE:
+		pitchPulse = true
+		pitchPulseNs = clampPitchPulse(a.A)
+		deg := int((pitchPulseNs - 500_000) * 180 / 2_000_000)
+		if gimbalCfg.PitchInvert {
+			deg = 180 - deg
+		}
+		gimbal.SyncPitch(deg-gimbalCfg.PitchTrim, gimbalCfg)
+		writePitchPulse(p, pitchPulseNs)
+		return true
+	case comm.ACTION_STEERING_CENTER:
+		pitchPulse = false
+		gimbal.Center()
+		return true
+	case comm.ACTION_GIMBAL_ANGLE:
+		pitchPulse = false
+		gimbal.SetTargetPitch(int(a.A), gimbalCfg)
+		gimbal.SetTargetYaw(int(a.B), gimbalCfg)
+		return true
+	default:
+		return false
+	}
+}
+
+func gimbalTelemetry(base apprun.ServoSnapshot) apprun.ServoSnapshot {
+	base.PitchDeg = uint8(clampInt(gimbal.CurPitch, 0, 180))
+	base.YawDeg = uint8(clampInt(gimbal.CurYaw, 0, 180))
+	base.HasGimbalYaw = true
+	return base
+}
+
+func clampPitchPulse(pulseNs int32) int32 {
+	if pulseNs < PITCH_MIN_PULSE_NS {
+		return PITCH_MIN_PULSE_NS
+	}
+	if pulseNs > PITCH_MAX_PULSE_NS {
+		return PITCH_MAX_PULSE_NS
+	}
+	return pulseNs
+}
+
+func writePitchAngle(p *apprun.Peripherals, angle int) {
+	if p.Servos == nil {
+		return
+	}
+	angle = clampInt(angle, 0, 180)
+	key := int32(angle)
+	if pitchCached && !pitchPulse && key == lastPitchKey {
+		return
+	}
+	if !i2cbus.EnterControl() {
+		return
+	}
+	p.Servos.SetAngle(pitchChannel, angle)
+	i2cbus.LeaveControl()
+	lastPitchKey = key
+	pitchCached = true
+}
+
+func writePitchPulse(p *apprun.Peripherals, pulseNs int32) {
+	if p.Servos == nil {
+		return
+	}
+	pulseNs = clampPitchPulse(pulseNs)
+	pitchPulseNs = pulseNs
+	if pitchCached && pitchPulse && pulseNs == lastPitchKey {
+		return
+	}
+	if !i2cbus.EnterControl() {
+		return
+	}
+	p.Servos.SetPulse(pitchChannel, pulseNs)
+	i2cbus.LeaveControl()
+	lastPitchKey = pulseNs
+	pitchCached = true
+}
+
+func writeYawAngle(p *apprun.Peripherals, angle int) {
+	if p.Servos == nil {
+		return
+	}
+	angle = clampInt(angle, 0, 180)
+	key := int32(angle)
+	if yawCached && key == lastYawKey {
+		return
+	}
+	if !i2cbus.EnterControl() {
+		return
+	}
+	p.Servos.SetAngle(yawChannel, angle)
+	i2cbus.LeaveControl()
+	lastYawKey = key
+	yawCached = true
+}
+
+func drawFollowOLED(d *oled.Device, st *control.State, spec *apprun.AppSpec, p *apprun.Peripherals) {
+	d.Clear()
+	in := p.LastInputs
+	frame := p.LastFrame
+	var buf [64]byte
+
+	line := buf[:0]
+	line = append(line, spec.Name...)
+	line = append(line, ' ')
+	line = append(line, apprun.ModeName(st.Mode)...)
+	line = append(line, ' ')
+	line = append(line, apprun.ArmedName(st.Armed)...)
+	d.ShowLineBytes(0, line)
+
+	line = buf[:0]
+	line = append(line, "D:"...)
+	line = apprun.AppendDistance(line, in)
+	line = append(line, " IR:"...)
+	line = apprun.AppendBit(line, in.IRLeft)
+	line = append(line, '/')
+	line = apprun.AppendBit(line, in.IRRight)
+	d.ShowLineBytes(1, line)
+
+	line = buf[:0]
+	line = append(line, "Thr:"...)
+	line = textfmt.AppendItoa(line, int(frame.Throttle))
+	line = append(line, " Trn:"...)
+	line = textfmt.AppendItoa(line, int(frame.Turn))
+	d.ShowLineBytes(2, line)
+
+	line = buf[:0]
+	line = append(line, "Pit:"...)
+	if pitchPulse {
+		line = textfmt.AppendItoa(line, int(pitchPulseNs/1000))
+		line = append(line, "us"...)
+	} else {
+		line = textfmt.AppendItoa(line, gimbal.CurPitch)
+	}
+	line = append(line, " Obs:"...)
+	line = apprun.AppendBit(line, frame.Flags&control.FLAG_OBSTACLE != 0)
+	d.ShowLineBytes(3, line)
+
+	line = buf[:0]
+	line = append(line, "Enc L:"...)
+	line = textfmt.AppendItoa(line, int(p.Enc.CPSL))
+	line = append(line, " R:"...)
+	line = textfmt.AppendItoa(line, int(p.Enc.CPSR))
+	d.ShowLineBytes(4, line)
+
+	line = buf[:0]
+	line = append(line, "PS2:"...)
+	line = apprun.AppendBit(line, p.PS2.OK)
+	line = append(line, " Link:"...)
+	line = apprun.AppendBit(line, st.Mode == control.MODE_OFFBOARD)
+	line = append(line, " FS:"...)
+	line = apprun.AppendBit(line, st.Failsafe)
+	d.ShowLineBytes(5, line)
+
+	line = buf[:0]
+	line = append(line, spec.Version...)
+	line = append(line, ' ')
+	line = append(line, apprun.ReasonName(st.Reason)...)
+	line = append(line, " CL:"...)
+	line = apprun.AppendBit(line, st.Speed.Enabled())
+	d.ShowLineBytes(6, line)
+
+	line = buf[:0]
+	line = append(line, "Yaw:"...)
+	line = textfmt.AppendItoa(line, gimbal.CurYaw)
+	line = append(line, " Son:"...)
+	line = textfmt.AppendItoa(line, int(p.SonarSrv.LastAngle))
+	d.ShowLineBytes(7, line)
 }

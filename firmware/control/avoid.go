@@ -419,15 +419,26 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 	// 仅在 Yaw 变化或间隔 >=20ms 时更新，兼容 20ms MPU 采样与偶发 OLED DMA 保持拍，避免 0/2ω 锯齿。
 	if yawDtMs := in.NowMs - st.CruiseLastYawMs; yawDtMs > 0 && (in.YawCentiDeg != st.CruiseLastYaw || yawDtMs >= 20) {
 		if yawDtMs <= 200 {
-			rawRate := int64(in.YawCentiDeg-st.CruiseLastYaw) * int64(sign) * 1000 / yawDtMs
-			const maxRate int64 = 50000 // 限幅 ±500°/s
-			if rawRate > maxRate {
+			const maxRate int32 = 50000 // 限幅 ±500°/s
+			dyaw := (in.YawCentiDeg - st.CruiseLastYaw) * sign
+			var rawRate int32
+			switch {
+			case dyaw > 20000:
 				rawRate = maxRate
-			} else if rawRate < -maxRate {
+			case dyaw < -20000:
 				rawRate = -maxRate
+			default:
+				// dyaw ∈ [-20000, 20000]，×1000 ≤ 2e7 严格落入 int32，使用硬件 SDIV 避免 64 位软除法。
+				rawRate = (dyaw * 1000) / int32(yawDtMs)
+				if rawRate > maxRate {
+					rawRate = maxRate
+				} else if rawRate < -maxRate {
+					rawRate = -maxRate
+				}
 			}
-			const tauMs int64 = 40
-			st.CruiseYawRate = int32((int64(st.CruiseYawRate)*tauMs + rawRate*yawDtMs) / (tauMs + yawDtMs))
+			const tauMs int32 = 40
+			dt32 := int32(yawDtMs)
+			st.CruiseYawRate = (st.CruiseYawRate*tauMs + rawRate*dt32) / (tauMs + dt32)
 		} else {
 			st.CruiseYawRate = 0
 		}
@@ -453,49 +464,80 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 	}
 
 	// 统一在毫转向（×1000）精度下累加 P / I / D，避免三项各自整除截断丢失最多 ~3 个单位纠偏量。
-	pMilli := (int64(err) * int64(cfg.HeadingHoldKp)) / 10
+	// 中间乘积按 int32 安全范围裁剪（最大有效输出 ±maxTurn*1000 ≤ ±100000），全程使用硬件 int32 SDIV。
+	const clampMilli int32 = 200_000
+	pProd := int64(err) * int64(cfg.HeadingHoldKp)
+	var pMilli int32
+	switch {
+	case pProd >= int64(clampMilli)*10:
+		pMilli = clampMilli
+	case pProd <= -int64(clampMilli)*10:
+		pMilli = -clampMilli
+	default:
+		pMilli = int32(pProd) / 10
+	}
 
 	// 微分阻尼（Derivative on Measurement）：车头向右甩（yawRate>0）时输出负向阻尼提前刹停摆头，
 	// 即使刚进入角度死区也持续压制残余角速度，避免冲出死区另一侧形成左右甩尾。
-	var dMilli int64
+	var dMilli int32
 	if cfg.HeadingHoldKd > 0 {
-		dMilli = -(int64(st.CruiseYawRate) * int64(cfg.HeadingHoldKd)) / 100
+		dProd := int64(st.CruiseYawRate) * int64(cfg.HeadingHoldKd)
+		switch {
+		case dProd >= int64(clampMilli)*100:
+			dMilli = -clampMilli
+		case dProd <= -int64(clampMilli)*100:
+			dMilli = clampMilli
+		default:
+			dMilli = -(int32(dProd) / 100)
+		}
 	}
 
-	var iMilli int64
+	var iMilli int32
 	if cfg.HeadingHoldKi > 0 {
-		iLimit := int64(maxTurn) / 2
+		iLimit := int32(maxTurn) / 2
 		if iLimit < 1 && maxTurn > 0 {
 			iLimit = 1
 		}
-		maxInt := iLimit * 1_000_000 / int64(cfg.HeadingHoldKi)
-		curIMilli := (st.CruiseIntegral * int64(cfg.HeadingHoldKi)) / 1000
+		maxInt := (iLimit * 1_000_000) / cfg.HeadingHoldKi
+		curIMilli := (int32(st.CruiseIntegral) * cfg.HeadingHoldKi) / 1000
 		preTotalMilli := pMilli + curIMilli + dMilli
-		maxTurnMilli := int64(maxTurn) * 1000
+		maxTurnMilli := int32(maxTurn) * 1000
 		// 条件抗饱和：输出已顶到 ±maxTurn 且误差继续推向饱和侧时冻结积分，避免超调反推。
 		if err != 0 && !(preTotalMilli >= maxTurnMilli && err > 0) && !(preTotalMilli <= -maxTurnMilli && err < 0) {
-			nextInt := st.CruiseIntegral + int64(err)*dtMs/10
-			if nextInt > maxInt {
-				nextInt = maxInt
-			} else if nextInt < -maxInt {
-				nextInt = -maxInt
+			incProd := int64(err) * dtMs
+			var inc int32
+			switch {
+			case incProd >= int64(maxInt)*10:
+				inc = maxInt
+			case incProd <= -int64(maxInt)*10:
+				inc = -maxInt
+			default:
+				inc = int32(incProd) / 10
+			}
+			nextInt := st.CruiseIntegral + int64(inc)
+			if nextInt > int64(maxInt) {
+				nextInt = int64(maxInt)
+			} else if nextInt < -int64(maxInt) {
+				nextInt = -int64(maxInt)
 			}
 			st.CruiseIntegral = nextInt
 		}
-		iMilli = (st.CruiseIntegral * int64(cfg.HeadingHoldKi)) / 1000
+		// st.CruiseIntegral ∈ [-maxInt, maxInt]，乘以 HeadingHoldKi 严格 ≤ iLimit*1e6 ≤ 5e7，落入 int32。
+		iMilli = (int32(st.CruiseIntegral) * cfg.HeadingHoldKi) / 1000
 	}
 
 	totalMilli := pMilli + iMilli + dMilli
-	var total int64
+	maxTurnMilli := int32(maxTurn) * 1000
+	if totalMilli > maxTurnMilli {
+		totalMilli = maxTurnMilli
+	} else if totalMilli < -maxTurnMilli {
+		totalMilli = -maxTurnMilli
+	}
+	var total int32
 	if totalMilli >= 0 {
 		total = (totalMilli + 500) / 1000
 	} else {
 		total = (totalMilli - 500) / 1000
-	}
-	if total > int64(maxTurn) {
-		total = int64(maxTurn)
-	} else if total < -int64(maxTurn) {
-		total = -int64(maxTurn)
 	}
 	return int16(total)
 }

@@ -1,6 +1,6 @@
 # 3D 行人跟随闭环仿真器（Python 版 & 浏览器 HTML 版）
 
-本目录提供两套**功能 1:1 对齐**的 3D 闭环仿真器，均完整复现 `vision/follow/law.go`、`firmware/app/follow/gate.go`（350mm 超声急停）与 `firmware/control/actuator.go`（`ArcadeMix`），并支持与 Ubuntu PC 实景检测程序 `cmd/preview -ws :8765` 实时联动：
+本目录提供两套 3D 闭环仿真器：Python 版 `sim_core.py` 已删除手写控制律副本，直接通过 NDJSON 桥接调用 Go 生产控制律 `vision/follow/cmd/simstep`（单一真相源），默认参数与 `vision/follow/params.go` 对齐（`VFOV = 33.1°`、`Pitch = [15°, 175°]`、`PitchMaxDegPerSec = 60°/s`），复现 `firmware/control/link.go` 350mm 超声急停与 `ArcadeMix`，并支持与 Ubuntu PC 实景检测程序 `vision/follow/cmd/preview -ws :8765` 实时联动：
 
 | 文件 | 运行方式 | 特点 |
 |------|----------|------|
