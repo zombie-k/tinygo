@@ -30,54 +30,56 @@ type visionHooks interface {
 	ResetTracker()
 }
 
+// subscriber 记录单个通过 UDP 接入的 PC 地面站对端及其视频订阅偏好。
 type subscriber struct {
-	addr        *net.UDPAddr
-	wantVideo   bool
-	jpegQuality int
-	lastSeen    time.Time
+	addr        *net.UDPAddr // PC 地面站 UDP 源地址（用于下行回推协议帧、Agent 状态与媒体流）
+	wantVideo   bool         // 是否订阅同步 JPEG+Meta 视觉流；全部订阅者为 false 时车端零 JPEG 编码开销
+	jpegQuality int          // 期望 JPEG 压缩质量（1..100，当前作为客户端请求元数据保留）
+	lastSeen    time.Time    // 最近一次收到该对端任意合法 UDP 包的时间，超 subscriberTTL 自动清理
 }
 
 const (
-	subscriberTTL        = 3500 * time.Millisecond
-	telemetryStaleTTL    = 1500 * time.Millisecond
-	visionCmdStaleTTL    = 300 * time.Millisecond
-	visionStartupGrace   = 600 * time.Millisecond
-	maxUDPPeers          = 32
-	maxSerialConsecError = 10
+	subscriberTTL        = 3500 * time.Millisecond // UDP 订阅者失活剔除超时（对端 1s 保活，容忍 3 次丢包）
+	telemetryStaleTTL    = 1500 * time.Millisecond // STM32 遥测保鲜期；超时视作链路未知并拒绝视觉继续驱动（fail-closed）
+	visionCmdStaleTTL    = 300 * time.Millisecond  // 视觉最新控制指令有效期；推理卡顿超此时长自动归零停稳
+	visionStartupGrace   = 600 * time.Millisecond  // 切入 OwnerVision 后的起步宽限期，允许首帧推理尚未产出
+	maxUDPPeers          = 32                      // 允许同时登记的最大 UDP 订阅对端数，防匿名包耗尽内存
+	maxSerialConsecError = 10                      // 串口连续 Poll 错误上限；达到后退出进程交由 systemd/上层重启
 )
 
+// stampedVisionCmd 封装视觉线程产出的最新一拍控制指令及其生成时刻（用于 300ms 陈旧度判定）。
 type stampedVisionCmd struct {
-	cmd follow.Command
-	at  time.Time
+	cmd follow.Command // 视觉控制律输出的油门、转向与二维云台目标角
+	at  time.Time      // 指令生成时间戳（零值表示尚未产出有效视觉指令）
 }
 
 // Hub 是运行在树莓派上的唯一车端中枢，同时支持：
 //   - 模式 C（树莓派直连 STM32 独立运行）：listenAddr="" 或无 PC 订阅时零 JPEG 编码、零 UDP 发包；
 //   - 模式 B（PC 经 UDP 接入树莓派）：双向透传 pkg/protocol、仲裁控制权（pc / vision）、异步广播 Meta+JPEG。
 type Hub struct {
-	car    stm32Port
-	carMu  sync.Mutex
-	vision visionHooks
+	car    stm32Port   // STM32 串口传输接口（由 carMu 串行化写入）
+	carMu  sync.Mutex  // 保护 car.Send 写入串行化，防止多协程交错破坏串口帧边界
+	vision visionHooks // 可选视觉插件在线调参/复位钩子（纯透传模式下为 nil）
 
-	udpConn *net.UDPConn
-	udpMu   sync.Mutex
-	udpSeq  atomic.Uint32
-	subMu   sync.RWMutex
-	subs    map[string]*subscriber
+	udpConn *net.UDPConn           // UDP 监听套接字（模式 C 无网络监听时为 nil）
+	udpMu   sync.Mutex             // 保护 udpConn.WriteToUDP 写入串行化（媒体分片发送每 8 片锁外让步）
+	udpSeq  atomic.Uint32          // UDP 分片外层 FrameID 单调递增计数器
+	subMu   sync.RWMutex           // 保护 subs 订阅者表
+	subs    map[string]*subscriber // 活跃 UDP 对端表（key 为 addr.String()，上限 maxUDPPeers）
 
-	ownerMu         sync.RWMutex
-	owner           relay.Owner
-	ownerGen        uint64
-	visionLinkReady bool
+	ownerMu         sync.RWMutex // 保护 owner / ownerGen / visionLinkReady 控制权状态
+	owner           relay.Owner  // 当前 STM32 运动控制权归属（OwnerPC 或 OwnerVision）
+	ownerGen        uint64       // 控制权切换代次，防止视觉发包协程在切权竞态中把旧控制帧误写到串口
+	visionLinkReady bool         // 视觉主导下是否已完成对 STM32 的 Offboard + Arm 握手
 
-	stm32Mu     sync.RWMutex
-	stm32Tel    protocol.Telemetry
-	stm32TelAt  time.Time
-	hasSTM32Tel bool
+	stm32Mu     sync.RWMutex       // 保护最近一帧 STM32 遥测快照
+	stm32Tel    protocol.Telemetry // 最近一次从 STM32 解码的 24B 遥测数据
+	stm32TelAt  time.Time          // 最近一次收到 STM32 遥测的本地时刻（供 telemetryStaleTTL 判定）
+	hasSTM32Tel bool               // 启动后是否收到过至少一帧 STM32 遥测
 
-	visionCmdSlot capture.Slot[stampedVisionCmd]
-	mediaSlot     capture.Slot[relay.MediaFrame]
-	mediaNotify   chan struct{}
+	visionCmdSlot capture.Slot[stampedVisionCmd] // 无锁最新帧槽：视觉推理线程写，100ms 驱动循环读
+	mediaSlot     capture.Slot[relay.MediaFrame] // 无锁最新帧槽：视觉线程写最新 JPEG+Meta，UDP 媒体发送协程读
+	mediaNotify   chan struct{}                  // 容量 1 的非阻塞信号量，唤醒 UDP 媒体广播协程
 }
 
 // NewHub 创建车端中枢。hasVision 为真时默认由树莓派视觉闭环主导（OwnerVision），否则为 PC 中继（OwnerPC）。

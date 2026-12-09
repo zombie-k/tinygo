@@ -28,66 +28,70 @@ import (
 
 // Frame 是通过实时桥接服务推送给 3D 仿真器（sim3d.html / sim3d.py）的单帧 JSON 载荷。
 type Frame struct {
-	TimestampMs int64       `json:"ts_ms"`
-	FrameW      int         `json:"frame_w"`
-	FrameH      int         `json:"frame_h"`
-	FPS         float64     `json:"fps"`
-	InferMs     float64     `json:"infer_ms"`
-	Cmd         Cmd         `json:"cmd"`
-	Decision    Decision    `json:"decision"`
-	Boxes       []Box       `json:"boxes"`
-	Params      FrameParams `json:"params"`
+	TimestampMs int64       `json:"ts_ms"`    // 本帧采样的 Unix 毫秒时间戳
+	FrameW      int         `json:"frame_w"`  // 原始相机图像宽度（像素）
+	FrameH      int         `json:"frame_h"`  // 原始相机图像高度（像素）
+	FPS         float64     `json:"fps"`      // 实时视觉处理帧率（帧/秒）
+	InferMs     float64     `json:"infer_ms"` // 单帧检测器推理耗时（ms）
+	Cmd         Cmd         `json:"cmd"`      // 本帧输出给底盘与二维云台的控制指令
+	Decision    Decision    `json:"decision"` // 跟随控制律内部状态与误差/估距诊断快照
+	Boxes       []Box       `json:"boxes"`    // 检测器本帧输出的全部候选框
+	Params      FrameParams `json:"params"`   // 3D 渲染器重建视角与测距几何所需的关键参数
 }
 
+// Cmd 是桥接帧中的底盘与云台控制指令序列化结构。
 type Cmd struct {
-	Throttle int8 `json:"throttle"`
-	Turn     int8 `json:"turn"`
-	Pitch    int  `json:"pitch"`
-	YawSet   bool `json:"yaw_set,omitempty"`
-	Yaw      int  `json:"yaw"`
+	Throttle int8 `json:"throttle"`          // 底盘油门 [-100,100]
+	Turn     int8 `json:"turn"`              // 底盘转向 [-100,100]（右为正）
+	Pitch    int  `json:"pitch"`             // 云台俯仰目标角（0..180°）
+	YawSet   bool `json:"yaw_set,omitempty"` // 是否启用水平云台轴
+	Yaw      int  `json:"yaw"`               // 云台水平目标角（0..180°，90° 正前）
 }
 
+// Box 是桥接帧中的像素检测框序列化结构（原点在画面左上角）。
 type Box struct {
-	X     float64 `json:"x"`
-	Y     float64 `json:"y"`
-	W     float64 `json:"w"`
-	H     float64 `json:"h"`
-	Score float64 `json:"score"`
+	X     float64 `json:"x"`     // 左上角 X 像素坐标
+	Y     float64 `json:"y"`     // 左上角 Y 像素坐标
+	W     float64 `json:"w"`     // 框宽（像素）
+	H     float64 `json:"h"`     // 框高（像素）
+	Score float64 `json:"score"` // 置信度 [0,1]
 }
 
+// Decision 是桥接帧中的跟踪控制律诊断快照（与 follow.Decision 1:1 映射）。
 type Decision struct {
-	State            string  `json:"state"`
-	Mode             string  `json:"mode"`
-	HasSelected      bool    `json:"has_selected"`
-	SelectedIndex    int     `json:"selected_index"`
-	Selected         Box     `json:"selected"`
-	TrackLocked      bool    `json:"track_locked"`
-	HorizErr         float64 `json:"horiz_err"`
-	VertErr          float64 `json:"vert_err"`
-	HeightRatio      float64 `json:"height_ratio"`
-	BoxDistMM        float64 `json:"box_dist_mm"`
-	PitchDistMM      float64 `json:"pitch_dist_mm"`
-	DistDisagree     bool    `json:"dist_disagree"`
-	BottomClipped    bool    `json:"bottom_clipped"`
-	TopClipped       bool    `json:"top_clipped"`
-	PitchMoved       bool    `json:"pitch_moved"`
-	YawMoved         bool    `json:"yaw_moved"`
-	YawOffsetDeg     float64 `json:"yaw_offset_deg"`
-	ChassisYawErrDeg float64 `json:"chassis_yaw_err_deg"`
+	State            string  `json:"state"`               // 状态机状态：TRACK / VETO / HOLD / RETURN / IDLE
+	Mode             string  `json:"mode"`                // 当前跟踪协同模式：chassis / gimbal / cascade
+	HasSelected      bool    `json:"has_selected"`        // 本帧是否选中了有效目标
+	SelectedIndex    int     `json:"selected_index"`      // 选中框在 Boxes 中的下标（-1 表示无）
+	Selected         Box     `json:"selected"`            // 经 One-Euro 滤波后的选中目标框
+	TrackLocked      bool    `json:"track_locked"`        // 是否命中上一目标框的 IoU 连续性锁存
+	HorizErr         float64 `json:"horiz_err"`           // 过死区后的归一化水平误差 [-1,1]（右为正）
+	VertErr          float64 `json:"vert_err"`            // 过死区后的归一化垂直误差 [-1,1]（下为正）
+	HeightRatio      float64 `json:"height_ratio"`        // 目标框高占画幅高比例 h/FrameH
+	BoxDistMM        float64 `json:"box_dist_mm"`         // 针孔模型框高估距（mm，<=0 无效）
+	PitchDistMM      float64 `json:"pitch_dist_mm"`       // 云台俯仰角三角估距（mm，<=0 无效）
+	DistDisagree     bool    `json:"dist_disagree"`       // 双估距是否不一致（触发防误检 VETO 参考）
+	BottomClipped    bool    `json:"bottom_clipped"`      // 框底边是否贴近画幅底（脚部出画）
+	TopClipped       bool    `json:"top_clipped"`         // 框顶边是否贴近画幅顶（头部出画）
+	PitchMoved       bool    `json:"pitch_moved"`         // 本帧俯仰角是否发生变化
+	YawMoved         bool    `json:"yaw_moved"`           // 本帧水平角是否发生变化
+	YawOffsetDeg     float64 `json:"yaw_offset_deg"`      // 云台相对车头的有符号水平偏角（度，右为正）
+	ChassisYawErrDeg float64 `json:"chassis_yaw_err_deg"` // 串级外环过死区后的底盘追随偏航角误差（度）
 }
 
+// FrameParams 是 3D 可视化前端还原相机视锥、地面投影与死区框所需的控制参数子集。
 type FrameParams struct {
-	CamHeightMM    float64 `json:"cam_height_mm"`
-	PersonHeightMM float64 `json:"person_height_mm"`
-	TorsoCenterMM  float64 `json:"torso_center_mm"`
-	VFOVDeg        float64 `json:"vfov_deg"`
-	LevelPitch     int     `json:"level_pitch"`
-	PitchSign      float64 `json:"pitch_sign"`
-	ForwardYaw     int     `json:"forward_yaw"`
-	YawSign        float64 `json:"yaw_sign"`
-	YawEnabled     bool    `json:"yaw_enabled"`
-	Deadzone       float64 `json:"deadzone"`
-	DisagreeRatio  float64 `json:"disagree_ratio"`
+	CamHeightMM    float64 `json:"cam_height_mm"`    // 摄像头光心离地高度（mm）
+	PersonHeightMM float64 `json:"person_height_mm"` // 目标参考身高（mm）
+	TorsoCenterMM  float64 `json:"torso_center_mm"`  // 目标框中心参考离地高度（mm）
+	VFOVDeg        float64 `json:"vfov_deg"`         // 相机垂直视场角（度）
+	LevelPitch     int     `json:"level_pitch"`      // 俯仰舵机水平参考角（度，默认 90）
+	PitchSign      float64 `json:"pitch_sign"`       // 俯仰舵机方向符号（+1/-1）
+	ForwardYaw     int     `json:"forward_yaw"`      // 水平舵机正前参考角（度，默认 90）
+	YawSign        float64 `json:"yaw_sign"`         // 水平舵机方向符号（+1/-1）
+	YawEnabled     bool    `json:"yaw_enabled"`      // 当前是否启用水平云台轴
+	Deadzone       float64 `json:"deadzone"`         // 水平归一化死区半宽
+	DisagreeRatio  float64 `json:"disagree_ratio"`   // 双估距相对误差否决阈值
 }
 
 // MakeFrame 将单帧检测框、控制指令和调试决策打包成桥接 JSON 帧。

@@ -21,13 +21,13 @@ class JoystickPad(QtWidgets.QWidget):
         super().__init__(parent)
         self.setMinimumSize(220, 220)
         self.setFocusPolicy(ClickFocus)  # 点击摇杆即把焦点从输入框移走，键盘驾驶立即可用
-        self.on_change: Optional[Callable[[int, int, bool], None]] = None  # (turn, throttle, released)
-        self.hold = False
-        self.live = False  # 是否处于 PERM_DRIVE（仅影响绘制颜色/提示）
-        self._x = 0.0
-        self._y = 0.0
-        self._dragging = False
-        self._external = False
+        self.on_change: Optional[Callable[[int, int, bool], None]] = None  # 回调 (turn, throttle, released)
+        self.hold = False      # 是否锁定摇杆位置（True 时松手不自动回中）
+        self.live = False      # 是否处于 PERM_DRIVE（仅影响绘制颜色与顶部提示）
+        self._x = 0.0          # 归一化水平位移 [-1,1]（右为正，映射转向）
+        self._y = 0.0          # 归一化垂直位移 [-1,1]（上为正，映射油门）
+        self._dragging = False # 鼠标左键是否正在拖拽摇杆
+        self._external = False # 当前位置是否来自键盘外部输入（影响向量配色）
 
     # ---- 公共接口
     def value(self) -> Tuple[int, int]:
@@ -334,11 +334,11 @@ class ScopeCanvas(QtWidgets.QWidget):
     def __init__(self, title: str, y_min: float, y_max: float, ref_y: Optional[float] = None, parent=None) -> None:
         super().__init__(parent)
         self.setMinimumHeight(130)
-        self.title = title
-        self.default_ymin = y_min
-        self.default_ymax = y_max
-        self.ref_y = ref_y
-        self._series: List[Tuple[str, str, List[Optional[float]]]] = []
+        self.title = title               # 示波器左上角标题文本
+        self.default_ymin = y_min        # 无数据或数据幅度较小时的默认纵轴下界
+        self.default_ymax = y_max        # 默认纵轴上界
+        self.ref_y = ref_y               # 可选红色水平参考线纵坐标（如 350mm 停车阈值或 0 线）
+        self._series: List[Tuple[str, str, List[Optional[float]]]] = []  # 通道列表：[(图例名, 十六进制色, 数据序列)]
 
     def set_series(self, series: List[Tuple[str, str, List[Optional[float]]]], ref_y: Optional[float] = None) -> None:
         self._series = series
@@ -420,9 +420,9 @@ class VisionCanvas(QtWidgets.QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setMinimumSize(420, 280)
-        self._pixmap: Optional[QtGui.QPixmap] = None
-        self._meta: Optional[Dict] = None
-        self._frame_count = 0
+        self._pixmap: Optional[QtGui.QPixmap] = None  # 最近一帧解码后的树莓派 JPEG 图像缓存
+        self._meta: Optional[Dict] = None             # 与 _pixmap 同步配对的视觉检测/跟踪元数据
+        self._frame_count = 0                         # 累计成功解码的视觉帧计数
 
     def update_media(self, meta: Optional[Dict], jpeg: bytes) -> None:
         self._meta = meta

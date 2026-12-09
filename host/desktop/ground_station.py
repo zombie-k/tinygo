@@ -35,26 +35,28 @@ RESULT_NAMES = proto.RESULT_NAMES
 
 @dataclass
 class TelemetrySnapshot:
-    ts: float = 0.0
-    mode: int = 0
-    flags: int = 0
-    throttle: int = 0
-    turn: int = 0
-    distance_mm: int = 0xFFFF
-    ir_mask: int = 0
-    line_mask: int = 0
-    yaw_deg: float = 0.0
-    speed_l: int = 0
-    speed_r: int = 0
-    has_ext: bool = False
-    failsafe_reason: int = 0
-    level: int = 0
-    flags2: int = 0
-    pwm_l: int = 0
-    pwm_r: int = 0
-    pitch_deg: int = proto.ANGLE_INVALID
-    gimbal_yaw_deg: int = proto.ANGLE_INVALID
-    sonar_deg: int = proto.ANGLE_INVALID
+    """单帧 16B/24B STM32 遥测解码快照（与 pkg/protocol.Telemetry 逐字段对应）。"""
+
+    ts: float = 0.0                          # 地面站接收该遥测的相对时间戳（秒）
+    mode: int = 0                            # 当前运行模式（0=RC, 1=AutoLine, 2=AutoAvoid, 3=Offboard）
+    flags: int = 0                           # 基础状态位掩码（bit0..7: Armed/PS2/Avoiding/Obstacle/IMU/Line/Link/Failsafe）
+    throttle: int = 0                        # 当前油门意图 [-100,100]
+    turn: int = 0                            # 当前转向意图 [-100,100]（右为正）
+    distance_mm: int = 0xFFFF                # 超声波测距（mm）；0xFFFF 表示无回波或超有效窗口
+    ir_mask: int = 0                         # 左右前向红外障碍位掩码（bit0=左前，bit1=右前）
+    line_mask: int = 0                       # 5 路循迹传感器位掩码（bit0..4，1=压线）
+    yaw_deg: float = 0.0                     # IMU 偏航角（度，源自线上 0.01° 定点值）
+    speed_l: int = 0                         # 左轮编码器转速（counts/s，前进为正）
+    speed_r: int = 0                         # 右轮编码器转速（counts/s，前进为正）
+    has_ext: bool = False                    # 是否包含 24B 扩展载荷（旧 16B 固件为 False）
+    failsafe_reason: int = 0                 # 故障锁存原因码（0=无，1..6 见 proto.FAILSAFE_REASON_NAMES）
+    level: int = 0                           # 当前速度档位 [0, MaxLevel]
+    flags2: int = 0                          # 扩展状态位掩码（bit0=速度闭环使能，bit1=堵转，bit2=带水平云台）
+    pwm_l: int = 0                           # 速度环输出给左轮的实际 PWM 占空比 [-100,100]
+    pwm_r: int = 0                           # 速度环输出给右轮的实际 PWM 占空比 [-100,100]
+    pitch_deg: int = proto.ANGLE_INVALID     # 云台俯仰角或转向等效角（0..180°，0xFF=无效）
+    gimbal_yaw_deg: int = proto.ANGLE_INVALID  # 二维云台水平角（0..180°，0xFF=无水平云台）
+    sonar_deg: int = proto.ANGLE_INVALID     # 超声扫描舵机当前角（0..180°，0xFF=无扫描舵机）
 
     @property
     def closed_loop_active(self) -> bool:

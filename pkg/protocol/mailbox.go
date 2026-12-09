@@ -27,13 +27,14 @@ const MAILBOX_CAP = 8
 // 零值是可直接使用的空队列。Push/Pop 不分配、不阻塞；队列满时 Push 置位
 // 锁存式 overflow 标志并返回 false。
 type Mailbox struct {
-	slots       [MAILBOX_CAP]Frame
-	head        uint32 // monotonic producer counter
-	tail        uint32 // monotonic consumer counter
-	overflow    uint32 // set to 1 by Push when the ring is full
-	stopLatched uint32 // out-of-band emergency stop flag: 队列满时急停帧绝不丢失
+	slots       [MAILBOX_CAP]Frame // 固定 8 槽环形帧缓冲，下标由 counter&(MAILBOX_CAP-1) 计算
+	head        uint32             // 单调递增生产者计数（仅 Push 写，Pop 只读）
+	tail        uint32             // 单调递增消费者计数（仅 Pop 写，Push 只读）
+	overflow    uint32             // 满队丢帧锁存标志（0=无溢出，1=发生过满队丢帧）
+	stopLatched uint32             // 满队带外急停锁存字：bit16=有效位，bit15..8=原始 Dev，bit7..0=原始 Seq
 }
 
+// isEmergencyStop 判定 f 是否为系统急停或底盘急停请求帧，用于满队时走带外 stopLatched 通道保活。
 func isEmergencyStop(f Frame) bool {
 	return f.Type == TYPE_REQ &&
 		((f.Dev == DEV_SYSTEM && f.Cmd == CMD_SYSTEM_STOP) ||

@@ -19,20 +19,22 @@ import (
 	"gocv.io/x/gocv"
 )
 
+// visionPlugin 封装运行在 edge/agent 内部的 ORT 视觉检测与二维云台跟随闭环，
+// 实现 visionHooks 接口供 Hub 执行在线调参、模式切换与复位。
 type visionPlugin struct {
-	mu           sync.Mutex
-	params       follow.Params
-	tr           *follow.Tracker
-	mode         follow.TrackMode
-	det          detect.Detector
-	closeOnce    sync.Once
-	camera       string
-	rot          int
-	detectorName string
-	target       detect.TargetProfile
-	yawSign      float64
-	pitchSign    float64
-	resetPending bool
+	mu           sync.Mutex           // 保护 params / tr / mode / resetPending 的跨协程读写
+	params       follow.Params        // 当前生效的跟随控制律与二维云台参数快照
+	tr           *follow.Tracker      // 生产跟随控制器实例（首帧拿到实际画幅尺寸后惰性初始化）
+	mode         follow.TrackMode     // 当前跟踪协同模式（chassis / gimbal / cascade）
+	det          detect.Detector      // ONNX Runtime 目标检测器（YOLOv8n / YOLO11n / UltraFace）
+	closeOnce    sync.Once            // 确保 det.Close() 至多调用一次，防止重复释放 C/ORT 资源
+	camera       string               // 摄像头设备源（设备号、"auto" 或 V4L2 路径）
+	rot          int                  // 采集画面顺时针旋转角度（0 / 90 / 180 / 270）
+	detectorName string               // 检测器可读名称（用于 Meta HUD 展示，如 "yolo" / "ultraface"）
+	target       detect.TargetProfile // 检测器对应的目标物理轮廓（行人/人脸默认高度等）
+	yawSign      float64              // 水平云台舵机极性（+1 或 -1），与固件安装方向对齐
+	pitchSign    float64              // 俯仰云台舵机极性（+1 或 -1）
+	resetPending bool                 // 延迟复位标记：由 ResetTracker 置位，推理循环下一拍安全重建 Tracker
 }
 
 func (v *visionPlugin) Close() error {
@@ -51,6 +53,7 @@ func (v *visionPlugin) Status() (string, float64, float64, float64, float64) {
 	return string(v.mode), v.params.YawGain, v.params.YawKd, v.params.PitchGain, v.params.PitchKd
 }
 
+// validateGain 校验在线下发的 PD 增益指针：nil 表示保持原值，非 nil 须为有限实数且落在 [0, 500]。
 func validateGain(name string, p *float64) error {
 	if p == nil {
 		return nil

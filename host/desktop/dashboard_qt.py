@@ -3,7 +3,7 @@
 host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide6 / PyQt5 双兼容）
 
 设计原则：界面上每一个控件都 1:1 对应固件真实存在的协议命令与权限规则
-（firmware/comm/commander.go + pkg/protocol），不做“OK 但无动作”的假按钮。
+（firmware/comm + pkg/protocol），不做“OK 但无动作”的假按钮。
 
 界面架构：
   顶部栏   ：串口/波特率/Demo 连接 + Offboard+Arm / ARM / DISARM / 红色急停（Space）
@@ -70,19 +70,19 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.resize(1440, 900)
         self.setStyleSheet(DARK_QSS)
 
-        self._pending: Dict[str, Callable[[], None]] = {}  # 60ms 合并节流队列
-        self._cmd_q: "queue.Queue[Callable[[], None]]" = queue.Queue(maxsize=64)
-        self._cmd_stop = threading.Event()
+        self._pending: Dict[str, Callable[[], None]] = {}  # 60ms 合并节流表（同 key 仅保留最新下发回调）
+        self._cmd_q: "queue.Queue[Callable[[], None]]" = queue.Queue(maxsize=64)  # 异步指令队列（解耦阻塞串口/UDP I/O 与 GUI 线程）
+        self._cmd_stop = threading.Event()                 # 异步指令工作线程退出信号
         self._cmd_worker = threading.Thread(target=self._run_cmd_worker, daemon=True, name="qt-cmd-worker")
         self._cmd_worker.start()
-        self._keys: set = set()
-        self._last_log_seq = -1
-        self._last_log_filter = ""
-        self._last_media_seq = 0
-        self._agent_synced_once = False
-        self._last_mode_id = -1
-        self._last_level_synced: Optional[int] = None
-        self._scope_paused = False
+        self._keys: set = set()                            # 当前持续按下的方向驾驶键集合（"fwd"/"back"/"left"/"right"）
+        self._last_log_seq = -1                            # 已渲染到日志框的最新单调日志序号
+        self._last_log_filter = ""                         # 上次生效的日志标签过滤器（切换时触发全量重绘）
+        self._last_media_seq = 0                           # 已送入 VisionCanvas 的最新同步媒体帧序号
+        self._agent_synced_once = False                    # UDP 连接后是否已完成首次树莓派视觉参数下拉回填
+        self._last_mode_id = -1                            # 上次高亮显示的固件模式号（避免重复改按钮样式）
+        self._last_level_synced: Optional[int] = None      # 上次从 24B 遥测反向同步到 UI 滑条的速度档值
+        self._scope_paused = False                         # 实时示波器暂停刷新开关
 
         self._build_ui(initial_port, initial_baud)
         self.pad.setFocus()  # 启动时不要把焦点留在可编辑串口框里，否则键盘驾驶被屏蔽

@@ -22,13 +22,13 @@ const (
 
 // GimbalConfig 是固件侧二维云台的机械限位、中位微调与平滑速率配置。
 type GimbalConfig struct {
-	PitchMin        int
-	PitchMax        int
-	PitchTrim       int
-	PitchInvert     bool // true 时输出到舵机的物理角为 180 - (CurPitch + PitchTrim)
-	YawMin          int
-	YawMax          int
-	YawTrim         int
+	PitchMin        int   // 俯仰逻辑角机械软下限（0..180°，保护 CSI 排线不拉扯）
+	PitchMax        int   // 俯仰逻辑角机械软上限（0..180°）
+	PitchTrim       int   // 俯仰机械中位微调偏置（度），写入舵机前叠加并在软限位内夹紧
+	PitchInvert     bool  // true 时输出到舵机的物理角为 180 - (CurPitch + PitchTrim)
+	YawMin          int   // 水平偏航逻辑角机械软下限（0..180°）
+	YawMax          int   // 水平偏航逻辑角机械软上限（0..180°）
+	YawTrim         int   // 水平偏航机械中位微调偏置（度），修正舵盘安装偏差
 	YawInvert       bool  // true 时输出到舵机的物理角为 180 - (CurYaw + YawTrim)，屏蔽倒装方向
 	SlewDegPerTick  int   // 每 10ms 拍最大变化度数（默认 1° => 100°/s；<=0 表示不限速直达）
 	ManualStepTicks uint8 // 手柄按住十字键时每隔多少拍（×10ms）步进 1°（默认 2 => 50°/s）
@@ -36,11 +36,11 @@ type GimbalConfig struct {
 
 // Gimbal 保存俯仰与水平两轴的目标角与当前平滑输出角（均处于逻辑坐标系，未叠加 Trim）。
 type Gimbal struct {
-	TargetPitch int
-	CurPitch    int
-	TargetYaw   int
-	CurYaw      int
-	manualDiv   uint8
+	TargetPitch int   // 俯仰目标逻辑角（度，90° 为水平居中，按 [PitchMin, PitchMax] 夹紧）
+	CurPitch    int   // 经 10ms 斜坡平滑后的当前俯仰逻辑角（度，同时作为遥测 PitchDeg 上报）
+	TargetYaw   int   // 水平偏航目标逻辑角（度，90° 为正前居中，按 [YawMin, YawMax] 夹紧）
+	CurYaw      int   // 经 10ms 斜坡平滑后的当前水平逻辑角（度，同时作为遥测 YawDeg 上报）
+	manualDiv   uint8 // MODE_RC 持续按住 PS2 十字键时的步进分频计数器（0..ManualStepTicks-1）
 }
 
 // NewGimbal 创建初始居中（90°, 90°）的云台状态。

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from ui.qt_compat import Horizontal, QtWidgets
-from ui.styles import LOG_TAGS
+from typing import Dict
+
+from ui.qt_compat import Horizontal, NoFocus, QtWidgets
+from ui.styles import LOG_TAGS, MODE_LABELS, SONAR_STOP_MM
 from ui.widgets import JoystickPad, ScopeCanvas, VisionCanvas
 
 
 class TabsBuilderMixin:
-    """由 QtGroundStationWindow 混入，拆分五大 Tab 页面布局。"""
+    """由 QtGroundStationWindow 混入，拆分右侧五大 Tab 页面（驾驶/视觉/示波器/PID/日志）的控件构建。"""
 
     def _build_tab_drive(self) -> QtWidgets.QWidget:
         page = QtWidgets.QWidget()

@@ -78,42 +78,42 @@ def split_host_port(addr: str) -> Tuple[str, int]:
 
 @dataclass
 class FrameEvent:
-    """一次串口事件：tx/rx/err/raw（非协议字节，原样文本）。"""
+    """一次串口/UDP 通信事件，供 UI 线程经 drain() 非阻塞消费。"""
 
-    direction: str
-    packet: dict
-    ts: float
-    raw: bytes | None = None
+    direction: str          # 事件类别："tx"(发送)、"rx"(收到协议帧)、"err"(传输错误)、"raw"(非协议文本行)
+    packet: dict            # 解析后的帧字典（含 type/dev/cmd/seq/payload 或 error/text）
+    ts: float               # 事件产生的本地时间戳（time.time() 秒）
+    raw: bytes | None = None  # 可选原始线上字节流（用于调试日志十六进制展示）
 
 
 class SerialClient:
     """统一传输客户端（兼容直连串口 serial:// 与经树莓派 car-agent 的 udp:// 隧道）。"""
 
     def __init__(self) -> None:
-        self._ser = None
-        self._udp_sock: Optional[socket.socket] = None
-        self._udp_addr: Optional[Tuple[str, int]] = None
-        self._udp_fid = 0
-        self._udp_want_video = True
-        self._parser = proto.Parser()
+        self._ser = None                                    # pyserial.Serial 实例（仅 serial:// 模式有效）
+        self._udp_sock: Optional[socket.socket] = None      # UDP 套接字（仅 udp:// 模式有效）
+        self._udp_addr: Optional[Tuple[str, int]] = None    # 树莓派 car-agent 目标 (host, port)
+        self._udp_fid = 0                                   # 上行 UDP 分片外层 FrameID 计数器
+        self._udp_want_video = True                         # 向 car-agent 保活订阅时是否请求视频流
+        self._parser = proto.Parser()                       # STM32 v1 协议流式解码器（处理粘包/半帧/CRC）
         self._lock = threading.Lock()     # 仅保护状态/统计/媒体快照（永不跨阻塞 I/O 持有，防 GUI 锁护航）
         self._tx_lock = threading.Lock()  # 仅串行化串口/UDP 写出 I/O
         self._conn_gen = 0                # 连接代数令牌：防止异步阻塞 open() 在 disconnect() 之后复活旧连接
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._seq = 0
+        self._stop = threading.Event()                      # 后台读线程停止信号
+        self._thread: threading.Thread | None = None        # 后台接收（及 UDP 保活）守护线程
+        self._seq = 0                                       # 协议请求帧 Seq 序号（0..255 回绕）
         self._raw_line = bytearray()  # 非协议字节按行拼到 \n 再上报
-        self.events: queue.Queue[FrameEvent] = queue.Queue(maxsize=1024)
-        self.port = ""
-        self.baud = 115200
-        self.tx_count = 0
-        self.rx_count = 0
-        self.error_count = 0
-        # UDP 模式下收到的最新同步媒体帧与树莓派 Agent 状态
-        self._media_seq = 0
-        self._media_meta: Optional[Dict] = None
-        self._media_jpeg: bytes = b""
-        self._agent_state: Optional[Dict] = None
+        self.events: queue.Queue[FrameEvent] = queue.Queue(maxsize=1024)  # 有界事件队列（满时丢最旧）
+        self.port = ""                                      # 当前连接的端点标识（串口路径或 udp://host:port）
+        self.baud = 115200                                  # 串口波特率（默认 115200）
+        self.tx_count = 0                                   # 累计发送协议帧数（由 _lock 保护）
+        self.rx_count = 0                                   # 累计接收有效协议帧数（由 _lock 保护）
+        self.error_count = 0                                # 累计传输/CRC 错误计数（由 _lock 保护）
+        # UDP 模式下收到的最新同步媒体帧与树莓派 Agent 状态（均由 _lock 保护）
+        self._media_seq = 0                                 # 最新同步媒体帧单调序号（供 UI 去重渲染）
+        self._media_meta: Optional[Dict] = None             # 最新视觉 Meta JSON（检测框、误差、状态、帧率）
+        self._media_jpeg: bytes = b""                       # 与 _media_meta 同帧配对的原始 JPEG 字节
+        self._agent_state: Optional[Dict] = None            # 树莓派 Agent 状态快照（owner、视觉参数等）
 
     def _put_event(self, ev: FrameEvent) -> None:
         """有界入队：队列满时丢弃最旧事件，避免高频噪声耗尽内存。"""

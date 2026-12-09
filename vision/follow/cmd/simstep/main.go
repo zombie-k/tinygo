@@ -14,37 +14,39 @@ import (
 	"github.com/zombie-k/tinygo/vision/follow"
 )
 
+// paramOverride 允许仿真器在每一步按需覆盖部分 follow.Params 字段（指针 nil 表示沿用当前值）。
 type paramOverride struct {
-	FrameW            *float64 `json:"frame_w,omitempty"`
-	FrameH            *float64 `json:"frame_h,omitempty"`
-	MinScore          *float64 `json:"min_score,omitempty"`
-	MinHeightRatio    *float64 `json:"min_height_ratio,omitempty"`
-	Deadzone          *float64 `json:"deadzone,omitempty"`
-	VertDeadzone      *float64 `json:"vert_deadzone,omitempty"`
-	TurnGain          *float64 `json:"turn_gain,omitempty"`
-	TurnKd            *float64 `json:"turn_kd,omitempty"`
-	MaxTurn           *int8    `json:"max_turn,omitempty"`
-	FarHeightRatio    *float64 `json:"far_height_ratio,omitempty"`
-	CloseHeightRatio  *float64 `json:"close_height_ratio,omitempty"`
-	MaxThrottle       *int8    `json:"max_throttle,omitempty"`
-	PitchGain         *float64 `json:"pitch_gain,omitempty"`
-	PitchStep         *int     `json:"pitch_step,omitempty"`
-	PitchMaxDegPerSec *float64 `json:"pitch_max_deg_per_sec,omitempty"`
-	PitchMin          *int     `json:"pitch_min,omitempty"`
-	PitchMax          *int     `json:"pitch_max,omitempty"`
-	PitchLevel        *int     `json:"pitch_level,omitempty"`
-	PitchSign         *int     `json:"pitch_sign,omitempty"`
-	CamHeightMM       *float64 `json:"cam_height_mm,omitempty"`
-	PersonHeightMM    *float64 `json:"person_height_mm,omitempty"`
-	TorsoCenterMM     *float64 `json:"torso_center_mm,omitempty"`
-	VFOVDeg           *float64 `json:"vfov_deg,omitempty"`
-	DisagreeRatio     *float64 `json:"disagree_ratio,omitempty"`
-	MinPitchDeg       *float64 `json:"min_pitch_deg,omitempty"`
-	HoldMs            *float64 `json:"hold_ms,omitempty"`
-	PitchHoldMs       *float64 `json:"pitch_hold_ms,omitempty"`
-	TrackMode         *string  `json:"track_mode,omitempty"`
+	FrameW            *float64 `json:"frame_w,omitempty"`               // 画幅宽度（像素）
+	FrameH            *float64 `json:"frame_h,omitempty"`               // 画幅高度（像素）
+	MinScore          *float64 `json:"min_score,omitempty"`             // 最低有效检测框置信度 [0,1]
+	MinHeightRatio    *float64 `json:"min_height_ratio,omitempty"`      // 最低有效目标框高占比 h/FrameH
+	Deadzone          *float64 `json:"deadzone,omitempty"`              // 水平归一化死区半宽
+	VertDeadzone      *float64 `json:"vert_deadzone,omitempty"`         // 垂直归一化死区半宽
+	TurnGain          *float64 `json:"turn_gain,omitempty"`             // 底盘转向比例增益 Kp
+	TurnKd            *float64 `json:"turn_kd,omitempty"`               // 底盘转向连续时间微分阻尼 Kd（刻度·秒）
+	MaxTurn           *int8    `json:"max_turn,omitempty"`              // 最大底盘转向指令幅值 [0,100]
+	FarHeightRatio    *float64 `json:"far_height_ratio,omitempty"`      // 满油门追随对应的远距框高占比
+	CloseHeightRatio  *float64 `json:"close_height_ratio,omitempty"`    // 停稳对应的近距框高占比
+	MaxThrottle       *int8    `json:"max_throttle,omitempty"`          // 最大前进油门幅值 [0,100]
+	PitchGain         *float64 `json:"pitch_gain,omitempty"`            // 云台俯仰比例增益
+	PitchStep         *int     `json:"pitch_step,omitempty"`            // 单拍俯仰最大步进角（度）
+	PitchMaxDegPerSec *float64 `json:"pitch_max_deg_per_sec,omitempty"` // 帧率无关的俯仰最大角速度（°/s）
+	PitchMin          *int     `json:"pitch_min,omitempty"`             // 俯仰舵机软下限（度）
+	PitchMax          *int     `json:"pitch_max,omitempty"`             // 俯仰舵机软上限（度）
+	PitchLevel        *int     `json:"pitch_level,omitempty"`           // 水平基准角（同步覆盖 LevelPitch 与 ForwardPitch）
+	PitchSign         *int     `json:"pitch_sign,omitempty"`            // 俯仰方向极性（+1 角度变大为低头，-1 反向）
+	CamHeightMM       *float64 `json:"cam_height_mm,omitempty"`         // 摄像头离地高度（mm）
+	PersonHeightMM    *float64 `json:"person_height_mm,omitempty"`      // 目标参考身高（mm）
+	TorsoCenterMM     *float64 `json:"torso_center_mm,omitempty"`       // 目标框中心离地高度（mm）
+	VFOVDeg           *float64 `json:"vfov_deg,omitempty"`              // 相机垂直视场角（度）
+	DisagreeRatio     *float64 `json:"disagree_ratio,omitempty"`        // 双估距相对误差否决阈值
+	MinPitchDeg       *float64 `json:"min_pitch_deg,omitempty"`         // 启用三角估距所需的最小低头偏角（度）
+	HoldMs            *float64 `json:"hold_ms,omitempty"`               // 目标丢失后油门/转向保持时长（ms）
+	PitchHoldMs       *float64 `json:"pitch_hold_ms,omitempty"`         // 目标丢失后云台开始回中前的等待时长（ms）
+	TrackMode         *string  `json:"track_mode,omitempty"`            // 协同模式覆盖：chassis / gimbal / cascade
 }
 
+// applyOverrides 将非 nil 的 paramOverride 字段热更新到基础 follow.Params 并返回副本。
 func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	if ov == nil {
 		return p
@@ -139,17 +141,19 @@ func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	return p
 }
 
+// stepReq 是仿真器经 stdin 写入的单行 NDJSON 步进请求。
 type stepReq struct {
-	NowMs    int64          `json:"now_ms"`
-	Reset    bool           `json:"reset,omitempty"`
-	SetPitch *int           `json:"set_pitch,omitempty"`
-	Params   *paramOverride `json:"params,omitempty"`
-	Boxes    []follow.Box   `json:"boxes"`
+	NowMs    int64          `json:"now_ms"`              // 仿真虚拟时间戳（ms，单调递增）
+	Reset    bool           `json:"reset,omitempty"`     // true 时先用最新参数重建 Tracker，清除滤波与锁存状态
+	SetPitch *int           `json:"set_pitch,omitempty"` // 可选：强制设定当前云台俯仰角（用于单测或场景重置）
+	Params   *paramOverride `json:"params,omitempty"`    // 可选：本拍热更新的控制律参数
+	Boxes    []follow.Box   `json:"boxes"`               // 本拍仿真相机投影得到的检测框列表
 }
 
+// stepRsp 是 simstep 经 stdout 返回的单行 NDJSON 步进响应。
 type stepRsp struct {
-	Cmd      follow.Command  `json:"cmd"`
-	Decision follow.Decision `json:"decision"`
+	Cmd      follow.Command  `json:"cmd"`      // 生产控制律输出的控制指令
+	Decision follow.Decision `json:"decision"` // 生产控制律内部诊断快照（含预测框与 P/D 分量）
 }
 
 func main() {

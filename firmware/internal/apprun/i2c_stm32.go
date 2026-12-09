@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	i2c1SCL machine.Pin
-	i2c1SDA machine.Pin
+	i2c1SCL machine.Pin // 缓存 I2C1 SCL 引脚，供运行期总线锁死自愈时执行 9-clock 与重配
+	i2c1SDA machine.Pin // 缓存 I2C1 SDA 引脚，供运行期总线锁死自愈时释放被从机拉死的 SDA
 )
 
 // InitI2C1 完成 I2C1 开机 9-clock 恢复、400kHz 配置，并向 i2cbus 注册运行期硬件锁死自愈回调。

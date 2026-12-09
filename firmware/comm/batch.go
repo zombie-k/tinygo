@@ -22,16 +22,16 @@ const (
 	ACTION_RESET_YAW                         // 清零 IMU yaw
 )
 
-// Action 是一条延迟硬件请求。
+// Action 是一条由命令处理器产出、交给应用层（Peripherals.ApplyAction）在安全门控后执行的延迟硬件请求。
 type Action struct {
-	Kind    ActionKind
-	A, B, C int32
+	Kind    ActionKind // 动作类型，决定 A/B/C 各参数槽的物理语义
+	A, B, C int32      // 通用整数参数槽（角度 0..180° 或脉宽 ns，详见 ActionKind 常量说明）
 }
 
 // Reply 是一个响应帧槽位；Valid=false 表示该槽未使用。
 type Reply struct {
-	Valid bool
-	Frame protocol.Frame
+	Valid bool           // 该槽位是否包含待回传的协议响应帧
+	Frame protocol.Frame // 待经 UART 发回上位机的协议 RSP 帧
 }
 
 // MAX_BATCH 限定单次调用处理的普通请求数与动作数。
@@ -50,27 +50,28 @@ const (
 // Batch 是一次 HandleBatch 调用的结果：至多 MAX_REPLIES 个响应槽、MAX_BATCH 个动作槽、
 // 本 tick 的主机输入快照，以及本批是否发生过被接受的 Stop。
 type Batch struct {
-	Replies [MAX_REPLIES]Reply
-	ReplyN  int
-	Actions [MAX_BATCH]Action
-	ActionN int
-	Stop    bool
-	Host    control.HostInput
+	Replies [MAX_REPLIES]Reply // 本批生成的响应帧固定数组（末槽专供带外急停，零堆分配）
+	ReplyN  int                // Replies 中已填充的有效响应数（0..MAX_REPLIES）
+	Actions [MAX_BATCH]Action  // 本批产生的延迟硬件动作数组（急停或安全边沿跳变时不执行）
+	ActionN int                // Actions 中已填充的有效动作数（0..MAX_BATCH）
+	Stop    bool               // 本批是否收到并执行了系统/底盘急停（置位时清空驾驶与动作并抑制同拍 START）
+	Host    control.HostInput  // 本拍送入 control.Update 的上位机驾驶输入（含最新/重放的锁存指令与心跳时间戳）
 }
 
+// latchedDrive 在 Offboard+Armed 期间锁存最近一条被接受的驾驶帧，供无新帧的 10ms 拍持续重放。
 type latchedDrive struct {
-	set      bool
-	wheel    bool
-	throttle int16
-	turn     int16
-	left     int16
-	right    int16
+	set      bool  // 是否存在有效锁存驾驶指令（急停/撤防/离 Offboard 时清零）
+	wheel    bool  // true=直接轮速模式（left/right 有效）；false=油门转向模式（throttle/turn 有效）
+	throttle int16 // 锁存的油门意图 [-100,100]
+	turn     int16 // 锁存的转向意图 [-100,100]
+	left     int16 // 锁存的左轮直控速度目标 [-100,100]
+	right    int16 // 锁存的右轮直控速度目标 [-100,100]
 }
 
 // Handler 保存跨批次的 Offboard 链路状态（最近驾驶时间戳与最后驾驶指令锁存）。
 type Handler struct {
-	lastDriveMs int64
-	drive       latchedDrive
+	lastDriveMs int64        // 最近一次收到格式正确驾驶帧（或进入 Offboard/SetReady）的时间戳（ms），供链路超时判定
+	drive       latchedDrive // 跨拍重放的最后一条被接受的驾驶命令
 }
 
 // NewHandler 构造零值 Handler。

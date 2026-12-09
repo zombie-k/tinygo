@@ -54,9 +54,9 @@ func BootSequence(uart *machine.UART, led machine.Pin, banner string) {
 // TickGrid 用 time.Sleep 截止时间网格实现固定周期主循环，避免 time.Ticker
 // 引入 zoneinfo/格式化运行时（约 33KB Flash）。落后超过一拍时跳网格不补跑。
 type TickGrid struct {
-	start  time.Time
-	next   time.Time
-	period time.Duration
+	start  time.Time     // 网格启动基准时刻，用于计算单调递增的 nowMs（毫秒）
+	next   time.Time     // 下一拍理论唤醒截止时刻
+	period time.Duration // 固定周期长度（主循环为 10ms）
 }
 
 // NewTickGrid 以当前时刻为起点创建固定周期网格。
@@ -130,16 +130,16 @@ func WriteFrame(uart *machine.UART, f protocol.Frame) {
 
 // PS2Reader 封装四套固件共用的 PS2 快读、边沿脉冲与 1s 限流慢恢复。
 type PS2Reader struct {
-	Pad          *ps2.PlayStation
-	Present      bool // 接收机已完成握手；连续 failLimit 次坏包才清除
-	OK           bool // 最近一次快读有效；作为 PS2Input.Present 上报
-	FailCount    uint8
-	Buttons      uint16
-	Pressed      uint16
-	LX, LY       int16
-	RX, RY       int16
-	lastConfigMs int64
-	recoverShift uint8 // 慢恢复失败指数退避位移（0..3 -> 1×..8× intervalMs）
+	Pad          *ps2.PlayStation // 底层 PS2 软件 SPI 驱动句柄
+	Present      bool             // 接收机已完成握手；连续 failLimit 次坏包才清除
+	OK           bool             // 最近一次快读有效；作为 PS2Input.Present 上报
+	FailCount    uint8            // 当前连续快读失败次数（达 failLimit 后置 Present=false）
+	Buttons      uint16           // 当前持续按下的按键位掩码（control.BTN_*，逻辑高有效）
+	Pressed      uint16           // 本拍新按下的按键边沿位掩码（单 10ms 拍脉冲）
+	LX, LY       int16            // 左摇杆归一化值 [-100,100]（LX 右正，LY 已反转统一为前推为正）
+	RX, RY       int16            // 右摇杆归一化值 [-100,100]（RX 右正，RY 已反转统一为前推为正）
+	lastConfigMs int64            // 上次执行离线 Probe/Reconfigure 的时间戳（ms）
+	recoverShift uint8            // 慢恢复失败指数退避位移（0..3 -> 1×..8× intervalMs）
 }
 
 // Configure 执行开机握手，失败不致命。
@@ -248,11 +248,11 @@ func (r *PS2Reader) Input(attempted bool) control.PS2Input {
 // EncoderTracker 封装双轮编码器 50ms 采样（丢弃首个不完整窗口，并输出 counts/s）。
 // SignL/SignR 用于遥测/UI 方向归一化（0 视为 +1）；DeltaL/DeltaR 保持原始计数供 SpeedState 使用。
 type EncoderTracker struct {
-	Left, Right    *encoder.HardwareEncoder
-	SignL, SignR   int32
-	DeltaL, DeltaR int32
-	CPSL, CPSR     int16
-	primed         bool
+	Left, Right    *encoder.HardwareEncoder // 左右轮硬件定时器正交解码器句柄（无编码器车型为 nil）
+	SignL, SignR   int32                    // 遥测/OLED 速度符号修正（+1 或 -1，0 视为 +1），使前进显示正值
+	DeltaL, DeltaR int32                    // 最近一个 50ms 采样周期的原始 4 倍频脉冲增量（未乘 Sign）
+	CPSL, CPSR     int16                    // 归一化后的左右轮转速（counts/s，夹紧在 int16）
+	primed         bool                     // 是否已丢弃上电首个不完整采样窗口
 }
 
 // Read 采样一次增量并换算为 counts/s。首次调用丢弃配置毛刺窗口并返回 false。
@@ -293,14 +293,14 @@ func (e *EncoderTracker) Read(periodMs int32) bool {
 
 // DisplayRunner 封装 OLED 250ms 重绘 + 50ms 最小间隔整帧 DMA 刷新 + 100ms 卡死强断。
 type DisplayRunner struct {
-	Dev         *oled.Device
-	OK          bool
-	fails       uint8
-	dirty       bool
-	dmaInFlight bool
-	lastDrawMs  int64
-	lastFlushMs int64
-	dmaStartMs  int64
+	Dev         *oled.Device // SSD1306 OLED 设备句柄（I2C1 0x3C）
+	OK          bool         // OLED 是否健康可用；连续 5 次刷屏失败或 DMA 超时后降级为 false
+	fails       uint8        // 连续刷屏/DMA 超时失败计数（成功完成一帧后清零）
+	dirty       bool         // 帧缓冲已有新绘内容待下一次满足最小间隔时启动 DMA 刷新
+	dmaInFlight bool         // 当前是否有一帧 OLED DMA 传输在途（用于卡死超时计时）
+	lastDrawMs  int64        // 上一次执行文字重绘的时间戳（ms）
+	lastFlushMs int64        // 上一次尝试启动 DMA 刷新的时间戳（ms）
+	dmaStartMs  int64        // 当前在途 DMA 传输的启动时间戳（ms）
 }
 
 // Init 绑定已初始化的 OLED 设备并初始化时间戳，使首拍即可触发绘制。
@@ -398,12 +398,13 @@ func (r *DisplayRunner) recordFail() {
 	}
 }
 
-// ServoSnapshot 描述各车型当前物理/逻辑舵机快照，无该轴时填 protocol.ANGLE_INVALID (0xFF)。
+// ServoSnapshot 描述各车型当前物理/逻辑舵机快照，供 24B 遥测扩展区上报；
+// 无对应轴时填 protocol.ANGLE_INVALID (0xFF)。
 type ServoSnapshot struct {
-	PitchDeg     uint8
-	YawDeg       uint8
-	SonarDeg     uint8
-	HasGimbalYaw bool
+	PitchDeg     uint8 // 俯仰云台角（follow）或前轮转向等效角（akeman），范围 0..180° 或 0xFF
+	YawDeg       uint8 // 二维云台水平偏航角（仅 follow），范围 0..180° 或 0xFF
+	SonarDeg     uint8 // 超声波扫描舵机当前角，范围 0..180° 或 0xFF
+	HasGimbalYaw bool  // true 时在遥测 Flags2 置位 FLAG2_HAS_GIMBAL_YAW，指示上位机显示水平云台
 }
 
 // BuildTelemetry 打包 24 字节完整遥测结构体。
@@ -543,10 +544,10 @@ func ApplyMotor(drive *motor.TB6612, st *control.State, f control.DriveFrame) {
 
 // OverrideGuard 监测模式切换、非 Offboard 武装边沿或新故障边沿，统一触发主机舵机覆盖清除。
 type OverrideGuard struct {
-	lastMode     control.Mode
-	lastArmed    bool
-	lastFailsafe bool
-	lastReason   control.FailsafeReason
+	lastMode     control.Mode           // 上一拍运行模式
+	lastArmed    bool                   // 上一拍武装标志
+	lastFailsafe bool                   // 上一拍故障锁存标志
+	lastReason   control.FailsafeReason // 上一拍故障原因（用于检测“故障态内叠发新故障”的边沿）
 }
 
 // ShouldClear 在状态发生安全边界跳变时返回 true，并更新内部快照。
@@ -572,15 +573,15 @@ func ObstacleDetected(f control.DriveFrame, in control.Inputs, thresholdMM int32
 // SonarServo 统一管理四套固件的声呐舵机写入、I2C1 控制优先仲裁、防抖死区、
 // 累计 >=5° 跨角清空（防 2°–4° 连续微步绕过）及残留旧回波排空。
 type SonarServo struct {
-	Channel        uint8
-	Enabled        bool
-	BaseMs         int64
-	MsPerDeg       int64
-	MaxMuteMs      int64
-	LastAngle      int16
-	AngleSet       bool
-	lastResetAngle int16
-	MuteUntilMs    int64
+	Channel        uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）
+	Enabled        bool  // 是否实际连接了声呐扫描舵机；false 时 Set 成为空操作
+	BaseMs         int64 // 跨角静音窗基础等待时长（ms），覆盖舵机起动死区
+	MsPerDeg       int64 // 跨角静音窗角度系数（ms/deg），按转动幅度线性估算到位耗时
+	MaxMuteMs      int64 // 单次跨角静音窗上限（ms），防止长静音窗拖慢响应
+	LastAngle      int16 // 最近一次成功写入 PCA9685 的声呐角（0..180°，初始 90°）
+	AngleSet       bool  // 是否已向硬件写入过至少一次声呐角
+	lastResetAngle int16 // 上一次清空超声中值滤波与设置静音窗时的角度（用于累计跨角判定）
+	MuteUntilMs    int64 // 静音窗截止时间戳（ms）；nowMs < MuteUntilMs 期间丢弃回波不入滤波器
 }
 
 // Init 初始化默认朝前 90° 与屏蔽标定参数。

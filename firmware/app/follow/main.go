@@ -29,12 +29,12 @@ var (
 		SlewDegPerTick:  GIMBAL_SLEW_DEG_PER_TICK,
 		ManualStepTicks: GIMBAL_MANUAL_STEP_TICKS,
 	}
-	pitchPulse   bool
-	pitchPulseNs int32
-	pitchCached  bool
-	lastPitchKey int32
-	yawCached    bool
-	lastYawKey   int32
+	pitchPulse   bool  // true 表示当前处于上位机 CMD_STEERING_PULSE 脉宽直测模式，跳过角度斜坡输出
+	pitchPulseNs int32 // 脉宽直测模式下要写入 PCA9685 俯仰通道的目标脉宽（ns）
+	pitchCached  bool  // 俯仰通道是否已有上次写入缓存（用于去重避免重复 I2C 事务）
+	lastPitchKey int32 // 上次写入俯仰通道的值（角度模式下为 0..180°，脉宽模式下为 ns）
+	yawCached    bool  // 水平通道是否已有上次写入缓存
+	lastYawKey   int32 // 上次写入水平通道的角度值（0..180°）
 
 	followExt = apprun.AppExtension{
 		OnSetup:          onGimbalSetup,

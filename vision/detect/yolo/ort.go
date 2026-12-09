@@ -25,17 +25,17 @@ func init() {
 
 // Detector 是基于 ONNX Runtime 的 YOLOv8n / YOLO11n 行人检测器实现。
 type Detector struct {
-	mu           sync.Mutex
-	sess         *ort.AdvancedSession
-	opts         *ort.SessionOptions
-	input        *ort.Tensor[float32]
-	output       *ort.Tensor[float32]
-	inputSize    int
-	channels     int
-	anchors      int
-	channelMajor bool
-	minScore     float64
-	transposeBuf []float32 // 复用转置缓冲，避免 !channelMajor 时每帧分配大块内存
+	mu           sync.Mutex           // 串行化共享输入/输出 Tensor 的读写与 sess.Run()，防并发推理踩踏缓冲
+	sess         *ort.AdvancedSession // 绑定固定 IO Tensor 的 ONNX Runtime 推理会话
+	opts         *ort.SessionOptions  // 会话配置对象（Close 时随 sess 一并释放）
+	input        *ort.Tensor[float32] // 预分配输入张量 [1, 3, inputSize, inputSize]（RGB NCHW, 0..1）
+	output       *ort.Tensor[float32] // 预分配输出张量（[1, C, A] 或 [1, A, C]）
+	inputSize    int                  // 正方形网络输入边长（像素，如 320 / 416 / 640，从 ONNX 元数据动态识别）
+	channels     int                  // 单锚点通道数（4 坐标 + 类别数，如 COCO 为 84）
+	anchors      int                  // 候选锚点总数（如 320×320 为 2100，640×640 为 8400）
+	channelMajor bool                 // true 表示输出布局为 [1, C, A]；false 表示 [1, A, C] 需转置
+	minScore     float64              // 行人置信度过滤阈值（0..1）
+	transposeBuf []float32            // 复用转置缓冲，避免 !channelMajor 时每帧分配大块内存
 }
 
 // New 直接加载 YOLO ONNX 模型并创建检测器（不经过自动路由）。

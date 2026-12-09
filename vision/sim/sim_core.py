@@ -1,13 +1,12 @@
 """
 vision/sim/sim_core.py — 智能小车行人跟随 3D 闭环仿真核心（纯 Python，无 GUI 依赖）
 
-与以下生产代码 1:1 对齐，便于阅读、调试与单元测试：
-  1. vision/follow/law.go          : 选框、IoU>=0.20 连续性锁、水平/垂直误差、油门插值、
-                                     俯仰三角测距 vs 针孔框高测距否决、底边裁切跳过否决、
-                                     300ms HOLD -> LOST 与云台 500ms 回中。
-  2. firmware/app/follow/gate.go   : 350mm 超声正前方急停门控。
-  3. firmware/control/actuator.go  : ArcadeMix 差速混控（超 100 同比例缩放）。
-  4. vision/follow/bridge.go       : 通过标准库 SSE (/events) 实时接收 follow-preview 决策流。
+与生产代码单一真相源对齐，便于阅读、调试与单元测试：
+  1. vision/follow/cmd/simstep    : 通过常驻 NDJSON 子进程直调生产 Go 控制律 vision/follow.Tracker.UpdateDebug
+                                    （含选框、IoU>=0.20 连续性锁、One-Euro/Alpha-Beta 滤波、双估距否决与回中）。
+  2. firmware/control/link.go     : 350mm 超声正前方防撞急停门控。
+  3. firmware/control/actuator.go : ArcadeMix 差速混控（超 100 同比例缩放）。
+  4. vision/follow/bridge/server.go: 通过标准库 SSE (/events) 实时接收 follow-preview 决策流。
 
 坐标系约定（右手世界坐标系，单位：米）：
   +X : 初始正前方
@@ -52,49 +51,52 @@ def box_iou(a: "Box", b: "Box") -> float:
 
 @dataclass
 class Box:
-    x: float = 0.0
-    y: float = 0.0
-    w: float = 0.0
-    h: float = 0.0
-    score: float = 0.95
-    label: str = "P0"
+    """像素坐标系检测框（原点在画面左上角，单位：像素）。"""
+
+    x: float = 0.0       # 左上角 X 坐标（px）
+    y: float = 0.0       # 左上角 Y 坐标（px）
+    w: float = 0.0       # 框宽（px）
+    h: float = 0.0       # 框高（px）
+    score: float = 0.95  # 检测置信度 [0,1]
+    label: str = "P0"    # 仿真行人标识（用于 2D/3D 标注）
 
 
 @dataclass
 class Params:
-    """与 vision/follow/law.go DefaultParams 完全一致的物理与控制律参数。"""
-    frame_w: float = 640.0
-    frame_h: float = 480.0
-    min_score: float = 0.45
-    min_height_ratio: float = 0.08
-    deadzone: float = 0.06
-    vert_deadzone: float = 0.06
-    turn_gain: float = 70.0
-    turn_kd: float = 8.0           # 连续时间水平误差微分阻尼（转向刻度·秒）
-    max_turn: int = 55
-    far_height_ratio: float = 0.18
-    close_height_ratio: float = 0.55
-    max_throttle: int = 25
-    pitch_gain: float = 50.0
-    pitch_step: int = 2
+    """与 vision/follow/params.go DefaultParams 对齐的物理与控制律参数（实时透传给 Go simstep）。"""
+
+    frame_w: float = 640.0               # 模拟相机画面宽度（px）
+    frame_h: float = 480.0               # 模拟相机画面高度（px）
+    min_score: float = 0.45              # 最低有效检测置信度 [0,1]
+    min_height_ratio: float = 0.08       # 最低有效目标框高占比 h/frame_h
+    deadzone: float = 0.06               # 水平归一化死区半宽
+    vert_deadzone: float = 0.06          # 垂直归一化死区半宽
+    turn_gain: float = 70.0              # 转向比例增益 Kp
+    turn_kd: float = 8.0                 # 连续时间水平误差微分阻尼（转向刻度·秒）
+    max_turn: int = 55                   # 底盘最大转向指令幅值 [0,100]
+    far_height_ratio: float = 0.18       # 远距满油门阈值（框高占比）
+    close_height_ratio: float = 0.55     # 近距停稳阈值（框高占比）
+    max_throttle: int = 25               # 底盘最大前进油门幅值 [0,100]
+    pitch_gain: float = 50.0             # 云台俯仰比例增益
+    pitch_step: int = 2                  # 单帧最大俯仰步进（度）
     pitch_max_deg_per_sec: float = 60.0  # 帧率无关的云台最大俯仰角速度（°/s），与 vision/follow/params.go 对齐
-    pitch_min: int = 15
-    pitch_max: int = 175
-    pitch_level: int = 90
-    pitch_sign: int = 1            # +1 表示舵机角度变大为低头
-    cam_height_mm: float = 200.0   # 摄像头离地高度 (mm)
-    person_height_mm: float = 1700.0
-    torso_center_mm: float = 850.0 # 全身框中心离地高度，默认 PersonHeightMM / 2
-    vfov_deg: float = 33.1         # 与 vision/follow/params.go DefaultParams 对齐
-    disagree_ratio: float = 0.40
-    min_pitch_deg: float = 5.0
-    hold_ms: float = 300.0
-    pitch_hold_ms: float = 500.0
-    track_iou_min: float = 0.20
-    bottom_clip_ratio: float = 0.96
-    top_clip_ratio: float = 0.04
-    sonar_stop_mm: float = 350.0   # 固件超声门控阈值 (mm)
-    sim_vision_fps: float = 10.0   # 模拟树莓派 YOLO 推理帧率 (5..30 fps)
+    pitch_min: int = 15                  # 俯仰舵机软下限（度）
+    pitch_max: int = 175                 # 俯仰舵机软上限（度）
+    pitch_level: int = 90                # 镜头水平时的舵机基准角（度）
+    pitch_sign: int = 1                  # +1 表示舵机角度变大为低头，-1 表示反向
+    cam_height_mm: float = 200.0         # 摄像头光心离地高度（mm）
+    person_height_mm: float = 1700.0     # 目标行人参考身高（mm）
+    torso_center_mm: float = 850.0       # 全身框中心离地高度（mm），默认 person_height_mm / 2
+    vfov_deg: float = 33.1               # 相机垂直视场角（度），与 vision/follow/params.go 对齐
+    disagree_ratio: float = 0.40         # 双估距相对误差否决阈值（超过触发 VETO）
+    min_pitch_deg: float = 5.0           # 启用俯仰三角估距的最小低头角（度）
+    hold_ms: float = 300.0               # 目标丢失后底盘指令保持时长（ms）
+    pitch_hold_ms: float = 500.0         # 目标丢失后云台开始回中前的等待时长（ms）
+    track_iou_min: float = 0.20          # 连续帧目标锁存的最小 IoU 阈值
+    bottom_clip_ratio: float = 0.96      # 框底边贴近画幅底边的裁切判定比例
+    top_clip_ratio: float = 0.04         # 框顶边贴近画幅顶边的裁切判定比例
+    sonar_stop_mm: float = 350.0         # 固件超声前向急停门控阈值（mm）
+    sim_vision_fps: float = 10.0         # 模拟树莓派视觉推理帧率（5..30 fps）
 
     def to_go_default_params(self) -> str:
         """导出与 vision/follow/params.go 兼容的完整 Go DefaultParams 代码片段（保留安全限位与三层防抖滤波）。"""
@@ -163,31 +165,35 @@ class Params:
 
 @dataclass
 class Command:
-    throttle: int = 0
-    turn: int = 0
-    pitch: int = 90
+    """单拍跟随控制输出指令（来自 Go simstep）。"""
+
+    throttle: int = 0   # 底盘前进/后退油门 [-100,100]（正为前进）
+    turn: int = 0       # 底盘转向指令 [-100,100]（正为向右转）
+    pitch: int = 90     # 云台俯仰目标角（0..180°，90° 水平）
 
 
 @dataclass
 class Decision:
-    state: str = "IDLE"            # IDLE / TRACK / VETO / HOLD / RETURN
-    has_selected: bool = False
-    selected_index: int = -1
-    selected: Box = field(default_factory=Box)
+    """单拍控制律内部诊断快照（由 Go vision/follow.Decision 反序列化而来）。"""
+
+    state: str = "IDLE"            # 跟踪状态机：IDLE / TRACK / VETO / HOLD / RETURN
+    has_selected: bool = False     # 本拍是否选中有效目标框
+    selected_index: int = -1       # 选中框在输入列表中的下标（-1 表示无）
+    selected: Box = field(default_factory=Box)  # 经 One-Euro 滤波后参与控制律的目标框
     pred_box: Optional[Box] = None # Alpha-Beta 恒速预测框（供 2D 画中画虚线可视化）
-    track_locked: bool = False
-    horiz_err: float = 0.0
-    vert_err: float = 0.0
+    track_locked: bool = False     # 是否命中上一目标的 IoU 连续性锁存
+    horiz_err: float = 0.0         # 过死区后的归一化水平误差 [-1,1]（右为正）
+    vert_err: float = 0.0          # 过死区后的归一化垂直误差 [-1,1]（下为正）
     turn_p: float = 0.0            # 转向比例分量
     turn_d: float = 0.0            # 转向微分阻尼分量
     vel_cx: float = 0.0            # 目标水平像素速度 (px/s)
-    height_ratio: float = 0.0
-    box_dist_mm: float = 0.0
-    pitch_dist_mm: float = 0.0
-    dist_disagree: bool = False
-    bottom_clipped: bool = False
-    top_clipped: bool = False
-    pitch_moved: bool = False
+    height_ratio: float = 0.0      # 目标框高占画幅高比例 h/frame_h
+    box_dist_mm: float = 0.0       # 针孔框高估距（mm，<=0 无效）
+    pitch_dist_mm: float = 0.0     # 云台俯仰角三角估距（mm，<=0 无效）
+    dist_disagree: bool = False    # 双估距相对误差是否超 disagree_ratio
+    bottom_clipped: bool = False   # 目标底边是否贴近画面下沿（脚部出画）
+    top_clipped: bool = False      # 目标顶边是否贴近画面上沿（头部出画）
+    pitch_moved: bool = False      # 本拍云台俯仰角是否发生变化
 
 
 def clip_box(b: Box, frame_w: float, frame_h: float) -> Box:
@@ -237,12 +243,12 @@ class Tracker:
     """直接驱动 Go 生产控制律 vision/follow.Tracker.UpdateDebug 的单一真相源桥接器（NDJSON）。"""
 
     def __init__(self, params: Params) -> None:
-        self.p = params
-        self._pitch: int = params.pitch_level
-        self._pending_pitch: Optional[int] = None
-        self._need_reset: bool = True
-        self.last_cmd = Command(0, 0, params.pitch_level)
-        self._proc: Optional[subprocess.Popen] = None
+        self.p = params                                   # 仿真控制律与相机几何参数（每拍热同步至 simstep）
+        self._pitch: int = params.pitch_level             # 当前云台俯仰角缓存（度）
+        self._pending_pitch: Optional[int] = None         # 外部显式设置 pitch 后待下拍透传给 simstep 的覆盖值
+        self._need_reset: bool = True                     # 是否需要在下拍请求中让 simstep 重建 Tracker 实例
+        self.last_cmd = Command(0, 0, params.pitch_level) # 最近一拍返回的控制指令快照
+        self._proc: Optional[subprocess.Popen] = None     # 常驻 NDJSON simstep 子进程句柄（惰性启动）
         atexit.register(self.close)
 
     @property
@@ -416,23 +422,27 @@ def arcade_mix(throttle: int, turn: int) -> Tuple[int, int]:
 
 @dataclass
 class CarState:
-    x: float = 0.0
-    y: float = 0.0
-    yaw: float = 0.0               # rad，0 朝向 +X
-    pitch_deg: int = 90
-    wheel_l: int = 0
-    wheel_r: int = 0
-    trail: List[Tuple[float, float]] = field(default_factory=list)
+    """仿真小车在右手世界坐标系中的位姿、执行器输出与轨迹缓存。"""
+
+    x: float = 0.0            # 车身中心世界 X 坐标（m，初始正前）
+    y: float = 0.0            # 车身中心世界 Y 坐标（m，初始正左）
+    yaw: float = 0.0          # 车身朝向偏航角（rad，绕 +Z 逆时针，0 朝向 +X）
+    pitch_deg: int = 90       # 当前相机云台俯仰角（度，90° 为水平）
+    wheel_l: int = 0          # 当前左轮混控输出 [-100,100]
+    wheel_r: int = 0          # 当前右轮混控输出 [-100,100]
+    trail: List[Tuple[float, float]] = field(default_factory=list)  # 历史行驶轨迹点列表 [(x, y), ...]
 
 
 @dataclass
 class Person:
-    x: float
-    y: float
-    height_m: float = 1.70
-    width_m: float = 0.48
-    label: str = "P0"
-    is_distractor: bool = False
+    """三维仿真场景中的行人（目标或干扰者）几何实体。"""
+
+    x: float                  # 行人脚底中心世界 X 坐标（m）
+    y: float                  # 行人脚底中心世界 Y 坐标（m）
+    height_m: float = 1.70    # 行人身高（m）
+    width_m: float = 0.48     # 行人肩宽（m）
+    label: str = "P0"         # 场景标签名
+    is_distractor: bool = False  # True 表示干扰行人（测试防串扰/防远距误检）
 
 
 class PinholeCamera:

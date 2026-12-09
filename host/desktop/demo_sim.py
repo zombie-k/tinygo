@@ -14,33 +14,39 @@ class DemoSimulator:
         self.reset()
 
     def reset(self) -> None:
-        self.mode_id: int = 0
-        self.armed: bool = False
-        self.failsafe: bool = False
-        self.yaw: float = 0.0
-        self.sl: float = 0.0
-        self.sr: float = 0.0
-        self.last_drive: float = 0.0
+        """复位仿真底盘至未武装 RC 静止态。"""
+        self.mode_id: int = 0      # 模拟固件当前模式号（0=RC..3=Offboard）
+        self.armed: bool = False   # 模拟武装状态
+        self.failsafe: bool = False  # 模拟故障锁存标志（急停或 Offboard 超时置位）
+        self.yaw: float = 0.0      # 模拟 IMU 偏航角（度，[-180, 180]）
+        self.sl: float = 0.0       # 左轮模拟转速（counts/s，一阶惯性滤波输出）
+        self.sr: float = 0.0       # 右轮模拟转速（counts/s，一阶惯性滤波输出）
+        self.last_drive: float = 0.0  # 最近一次收到驾驶/保活帧的 monotonic 时间戳（秒）
 
     def set_mode(self, mode: int) -> None:
+        """切换仿真模式并按固件语义自动撤防、刷新 Offboard 宽限计时。"""
         self.mode_id = mode
         self.armed = False
         self.last_drive = time.monotonic()
 
     def set_ready(self, armed: bool) -> None:
+        """设置武装状态；重新武装时清除故障锁存并刷新心跳计时。"""
         self.armed = bool(armed)
         if self.armed:
             self.failsafe = False
             self.last_drive = time.monotonic()
 
     def touch_drive(self) -> None:
+        """刷新 Offboard 驾驶心跳时间戳，防止 550ms 模拟链路超时。"""
         self.last_drive = time.monotonic()
 
     def emergency_stop(self) -> None:
+        """触发仿真急停：立即撤防并锁存 failsafe。"""
         self.armed = False
         self.failsafe = True
 
     def reset_yaw(self) -> None:
+        """清零模拟 IMU 偏航角。"""
         self.yaw = 0.0
 
     def step(

@@ -11,8 +11,8 @@ type (
 )
 
 const (
-	TargetPerson = detect.TargetPerson
-	TargetFace   = detect.TargetFace
+	TargetPerson = detect.TargetPerson // 行人目标配置（约 1700mm 身高，用于 YOLO）
+	TargetFace   = detect.TargetFace   // 人脸目标配置（约 220mm 脸高，用于 UltraFace）
 )
 
 // TrackMode 标识跟随控制器的水平/底盘协同工作模式。
@@ -38,13 +38,13 @@ const (
 //   - 当 YawSet 为真时，Pitch 与 Yaw 通过双轴原子帧 CMD_STEERING_GIMBAL 同步下发；
 //   - 当 YawSet 为假且 PitchSet 为真时，沿用单字节 CMD_STEERING_ANGLE 兼容旧固件。
 type Command struct {
-	Throttle int8
-	Turn     int8
-	Seen     bool
-	PitchSet bool
-	Pitch    int
-	YawSet   bool
-	Yaw      int
+	Throttle int8 // 底盘期望前进/后退油门 [-100,100]（正为前进）
+	Turn     int8 // 底盘期望转向速度 [-100,100]（正为向右转）
+	Seen     bool // 本拍是否处于有效跟踪状态（true=本拍看到有效目标，false=HOLD/RETURN/IDLE）
+	PitchSet bool // 本拍是否需要向固件更新俯仰舵机角
+	Pitch    int  // 云台俯仰目标角（0..180°，90° 为水平）
+	YawSet   bool // 本拍是否需要通过 CMD_STEERING_GIMBAL 同步下发水平云台角
+	Yaw      int  // 云台水平偏航目标角（0..180°，90° 为正前方）
 }
 
 // Decision 记录单拍 UpdateDebug 的内部决策快照，供 PC 可视化调试窗口

@@ -10,25 +10,27 @@ import "time"
 //   - 无需 EndMarker；
 //   - 槽位复用连续平铺缓冲（buf/offs/lens/got），彻底消除每分片一次 make([]byte) 的高频 GC 抖动。
 type Reassembler struct {
-	slots   []reasmSlot
-	timeout time.Duration
+	slots   []reasmSlot   // 固定长度的并发重组槽位表（默认 4 槽），满时淘汰最旧残帧
+	timeout time.Duration // 残帧无新分片到达的超时淘汰时长（默认 250ms）
 }
 
+// reasmSlot 保存单个逻辑帧（按 Channel + FrameID 识别）的在途重组状态与跨帧复用平铺缓冲。
 type reasmSlot struct {
-	used       bool
-	ch         Channel
-	frameID    uint32
-	total      uint16
-	received   uint16
-	totalBytes int
-	inOrder    bool
-	updatedAt  time.Time
-	buf        []byte // 跨帧复用的连续分片缓冲
-	offs       []int  // 各分片在 buf 中的起始偏移
-	lens       []int  // 各分片字节长度
-	got        []bool // 各分片是否已到达
+	used       bool      // 槽位当前是否正持有未收齐的残帧
+	ch         Channel   // 逻辑通道号（区分媒体/协议/管理帧）
+	frameID    uint32    // 同一通道内单调递增的逻辑帧 ID
+	total      uint16    // 该逻辑帧声明的总分片数（1..MaxChunks）
+	received   uint16    // 已去重接收到的分片计数
+	totalBytes int       // 当前已累计写入 buf 的有效载荷总字节数
+	inOrder    bool      // 迄今到达的分片是否严格按 0,1,2... 顺序追加（true 时可整块拷贝免重排）
+	updatedAt  time.Time // 最近一次收到有效新分片的时刻，用于超时与 LRU 淘汰
+	buf        []byte    // 跨帧复用的连续平铺分片载荷缓冲（只缩长度 len=0 保留 cap）
+	offs       []int     // 各分片（按 ChunkIdx 索引）在 buf 中的起始字节偏移
+	lens       []int     // 各分片（按 ChunkIdx 索引）的载荷字节长度
+	got        []bool    // 各分片（按 ChunkIdx 索引）是否已收到（用于重复片幂等去重）
 }
 
+// reset 复用当前槽位的底层切片容量，初始化为新的多片逻辑帧接收状态。
 func (s *reasmSlot) reset(ch Channel, frameID uint32, total uint16, now time.Time) {
 	n := int(total)
 	if cap(s.offs) < n {
@@ -60,6 +62,7 @@ func (s *reasmSlot) reset(ch Channel, frameID uint32, total uint16, now time.Tim
 	s.updatedAt = now
 }
 
+// release 标记槽位为空闲并复位长度，保留 buf/offs/lens/got 容量供下一帧复用。
 func (s *reasmSlot) release() {
 	s.used = false
 	s.received = 0

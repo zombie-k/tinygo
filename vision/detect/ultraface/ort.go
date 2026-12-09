@@ -24,19 +24,19 @@ func init() {
 
 // Detector 是基于 ONNX Runtime 的 UltraFace 人脸检测器实现。
 type Detector struct {
-	mu            sync.Mutex
-	sess          *ort.AdvancedSession
-	opts          *ort.SessionOptions
-	input         *ort.Tensor[float32]
-	scoresOut     *ort.Tensor[float32]
-	boxesOut      *ort.Tensor[float32]
-	inputW        int
-	inputH        int
-	numAnchors    int
-	minScore      float64
-	nmsIoU        float64
-	candidateSize int
-	topK          int
+	mu            sync.Mutex           // 串行化共享输入/输出 Tensor 的读写与 sess.Run()，保证并发安全
+	sess          *ort.AdvancedSession // 按张量名绑定输入与 scores/boxes 双输出的 ORT 会话
+	opts          *ort.SessionOptions  // 会话配置对象（Close 时释放）
+	input         *ort.Tensor[float32] // 预分配输入张量 [1, 3, inputH, inputW]（RGB NCHW, (v-127)/128）
+	scoresOut     *ort.Tensor[float32] // 预分配置信度输出张量 [1, numAnchors, 2]（背景/人脸两类）
+	boxesOut      *ort.Tensor[float32] // 预分配归一化坐标输出张量 [1, numAnchors, 4]（x1,y1,x2,y2 ∈ [0,1]）
+	inputW        int                  // 网络输入宽度（如 320 或 640）
+	inputH        int                  // 网络输入高度（如 240 或 480）
+	numAnchors    int                  // 先验锚点总数（320×240 模型为 4420）
+	minScore      float64              // 人脸置信度阈值（默认 0.65）
+	nmsIoU        float64              // NMS 抑制 IoU 阈值（默认 0.30）
+	candidateSize int                  // NMS 前按分数截断的最大候选框数，控制最坏后处理耗时
+	topK          int                  // 最终保留的最高分人脸框上限
 }
 
 // New 直接加载 UltraFace ONNX 模型并创建检测器（不经过自动路由）。
