@@ -2,7 +2,7 @@
 
 本目录是仓库收口后的**唯一图形地面站**（基于 PyQt5 / PySide6 原生控件与 `QPainter`，零 Tkinter/Matplotlib/Web 重复实现；旧版 UI 已归档至 `legacy/host/desktop_old_ui/`）。
 
-## 文件职责一览（7 个核心文件，零重叠）
+## 核心模块一览（零重叠）
 
 | 文件 | 职责 |
 | :--- | :--- |

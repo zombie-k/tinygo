@@ -9,7 +9,7 @@
 > 本文讲“代码怎么跑、为什么这样写、怎么调”。**建议先配合可视化流程图导读 [`stm32-firmware-flow.md`](stm32-firmware-flow.md) 一起看**，能快速串联启动、10ms 主循环、安全门、UART 邮箱与 OLED DMA。需求编号与验收标准见
 > [`requirements.md`](requirements.md)；线序与接线见 [`hardware.md`](hardware.md)；
 > 帧格式见 [`protocol.md`](protocol.md)。历史设计动机见
-> [`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md)，
+> [`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)，
 > 但**以本文和当前代码为准**。
 
 ---
@@ -20,12 +20,10 @@
 
 | 路径 | 职责 | 为什么这样分层 |
 |------|------|----------------|
-| `firmware/app/akeman/main.go` | 启动（`apprun.EarlyInit`/`BootSequence`/`CalibrateMPU`）并委托 `apprun.RunLoop` 编排主循环 | 四套固件消除主循环重复，统一 2500ms IWDG |
-| `firmware/app/akeman/config.go` | `control.Config` 参数、`board.Akeman` 引脚、周期/通道常量 | 参数集中且是纯值；实车调参只改这里 |
-| `firmware/app/akeman/io.go` | 外设构造（`apprun.InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、读传感器、写执行器、遥测/显示调度 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本文件 |
-| `firmware/app/akeman/ui.go` | 8 行 OLED 画面 | 只写 framebuffer，绝不直接碰 I2C |
-| `firmware/app/{arcade,tt}/{main,config,io,ui}.go` | 同上（已移除冗余 `uart.go`） | 四车共享纯控制核心与 `apprun.RunLoop` |
-| `firmware/app/follow` | 行人跟随差速固件：二维云台（Pitch+Yaw）+ 声呐舵机；`cfg.OffboardObstacleGate=true` 启用 `control/link.go` 统一防撞门控（已删除重复 `gate.go`/`uart.go`） | 统一走 `targets/bluepill-4k.json` 与 `apprun.RunLoop` |
+| `firmware/app/{akeman,arcade,tt}/main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一启动与 10ms 主循环 | 四套固件消除主循环与外设样板重复，统一 2500ms IWDG |
+| `firmware/app/{akeman,arcade,tt,follow}/config.go` | `control.Config` 参数、板级引脚、周期/通道与电机校准常量 | 参数集中且是纯值；实车调参只改这里 |
+| `firmware/app/follow/{main,gimbal}.go` | 行人跟随差速固件入口 + 纯 Go 二维云台状态机（Pitch ch15 / Yaw ch14）；`cfg.OffboardObstacleGate=true` 启用 `control/link.go` 统一防撞门控 | 统一走 `targets/bluepill-4k.json` 与 `apprun.App.Run` |
+| `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 四车共享运行时：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED framebuffer 渲染与 10ms 主循环 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本包，各车不再各自维护重复的 `io.go`/`ui.go`/`uart.go` |
 | `edge/agent` | 树莓派车端中枢（模式 C 独立运行 / 模式 B UDP 中继 + 可选 `-tags ort` 视觉插件） | 白名单控制权仲裁 + Fail-Closed 遥测看门狗 + 串口连错退出 |
 | `vision/follow` | 跟随库 `package follow`：连续时间 PD、三层防抖滤波、二维云台串级、NaN/时间回跳防护 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
 | `vision/follow/cmd/preview` | Ubuntu PC 可视化调试入口 | 支持无串口预览、`-port` 直连、`-udp` 远程预览与 `-ws :8765` 实时桥接 |
@@ -74,7 +72,7 @@ firmware/app/* ─> board / control / comm / driver ─> machine
 |------|--------|--------|
 | 底盘混控 | `AckermannMix`：外侧轮保持、内侧轮减速 + ch0 转向舵机 | `ArcadeMix`：左右轮差速；超 100 同步缩放 |
 | 默认模式 | `Manual` | `Line` |
-| Auto 避障 | `AllowAuto=true` | `AllowAuto=false`（Square 在非 Link 下忽略） |
+| Auto 避障 | `AllowAuto=true` | `AllowAuto=false`（`R1`/`Square` 在非 Link 与 Link 下均忽略） |
 | 前向 IR | 有，50ms 轮询 | 无（引脚定义存在但不配置） |
 | MPU6050 | 有，20ms 更新，启动校准 | 无，`IMUOK=false` |
 | 转向舵机 | PCA9685 ch0，带 trim 与写入缓存 | 不使用 ch0 |
@@ -82,23 +80,9 @@ firmware/app/* ─> board / control / comm / driver ─> machine
 | 循环实现 | `time.Sleep` 固定网格 | 同左（`time.Sleep` 固定网格） |
 | Tracking5 | PC14 | PC14 |
 
-### 1.3 资源基线（2026-12-09 统一 4KB 栈 `targets/bluepill-4k.json` 复测）
+### 1.3 资源基线（统一 4KB 栈 `targets/bluepill-4k.json`）
 
-预算 Flash ≤63,000B、RAM ≤12,288B（静态 data+bss + 约 2.1KB OLED 堆 + 4KB 主栈）。
-
-| 固件 | Flash（code+data） | RAM（data+bss） | Flash 余量 | 实际 RAM 估算 |
-|------|-------------------:|----------------:|-----------:|--------------:|
-| AkeMan | **53,324** | **6,304** | 9,676 | ≈8.4KB |
-| Arcade | **53,324** | **6,304** | 9,676 | ≈8.4KB |
-| TT | **53,324** | **6,304** | 9,676 | ≈8.4KB |
-| Follow | **55,844** | **6,384** | 7,156 | ≈8.5KB |
-
-说明：TinyGo 把 `newHardware` 与 OLED `Device` 放在堆上，`-size short` 的
-data+bss 不包含 OLED 的约 2.1KB（1024B 显存 + 1025B 发送缓冲 + 状态）。
-`TestDeviceSizeBudget` 把 `unsafe.Sizeof(Device{})` 锁在 ≤2100B；两车实际
-RAM 估算 = 4,312 + ~2.1KB ≈ 6.4KB，仍低于 12,288B。两车都用 `time.Sleep`
-10ms 网格；OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C
-抖动、栈深度与中断嵌套。
+四车最新实测 `code / data / bss / Flash / RAM` 与预算余量统一记录在单一真相源 [`verification.md`](verification.md) §3（预算 Flash ≤63,000B、静态 RAM ≤12,288B；另 OLED `Device` 在 TinyGo 堆上占约 2.1KB，`TestDeviceSizeBudget` 锁定 ≤2100B）。四车均用 `time.Sleep` 10ms 网格；OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C 抖动、栈深度与中断嵌套。
 
 ---
 
@@ -159,8 +143,8 @@ for {
 
 为什么不用 `time.Ticker`：TinyGo 的 ticker 通道发送 `time.Time`，会把
 zoneinfo/时间格式化等运行时拉进 Flash；在本目标上评估约多占 **33KB**。
-Arcade 曾因此逼近 63KB 上限（余量不足 100B，OI-10）；改用固定网格并加入
-TB6612/速度环/DMA 后为 34,420B（余量 28,580B）。固定网格的语义与
+Arcade 曾因此逼近 63KB 上限（余量不足 100B，OI-10）；改用固定网格后
+Flash 始终留出充裕余量（最新实测见 [`verification.md`](verification.md) §3）。固定网格的语义与
 “通道容量 1 的 ticker”一致：落后不超过一拍就立即执行；落后超过一拍就
 跳过错过的节拍，绝不连续补跑。
 
@@ -320,7 +304,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 |------|---------|------|
 | SELECT（电平触发，最高优先级） | 立即 `Stop`：disarm、`FailsafeDisarmed` | `Stop` 后 `SetMode(Manual)`：退出 Link 并 disarm |
 | START（边沿） | 切换 arm：未 armed → arm 并清所有锁存；已 armed → 只 disarm | **忽略**（arm 由主机 `SetReady` 决定） |
-| L1 / L2 / R1（边沿） | 切 Manual / Line / Auto（Auto 需 `AllowAuto`）；切换一律 disarm、PID/Line/Avoid 复位 | 退出 Link 并切到对应模式；Auto 不支持时由 `SetMode` 回退 Manual |
+| L1 / L2 / R1（Square，边沿） | 切 Manual / Line / Auto（Auto 需 `AllowAuto`，Line 需 `!DisallowLine`）；切换一律 disarm、PID/Line/Avoid 复位 | 退出 Link 并切到对应模式；不支持的模式键（如 Arcade/follow 的 R1/Square）直接忽略 |
 | Triangle / Cross | level +10 / -10，钳位 0..`MaxLevel(90)` | 同左（但通常无意义） |
 | R2 | level 归零 | 同左 |
 
@@ -540,7 +524,7 @@ Turn ──yaw 达标或超时──> Cooldown(300ms) ──> Idle
   拒绝也会刷新）、`SetMode(Link)`、`SetReady(true)`。`Ping/Status/
   SetTelemetry` 和调参帧不带心跳；因此 disarmed Link 也会超时，host 应在
   进入 Link 后 500ms 内 arm（GUI 的 Link+Arm 一键完成）。
-- PS2 模式键（L1/L2/Square）退出 Link 并 disarm；SELECT 急停并退出到
+- PS2 模式键（`L1`/`L2`/`R1`/`Square`，受车型 `DisallowLine`/`AllowAuto` 约束）退出 Link 并 disarm；SELECT 急停并退出到
   Manual；START 在 Link 中被忽略。
 - 主机 `Stop` 停车/disarm/`Reason=Disarmed`，清主机舵机覆盖，但**留在
   Link** 并重启 `LinkTimeoutMs` grace，主机可再 `SetReady(true)`。
@@ -821,16 +805,14 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `pkg/protocol/frame.go:70-91` `Encode` | 固定缓冲编码 | 不分配；写调用方数组 |
 | `pkg/protocol/frame.go:148-234` `Feed` | 逐字节解码/重同步 | 噪声/截断不 panic；失败回找 `AA 55` |
 | `pkg/protocol/mailbox.go:34-56` | SPSC 8 槽 | RX 不阻塞控制；主环不阻塞 RX |
-| `firmware/comm/commander.go` `HandleBatch` | 请求→状态/应答/动作 + 锁存驱动回放 | 权限与命令语义集中；两车共用 |
-| `firmware/comm/commander.go` `chassis` | Drive/Wheel/PID/Level 权限与载荷 | 驱动只在 Link+armed；参数只在可调时 |
-| `firmware/app/akeman/io.go` `ReadInputs` | 周期采样/有效窗/PA 取反 | 所有硬件读在主循环；PS2/超声/IR/MPU 分频 |
-| `firmware/app/akeman/io.go` `ApplyDrive` | 唯一电机驱动写入点；同时写安全/控制舵机帧 | 安全门 + 主机覆盖 + 写入缓存；主机动作由 `ApplyAction`、初始化由构造写舵机 |
-| `firmware/app/akeman/io.go` `ApplyAction` | 主机舵机/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
-| `firmware/app/akeman/io.go` `ServiceDisplay` | 250ms 重绘/20ms 一页/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
-| `firmware/app/arcade/io.go` `ReadInputs` | 简化采样（无 IR/MPU） | 无传感器就不配置，避免假数据 |
-| `arcade/io.go` `ApplyDrive`/`ApplyAction` | 电机安全门 + 声呐缓存/主机覆盖 | 无转向舵机；`!Armed 或 Link` 下主机 `SetServoAngle` 持久覆盖；Link 下驱动帧声呐角为 -1 表示保持；disarm/failsafe 安全帧仍写 90°；相同角度跳过 I2C（OI-19 关闭） |
-| `comm/commander.go` `steering`/`imu` | 车型能力检查 | Arcade 的 `Steering.*`/`IMU.ResetYaw` 先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
-| `host/internal/link/link.go:41-48,140-196` | pending 帧队列（上限 32） | 同一次 Read 解出的多余帧供后续 Poll/Request；满时丢最旧，不无限增长 |
+| `firmware/comm/batch.go` `HandleBatchWithStopInto` | 请求→状态/应答/动作 + 锁存驱动回放 | 权限与命令语义集中；四车共用 |
+| `firmware/comm/chassis.go` `chassis` | Drive/Wheel/PID/Level/SpeedPID/HeadingPI 权限与载荷 | 驱动只在 Link+armed；参数只在可调时 |
+| `firmware/internal/apprun/peripherals.go` `ReadInputs` | 周期采样/有效窗/摇杆 `LY`/`RY` 取反 | 所有硬件读在主循环；PS2/超声/IR/MPU 分频 |
+| `firmware/internal/apprun/peripherals.go` `ApplyDrive` | 唯一电机驱动写入点；同时写安全/控制舵机帧 | 安全门 + 主机覆盖 + 写入缓存；主机动作由 `ApplyAction`、初始化由构造写舵机 |
+| `firmware/internal/apprun/peripherals.go` `ApplyAction` | 主机舵机/云台/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
+| `firmware/internal/apprun/oled_ui.go` `Draw` & `apprun/runtime.go` `DisplayRunner` | 250ms 重绘/50ms DMA 启动/100ms 强断/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
+| `firmware/comm/actuators.go` `steering`/`imu` | 车型能力检查（`HasSteeringServo`/`HasGimbal`/`HasIMU`） | 无对应外设先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
+| `pkg/transport` | 统一串口/UDP 传输层与请求匹配（供 `edge/agent`、`host/{ioctl,gamepad}`、`preview` 共用） | 透明支持 `serial://` 与 `udp://` 端点 |
 | `driver/motor/logic.go` `Direction/Duty` | TB6612 真值表/占空比 | `-1` 合法 1% 反转；越界 clamp；纯逻辑 host 测试 |
 | `driver/ps2/playstation.go` `ReadGamepadFast`/`ReadGamepad` | 单次 0x42 / 最多 5 次重试+重配 | 50ms 快路径不拖垮 10ms 环；示例/自检用稳健路径 |
 | `driver/sonar/hcsr04.go` `TryRead` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |
@@ -857,11 +839,11 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | 参数 | 默认 | 调法 |
 |------|-----:|------|
 | `Speed.Enabled` | true | 首次可 `closedloop 0` 开环验证方向/接线 |
-| `MaxPulsesL/R` | 370 | **实测满速直行 50ms 脉冲数**；两轮分开 |
+| `MaxPulsesL/R` | AkeMan 422/418；Arcade/Follow 370/370 | **实测满速直行 50ms 脉冲数**；两轮分开 |
 | `EncoderSignL/R` | 1 | 前进计数递增为 1，递减为 -1 |
 | `MinPWM` | 5 | 电机死区补偿；太小不转，太大低速抖动 |
-| `Kp/Ki/Kd` | 500/800/0 | 先 Kp 到轻微振荡再回退，Ki 消静差，Kd 通常 0 |
-| `SlewLimit` | 30 | 每 50ms PWM 最大变化；冲击大时降低 |
+| `Kp/Ki/Kd` | AkeMan 180/50/0；Arcade/Follow 150/50/0 | 实测 `Kp=100–250` 最稳（`≥500` 易振荡），`Ki` 消静差，`Kd` 通常 0 |
+| `SlewLimit` | AkeMan 25；Arcade/Follow 30 | 每 50ms PWM 最大变化；冲击大时降低 |
 | `StallPWM/StallCycles` | 60/20 | 1s 无脉冲判堵转；误锁时先查编码器/机械 |
 
 流程：架起车轮 → `closedloop 0` 验证方向/PWM → 开环满速实测脉冲数 →
@@ -987,34 +969,29 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
    实现 `updateX(st, in, cfg, nowMs) DriveFrame`；必须返回纯帧，不写硬件。
 3. `control/safety.go` `SetMode`：确认切模式会 disarm、复位 PID/Line/Avoid；
    若新模式需要额外复位，加在这里。
-4. PS2 入口：`handleButtons` 里分配按键（注意 L1/L2/Square 已占用；不要
-   复用 SELECT/START）。
-5. 主机入口：`comm/commander.go` 的 `setMode` 校验 `AllowX`；同步
-   `host/internal/link` 的 `ModeName`/`ParseCommand`。
-6. UI：`firmware/*/ui.go` 的 `modeName` 加缩写；遥测 mode 字节自然生效。
+4. PS2 入口：`handleButtons` 里分配按键（注意 `L1`/`L2`/`R1`/`Square` 已占用；不要
+   复用 `SELECT`/`START`）。
+5. 主机入口：`firmware/comm/system.go` 的 `setMode` 校验 `AllowX`；同步
+   `pkg/protocol/schema.json` 与 `host/ioctl` / `host/desktop`。
+6. UI：`firmware/internal/apprun/oled_ui.go` 的模式缩写同步更新；遥测 mode 字节自然生效。
 7. 测试：在 `control` 加模式算法/切换/权限测试；跑 `go test`。
 8. 文档：更新 `requirements.md`、本文、`protocol.md`（如模式值变化）、
-   `verification.md` 的检查项；两车 `tinygo build` 验证。
+   `verification.md` 的检查项；四车 `./scripts/build.sh` 验证。
 
 ### 13.2 新增命令
 
-1. `pkg/protocol/commands.go`：追加 `CmdXxx` 常量；**不要重编号**。若新增
-   DEV，追加 `DevXxx`（0x06+），但优先复用现有 DEV。
+1. `pkg/protocol/schema.json`：追加命令常量（**不要重编号**），执行 `python3 scripts/gen-protocol.py --generate` 生成 `pkg/protocol/commands_gen.go` 与 `host/desktop/protocol_gen.py`，再用 `--check` 校验一致。若新增 DEV，追加 `DEV_*`（0x06+），优先复用现有 DEV。
 2. `pkg/protocol/frame.go`：通常不用改；载荷 ≤32B，按大端编码。
-3. `firmware/comm/commander.go`：
-   - 在对应 `system/chassis/steering/sonar/imu` 分支加 `case`；
-   - 检查 `f.Len` 和取值范围，错误用 `ResultBadParam`；
-   - 权限用 `control.HostAllows(st, PermRead/PermStop/PermTune/PermDrive)`；
+3. `firmware/comm/{batch,system,chassis,actuators}.go`：
+   - 在对应域文件的 `switch` 分支加 `case`；
+   - 检查 `f.Len` 和取值范围，错误用 `RESULT_BAD_PARAM`；
+   - 权限用 `control.HostAllows(st, PERM_READ/PERM_STOP/PERM_TUNE/PERM_DRIVE)`；
    - 只改 `control.State` 或生成 `Action`；应答用 `b.reply(f, result)`。
 4. 若需要硬件动作：在 `comm.Action` 加 `ActionKind`，在
-   `firmware/app/akeman/io.go` 与 `firmware/app/arcade/io.go` 的
-   `ApplyAction` 加 case；注意 action 在驱动帧之后执行，且两车能力不同
-   （Arcade 无转向舵机/IMU）。
-5. 上位机：`host/internal/link` 加 builder + `ParseCommand`/`Usage`；
-   `host/desktop/protocol.py` 与 `app.py` 同步常量/界面；`host/gui`（legacy）
-   如不再维护可只做语法检查；`host/README.md` 更新。协议改动用
-   `host/desktop/main.py --self-test` 与单元测试锁定编号/载荷。
-6. 测试：`comm` 覆盖权限/长度/边界；`pkg/protocol` 覆盖往返；host 编译。
+   `firmware/internal/apprun/peripherals.go` 的 `ApplyAction`（或 `follow` 专属钩子）加 case；注意 action 在驱动帧之后执行，且各车能力不同。
+5. 上位机：`pkg/protocol` 加构造器、`host/ioctl` 更新 CLI、`host/desktop/{protocol,ground_station,dashboard_qt}.py` 同步常量/界面、`docs/host-architecture.md` 更新。协议改动用
+   `python3 scripts/gen-protocol.py --check`、`host/desktop/main.py --self-test` 与单元测试锁定编号/载荷。
+6. 测试：`comm` 覆盖权限/长度/边界；`pkg/protocol` 覆盖往返；运行 `./scripts/test.sh`。
 7. 文档：更新 `protocol.md` 命令表/权限矩阵与本文调用链。
 8. 约束：每拍最多 4 帧/4 应答/4 动作（`maxBatch`）；不要在控制路径
    分配内存；命令不写入 Flash。
@@ -1027,8 +1004,7 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
   值 + 有效窗”的模式，避免单次无效覆盖。
 - 安全相关传感器（IR/超声）必须进入 `obstacleDetected`/避障触发；**电机**
   仍只经 `ApplyDrive`，主机舵机定位只经 `ApplyAction`。
-- UI/遥测增加字段时注意 Flash（最终余量 AkeMan 25,060B、Arcade
-  28,580B）和 16B 遥测布局（若扩展需改协议版本/长度，不能偷偷加字节）。
+- UI/遥测增加字段时注意 Flash 余量（最新实测见 [`verification.md`](verification.md) §3）和 24B v2 遥测布局（扩展需同步更新 `pkg/protocol/schema.json`）。
 - 速度环相关传感器（编码器）必须每 50ms 只消费一次；不要让 UI/遥测重复
   `Get()`，也不要在中断里做 PID。
 
@@ -1042,4 +1018,4 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
 - 验证：[`verification.md`](verification.md)
 - 已知限制与未标定项：[`known-limitations.md`](known-limitations.md)
 - 当前状态分析：[`analysis.md`](analysis.md)
-- 设计（历史动机，非当前事实）：[`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md)
+- 设计（历史动机，非当前事实）：[`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)

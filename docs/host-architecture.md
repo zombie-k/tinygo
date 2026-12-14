@@ -187,3 +187,42 @@ go run -tags ort ./vision/follow/cmd/preview -udp udp://<树莓派IP>:9000
 go run ./host/ioctl -port udp://<树莓派IP>:9000 status
 go run ./host/gamepad -port udp://<树莓派IP>:9000
 ```
+
+---
+
+## 6. 命令行工具速查（`ioctl` / `gamepad` / `bluetooth`）
+
+- **`host/ioctl` 与 `host/gamepad`**：均经 `pkg/transport.Open` 接入，同时支持直连串口（`/dev/ttyUSB0`、`/dev/rfcomm0`）与树莓派中继 `udp://<ip>:9000`：
+  ```bash
+  # ioctl 常用子命令：ping / status / mode offboard / arm 1 / drive 40 10 / wheel 30 -30 /
+  # pid / speedpid / closedloop / maxpulses / level / servo 0 90 / servo-pulse 0 1500 / sonar / stop
+  go run ./host/ioctl -port /dev/ttyUSB0 status
+  go run ./host/ioctl -port udp://192.168.1.50:9000 stop
+  # gamepad 手柄 20Hz 驾驶（需先 Offboard + Arm）
+  go run ./host/gamepad -port /dev/rfcomm0
+  ```
+- **`host/bluetooth`（HC-05 配置工具 `btctl.py`）**：
+  ```bash
+  python3 host/bluetooth/btctl.py doctor
+  python3 host/bluetooth/btctl.py at-scan --port /dev/ttyUSB0
+  python3 host/bluetooth/btctl.py bind --mac AA:BB:CC:DD:EE:FF --apply
+  python3 host/bluetooth/btctl.py link-test --port /dev/rfcomm0
+  python3 host/bluetooth/btctl.py --self-test
+  ```
+  详细 AT 配置与排障见 [`host/bluetooth/Configuration.md`](../host/bluetooth/Configuration.md)。
+
+---
+
+## 7. STM32 协议与权限速查（固件执行，上位机仅展示结果码）
+
+- 帧格式：`AA 55 VER TYPE DEV CMD SEQ LEN PAYLOAD... CRC8 0xED`，CRC-8 多项式 `0x07` 初值 `0`；Golden Ping（seq `0x2A`）= `AA 55 01 01 00 01 2A 00 0C ED`。详见 [`protocol.md`](protocol.md)。
+- 响应首字节结果码：`0 OK`、`1 BAD_FRAME`、`2 UNKNOWN_CMD`、`3 BAD_PARAM`、`4 BUSY`、`5 NOT_ARMED`、`6 UNSUPPORTED`。
+
+| 命令 | 非 Offboard | Offboard |
+| :--- | :--- | :--- |
+| `System.Stop`、`Chassis.Stop` | 接受；停车并 disarm | 接受；停车并 disarm（留在 Offboard） |
+| `Ping/Status/SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | 接受（只读） | 接受 |
+| `SetPID/SetLevel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、`Steering.*`（含 `0x04 Gimbal`）、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
+| `SetReady(true)` (arm) | 拒绝 `NOT_ARMED` | 接受 |
+| `SetMode(rc/auto-line/auto-avoid)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Offboard + disarm |
+| `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED` | 接受并锁存；超 `LinkTimeoutMs`（500ms）无新帧自动停车 |

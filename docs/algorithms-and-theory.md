@@ -166,7 +166,7 @@ $$
 
 ## 6. 树莓派视觉跟随：YOLOv8n 预处理与单目测距推导
 
-代码位置：`vision/follow/yolo.go`、`vision/follow/law.go`、`vision/follow/cmd/follow/main.go`
+代码位置：`vision/detect/yolo/{yolo.go,ort.go}`、`vision/follow/{tracker.go,geometry.go,filter.go}`、`edge/agent`
 
 ### 6.1 Letterbox 双线性插值与坐标逆映射
 
@@ -193,8 +193,8 @@ $$
 ### 6.3 无撕裂三缓冲、帧率无关控制律与恒速预测 IoU 锁
 
 - `FrameSlot` 采用严格置换三缓冲（`writeIdx / readyIdx / readIdx`）：采集与推理绝不访问同一像素切片，消除高帧率采集覆盖推理内存的数据竞争与画面撕裂；超过 300ms 无新帧时按 100ms 节拍向 `Tracker` 喂 `nil` 归零油门并平滑回中云台。
-- `infer_ort.go` 根据 ONNX 模型静态输入/输出张量动态适配分辨率（如 `256×256 / 1344`、`320×320 / 2100`、`640×640 / 8400`），无需改代码重编。
-- 控制律实现帧率解耦：水平转向采用连续时间一阶低通 PD（`Turn = err·TurnGain + TurnKd·d(err)/dt`），俯仰云台按角速度 `PitchMaxDegPerSec`（默认 `25°/s`）随真实 `dt` 限速；目标连续性锁结合 Alpha-Beta 恒速框预测，在树莓派 5fps 横向走动时仍可维持 IoU ≥ 0.20 锁存。
+- `vision/detect/yolo/ort.go` 根据 ONNX 模型静态输入/输出张量动态适配分辨率（如 `256×256 / 1344`、`320×320 / 2100`、`640×640 / 8400`），无需改代码重编。
+- 控制律实现帧率解耦：水平转向采用连续时间一阶低通 PD（`Turn = err·TurnGain + TurnKd·d(err)/dt`），俯仰云台按角速度 `PitchMaxDegPerSec`（默认 `60°/s`）随真实 `dt` 限速；目标连续性锁结合 Alpha-Beta 恒速框预测，在树莓派 5fps 横向走动时仍可维持 IoU ≥ 0.20 锁存。
 
 ---
 

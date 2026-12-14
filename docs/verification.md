@@ -1,7 +1,7 @@
 # 验证记录（四套 STM32 固件与全栈主机）
 
-- 日期：2026-12-09（全栈架构重构后电脑侧全量复测）
-- 工具链：TinyGo 0.44.0 / Go 1.25.1 / Python 3（本机）
+- 日期：2026-12-14（Wave 1–6 全栈瘦身与文档收口后电脑侧全量复测）
+- 工具链：TinyGo 0.44.0 (LLVM 22.1.4) / Go 1.25.1 / Python 3（本机）
 - 目标：STM32F103C8T6（bluepill），PCB V2，统一 4KB 栈 `targets/bluepill-4k.json`
 - 依据：设计 §13.3 的 14 项实车清单 + 新能力 A1–A10；需求 [`requirements.md`](requirements.md)
 
@@ -24,7 +24,7 @@
 | 目标 | `-target=./targets/bluepill-4k.json`（四车统一 4KB 主栈） |
 | 模块 | `github.com/zombie-k/tinygo` |
 | 生产入口 | `./firmware/app/{akeman,arcade,tt,follow}` |
-| 基线版本 | 2026-12-09 `gemini/tinygo_refactor_v1` 工作树 |
+| 基线版本 | 2026-12-14 `gemini/tinygo_refactor-cut-in-half-all`（合入 Wave 1–6 后实测） |
 | 实车 | 未连接/未验证 |
 
 ## 2. 构建与测试命令
@@ -44,12 +44,12 @@
 go build -o /tmp/simstep ./vision/follow/cmd/simstep
 ```
 
-当前结果（2026-12-09 实测）：
+当前结果（2026-12-14 实测）：
 - `gofmt -l firmware pkg edge host vision`：**无输出**
-- 纯 Go 包（15 包）+ 宿主机可测驱动（7 包）：**全部 `ok`**
-- 并发包 `go test -race`（10 包，含 `pkg/{protocol,relay,transport}`、`edge/agent`、`vision/{capture,detect,follow}`）：**全部 `ok`**
+- 纯 Go 包（15 个含测试包，另 `simstep` 无测试文件）+ 宿主机可测驱动（7 包）：**全部 `ok`**
+- 并发包 `go test -race`（10 包，含 `pkg/{protocol,relay,transport}`、`edge/agent`、`vision/{capture,detect,detect/ultraface,detect/yolo,follow,follow/bridge}`）：**全部 `ok`**
 - `go build`：`edge/agent`、`host/ioctl`、`host/gamepad`、`vision/follow/cmd/simstep` 全部 exit 0
-- `python3 scripts/gen-protocol.py --check`：**OK**（同步校验 `schema.json`、24B 遥测与 `pkg/relay` 11 项常量）
+- `python3 scripts/gen-protocol.py --check`：**OK**（Go `pkg/protocol`/`pkg/relay` 与 Python `host/desktop` 匹配 `pkg/protocol/schema.json`）
 - Python 语法检查 + `desktop`/`bluetooth` 自检：**SELF-TEST PASS**
 - Python 单测：**38 tests OK**（`host/desktop` 23 + `host/bluetooth` 4 + `vision/sim` 11）
 
@@ -67,21 +67,21 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 
 烧录前确认 SWD 可用、目标车已断电/复位；一次只接一辆车，避免串口混淆。
 
-## 3. 资源记录（2026-12-09 实测）
+## 3. 资源记录（2026-12-14 实测）
 
 预算：Flash ≤ 63,000B；RAM ≤ 12,288B（静态 data+bss + 约 2.1KB OLED 堆 + 4KB 主栈，总计 ≤ 20KB 芯片 SRAM）。
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | 静态 RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|--------------:|------|
-| AkeMan | 51,068 | 2,256 | 4,048 | **53,324** | **6,304** | 9,676 | 5,984 | ✅ 通过 |
-| Arcade | 51,068 | 2,256 | 4,048 | **53,324** | **6,304** | 9,676 | 5,984 | ✅ 通过 |
-| TT | 51,068 | 2,256 | 4,048 | **53,324** | **6,304** | 9,676 | 5,984 | ✅ 通过 |
-| Follow | 53,524 | 2,320 | 4,064 | **55,844** | **6,384** | 7,156 | 5,904 | ✅ 通过 |
+| AkeMan | 47,396 | 2,152 | 3,984 | **49,548** | **6,136** | 13,452 | 6,152 | ✅ 通过 |
+| Arcade | 47,396 | 2,152 | 3,984 | **49,548** | **6,136** | 13,452 | 6,152 | ✅ 通过 |
+| TT | 47,380 | 2,152 | 3,984 | **49,532** | **6,136** | 13,468 | 6,152 | ✅ 通过 |
+| Follow | 48,620 | 2,232 | 3,992 | **50,852** | **6,224** | 12,148 | 6,064 | ✅ 通过 |
 
 说明：
 
-- 以上为 2026-12-09 在 `targets/bluepill-4k.json`、统一 `apprun.RunLoop`、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈与统一 Offboard 门控合入后的本机 TinyGo 实测产物；不是实车运行内存。
-- `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 7.9KB，加上 4KB 主栈合计约 11.9KB，远低于 20KB SRAM 上限。
+- 以上为 2026-12-14 执行 `./scripts/build.sh`（`targets/bluepill-4k.json`、统一 `apprun.App.Run`、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈与统一 Offboard 门控、Wave 1–5 瘦身后）的本机 TinyGo 实测产物；不是实车运行内存。
+- `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 8.2–8.3KB，加上 4KB 主栈合计约 12.2–12.3KB，远低于 20KB SRAM 上限。
 - 四车全部使用固定 `time.Sleep` 网格（`apprun.TickGrid`），不引入 `time.Ticker` 的 zoneinfo/格式化运行时；未在实车测量栈深度/中断嵌套最坏情况。
 
 ### 3.1 外设示例（仅编译，未实机）
@@ -104,26 +104,26 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 
 ## 4. 单元测试覆盖摘要
 
-本次实际运行（2026-11-24 电脑侧复测）：
+本次实际运行（2026-12-14 `./scripts/test.sh` 电脑侧复测）：
 
-| 包 | `Test*` 函数数 | 结果 | 主要覆盖 |
+| 包 / 套件 | 用例数 | 结果 | 主要覆盖 |
 |----|---------------:|------|----------|
-| `firmware/control` | 103 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Link；安全门/PS2 失联/Stop/SetMode；速度环开环/PID/斜率/死区/换向/堵转锁存/溢出；`FailsafeStall` |
-| `firmware/comm` | 57 | ok | 权限矩阵、Stop、SetMode/SetReady、Drive/Wheel、PID/Level、速度环三条命令、增益/量程边界、舵机动作、坏长度/未知命令、同批清除、Link 驱动锁存、Status bit4、无分配 |
-| `pkg/protocol` | 27 | ok | golden 帧、CRC8、编解码往返、坏 CRC/Tail/VER/LEN 重同步、噪声/截断、遥测布局、mailbox FIFO/溢出/并发 |
-| `pkg/textfmt` | 5 | ok | Itoa/AppendItoa 正/负/0/最小 int、无分配；HexString；Clamp16 |
-| `firmware/driver/motor` | 4 | ok | 限幅、TB6612 方向真值表、Duty/Calib |
-| `firmware/driver/servo` | 1 | ok | 脉宽→tick 钳位 |
-| `firmware/driver/mpu6050` | 4 | ok | 健康标志、首次更新不积分、失败清健康、ResetYaw |
-| `firmware/driver/ps2` | 5 | ok | `ButtonState` 边沿、首次包基线、无幻影按键、低有效 |
-| `firmware/driver/sonar` | 1 | ok | 脉宽→距离换算 |
-| `firmware/driver/line` | 1 | ok | 循迹位格式化/读取辅助 |
-| `firmware/driver/i2cbus` | 2 | ok | 控制优先锁 / 抢占语义 |
-| `host/internal/link` | 8 | ok | 多帧入队、Request 匹配、队列上限、超时；速度环 CLI |
-| `host/desktop/test_protocol.py` | 6（Python） | ok | SetReady/SetTelemetry、Steering、遥测/flags、重同步 |
-| `host/bluetooth/test_btctl.py` | 4（Python） | ok | MAC 校验、rfcomm 计划、desktop 协议路径 |
-| `host/gui/test_protocol.py` | 23（Python） | ok | legacy GUI 的 golden/CRC/帧/遥测往返 |
-| **合计** | **218 Go + 33 Python** | **全部 ok** | OLED/DWT/encoder 需 TinyGo，不在 host 表内 |
+| `firmware/control` | 106 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Offboard 门控；安全门/PS2 失联/Stop/SetMode；速度环与堵转锁存 |
+| `firmware/comm` | 51 | ok | 权限矩阵、Stop-wins、防本地武装劫持、SetMode/SetReady、Drive/Wheel、PID/Level/速度环/HeadingPI、云台、能力检查、无分配 |
+| `firmware/internal/apprun` | 3 | ok | 三点超声中值滤波 `SonarFilter`、舵机运动静音窗 `SonarMuteMs` |
+| `firmware/app/follow` | 3 | ok | 二维云台限位、斜坡平滑、倒装映射、PS2 十字键手控与回中 |
+| `pkg/protocol` | 33 | ok | golden 帧、CRC8、编解码往返、坏帧重同步、24B/16B 遥测、mailbox FIFO/带外急停/并发（含 `-race`） |
+| `pkg/relay` | 4 | ok | UDP 14B 分片重组、多通道复用、`MEDIA_FRAME` 与中枢信令（含 `-race`） |
+| `pkg/transport` | 12 | ok | 端点解析、串口/UDP 请求匹配与并发（含 `-race`） |
+| `pkg/textfmt` | 3 | ok | `Itoa` / `AppendItoa` 与零分配 |
+| `firmware/driver/{motor,servo,mpu6050,ps2,sonar,line,i2cbus}` | 22 | ok | 7 个宿主机可测驱动（`motor` 4、`servo` 1、`mpu6050` 6、`ps2` 6、`sonar` 1、`line` 1、`i2cbus` 3） |
+| `edge/agent` | 6 | ok | 控制权白名单仲裁、急停抢占、Fail-Closed 遥测看门狗与 UDP 转发（含 `-race`） |
+| `host/ioctl` | 4 | ok | CLI 命令解析与协议帧构建 |
+| `vision/{capture,detect,detect/ultraface,detect/yolo,follow,follow/bridge}` | 48 | ok | 三缓冲 `FrameSlot`（4）、检测核心/YOLO/UltraFace（11）、控制律/滤波/串级云台（32）、3D 桥接（1）（均含 `-race`） |
+| `host/desktop`（Python `unittest`） | 23 | ok | 协议编解码、中继 UDP、地面站引擎、Demo 仿真、自动整定 |
+| `host/bluetooth`（Python `unittest`） | 4 | ok | MAC 校验、rfcomm 计划、协议路径 |
+| `vision/sim`（Python `unittest`） | 11 | ok | 3D 闭环仿真核心、`simstep` 联调与声呐门控 |
+| **合计** | **295 Go + 38 Python** | **全部 ok** | OLED/DWT/encoder 需 TinyGo，不在 host 表内 |
 
 未覆盖/仅代码审查：
 
@@ -132,17 +132,17 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 - 实车电源/堵转/连续 10 分钟稳定性；
 - `legacy/`（含旧 `pkg/*`、`sensor/*`）不在生产路径，不要求测试，也不保证可编译。
 
-## 5. 电脑侧结论（2026-12-09 复测）
+## 5. 电脑侧结论（2026-12-14 复测）
 
 | 检查 | 结果 | 证据/备注 |
 |------|------|-----------|
 | 四车 `tinygo build`（`./scripts/build.sh`） | ✅ 通过 | 统一 `targets/bluepill-4k.json`，尺寸见 §3 |
-| 全量主机测试（`./scripts/test.sh`） | ✅ 通过 | 15 纯包 + 7 驱动 + 10 并发包 `-race` + 38 Python 单测 |
+| 全量主机测试（`./scripts/test.sh`） | ✅ 通过 | 15 纯包 + 7 驱动 + 10 并发包 `-race`（295 Go `Test*`）+ 38 Python 单测 |
 | 边缘与主机 CLI 构建 | ✅ 通过 | `edge/agent`、`host/ioctl`、`host/gamepad`、`vision/follow/cmd/simstep` |
-| 协议单一真相源校验 | ✅ 通过 | `python3 scripts/gen-protocol.py --check`（覆盖 24B 遥测与 `pkg/relay` 11 项常量） |
+| 协议单一真相源校验 | ✅ 通过 | `python3 scripts/gen-protocol.py --check` |
 | 桌面/蓝牙自检 | ✅ 通过 | `desktop/main.py --self-test`、`btctl.py --self-test` |
 | 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg edge host vision` 无输出 |
-| 资源预算 | ✅ 通过 | 统一 `apprun.App` 后 Flash 53.3K–55.8K（≤63KB）；静态 RAM 6.30K–6.38K |
+| 资源预算 | ✅ 通过 | 四车 Flash 49.5K–50.9K（≤63KB，余量 12.1K–13.5K）；静态 RAM 6.14K–6.22K（≤12KB） |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
 ## 6. 实车清单（设计 §13.3，14 项 + 新能力 10 项）
@@ -188,7 +188,7 @@ A1–A5 为审计修复引入的判据，A6–A10 为 TB6612/编码器闭环/OLE
 |--:|--------|-----------|------|
 | A1 | OLED 整帧 DMA | 初始化含水平寻址/列页范围；每帧先 `0x21/0x22` 窗口，再 `0x40`+1024B，DMA 完成后 STOP；DMA 忙时不得有 PCA/MPU 事务；重烧后首帧 Init 成功（RecoverI2C） | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A2 | DWT 解锁与计时 | 启动日志 `DWT enabled`；示波器测 Trig 10µs 与 Echo 回波；M3 未实现 `DWT_LAR=0xE0001FB0` 时写入被忽略属正常 | ☐ 通过 ☐ 失败 ☐ 未执行 |
-| A3 | 编码器引脚校验 | 按 TIM3=PA6/PA7、TIM2=PA0/PA1 接线；交换 A/B 只改计数方向；接错应在构造期 panic 而不是恒 0 | ☐ 通过 ☐ 失败 ☐ 未执行 |
+| A3 | 编码器引脚校验 | 按左 TIM2=PA0/PA1、右 TIM3=PA6/PA7 接线；交换 A/B 只改计数方向；接错应在构造期 panic 而不是恒 0 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A4 | PS2 控制器类型 | 0x45 查询类型字节按 `DS2_*` 显示；模拟/数字模式与按键一致；Arcade 连续 3 次坏包才拆本地 presence | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A5 | 超声 exactly-once | 每 50ms 先 `TryRead()` 再 `Trigger()`；无重复消费/丢事件；无效回波不覆盖最近有效值 | ☐ 通过 ☐ 失败 ☐ 未执行 |
 | A6 | TB6612 20kHz/STBY + Sleep | 示波器测 PB8/PB9 **20kHz**；STBY 高；IN1/IN2 真值表；Stop=滑行、Brake=短路；秒表核对 `Sleep(5s)≈5s`（须已打 TIM1 节拍补丁） | ☐ 通过 ☐ 失败 ☐ 未执行 |
@@ -219,7 +219,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Arcade Flash 余量 | **已解决（2026-11-23）**：Arcade 34,420B、余量 28,580B；AkeMan 37,940B、余量 25,060B；仍每次 `-size short` 对照预算 | 仍每次 `-size short` 对照预算 |
+| Flash 余量 | 四车 49.5K–50.9K（余量 12.1K–13.5K），仍每次 `-size short` 对照 63KB 预算 | 见 §3 |
 | OLED DMA 与共享 I2C | DMA 在途时 PCA/MPU 事务可能冲突；DMA 异常可能拉死总线 | `Busy()` 超时 abort + 阻塞回退；所有 I2C 访问先查 `hw.i2cBusy()`；待实车 A1/A10 |
 | 编码器闭环未标定 | `MaxPulses/PID` 默认值可能振荡或误判堵转 | 首次 `closedloop 0`；实测 maxpulses；锁存 `FailsafeStall` 必须重新 arm |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |

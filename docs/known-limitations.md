@@ -77,5 +77,5 @@
 - 硬件接线与故障：[`hardware.md`](hardware.md)
 - 算法原理与推导：[`algorithms-and-theory.md`](algorithms-and-theory.md)
 - 速度环与自动调参：[`speed-pid-tuning.md`](speed-pid-tuning.md)
-- PC 视觉调试与 3D 仿真：[`vision-preview-and-sim.md`](vision-preview-and-sim.md)
+- 视觉跟随部署、PC 调试与 3D 仿真：[`person-follow.md`](person-follow.md)（架构与控制律见 [`vision-design.md`](vision-design.md)）
 - 协议命令：[`protocol.md`](protocol.md) §3.2

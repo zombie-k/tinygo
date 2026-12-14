@@ -27,16 +27,16 @@
 
 其余引脚、电机、编码器、超声、PS2、OLED、I2C、UART 相同。若 Arcade 实物
 确实安装了 ch0 转向舵机，需要改 `firmware/app/arcade/config.go` 的
-`HasSteeringServo`/`Chassis` 并在 `io.go` 增加 ch0 写入（开放问题
+`HasSteeringServo`/`Chassis` 并在 `firmware/app/arcade/main.go` 的 `AppSpec` 中开启 ch0 写入（共享外设实现在 `firmware/internal/apprun/peripherals.go`，开放问题
 OI-01）；当前固件不会驱动它。
 
 ## 2. MCU、调试与启动指示
 
 | 项目 | 说明 |
 |------|------|
-| MCU | STM32F103C8T6，Cortex-M3，TinyGo `bluepill` 目标 |
+| MCU | STM32F103C8T6，Cortex-M3，统一 4KB 栈 `targets/bluepill-4k.json` |
 | 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
-| Flash/RAM | 64KB / 20KB；最终实测 AkeMan 37,940B/4,312B、Arcade 34,420B/4,312B（`-size short`，另 OLED 堆约 2.1KB；详见 [`verification.md`](verification.md)） |
+| Flash/RAM | 64KB / 20KB；四车最新 `-size short` 实测与余量见唯一真相源 [`verification.md`](verification.md)（另 OLED 堆约 2.1KB） |
 | SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
 | JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
 | 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
@@ -91,7 +91,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | 两车都用 |
 
 注意：`board.Arcade` 结构体里仍保留 `IRLeft/IRRight` 字段（同一 PCB
-布局），但 `firmware/app/arcade/io.go` 不配置也不读取它们，遥测 IR
+布局），但 `firmware/internal/apprun/peripherals.go` 按 Arcade 的 `AppSpec` 不配置也不读取它们，遥测 IR
 掩码恒 0。不要因为看到引脚定义就认为 Arcade 有 IR。
 
 ## 4. I2C1 总线
@@ -99,7 +99,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | 项目 | 值 |
 |------|----|
 | 引脚 | SCL=PB6，SDA=PB7 |
-| 频率 | 400kHz（`io.go` 配置） |
+| 频率 | 400kHz（`firmware/internal/apprun/i2c_stm32.go` `InitI2C1` 配置） |
 | 地址（7 位） | SSD1306 OLED `0x3C`；PCA9685 `0x40`；MPU6050 `0x68`（仅 AkeMan） |
 | 上拉 | 必须有上拉（板载或外置，常见 4.7kΩ 到 3.3V）；所有器件共地 |
 | 所有者 | 只有主循环访问；RX goroutine 不碰 I2C |
@@ -307,8 +307,8 @@ goroutine 只解析字节并入 mailbox。
 - 慢路径 `Reconfigure()` 只在 `Armed=false` 且本地无接收器时，≤1 次/秒；
   armed 时绝不重配置，避免长阻塞拖垮 10ms 环。
 - 摇杆原始 0..255，中心 128，死区 118..138 → 0；映射
-  `(raw-128)*90/128`，所以满杆约 ±90（不是 ±100）。硬件层对 RY 取反，
-  前推为正。
+  `(raw-128)*90/128`，所以满杆约 ±90（不是 ±100）。硬件层对 `LY` 与 `RY` 均取反，
+  前推为正（`LY` 控制油门，`RY` 控制声呐舵机）。
 - 未接手柄不算 failsafe；UI 显示 `DISARMED`。重新连接后必须按 START
   （非 Link）才能 arm。
 - 手柄类型由 0x45 查询的原始字节映射：`DS2_DualShock2=0x03`、
@@ -376,7 +376,7 @@ goroutine 只解析字节并入 mailbox。
 
 - 引脚：`firmware/board/board.go`
 - 板级初始化：`firmware/board/jtag.go`
-- 外设构造/采样/执行器：`firmware/app/akeman/io.go`、`firmware/app/arcade/io.go`
+- 外设构造/采样/执行器：`firmware/internal/apprun/{app.go,peripherals.go,oled_ui.go}`（配合各车 `firmware/app/*/main.go` `AppSpec`）
 - 驱动：`firmware/driver/*`
 - 协议：[`protocol.md`](protocol.md)
 - 外设示例：[`../firmware/examples/README.md`](../firmware/examples/README.md)
@@ -394,4 +394,4 @@ goroutine 只解析字节并入 mailbox。
 | 14 | 云台水平舵机（Yaw） | `CMD_STEERING_GIMBAL`（二维云台主动追踪），行程 `[10°, 170°]`，`YAW_INVERT=true` |
 | 1 | 超声扫描舵机 | RC 模式由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持 `CMD_SONAR_SET_SERVO` |
 
-舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md) 与 [`vision-2d-gimbal-cascade.md`](vision-2d-gimbal-cascade.md)。
+舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md) 与 [`vision-design.md`](vision-design.md)。

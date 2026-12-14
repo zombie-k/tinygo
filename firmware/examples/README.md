@@ -2,9 +2,7 @@
 
 本目录是**可直接 `tinygo flash` 到 Blue Pill 的单外设示例**，用于接线确认、
 方向/极性标定和驱动冒烟测试；它们不是生产入口，也不参与两车固件构建。
-所有示例使用 `firmware/driver/*` 与 `board.Akeman` 引脚，默认
-AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
-`board.Arcade`（仅 Tracking5 不同）。
+所有示例使用 `firmware/driver/*` 与 `board.Akeman` 引脚（`board.Arcade` 与之同板、引脚完全一致，均 `Tracking5 = PC14`）。
 
 > **安全**：`motor`、`manual_ps2`、`manual_motor_sonar`、`motor_calib`、`speed_pid_tune`、`servo`、`servo_ps2` 会真实驱动执行器。
 > 首次运行必须架起车轮；`motor`/`manual_ps2`/`manual_motor_sonar` 须 START 解锁；`speed_pid_tune` 含满速开环与多次阶跃。
@@ -18,22 +16,22 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `bluetooth` | HC-05 ↔ UART1 | TX/RX=PA9/PA10（与上位机同口，不占新脚） | OLED 计数 + 应答 `System.Ping` |
 | `ps2` | PS2 手柄接收器 + OLED | CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2，DAT 上拉；OLED 可选 | 按键/摇杆 + OLED 状态 + UART |
 | `motor` | TB6612 + PS2 + OLED | TIM4 20kHz PWM；PS2 PA5..PA2；OLED 0x3C；须 TIM1 节拍补丁 | START 解锁；十字键↑↓油门 ←→差速；○ 上锁；× 刹车 |
-| `motor_lr` | TB6612 + 编码器 + PS2 + OLED（左右轮独立） | TIM4 20kHz + TIM3/TIM2 编码器（50ms）；不做混控 | START 解锁；左 ↑/↓/LY、右 △/□/RY；L1/R1 调档、L2 清零；自动判编码器通断/左右反接/相序 |
-| `manual_ps2` | motor + servo_ps2 合并 | 电机 + PCA9685 ch0/ch15 + PS2 + OLED；须 TIM1 节拍 | 十字键开车、RY 云台；START 解锁；○ 停+回中 |
-| `manual_motor_sonar` | manual_ps2 + 超声 + 编码闭环 | 同上 + PB10/PB11；TIM3/TIM2 正交解码；follow 同一组 SpeedConfig | 开车方式同 manual_ps2；OLED 出 mm 和速度环 PWM |
-| `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
+| `motor_lr` | TB6612 + 编码器 + PS2 + OLED（左右轮独立） | TIM4 20kHz + 左 TIM2（PA0/PA1）/ 右 TIM3（PA6/PA7）编码器（50ms）；不做混控 | START 解锁；左 ↑/↓/LY、右 △/□/RY；L1/R1 调档、L2 清零；自动判编码器通断/左右反接/相序 |
+| `manual_ps2` | motor + servo_ps2 合并 | 电机 + PCA9685 ch0/ch15 + PS2 + OLED；须 TIM1 节拍 | 十字键/LY 开车、LX 转向、RY 云台；START 解锁；○/SELECT 停+回中 |
+| `manual_motor_sonar` | manual_ps2 + 超声 + 编码闭环 | 同上 + PB10/PB11；左 TIM2（PA0/PA1）/ 右 TIM3（PA6/PA7）正交解码；follow 同一组 SpeedConfig | 开车方式同 manual_ps2；OLED 出 mm 和速度环 PWM |
+| `motor_calib` | TB6612 极性标定 | 同上；OLED + UART 提示 | Invert/Swap/Deadzone 4 阶段标定 |
 | `turn_calib` | 差速原地转向 + MPU6050 角度标定 | TIM4 电机 + I2C1 MPU6050/OLED + PS2/串口单键 | 复现 `avoid.go` 转向判据；输出切停角、停稳角、过冲角与耗时，支持动态调容差/转速/刹车方式 |
 | `speed_pid_tune` | 速度环自动调参 | 电机+编码器+OLED；须架起车轮；TIM1 节拍补丁 | Sign/MaxPulses/MinPWM → Kp/Ki 扫描；UART 出 SpeedConfig |
 | `sonar` | HC-SR04 + PS2 + 云台 + OLED | Trig/Echo=PB10/PB11；PCA9685 ch15；PS2 PA5..PA2；OLED 0x3C | RY 云台；○/START 回中；OLED/串口出 mm |
-| `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC1；先关 JTAG | raw 电平 + 取反后的压线位 |
+| `line` | 五路循迹 | T1..T5=PA15/PB3/PB4/PB5/PC14；先关 JTAG | raw 电平 + 取反后的压线位 |
 | `mpu6050` | MPU6050 | I2C1 PB6/PB7，0x68；启动静止 2s 校准 | yaw 0.01° + healthy |
 | `servo` | PCA9685 舵机 | I2C1 PB6/PB7，0x40；ch0 转向/ch1 云台 | 角度循环 |
 | `servo_ps2` | PS2 + PCA9685 | 同上 + PS2 PA5/PA4/PA3/PA2；OLED 可选 | LX 转向 / RY 云台 ch15 |
-| `encoder` | TIM2/TIM3 编码器 | PA6/PA7、PA1/PA0，4 倍频 | 50ms 增量 + counts/s |
-| `watchdog_dma` | IWDG 看门狗 + OLED DMA + 超声中值滤波 | I2C1 0x3C + PB10/PB11 + IWDG 1s | LED 500ms 心跳、OLED 实时中值距离、可选模拟卡死触发硬件复位 |
+| `encoder` | TIM2/TIM3 编码器 | 左 TIM2（PA0/PA1）、右 TIM3（PA6/PA7），4 倍频 | 50ms 增量 + counts/s |
+| `watchdog_dma` | IWDG 看门狗 + OLED DMA + 超声中值滤波 | I2C1 0x3C + PB10/PB11 + `board.EnableWatchdog(1000)` | LED 500ms 心跳、OLED 实时中值距离、可选 `simulateHang=true` 触发硬件复位 |
 
-`internal/demo` 只是共用 UART 输出，不是示例入口，不要直接烧录。
-`internal/hostlink` 解析上位机帧并写入 `hostlink.State`。`motor`、`manual_ps2`、
+`internal/{demo,exoled,exps2,hostlink}` 为示例共享辅助包（UART 输出、OLED/PS2 封装、上位机帧解析），不是示例入口，不要直接烧录。
+其中 `internal/hostlink` 解析上位机帧并写入 `hostlink.State`。`motor`、`manual_ps2`、
 `manual_motor_sonar`、`servo_ps2`、`sonar` 每圈 `Poll`：Link 武装后的 Drive/Wheel 覆盖手柄油门；
 转向角/脉宽/回中与声呐云台角度直接赋值。每 100ms 上报一帧 System.Telemetry，
 桌面状态栏显示武装、PS2、Link、距离和左右轮指令。桌面端先连串口再开「UART 驾驶」。
@@ -79,12 +77,13 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 - 读失败会打印 `read failed` 并保留上一状态；反复失败查 3.3V/接线/接收器
   模式。
 
-### motor / manual_ps2 / motor_calib
+### motor / manual_ps2 / manual_motor_sonar / motor_calib / speed_pid_tune
 
 - **架起车轮**。`motor`：START 后十字键 ↑↓ 油门、←→ 差速（左摇杆可回落）；○ 上锁；× 刹车。
-- `manual_ps2`：同上 + 转向 ch0 + RY 云台 ch15；○/SELECT 停车并舵机回中；失联自动 Stop。
-- `manual_motor_sonar`：同上再加 HC-SR04、正交编码和 follow 的速度环。给油门后灯仍翻转且松杆能停，说明这组还没复现 follow 的卡死；灯停、轮子不停，则问题出在编码或闭环。
-- **标定用 `motor_calib`**。
+- `manual_ps2`：同上 + LX 转向 ch0 + RY 云台 ch15；○/SELECT 停车并舵机回中；失联自动 Stop。
+- `manual_motor_sonar`：同上再加 HC-SR04、正交编码和 follow 的速度环；屏幕 `P` 为速度环算出的 PWM（出现 `STALL` 且 LED 仍翻转表示堵转保护生效而非死机）。
+- **`motor_calib`（4 阶段标定，详见 [`docs/motor-calibration.md`](../../docs/motor-calibration.md)）**：① 仅左/仅右 +30 应前进 → ② 双轮 ±40 同向核对 → ③ `(40,0)/(0,40)` 动错边则改 `SwapLR` → ④ 低速 1..8 找停转边界作 `Deadzone`；改顶部 `calib` 重烧复验后抄入各车 `config.go`。
+- **`speed_pid_tune`**：自动测 `EncoderSign`/`MaxPulses`/`MinPWM` 并扫描 `Kp`/`Ki`（串口输出 CSV 与 `SpeedConfig`）；若极性已知可先改 `main.go` 顶部 `motorCalib`，详见 [`docs/speed-pid-tuning.md`](../../docs/speed-pid-tuning.md)。
 - 若电机不转：查 TB6612 STBY、电池、PB8/PB9；极性用 `Calib`，勿改混控符号。
 
 ### sonar
@@ -125,7 +124,12 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 - 手推前进时 `dL/dR` 同号；反号时记录并改 `EncoderSign`。
 - 架起车轮、开环满速直行 50ms 的增量就是 `MaxPulsesL/R` 标定值；把
   该值填入 `config.go` 或通过 `maxpulses` 命令下发。
-- 永远为 0：查 PA6/PA7、PA1/PA0、定时器/上拉；首个 50ms 窗口会被丢弃。
+- 永远为 0：查左 TIM2（PA0/PA1）、右 TIM3（PA6/PA7）、定时器/上拉；首个 50ms 窗口会被丢弃。
+
+### watchdog_dma
+
+- 正常运行时 LED 每 500ms 翻转、串口每秒打印 `[watchdog_dma] alive`、OLED 第 2 行显示三点中值滤波距离（100ms DMA 强断恢复由 `apprun.DisplayRunner` 护航）。
+- 验证 IWDG 复位：将 `main.go` 中 `const simulateHang = true` 后重烧，运行 3s 进入死循环，约 1s 后（`board.EnableWatchdog(1000)`）MCU 应硬件复位并重打 `[watchdog_dma] boot`。
 
 ## 限制
 

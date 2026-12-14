@@ -31,5 +31,5 @@ Line / Auto / Link。
 
 ## 手柄
 
-与 AkeMan 相同：START arm/disarm，SELECT 急停，L1/L2 Manual/Line，
-Square Auto，Triangle/Cross 调 level。左摇杆 X 差速转向，左摇杆 Y 扫超声舵机。
+与 AkeMan 相同：`START` arm/disarm，`SELECT` 急停，`L1`/`L2` 切 `RC`/`AutoLine`，
+`R1`/`Square` 切 `AutoAvoid`，`Triangle`/`Cross` 调 `level`，`R2` 清零。左摇杆 `LY` 油门、`LX` 差速转向，右摇杆 `RY` 扫超声舵机。

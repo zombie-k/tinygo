@@ -49,7 +49,7 @@ flowchart TB
 | 资源 | 唯一所有者 | 关键注意事项 |
 |------|------------|--------------|
 | `TIM1` | TinyGo 系统节拍 (`time.Sleep` / `Now`) | 必须先执行 `scripts/patch-tinygo-f103-tick.sh` 迁出 `TIM4` |
-| `TIM2` / `TIM3` | 右编码器 (`PA0/PA1`) / 左编码器 (`PA6/PA7`) | `tt` 无编码器不占用 |
+| `TIM2` / `TIM3` | 左编码器 (`PA0/PA1`) / 右编码器 (`PA6/PA7`) | `tt` 无编码器不占用 |
 | `TIM4` | TB6612 电机 PWM (`PB8/PB9`, 20kHz) | 切勿与未打补丁的 TinyGo 节拍冲突 |
 | `I2C1 (PB6/PB7)` | OLED (`0x3C` DMA) + PCA9685 (`0x40`) + MPU6050 (`0x68`) | 共享 400kHz 总线；控制事务经 `i2cbus.EnterControl/LeaveControl` 抢占 OLED 并等待物理 STOP/BUSY 空闲，卡死自动 `SWRST` + 9-clock 恢复 |
 | `UART1 (PA9/PA10)` | 上位机 / HC-05 蓝牙 / 树莓派 (115200 8N1) | USB-to-TTL 与蓝牙不可同时插在 `PA9/PA10` |
@@ -111,7 +111,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    U1["1. UpdateSafety<br/>• Link: 超500ms无驱动→LinkLost退Manual<br/>• 非Link: 曾连过PS2且连丢3包→PS2Lost"] --> U2["2. handleButtons<br/>• SELECT(最高优先): 急停+退出Link<br/>• START: 切换武装并清锁存<br/>• L1/L2/R1: 切Manual/Line/Auto(必解除武装)<br/>• △/×: Level ±10 (开机默认0!) / R2清零"]
+    U1["1. UpdateSafety<br/>• Link: 超500ms无驱动→LinkLost退Manual<br/>• 非Link: 曾连过PS2且连丢3包→PS2Lost"] --> U2["2. handleButtons<br/>• SELECT(最高优先): 急停+退出Link<br/>• START: 切换武装并清锁存<br/>• L1/L2/R1(Square): 切Manual/Line/Auto(必解除武装)<br/>• △/×: Level ±10 (开机默认0!) / R2清零"]
     U2 --> U3["3. 模式分支计算<br/>• Manual: LY×Level/100, LX转向, RY舵机<br/>• Line: 5路加权误差 → 真实dt变步长PID<br/>• Auto: 避障FSM (扫描+坦克转)<br/>• Link: 消费上位机锁存 Drive/Wheel"]
     U3 --> U4["4. ApplySafety 出口门<br/>若 !Armed || Failsafe:<br/>强制 Left=Right=PWM=0, 声呐=90°"]
     U4 --> U5["5. SpeedState 速度环 (50ms)<br/>• 闭环: 前馈 + 累计增量PID + 斜坡 + 死区<br/>• 开环(TT): 目标 + SlewLimit斜坡 + 死区"]
@@ -124,9 +124,9 @@ flowchart LR
 |-------------|------|--------------|
 | `START` | 武装 / 解除武装（并清除 Failsafe 锁存） | 上电默认 `DISARMED`，必须先按 `START` |
 | `SELECT` | **最高优先级急停**（立刻停车、解除武装、退出 Link） | 任何异常随时按 `SELECT` |
-| `△` / `×` | 速度档 `Level` +10 / -10（`0..90`） | **开机 `Level=0`！不按 `△` 加档，推右摇杆油门永远是 0** |
+| `△` / `×` | 速度档 `Level` +10 / -10（`0..90`） | **开机 `Level=0`！不按 `△` 加档，推左摇杆 `LY` 油门永远是 0** |
 | `R2` | `Level` 一键归零 | — |
-| `L1` / `L2` / `R1` | 切换 `Manual` / `Line` / `Auto`（切模式必解除武装） | `Auto` 遇障会自动扫舵机并原地坦克转 |
+| `L1` / `L2` / `R1`（`Square`） | 切换 `Manual` / `Line` / `Auto`（切模式必解除武装） | `Auto` 需 `AllowAuto=true`，遇障会自动扫舵机并原地坦克转 |
 | 左摇杆 `LY` / `LX` | `LY`=手动油门（前推为正，乘以 `Level/100`）；`LX`=转向（不乘 `Level`） | 前向红外触发时前进限速 30%，倒车不限 |
 | 右摇杆 `RY` | 声呐舵机 `0..180°` | 仅武装后生效；松手 `RY=0` 对应 90° 正前方 |
 
@@ -213,7 +213,7 @@ stateDiagram-v2
 
 | 实车现象 | 第一怀疑点 | 直接查看的文件与函数 |
 |----------|------------|----------------------|
-| 按 `START` 后转向正常，但推右摇杆油门不动 | 开机 `Level=0`，未按 `△` 加档 | `firmware/control/types.go` (`NewState`)、`manual.go` (`updateManual`) |
+| 按 `START` 后转向正常，但推左摇杆 `LY` 油门不动 | 开机 `Level=0`，未按 `△` 加档 | `firmware/control/types.go` (`NewState`)、`manual.go` (`updateManual`) |
 | 电机一转系统延时、节拍乱套或偶发重启 | TinyGo 未打 `TIM1` 补丁，与 `TIM4` PWM 冲突 | `scripts/patch-tinygo-f103-tick.sh`、`firmware/board/board.go` |
 | PS2 响应慢、偶发乱按或无操作乱转 | 坏包校验 / 阻塞重试 / 误按 `□` 进 `Auto` | `firmware/driver/ps2/playstation.go` (`ReadGamepadFast`)、`internal/apprun/runtime.go` |
 | 舵机抖动或偶尔不响应 | OLED DMA 占总线 / 摇杆未武装 / I2C1 冲突 | `firmware/internal/apprun/runtime.go` (`SonarServo` / `DisplayRunner`)、`firmware/driver/i2cbus/bus.go` |

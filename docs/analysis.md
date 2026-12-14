@@ -7,7 +7,7 @@
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2。
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / 统一 `-target=./targets/bluepill-4k.json`（`./scripts/build.sh`）。
 - 本文只描述**当前代码事实**；需求条目见 [`requirements.md`](requirements.md)，实现细节见 `implementation.md`。
-- 设计动机与 As-built 见 [`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)；更早分析见 [`stm32-project/`](stm32-project/)（历史）。
+- 设计动机与 As-built 见 [`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)（更早的 `stm32-project/` 历史快照已移入 Git 历史）。
 
 ## 1. 产品与入口
 
@@ -25,7 +25,7 @@
 | 共享纯包 | `pkg/protocol`、`pkg/textfmt` | 固件与上位机共用，可 host 测试 |
 | 上位机 | `host/desktop`（唯一原生 Qt 地面站）、`host/{ioctl,gamepad}`、`host/bluetooth/btctl.py`、`edge/agent`（树莓派中枢） | 默认 `serial://` 或 `udp://<pi-ip>:9000` |
 | 外设示例 | `firmware/examples/{oled,oled_demo,bluetooth,ps2,motor,motor_calib,sonar,line,mpu6050,servo,servo_ps2,encoder}` | 单外设实机冒烟/标定，不参与生产构建 |
-| 历史归档 | `legacy/**`、`docs/stm32-project/**` | 冻结快照，不参与正式构建，不保证可编译；生产禁止导入 |
+| 历史归档 | `legacy/**` | 冻结快照，不参与正式构建，不保证可编译；生产禁止导入 |
 
 迁移前的旧固件入口目录（历史）只出现在归档与旧提交中。当前统一构建命令（4KB 主栈 target）：
 
@@ -37,11 +37,10 @@
 
 | 包/文件 | 职责 | 主要依赖/边界 |
 |---------|------|----------------|
-| `firmware/app/akeman/main.go` | 启动（`apprun.EarlyInit`/`BootSequence`/`CalibrateMPU`）并委托 `apprun.RunLoop` 编排主循环 | `apprun`、`control`、`comm`、`protocol` |
-| `firmware/app/akeman/config.go` | AkeMan `control.Config` 值、引脚、周期/通道常量 | `board`、`control` |
-| `firmware/app/akeman/io.go` | 外设构造（`apprun.InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、读传感器、写执行器、遥测/显示调度 | `driver/*`、`machine`、PCA9685 |
-| `firmware/app/akeman/ui.go` | 8 行 OLED 画面，只写 framebuffer | `driver/oled`、`textfmt` |
-| `firmware/app/{arcade,tt,follow}/{main,config,io,ui}.go` | 同上（已删除冗余 `uart.go` 与 `follow/gate.go`） | 同上；统一 `apprun.RunLoop` 与 `targets/bluepill-4k.json` |
+| `firmware/app/{akeman,arcade,tt}/main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 编排启动与 10ms 主循环 | `apprun`、`control` |
+| `firmware/app/{akeman,arcade,tt,follow}/config.go` | 各车 `control.Config` 值、引脚、周期/通道常量 | `board`、`control` |
+| `firmware/app/follow/{main,gimbal}.go` | 跟随车入口与纯 Go 二维云台状态机（可宿主机 `go test`） | `apprun`、`control` |
+| `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 四车共享运行时：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED 画面与 2500ms IWDG 主循环 | `driver/*`、`control`、`comm`、`protocol`、`textfmt` |
 | `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG()` | 只导入 `machine`/`volatile`/`unsafe` |
 | `firmware/control` | 类型、混控、PID、循迹、安全门、模式仲裁、避障 FSM、Link | 纯包：不导入 `machine`/`time`/驱动 |
 | `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 导入 `control`、`pkg/protocol`；纯包 |
@@ -56,17 +55,18 @@
 | `firmware/driver/servo` | PCA9685 通道校验、脉宽/角度/`SetFromStick` | `pca9685` |
 | `firmware/driver/dwt` | Cortex-M DWT 周期计数 | `device/arm`、`machine` |
 | `pkg/protocol` | 帧编解码、CRC-8、命令常量、16 字节遥测、SPSC mailbox | 纯包 |
-| `pkg/textfmt` | `Itoa`（含负数/最小 int）、`HexString`、`Clamp16` | 纯标准库 |
-| `host/internal/link` | 串口连接、命令构造、响应/遥测解析 | `pkg/protocol`、`pkg/textfmt`、串口库 |
+| `pkg/textfmt` |`Itoa` / `AppendItoa` 与零分配 | 纯标准库 |
+| `pkg/transport` | 统一传输层（`serial://` 与 `udp://`），供 `edge/agent`、`host/{ioctl,gamepad}`、`vision/follow/cmd/preview` 共用 | `pkg/protocol`、`pkg/relay`、串口库 |
+| `edge/agent` | 树莓派边缘车端中枢（模式 C 独跑 / 模式 B UDP 中继 + 可选 `-tags ort` 视觉插件） | `pkg/{protocol,relay,transport}`、`vision/*` |
 
 依赖方向（简化）：
 
 ```
-host/desktop, host/bluetooth, host/ioctl, host/pi4b, host/gamepad ──> pkg/textfmt
+host/desktop, host/bluetooth, host/ioctl, host/gamepad, edge/agent ──> pkg/{protocol,relay,transport}
 host/desktop, host/bluetooth link-test ──> pkg/protocol (Python mirror)
-firmware/app/* ──> board / control / comm / driver ──> machine
-                              ├─ control  (pure)
-                              └─ comm ──> control, pkg/protocol
+firmware/app/* ──> internal/apprun ──> board / control / comm / driver ──> machine
+                                         ├─ control  (pure)
+                                         └─ comm ──> control, pkg/protocol
 ```
 
 生产代码不导入 `legacy/`；根目录旧 `pkg/`/`sensor/` 已不存在（`pkg/` 只剩 `protocol`、`textfmt`）。已用以下命令核对（无输出）：
@@ -233,65 +233,20 @@ UART RX goroutine ──> Mailbox ──> comm.HandleBatch ──> HostInput / R
 
 ## 7. 资源基线
 
-2026-11-23 在本机用以下命令实测（TinyGo 0.44.0）：
-
-```bash
-tinygo build -target=bluepill -size short -o /tmp/akeman-doc.elf ./firmware/app/akeman
-tinygo build -target=bluepill -size short -o /tmp/arcade-doc.elf ./firmware/app/arcade
-```
-
-| 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | 设计基线（重写前） |
-|------|-----:|-----:|----:|-------------------:|----------------:|-------------------:|
-| AkeMan | 36,148 | 1,792 | 2,520 | **37,940** | **4,312** | 57,752 / 6,208 |
-| Arcade | 32,628 | 1,792 | 2,520 | **34,420** | **4,312** | 58,200 / 8,920 |
-
-预算：Flash ≤ 63,000、RAM ≤ 12KB（12,288 字节）。当前余量：
-
-| 固件 | Flash 余量 | RAM 余量（bss） | 实际 RAM 估算 |
-|------|-----------:|----------------:|--------------:|
-| AkeMan | 25,060 | 7,972 | ≈6.4KB |
-| Arcade | 28,580 | 7,972 | ≈6.4KB |
+四车统一 4KB 栈（`targets/bluepill-4k.json`）的最新 `./scripts/build.sh` 实测 `code / data / bss / Flash / RAM` 与预算余量统一维护在单一真相源 [`verification.md`](verification.md) §3（预算：Flash ≤ 63,000B、静态 RAM ≤ 12,288B）。
 
 说明：
 
-- 本表是 2026-11-23 合入 TB6612/编码器闭环/OLED DMA 后的实测；`-size short`
-  的 RAM 不含 TinyGo 堆上的 OLED `Device`（约 2.1KB），实际 RAM 估算
-  ≈6.4KB，仍低于 12,288B（`TestDeviceSizeBudget` 锁定结构上限）。
-- 生产路径仍移除旧 `legacy/pkg/oleddma` / `i2cbus`、`strconv`/`println`，使用自定义
-  5×7 字体与固定缓冲；新 OLED DMA 只依赖 `device/stm32` 寄存器。
-- Arcade 使用与 AkeMan 相同的 `Sleep` 网格，移除 ticker/zoneinfo 运行时。
+- `-size short` 的 RAM 不含 TinyGo 堆上的 OLED `Device`（约 2.1KB，`TestDeviceSizeBudget` 锁定 ≤2100B），加上 4KB 主栈仍远低于 20KB SRAM 上限。
+- 生产路径移除旧 `legacy/pkg/oleddma` / `i2cbus`、`strconv`/`println`，使用自定义 5×7 字体与固定缓冲；OLED DMA 只依赖 `device/stm32` 寄存器。
+- 四车均使用固定 `time.Sleep` 网格（`apprun.TickGrid`），不引入 `time.Ticker` 的 zoneinfo 运行时。
 - 资源数字只代表编译产物，未包含实车 I2C/电源抖动、栈深度与中断嵌套。
 
 ## 8. 风险与验证边界
 
 ### 8.1 已完成的验证（电脑侧）
 
-2026-11-23 实际执行（`scripts/test.sh` + 两车构建）：
-
-```bash
-go test -count=1 ./firmware/control ./firmware/comm \
-        ./pkg/protocol ./pkg/textfmt \
-        ./firmware/driver/motor ./firmware/driver/servo \
-        ./firmware/driver/mpu6050 ./firmware/driver/ps2 \
-        ./firmware/driver/sonar ./firmware/driver/line \
-        ./firmware/driver/i2cbus ./host/internal/link
-# 全部 ok（218 个 Test 函数；OLED/DWT/encoder 需 TinyGo，不在 host go test）
-
-go build ./host/ioctl ./host/pi4b ./host/gamepad
-# exit 0
-
-python3 host/desktop/main.py --self-test
-python3 host/bluetooth/btctl.py --self-test
-python3 -m unittest discover -s host/desktop -p 'test_*.py'
-python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
-python3 -m unittest discover -s host/gui -p 'test_*.py'
-# 33 tests OK（desktop 6 + bluetooth 4 + gui 23）
-
-gofmt -l firmware pkg host
-# 无输出（旧包归档后已消除 旧 oleddma 包例外）
-```
-
-两车 `tinygo build` 均 exit 0，尺寸见 §7。
+最新电脑侧验证结果（`./scripts/build.sh` 与 `./scripts/test.sh`）见唯一真相源 [`verification.md`](verification.md) §2–§5。
 
 ### 8.2 未验证（风险边界）
 
@@ -312,7 +267,7 @@ gofmt -l firmware pkg host
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 实车参数未调 | 控制效果差、转向/循迹方向可能相反 | 参数集中在 `config.go`；`LineOrder`/`YawSign`/`SteeringTrimNs` 可配；实车清单逐项记录，不声称已调好 |
-| Arcade Flash 余量 | 已解决（2026-11-23） | Arcade 34,420B、余量 28,580B；AkeMan 37,940B、余量 25,060B；OI-10 关闭 |
+| Flash / RAM 预算 | 已满足（持续监控） | 最新四车实测及余量见 [`verification.md`](verification.md) §3（OI-10 关闭） |
 | I2C 400kHz 线长/上拉不稳 | OLED/PCA/MPU 异常、显示卡顿 | OLED DMA 有超时 abort/阻塞回退，其他 I2C 事务先查 `Busy()`；显示失败 5 次自动关闭；必要时降到 100kHz（需实车） |
 | PS2 150ms 判失联并 disarm | 操作不便；重新 START 才可行驶 | `StopOnLinkLoss` 可配；实车确认是否只停车保持 armed（OI-03） |
 | 避障扫描约 1.1–1.2s（100ms 停车 + 4×260ms 扫描） | 快速障碍反应慢 | `ScanSettleMs` 可调；当前无 1s/10s 硬超时（OI-11）；后续可改连续扫描 |
@@ -324,7 +279,7 @@ gofmt -l firmware pkg host
 
 ## 9. 参考
 
-- 设计：[`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md)
-- 计划：[`superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md`](superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md)
-- 历史分析（已归档）：`archive/stm32-project/01-architecture-analysis.md`、`04-line-by-line-review.md`、`09-akeman-feature-inventory.md`、`10-akeman-rewrite-design.md`
+- 设计与 As-built：[`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)
+- 实施计划：[`superpowers/plans/2026-11-24-flat-firmware-redesign.md`](superpowers/plans/2026-11-24-flat-firmware-redesign.md)
+- 验证基线：[`verification.md`](verification.md)
 - 需求：[`requirements.md`](requirements.md)

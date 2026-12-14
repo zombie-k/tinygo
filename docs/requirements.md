@@ -6,7 +6,7 @@
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / `-target=bluepill`
 - 正式入口：`firmware/app/akeman`、`firmware/app/arcade`
-- 关联：现状见 [`analysis.md`](analysis.md)；设计与过程见 [`superpowers/`](superpowers/)；历史需求见 [`stm32-project/06-requirements-from-code.md`](stm32-project/06-requirements-from-code.md)（历史）
+- 关联：现状见 [`analysis.md`](analysis.md)；设计与过程见 [`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)（更早历史需求快照已移入 Git 历史）
 
 > 本文使用稳定编号。`HR-*` 硬件需求、`IF-*` 接口需求、`FR-*` 功能需求、`NFR-*` 非功能需求、`AC-*` 验收标准、`OI-*` 开放问题。每条需求都给出可验证的判据；当前实现与需求不一致之处标为开放问题，而不是把现状写成“应该”。
 
@@ -19,7 +19,7 @@
 - 两辆 PCB V2 小车固件：AkeMan（完整车）与 Arcade（简易车）。
 - 固件分层：`firmware/{board,control,comm,driver}`（`driver` 单数；超声=`sonar`，循迹=`line`）。
 - 固件与上位机共享协议：`pkg/protocol`、`pkg/textfmt`。
-- 上位机工具：`host/desktop`（canonical）、`host/ioctl`、`host/pi4b`、`host/gamepad`、`host/bluetooth/btctl.py`；`host/gui` 为 legacy。
+- 上位机工具：`host/desktop`（canonical）、`edge/agent`（树莓派中枢）、`pkg/transport`、`host/ioctl`、`host/gamepad`、`host/bluetooth/btctl.py`（旧版 `host/gui`、`host/pi4b` 已归档至 `legacy/host/`）。
 - 外设示例：`firmware/examples/*`（含 oled/oled_demo/bluetooth/ps2/motor/sonar/line/mpu/servo/servo_ps2/encoder），不参与生产构建。
 - 安全、模式、避障、Link、显示、遥测、配置、构建与验证需求。
 - 文档与提示词交付：`docs/*.md`、`CLAUDE.md`、`.claude/`（后者见 Task 20）。
@@ -54,14 +54,14 @@
 
 ### 1.3 参考
 
-- 分层重写设计：[`superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md`](superpowers/specs/2026-11-22-stm32-cars-layered-rewrite-design.md)
-- 实施计划：[`superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md`](superpowers/plans/2026-11-22-stm32-cars-layered-rewrite.md)
+- 扁平共享重构设计（含 As-built）：[`superpowers/specs/2026-11-24-flat-firmware-redesign-design.md`](superpowers/specs/2026-11-24-flat-firmware-redesign-design.md)
+- 扁平重构实施计划：[`superpowers/plans/2026-11-24-flat-firmware-redesign.md`](superpowers/plans/2026-11-24-flat-firmware-redesign.md)
 - 现状分析：[`analysis.md`](analysis.md)
 - 文档索引：[`README.md`](README.md)
-- 历史需求（已归档）：[`stm32-project/06-requirements-from-code.md`](stm32-project/06-requirements-from-code.md)
+- 历史需求（更早快照已移入 Git 历史，不作为现行依据）
 - 引脚真相：`firmware/board/board.go`
 - 配置真相：`firmware/app/akeman/config.go`、`firmware/app/arcade/config.go`
-- 协议真相：`pkg/protocol/frame.go`、`commands.go`、`telemetry.go`、`mailbox.go`
+- 协议真相：`pkg/protocol/schema.json`、`frame.go`、`commands_gen.go`、`telemetry.go`、`mailbox.go`
 
 ## 2. 产品概述
 
@@ -115,10 +115,10 @@
 | ID | 角色 | 前置 | 主流程 | 成功判据 |
 |----|------|------|--------|----------|
 | UC-01 | 操作者 | 上电，未接 PS2 | 固件启动 → OLED 显示 `DISARMED` → 主环运行 → 每秒尝试重连 PS2 | 不进入 failsafe；电机 PWM=0；无 panic；UI 可读 |
-| UC-02 | 操作者 | PS2 在线，Manual | START arm → 推 RY 前进 → LX 转向 → Triangle/Cross 调 level → SELECT 停车 | 油门=RY×level/100；转向=LX×100/100；SELECT 立即 disarm 停车回中 |
+| UC-02 | 操作者 | PS2 在线，Manual | START arm → 推 LY 前进 → LX 转向 → Triangle/Cross 调 level → SELECT 停车 | 油门=LY×level/100；转向=LX×100/100；SELECT 立即 disarm 停车回中 |
 | UC-03 | 操作者 | 任意模式 | 按 START 切换 arm；按 SELECT 急停 | arm 仅在非 Link 有效；SELECT 任何模式都停车、disarm；Link 中 SELECT 退回 Manual |
 | UC-04 | 操作者 | 已 arm | L2 切 Line → 放线 → 观察循迹 | 线在左/右时向对应方向修正；丢线按策略搜索/停车；>200ms 默认停车 |
-| UC-05 | 操作者 | AkeMan，已 arm | Square 切 Auto → 前方放障碍 | 350mm 或 IR 触发 → 停车 → 4 角扫描 → 选向 → 转向 → 冷却 → 继续巡航 |
+| UC-05 | 操作者 | AkeMan，已 arm | R1/Square 切 Auto → 前方放障碍 | 350mm 或 IR 触发 → 停车 → 4 角扫描 → 选向 → 转向 → 冷却 → 继续巡航 |
 | UC-06 | 上位机操作员 | UART 连接 | `mode link` → `arm 1` → `drive 40 10` 或 `wheel 30 -30` → `stop` | 非 Link 驱动被拒绝；Link+arm 后执行；500ms 无驱动帧自动停车 disarm 退回 Manual |
 | UC-07 | 上位机操作员 | 非 Link 或 Link | `status`、`ping`、`sonar`；disarm 时 `pid/level/servo`；Link 中调参 | 只读/急停总可用；调参在 armed 非 Link 返回 BUSY；结果码与权限表一致 |
 | UC-08 | 操作者 | 任意模式 | 按键切 Manual/Line/Auto（Auto 需允许） | 切模式一律 disarm、PID/line/avoid 复位、舵机回中；Auto 不允许时忽略/回 Manual |
@@ -137,18 +137,18 @@
 |----|------|------|
 | HR-MCU-01 | MCU 必须为 STM32F103C8T6（Cortex-M3，72MHz 典型），Flash 64KB、RAM 20KB | `tinygo build -target=bluepill` 成功；`-size short` 不超预算 |
 | HR-MCU-02 | 必须保留 SWD（PA13/PA14）；固件启动关闭 JTAG 以释放 PA15/PB3/PB4 | 板级初始化调用 `board.DisableJTAG()`；SWD 可连接 |
-| HR-MCU-03 | 两车必须共用同一 MCU/板级引脚模型，仅 Tracking5 不同 | `firmware/board.Akeman`/`Arcade` 差异仅 Tracking5 |
+| HR-MCU-03 | 两车必须共用同一 MCU/板级引脚模型（两车共板，Tracking5 均为 `PC14`） | `firmware/board.Akeman` 与 `board.Arcade` 引脚一致 |
 
 ### 4.2 引脚
 
 | ID | 需求 | 验证 |
 |----|------|------|
 | HR-PIN-01 | 电机 PWM 使用 TIM4 PB8/PB9；方向 PB15/PB14/PB13/PB12 | `board.go` 与接线一致；两车构建 |
-| HR-PIN-02 | 编码器：左 TIM3 PA6/PA7，右 TIM2 PA1/PA0，四倍频 | 上电后 `Get()` 有增量；实车 |
+| HR-PIN-02 | 编码器：左 TIM2 PA0/PA1，右 TIM3 PA6/PA7，四倍频 | 上电后 `Get()` 有增量；实车 |
 | HR-PIN-03 | 超声 Trig PB10 / Echo PB11；DWT 中断测宽 | 实车距离与卷尺对比 |
 | HR-PIN-04 | 前向 IR：左 PC15、右 PB1，仅 AkeMan；低有效、上拉 | 遮挡时读数变化；AkeMan 50ms 轮询 |
 | HR-PIN-05 | PS2：CLK PA5、SEL PA4、CMD PA3、DAT PA2 | 手柄可配置/读取；实车 |
-| HR-PIN-06 | 循迹 5 路：T1 PA15、T2 PB3、T3 PB4、T4 PB5、T5 AkeMan=PC1 / Arcade=PC14；低有效、上拉 | 放线时对应位为 1（逻辑有效）；实车 |
+| HR-PIN-06 | 循迹 5 路：T1 PA15、T2 PB3、T3 PB4、T4 PB5、T5 PC14（两车共板）；低有效、上拉 | 放线时对应位为 1（逻辑有效）；实车 |
 | HR-PIN-07 | I2C1：SCL PB6、SDA PB7，400kHz | OLED/PCA/MPU 可访问 |
 | HR-PIN-08 | UART1：PA9/PA10，115200 8N1 | 上位机可收发 |
 | HR-PIN-09 | 板载 LED 使用 `machine.LED`（Blue Pill PC13） | 启动闪烁 6 次 |
@@ -203,13 +203,13 @@
 |----|------|--------|--------|----------------|
 | IF-PIN-01 | 电机 PWM A/B | PB8/PB9（TIM4） | 同左 | 输出 |
 | IF-PIN-02 | 电机方向 AIN1/AIN2/BIN1/BIN2 | PB15/PB14/PB13/PB12 | 同左 | 输出 |
-| IF-PIN-03 | 编码器左 A/B | PA6/PA7（TIM3） | 同左 | 输入上拉 |
-| IF-PIN-04 | 编码器右 A/B | PA1/PA0（TIM2） | 同左 | 输入上拉 |
+| IF-PIN-03 | 编码器左 A/B | PA0/PA1（TIM2） | 同左 | 输入上拉 |
+| IF-PIN-04 | 编码器右 A/B | PA6/PA7（TIM3） | 同左 | 输入上拉 |
 | IF-PIN-05 | 超声 Trig/Echo | PB10/PB11 | 同左 | 输出/输入下拉 |
 | IF-PIN-06 | IR 左/右 | PC15/PB1 | 不使用 | 输入上拉，低有效 |
 | IF-PIN-07 | PS2 CLK/SEL/CMD/DAT | PA5/PA4/PA3/PA2 | 同左 | 软件 SPI |
 | IF-PIN-08 | 循迹 T1..T4 | PA15/PB3/PB4/PB5 | 同左 | 输入上拉，低有效 |
-| IF-PIN-09 | 循迹 T5 | PC1 | PC14 | 输入上拉，低有效 |
+| IF-PIN-09 | 循迹 T5 | PC14 | PC14 | 输入上拉，低有效 |
 | IF-PIN-10 | I2C1 SCL/SDA | PB6/PB7 | 同左 | 400kHz |
 | IF-PIN-11 | UART1 TX/RX | PA9/PA10 | 同左 | 115200 |
 | IF-PIN-12 | LED | `machine.LED`（PC13） | 同左 | 输出 |
@@ -242,7 +242,7 @@
 |----|------|
 | IF-PS2-01 | 四线：CLK(PA5)/SEL(PA4)/CMD(PA3)/DAT(PA2)；主机拉低 SEL 启动一次 9 字节交换；依赖 DWT µs 延时 |
 | IF-PS2-02 | 快速读：每 50ms 一次，单次 0x42，失败立即返回 false，不重试、不 reconfig；重配置只在 disarmed、≤1 次/秒 |
-| IF-PS2-03 | 摇杆：模拟模式才有效；`(raw-128)*90/128`，118..138 死区归零；RY 在硬件层取反使前进为正 |
+| IF-PS2-03 | 摇杆：模拟模式才有效；`(raw-128)*90/128`，118..138 死区归零；`LY` 与 `RY` 均在硬件层取反使前推为正 |
 | IF-PS2-04 | 按键：`Buttons` 为当前按下掩码，`Pressed` 为边沿脉冲（仅读包那一拍有效）；SELECT/START/L1/L2/R1/R2/Triangle/Cross/Square 语义见 FR-SAFE/MAN/TRK。 |
 
 ## 6. 功能需求（FR）
@@ -310,7 +310,7 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| FR-AUTO-01 | 仅 `AllowAuto=true` 的车可用。Arcade 非 Link 时 Square 按键无效；Link 中 Square 退出 Link 并由 `control.SetMode` 回退到 Manual；主机 `SetMode(Auto)` 返回 `UNSUPPORTED` 且状态不变 | `TestSquareRequiresAllowAuto`、`TestSetModeAutoUnsupported`、`TestLinkModeKeyExits` |
+| FR-AUTO-01 | 仅 `AllowAuto=true` 的车可用。Arcade（`AllowAuto=false`）无论非 Link 还是 Link，按 R1/Square 均忽略；主机 `SetMode(Auto)` 返回 `UNSUPPORTED` 且状态不变 | `TestSquareRequiresAllowAuto`、`TestSetModeAutoUnsupported`、`TestLinkModeKeyExits` |
 | FR-AUTO-02 | 触发条件：`SonarValid && 0 ≤ dist < ObstacleDistThresholdMM(350)` 或左/右 IR 任一触发 | `TestAvoidScanAndTurn`、`TestAutoCruiseAndAvoid` |
 | FR-AUTO-03 | FSM：Idle → Stopping(100ms) → 4×[ScanSet → ScanSettle(250ms) → ScanSample] → Choose → Turn → Cooldown(300ms) → Idle；扫描期间每 50ms 仍调用超声 `Trigger()`（与协议命令 `System.Ping` 无关） | `TestAvoidScanAndTurn`；代码审查 |
 | FR-AUTO-04 | 扫描角顺序 `[180,135,45,0]`（左90/左45/右45/右90），中心 90°；每角等待 `ScanSettleMs=250ms` 后采样 | `TestAvoidScanAndTurn` |
@@ -334,7 +334,7 @@
 | FR-LINK-02 | arm：仅 Link 中 `System.SetReady(true)` 可 arm；清除全部锁存原因并刷新 `LinkTimeoutMs` grace；`SetReady(false)` 可随处 disarm，只清 `Armed` 不清锁存 | `TestSetReadyOutsideLinkRejected`、`TestSetReadyClearsLinkLost`、`TestSetReadyFalseDisarms` |
 | FR-LINK-03 | 驱动：`Chassis.SetDrive(throttle,turn)` 或 `SetWheel(left,right)` 仅在 Link 且 armed 时接受；同批最后一条驱动命令生效；非 Link 返回 UNSUPPORTED，未 arm 返回 NOT_ARMED | `TestDriveOnlyInLink`、`TestDriveInLinkRequiresArmed`、`TestWheelPermissionsAndValues` |
 | FR-LINK-04 | 超时：从 `max(最后驱动时间, LinkStartMs)` 起超过 `LinkTimeoutMs`（默认 500ms；配置 ≤0 也回退 500ms，永不关闭）无驱动 → 停车、disarm、LinkLost、退回 Manual、复位控制器 | `TestLinkTimeoutStopsAndExits`、`TestLinkTimeoutUsesHostOrLinkStart`、`TestLinkTimeoutZeroUsesDefault` |
-| FR-LINK-05 | Link 中 PS2：START 忽略；L1/L2/Square 退出 Link 并 disarm；SELECT 急停并退出到 Manual | `TestLinkStartIgnored`、`TestLinkModeKeyExits`、`TestLinkSelectExitsAndStops` |
+| FR-LINK-05 | Link 中 PS2：START 忽略；有效模式键（`L1`/`L2`/`R1`/`Square`，受 `DisallowLine`/`AllowAuto` 约束）退出 Link 并 disarm；SELECT 急停并退出到 Manual | `TestLinkStartIgnored`、`TestLinkModeKeyExits`、`TestLinkSelectExitsAndStops` |
 | FR-LINK-06 | Link 中 `System.Stop`/`Chassis.Stop`：停车、disarm、`Reason=Disarmed`，但仍留在 Link；重启 grace，主机可再 `SetReady(true)` | `TestStopAlwaysAccepted`、`TestSetReadyClearsLinkLost` |
 | FR-LINK-07 | Link 期间忽略 PS2 健康状态（可无手柄）；但 PS2 SELECT 仍有效 | `TestLinkIgnoresPS2`、`TestLinkSelectExitsAndStops` |
 | FR-LINK-08 | 驱动命令按车种混控：Drive 用 `mixWheels`；Wheel 直接给左右轮。最后一条被接受的 Drive/Wheel 在 Handler 中锁存，armed Link 期间每拍回放（20Hz 主机不再产生 10ms 脉冲 + 40ms 停车）；直到更新的驱动命令、`Stop`、`SetReady`、模式切换/退出 Link 或超过 `LinkTimeoutMs`（默认 500ms）才清除。被拒绝的驱动不更新锁存。**Link 心跳只由** Drive/Wheel（含被拒绝的帧）、`SetMode(Link)`、`SetReady(true)` 刷新；Ping/Status/SetTelemetry/调参帧不保活，超时同样作用于 disarmed Link | `TestLinkDriveAndWheel`、`TestLatchedDriveReplaysAcrossBatches`、`TestStopClearsLatchedDrive`、`TestDisarmAndModeChangeClearLatchedDrive` |
@@ -349,7 +349,7 @@
 | FR-ACT-03 | 转向舵机：`TurnPulseNs` 以 `MidPulseNs+TrimNs` 为中位；`turn=-100/+100` 固定到 `MinPulseNs`/`MaxPulseNs`；`turn=0` 与停车同一中位；AkeMan trim=50,000ns | `TestTurnPulseNs` |
 | FR-ACT-04 | 主机 `Steering.SetAngle` 把 0..180 映射到标定转向范围；`SetPulse` 线单位 µs，固件先把 µs 夹到标定 `MinPulseNs..MaxPulseNs` 再换算 ns；`Center` 回中；均不得越过机械端点。Arcade `HasSteeringServo=false` 时三条命令返回 `UNSUPPORTED` | `TestActuatorActionsWhileDisarmed`、`TestSteeringUnsupportedWithoutServo`、`TestSteeringPulseClampsToServoRange` |
 | FR-ACT-05 | 声呐舵机：`SetAngle(0..180)`；安全帧强制 90°；主机 `Sonar.SetServoAngle` 仅在允许调参时执行 | `TestApplySafety`、`TestActuatorActionsWhileDisarmed` |
-| FR-ACT-06 | 两车都做舵机写入缓存：与上次相同的脉宽/角度跳过 I2C，减少总线占用。AkeMan 缓存 ch0/ch1；Arcade 缓存 ch1 声呐。Arcade 在 `!Armed 或 Link` 下的主机 `Sonar.SetServoAngle` 写成持久覆盖，后续拍继续生效，直到模式切换、非 Link 重新 arm、Stop/急停时清除；Link 下控制帧 `SonarAngle=-1` 表示保持不动 | 代码审查（`akeman/io.go`/`arcade/io.go` 的 `setSteering`/`setSonarAngle`/`ApplyDrive`） |
+| FR-ACT-06 | 两车都做舵机写入缓存：与上次相同的脉宽/角度跳过 I2C，减少总线占用。AkeMan 缓存 ch0/ch1；Arcade 缓存 ch1 声呐。Arcade 在 `!Armed 或 Link` 下的主机 `Sonar.SetServoAngle` 写成持久覆盖，后续拍继续生效，直到模式切换、非 Link 重新 arm、Stop/急停时清除；Link 下控制帧 `SonarAngle=-1` 表示保持不动 | 代码审查（`firmware/internal/apprun/peripherals.go` 与 `runtime.go` 的 `setSteering`/`SonarServo`/`ApplyDrive`） |
 | FR-ACT-07 | Arcade 不写 ch0；`comm` 对 `Steering.*` 与 `IMU.ResetYaw` 先做车型能力检查并返回 `UNSUPPORTED`；`ApplyAction` 只处理 SonarAngle，Steering/ResetYaw 即使到达也无动作 | `TestSteeringUnsupportedWithoutServo`、`TestIMUResetUnsupportedWithoutIMU`；代码审查 |
 | FR-ACT-08 | 主机舵机定位在 `!Armed 或 Link` 期间作为持久覆盖，直到 disarm→arm（非 Link）、Stop、切模式时清除；清除后由控制帧重新接管。AkeMan 覆盖 ch0+ch1；Arcade 仅 ch1 声呐（无 ch0/IMU）。SELECT 经 `FlagStopped`、主机 Stop 经 `Batch.Stop` 都会清覆盖 | 代码审查；`TestBatchStopFlag`；实车 |
 
@@ -361,7 +361,7 @@
 | FR-DISP-02 | 每 250ms 全屏重绘；整帧 `0x40+1024B`，50ms 最小刷新间隔；DMA 忙时丢帧 | 代码审查；实车 |
 | FR-DISP-03 | 生产路径使用 SSD1306 水平寻址整帧 DMA（DMA1_Channel6/I2C1_TX），不可用/超时回退阻塞；DMA 在途时其他 I2C 事务先查 `Busy()`；`ui.Draw` 只写 framebuffer | `TestFlushFullFrame`、`TestDeviceSizeBudget`；代码审查 |
 | FR-DISP-04 | 整帧发送失败保留 dirty，下周期重试；连续 5 次失败置 `displayOK=false`，不再刷屏但主环继续；DMA 启动/收尾失败不得永久阻塞 | 代码审查；实车 |
-| FR-DISP-05 | AkeMan 8 行：模式/armed、距离/IR/yaw、油门/转向、level/循迹、误差/原始、编码器、避障相位/PS2/IMU/Link、版本/原因；Arcade 8 行为对应简化内容 | `ui.go`；实车 |
+| FR-DISP-05 | AkeMan 8 行：模式/armed、距离/IR/yaw、油门/转向、level/循迹、误差/原始、编码器、避障相位/PS2/IMU/Link、版本/原因；Arcade 8 行为对应简化内容 | `firmware/internal/apprun/oled_ui.go`；实车 |
 | FR-DISP-06 | 文本只用 `pkg/textfmt.Itoa`，支持负数；不使用 `strconv`/`fmt` | `grep`；`TestItoa`；`TestShowLineGlyph` |
 
 ### 6.9 FR-COMM：协议与命令处理
@@ -400,7 +400,7 @@
 | FR-CFG-01 | 每车参数集中在 `firmware/<car>/config.go` 的 `control.Config`；控制包不猜默认值 | 代码审查 |
 | FR-CFG-02 | 参数默认值按 §9 表；实车不得通过改控制符号“修方向”，只能改 `LineOrder`/`YawSign`/`TrimNs`/PID/阈值 | 代码审查；`verification.md` |
 | FR-CFG-03 | 两车差异必须由配置表达：`DefaultMode`、`Chassis`、`AllowAuto`、`HasSteeringServo`、`HasIMU`、`Servo`、PID | `config.go`；构建 |
-| FR-CFG-04 | Level：0..90，步进 10；Triangle +10、Cross -10、R1/R2 归零；上电 level=0；START 不改变 level | `TestLevelButtons`；实车 |
+| FR-CFG-04 | Level：0..90，步进 10；Triangle +10、Cross -10、R2 归零（R1 与 Square 切 AutoAvoid）；上电 level=0；START 不改变 level | `TestLevelButtons`；实车 |
 | FR-CFG-05 | PID 增益在 wire 与代码中均按 ×1000 约定；`SetPID` 同时 Reset 历史 | `TestSetPIDResets`、`TestPIDTuningWhileDisarmed` |
 | FR-CFG-06 | 命令/模式/level/PID/舵机位置均不写 Flash；上电回到默认值 | 代码审查；实车重启 |
 | FR-CFG-07 | 中位 trim、循迹顺序、MPU 符号为标定项，必须有默认值且可实车调整 | `config.go`；实车 |
@@ -416,7 +416,7 @@
 | FR-HOST-03 | 调参/舵机/遥测开关只影响当前开机周期；日志/CSV/曲线不写 Flash；不覆盖 PS2 优先权 | `app.py`；实车待验证 |
 | FR-HOST-04 | 蓝牙工具 `host/bluetooth/btctl.py` 提供 ports/doctor/at-scan/at-console/configure/bind/unbind/link-test；配置/绑定默认 dry-run，`--apply` 才写；link-test 只发 Ping | `test_btctl.py`、`btctl.py --self-test`；真实 HC-05 待验证 |
 | FR-HOST-05 | `firmware/examples` 至少提供 OLED/PS2/TB6612/超声/循迹/MPU/舵机/编码器 8 个可 `tinygo flash` 的示例，且不参与两车生产构建 | `scripts/build-examples.sh`；实机逐项待验证 |
-| FR-HOST-06 | Python 测试覆盖 desktop/bluetooth/gui 的协议映射、舵机载荷与 rfcomm 计划；`host/gui` 标记 legacy | `unittest` 33 项 |
+| FR-HOST-06 | Python 测试覆盖 `host/desktop`、`host/bluetooth` 与 `vision/sim`（旧 `host/gui` 已归档至 `legacy/host/`） | `unittest`（最新计次见 `verification.md`） |
 
 ## 7. 非功能需求（NFR）
 
@@ -469,8 +469,8 @@
 | ID | 需求 | 验证 |
 |----|------|------|
 | NFR-TEST-01 | 纯包测试命令通过：`go test ./firmware/control ./firmware/comm ./pkg/protocol ./pkg/textfmt` | 2026-11-23 通过 |
-| NFR-TEST-02 | 驱动/传输测试通过：`motor`（方向/Duty）、`oled`（整帧/回退/预算）、`driver/oled`、`servo`、`mpu6050`、`ps2`、`host/internal/link`（帧队列/速度环 CLI） | 2026-11-23 通过 |
-| NFR-TEST-03 | 两车 TinyGo 构建通过；host `go build ./host/ioctl ./host/pi4b ./host/gamepad` 通过；Go 测试 207 项、Python 33 项（desktop/bluetooth/gui）通过；8 个外设示例构建通过 | 2026-11-23 通过 |
+| NFR-TEST-02 | 驱动/传输测试通过：`motor`（方向/Duty）、`servo`、`mpu6050`、`ps2`、`sonar`、`line`、`i2cbus`、`pkg/transport`、`pkg/relay` | 见 `verification.md` |
+| NFR-TEST-03 | 四车 TinyGo 构建通过；`edge/agent`、`host/ioctl`、`host/gamepad`、`vision/follow/cmd/simstep` 构建通过；Go + Python 单测与 `gen-protocol.py --check` 通过；外设示例构建通过 | 见 `verification.md` |
 | NFR-TEST-04 | 协议 golden、CRC、遥测布局、坏帧重同步、mailbox 并发必须有测试 | `pkg/protocol/*_test.go` |
 | NFR-TEST-05 | 安全/模式/循迹/避障/权限必须有 host 测试；新增行为先写失败测试 | 测试列表见 §11 |
 | NFR-TEST-06 | 实车清单逐项记录通过/失败/现象/后续；未通过项不得删除 | `verification.md`；当前未实车 |
@@ -488,11 +488,11 @@
 | 上电 | — | — | `DefaultMode`（AkeMan Manual / Arcade Line） | disarmed，level=0，PID/line/avoid 复位 |
 | 任意非 Link | L1 | — | Manual | disarm、PID/line/avoid 复位、舵机回中 |
 | 任意非 Link | L2 | — | Line | 同上 |
-| 任意非 Link | Square | `AllowAuto=true` | Auto | 同上 |
-| 任意非 Link | Square | `AllowAuto=false` | 原模式 | 忽略（Arcade 无 Auto） |
+| 任意非 Link | R1 / Square | `AllowAuto=true` | Auto | 同上 |
+| 任意非 Link | R1 / Square | `AllowAuto=false` | 原模式 | 忽略（Arcade 无 Auto） |
 | Link | L1 / L2 | — | Manual / Line | 退出 Link、disarm、复位 |
-| Link | Square | `AllowAuto=true` | Auto | 退出 Link、disarm、复位 |
-| Link | Square | `AllowAuto=false` | Manual | 退出 Link、disarm、复位（`control.SetMode` 回退） |
+| Link | R1 / Square | `AllowAuto=true` | Auto | 退出 Link、disarm、复位 |
+| Link | R1 / Square | `AllowAuto=false` | Link | 忽略（防误触退出 Offboard） |
 | Link | 500ms 无驱动 | — | Manual | disarm、LinkLost、PID/line/avoid 复位 |
 | 任意 | SELECT | — | 原模式（Link→Manual） | `Stop`（disarm、Disarmed）；Link 中退出 |
 | Link | START | — | Link | 忽略 |
@@ -573,7 +573,7 @@
 | LinkArmed | `SetReady(false)` | Armed=false；Failsafe/Reason 不变；保持 Link | LinkDisarmed（无锁存）/FAILSAFE（有锁存） |
 | LinkArmed | 主机 `Stop` | Armed=false，Failsafe=true，Reason=Disarmed，重启 grace；保持 Link | FAILSAFE（Link 保持） |
 | LinkArmed | Drive/Wheel（Link 且 armed） | 更新 HostInput，刷新 LastDriveMs | LinkArmed |
-| 任意 Link | PS2 L1/L2/Square | 退出 Link + disarm | NotLink（对应模式） |
+| 任意 Link | PS2 L1/L2/R1(Square)（受车型能力约束） | 退出 Link + disarm | NotLink（对应模式） |
 | 任意 Link | PS2 SELECT | Stop + 退出 Manual | NotLink |
 | 任意 Link | 超过 `LinkTimeoutMs` 无驱动（默认 500ms，≤0 仍 500ms） | 停车、disarm、LinkLost | NotLink（Manual） |
 | 任意 Link | 主机 `SetMode(0/1/2)` | 退出 Link + disarm | NotLink（对应模式） |
@@ -640,16 +640,16 @@
 | `LostLinePolicy` | `SearchThenStop` | `SearchThenStop` | 可选 Continue/Stop |
 | `LineOrder` | `Tracking1Leftmost` | `Tracking1Leftmost` | 实车可切 Rightmost |
 | `Speed.Enabled` | `true` | `true` | 编码器闭环默认开启 |
-| `Speed.MaxPulsesL/R` | `370/370` | `370/370` | 满速 50ms 脉冲数，**必须实车标定** |
+| `Speed.MaxPulsesL/R` | `422/418` | `370/370` | 满速 50ms 脉冲数（Arcade/Follow 为初值，**必须实车标定**） |
 | `Speed.EncoderSignL/R` | `1/1` | `1/1` | 方向修正 |
 | `Speed.MinPWM` | `5` | `5` | 死区补偿 |
-| `Speed.Kp/Ki/Kd` | `500/800/0` | `500/800/0` | ×1000 |
-| `Speed.SlewLimit` | `30` | `30` | 每 50ms PWM 最大变化 |
+| `Speed.Kp/Ki/Kd` | `180/50/0` | `150/50/0` | ×1000（Follow 同 Arcade `150/50/0`） |
+| `Speed.SlewLimit` | `25` | `30` | 每 50ms PWM 最大变化 |
 | `Speed.StallPWM/Cycles` | `60/20` | `60/20` | 1s 无脉冲判堵转 |
 | `StopOnLinkLoss` | `true` | `true` | PS2 失联 disarm |
 | `LinkTimeoutMs` | `500` | `500` | 无驱动超时；≤0 仍回退 500ms，不会关闭 |
 
-PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`；`LineMaxIntegral=100_000`。速度环 PID 两车 `500/800/0`，`MaxPulses=370` 为 JBG520 估算值，必须实车标定。
+PID 默认值（均按 ×1000 约定）：循迹 AkeMan `300/0/800`，Arcade `300/0/0`，`LineMaxIntegral=100_000`。速度环 PID：AkeMan `180/50/0`（`MaxPulses 422/418`），Arcade/Follow `150/50/0`（`MaxPulses 370/370`，须实车标定）。
 
 ### 9.2 周期/通道/常量
 
@@ -677,8 +677,8 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | ID | 验收标准 | 状态 |
 |----|----------|------|
 | AC-01 | 两车 `tinygo build -target=bluepill -size short` 成功；Flash ≤63,000B、RAM ≤12KB | ✅ 2026-11-23：37,940/4,312、34,420/4,312（另 OLED 堆约 2.1KB） |
-| AC-02 | `go test ./firmware/control ./firmware/comm ./pkg/protocol ./pkg/textfmt ./firmware/driver/motor ...` 全通过；驱动/传输测试（含 `motor`、`oled`、`host/internal/link`）通过 | ✅ 2026-11-23（207 项 Go 测试） |
-| AC-03 | `host/ioctl`、`host/pi4b`、`host/gamepad` 构建通过；`host/desktop`/`btctl` 自检通过；Python 33 项测试通过 | ✅ 2026-11-23（33 tests） |
+| AC-02 | `go test ./firmware/control ./firmware/comm ./pkg/... ./firmware/driver/... ./edge/... ./host/... ./vision/...` 全通过（含 `pkg/transport` 与 `-race`） | ✅ 见 `verification.md` |
+| AC-03 | `edge/agent`、`host/ioctl`、`host/gamepad`、`vision/follow/cmd/simstep` 构建通过；`host/desktop`/`btctl` 自检与 Python 单测通过 | ✅ 见 `verification.md` |
 | AC-04 | 两车不导入旧 `pkg/ioctrl`、`pkg/i2cbus`、`pkg/oleddma`、`pkg/display`、`pkg/device`、`sensor/*`、`legacy/*` | ✅ grep 无输出 |
 | AC-05 | 所有**电机**写入经 `hw.ApplyDrive` 门（舵机定位另经 `ApplyAction`，不产生运动）；PS2 失联、Line、Auto、坦克转向、SELECT 场景均停车 | ✅ host 测试；实车待验证 |
 | AC-06 | `-1` 速度、负 Itoa、IR 回高、循迹丢线方向、声呐 `-1` 覆盖均有代码修复或测试 | ✅ 代码/测试；IR 旧包已移出主路径 |
@@ -702,32 +702,32 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 
 | 需求 | 代码路径 | 测试/证据 |
 |------|----------|-----------|
-| HR-MCU-01..03 | `firmware/board`、`firmware/*/config.go` | `tinygo build`；`board.go` |
-| HR-PIN-01..09、IF-PIN-01..12 | `firmware/board/board.go:38-111` | 代码审查；实车接线 |
-| HR-PWR-01..04 | 硬件接线；`hardware.md`（待 Task 19） | 实车；OI-08 |
-| HR-SEN-01..06 | `driver/line`、`sonar`、`mpu6050`、`encoder`；`akeman/io.go:220-266` | 驱动测试；实车 |
-| HR-ACT-01..05、IF-I2C-02..03、IF-PIN-01..02 | `driver/motor`、`servo`；`akeman/io.go:106-143,385-423` | 代码审查；实车 |
-| HR-I2C-01..02、IF-I2C-01..05 | `akeman/io.go:129-158,595-629`、`arcade/io.go:95-110` | 代码审查；实车 |
-| HR-UART-01、IF-UART-01..07 | `main.go`、`pkg/protocol`、`host/internal/link` | `frame_test.go`、`mailbox_test.go`、host 构建 |
-| HR-PS2-01..02、IF-PS2-01..04 | `driver/ps2`（`ButtonState`）、两车 `io.go` | `button_state_test.go`；实车 |
+| HR-MCU-01..03 | `firmware/board`、`firmware/app/*/config.go` | `tinygo build`；`board.go` |
+| HR-PIN-01..09、IF-PIN-01..12 | `firmware/board/board.go` | 代码审查；实车接线 |
+| HR-PWR-01..04 | 硬件接线；`hardware.md` | 实车；OI-08 |
+| HR-SEN-01..06 | `driver/line`、`sonar`、`mpu6050`、`encoder`；`internal/apprun/peripherals.go` | 驱动测试；实车 |
+| HR-ACT-01..05、IF-I2C-02..03、IF-PIN-01..02 | `driver/motor`、`servo`；`internal/apprun/peripherals.go` | 代码审查；实车 |
+| HR-I2C-01..02、IF-I2C-01..05 | `internal/apprun/{i2c_stm32.go,peripherals.go,runtime.go}` | 代码审查；实车 |
+| HR-UART-01、IF-UART-01..07 | `internal/apprun/{app.go,uart_tx_stm32.go}`、`pkg/protocol`、`pkg/transport` | `frame_test.go`、`mailbox_test.go`、host 构建 |
+| HR-PS2-01..02、IF-PS2-01..04 | `driver/ps2`（`ButtonState`）、`internal/apprun/peripherals.go` | `button_state_test.go`；实车 |
 | HR-SERVO-01、FR-ACT-03..05 | `driver/servo`、`control/actuator.go` | `servo_test.go`、`TestTurnPulseNs` |
-| FR-BOOT-01..07 | `firmware/*/main.go`、`io.go` | 代码审查；实车启动 |
-| FR-SAFE-01..13 | `control/safety.go`、`mode.go`、`akeman/io.go:385-423`、`arcade/io.go:266-278` | `safety_test.go`、`mode_test.go` |
-| FR-MAN-01..07 | `control/manual.go:8-26`、`mode.go:64-122` | `TestManualLevelAndTurn`、`TestManualGainAndIRClamp`、`TestManualSonarAngleMapping` |
+| FR-BOOT-01..07 | `firmware/app/*/main.go`、`internal/apprun/{app.go,peripherals.go}` | 代码审查；实车启动 |
+| FR-SAFE-01..13 | `control/safety.go`、`mode.go`、`internal/apprun/{peripherals.go,runtime.go}` | `safety_test.go`、`mode_test.go` |
+| FR-MAN-01..07 | `control/manual.go`、`mode.go` | `TestManualLevelAndTurn`、`TestManualGainAndIRClamp`、`TestManualSonarAngleMapping` |
 | FR-TRK-01..12 | `control/line.go`、`mode.go`；`driver/line` | `line_test.go`、`TestLine...` |
-| FR-AUTO-01..15 | `control/avoid.go`、`mode.go:163-192`；`akeman/io.go:243-265` | `avoid_test.go`、`TestAuto...` |
-| FR-LINK-01..09 | `control/link.go:8-22`、`safety.go:25-47,97-124`、`comm/commander.go` | `mode_test.go` Link 测试、`commander_test.go` |
-| FR-ACT-01..08 | `driver/motor`、`driver/servo`、`akeman/io.go:385-497`、`arcade/io.go:266-287` | 代码审查；`servo_test.go` |
-| FR-DISP-01..06 | `driver/oled`、`driver/oled`、`akeman/ui.go`、`arcade/ui.go`、`ServiceDisplay` | 板级 `examples/oled`；host 测 `i2cbus`；实车 |
-| FR-COMM-01..14 | `pkg/protocol`、`comm/commander.go`、两车 `main.go` | `frame_test.go`、`commander_test.go`、`mailbox_test.go` |
-| FR-TELE-01..05 | `pkg/protocol/telemetry.go`、`SendTelemetry` | `TestTelemetryGoldenLayout`、`TestTelemetryRoundTrip` |
-| FR-CFG-01..09 | `firmware/*/config.go`、`control/types.go` | 代码审查；`TestNewState`、`TestLevelButtons` |
-| NFR-TIM-01..07 | `main.go`、`config.go`、`io.go` | 代码审查；实车 10 分钟 |
-| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | `-size short`（37,940/34,420，bss 4,312）；`TestDeviceSizeBudget`、`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate` |
-| NFR-REL-01..07 | `safety.go`、`ServiceDisplay`、`ReadGamepadFast`、`Decoder` | 测试；实车 |
-| NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt`；2026-11-22 Task 21 |
-| FR-HOST-01..06 | `host/desktop`、`host/bluetooth/btctl.py`、`firmware/examples` | desktop/btctl 自检、Python 33 项、8 示例构建 |
-| NFR-TEST-01..06 | 测试命令；`verification.md` | 2026-11-23 结果（207 Go + 33 Python）；实车待验证 |
+| FR-AUTO-01..15 | `control/avoid.go`、`mode.go`；`internal/apprun/peripherals.go` | `avoid_test.go`、`TestAuto...` |
+| FR-LINK-01..09 | `control/link.go`、`safety.go`、`firmware/comm/{batch,system,chassis,actuators}.go` | `mode_test.go` Link 测试、`commander_test.go` |
+| FR-ACT-01..08 | `driver/motor`、`driver/servo`、`internal/apprun/{peripherals.go,runtime.go}` | 代码审查；`servo_test.go` |
+| FR-DISP-01..06 | `driver/oled`、`internal/apprun/{oled_ui.go,runtime.go}` | 板级 `examples/oled`；host 测 `i2cbus`；实车 |
+| FR-COMM-01..14 | `pkg/protocol`、`firmware/comm/{batch,system,chassis,actuators}.go`、`internal/apprun/app.go` | `frame_test.go`、`commander_test.go`、`mailbox_test.go` |
+| FR-TELE-01..05 | `pkg/protocol/telemetry.go`、`internal/apprun/runtime.go` | `TestTelemetryGoldenLayout`、`TestTelemetryRoundTrip` |
+| FR-CFG-01..09 | `firmware/app/*/config.go`、`control/types.go` | 代码审查；`TestNewState`、`TestLevelButtons` |
+| NFR-TIM-01..07 | `internal/apprun/{app.go,peripherals.go,runtime.go}`、`firmware/app/*/config.go` | 代码审查；实车 10 分钟 |
+| NFR-RES-01..04 | 构建产物；`protocol`/`comm`/`fb` 固定数组 | 见 `verification.md` §3；`TestDeviceSizeBudget`、`TestHotPathDoesNotAllocate`、`TestHandleBatchDoesNotAllocate` |
+| NFR-REL-01..07 | `safety.go`、`DisplayRunner`、`ReadGamepadFast`、`Decoder` | 测试；实车 |
+| NFR-MAINT-01..06 | 目录/依赖；`gofmt`；`legacy` 隔离 | `grep`、`gofmt` |
+| FR-HOST-01..06 | `host/desktop`、`host/bluetooth/btctl.py`、`firmware/examples` | desktop/btctl 自检、Python 38 项、示例构建 |
+| NFR-TEST-01..06 | 测试命令；`verification.md` | 见 `verification.md`；实车待验证 |
 
 ## 12. 变更记录
 
@@ -743,7 +743,7 @@ PID 默认值（均按 ×1000 约定）：AkeMan `300/0/800`，Arcade `300/0/0`�
 | 1.1 | 2026-11-22 | 按实现校正：安全 FSM 改为 FAILSAFE > READY > DISARMED 派生状态；PS2 恢复只清 `PS2Lost`；`SetReady(false)` 不清锁存；模式拒绝（BAD_PARAM/UNSUPPORTED/BUSY，状态不变）与 `control.SetMode` 回退分离；MPU 读 14B；FR-ACT-02/06 范围修正；新增 OI-19（Arcade 舵机缓存） |
 | 1.0 | 2026-11-22 | 首次建立当前实现需求基线（Task 18）：HR/IF/FR/NFR/AC/OI 编号、两车画像、状态机、配置默认值、追溯矩阵 |
 | — | 2026-11-22 | 设计批准：分层重写、单 10ms 环、页级 OLED、统一协议、Link 权限表 |
-| — | 2026-11-20 | 历史版本：`docs/stm32-project/06-requirements-from-code.md`（历史，不再维护） |
+| — | 2026-11-20 | 历史版本：早期 `06-requirements-from-code.md` 快照（已移入 Git 历史，不再维护） |
 
 ## 13. 开放问题（OI）
 
