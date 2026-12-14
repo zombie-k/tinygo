@@ -30,7 +30,27 @@ type AppExtension struct {
 	DrawOLED func(d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals)
 }
 
-// AppSpec 声明一辆车的完整硬件能力、标定参数与调度周期；
+// 四套固件统一共享的 10ms 主循环分频、超时与声呐静音窗常量（全车零差异）。
+const (
+	ps2ReadTicks      uint32 = 5 // 50ms：PS2 快读
+	irReadTicks       uint32 = 5 // 50ms：前向 IR 开关 GPIO 轮询
+	sonarTriggerTicks uint32 = 6 // 60ms：满足 HC-SR04 ≥60ms 周期并错开 50ms PS2 拍
+	mpuUpdateTicks    uint32 = 2 // 20ms：MPU6050 采样与偏航积分
+	encoderReadTicks  uint32 = 5 // 50ms：有编码器车型的正交增量采样（无编码器车型仍走 10ms 开环斜坡）
+
+	ps2ReconfigIntervalMs int64 = 1000                   // PS2 离线重连探测基础退避间隔（指数退避至 8×）
+	ps2FailLimit          uint8 = control.PS2_FAIL_LIMIT // 连续 3 个坏包判接收机掉线（与 control 同源）
+	telemetryIntervalMs   int64 = 100                    // 串口遥测发送周期（10Hz）
+	drawIntervalMs        int64 = 250                    // OLED 帧缓冲重绘周期（4Hz）
+	flushIntervalMs       int64 = 50                     // OLED DMA 整帧刷新最小间隔（传输约 23ms）
+	dmaAbortMs            int64 = 100                    // OLED 单次 DMA 超时强断门限（防锁死 I2C1）
+	mpuCalibrateDelayMs   int64 = 2000                   // 上电 MPU6050 静止等待校准延时
+	sonarServoBaseMs      int64 = 20                     // 声呐舵机跨角基础静音窗（50Hz PWM 对齐）
+	sonarServoMsPerDeg    int64 = 2                      // 声呐舵机每度附加静音窗（ms/deg）
+	sonarMuteMaxMs        int64 = 220                    // 声呐单次静音窗上限
+)
+
+// AppSpec 声明一辆车的完整硬件能力与标定参数；
 // 由各 firmware/app/<car>/main.go 静态实例提供，避免堆分配与跨车型行为漂移。
 type AppSpec struct {
 	Name       string // OLED 首行与日志显示的短车型名（如 "AkeMan" / "Follow"）
@@ -49,82 +69,16 @@ type AppSpec struct {
 	SonarServoChan   uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）
 	PauseOLEDOnAvoid bool  // 避障扫描期间是否暂停启动新 OLED DMA 刷新，降低 I2C1 竞争（仍保持超时强断看门狗）
 
-	IMUYawAxis     uint8 // MPU6050 竖直偏航积分轴（mpu6050.YAW_AXIS_X / Y / Z，取决于模块安装朝向）
-	IMUYawSign     int32 // 偏航角方向符号（+1 或 -1，0 视为 +1），统一约定车体右转/左转正负
-	MPUCalibrateMs int64 // 上电 MPU6050 静止等待校准延时（ms，0 时默认 2000ms）
+	IMUYawAxis uint8 // MPU6050 竖直偏航积分轴（mpu6050.YAW_AXIS_X / Y / Z，取决于模块安装朝向）
+	IMUYawSign int32 // 偏航角方向符号（+1 或 -1，0 视为 +1），统一约定车体右转/左转正负
 
 	SteeringServoChan uint8 // 前轮转向舵机对应的 PCA9685 通道号（仅 Config.HasSteeringServo && Ext==nil 生效）
-
-	PS2ReadTicks          uint32 // PS2 手柄读取分频（单位：10ms 主拍，0 默认 5 => 50ms / 20Hz）
-	IRReadTicks           uint32 // 前向 IR 开关读取分频（单位：10ms 主拍，0 默认 5 => 50ms）
-	SonarTriggerTicks     uint32 // 超声波采样/触发分频（单位：10ms 主拍，0 默认 6 => 60ms，避开回波混响）
-	MPUUpdateTicks        uint32 // MPU6050 I2C 突发读与偏航积分分频（单位：10ms 主拍，0 默认 2 => 20ms / 50Hz）
-	EncoderReadTicks      uint32 // 正交编码器增量读取分频（单位：10ms 主拍，0 默认 5 => 50ms，对齐速度环周期）
-	PS2ReconfigIntervalMs int64  // PS2 离线重连探测基础退避间隔（ms，0 默认 1000ms，失败指数退避至 8×）
-	PS2FailLimit          uint8  // PS2 连续快读失败多少次后判定接收机离线（0 默认 3）
-	TelemetryIntervalMs   int64  // 串口遥测发送周期（ms，0 默认 100ms / 10Hz）
-	DrawIntervalMs        int64  // OLED 帧缓冲重绘周期（ms，0 默认 250ms / 4Hz）
-	FlushIntervalMs       int64  // OLED DMA 整帧刷新最小间隔（ms，0 默认 50ms）
-	DMAAbortMs            int64  // OLED 单次 DMA 传输超时强断门限（ms，0 默认 100ms，防锁死 I2C1）
-	SonarServoBaseMs      int64  // 声呐舵机跨角后基础静音窗（ms，0 默认 20ms）
-	SonarServoMsPerDeg    int64  // 声呐舵机每度转动附加静音窗（ms/deg，0 默认 2）
-	SonarMuteMaxMs        int64  // 声呐静音窗上限（ms，0 默认 220ms）
 
 	Ext *AppExtension // 可选车型特化扩展钩子；nil 表示标准车型
 }
 
-// applyDefaults 为 AppSpec 中未显式指定的调度分频与超时参数填入工程默认值。
-func (s *AppSpec) applyDefaults() {
-	if s.PS2ReadTicks == 0 {
-		s.PS2ReadTicks = 5
-	}
-	if s.IRReadTicks == 0 {
-		s.IRReadTicks = 5
-	}
-	if s.SonarTriggerTicks == 0 {
-		s.SonarTriggerTicks = 6
-	}
-	if s.MPUUpdateTicks == 0 {
-		s.MPUUpdateTicks = 2
-	}
-	if s.EncoderReadTicks == 0 {
-		s.EncoderReadTicks = 5
-	}
-	if s.PS2ReconfigIntervalMs == 0 {
-		s.PS2ReconfigIntervalMs = 1000
-	}
-	if s.PS2FailLimit == 0 {
-		s.PS2FailLimit = 3
-	}
-	if s.TelemetryIntervalMs == 0 {
-		s.TelemetryIntervalMs = 100
-	}
-	if s.DrawIntervalMs == 0 {
-		s.DrawIntervalMs = 250
-	}
-	if s.FlushIntervalMs == 0 {
-		s.FlushIntervalMs = 50
-	}
-	if s.DMAAbortMs == 0 {
-		s.DMAAbortMs = 100
-	}
-	if s.MPUCalibrateMs == 0 {
-		s.MPUCalibrateMs = 2000
-	}
-	if s.SonarServoBaseMs == 0 {
-		s.SonarServoBaseMs = 20
-	}
-	if s.SonarServoMsPerDeg == 0 {
-		s.SonarServoMsPerDeg = 2
-	}
-	if s.SonarMuteMaxMs == 0 {
-		s.SonarMuteMaxMs = 220
-	}
-}
-
 // App 是四套 STM32 固件统一的静态运行时容器（声明为包级 var 置于 BSS，零堆分配）。
 type App struct {
-	spec        *AppSpec                       // 指向车型静态规格（只读配置与扩展钩子）
 	State       control.State                  // 控制层状态机（模式、安全锁存、PID/避障/速度环）
 	Mailbox     protocol.Mailbox               // UART RX goroutine -> 主循环的无锁 SPSC 帧邮箱
 	Handler     comm.Handler                   // 上位机协议命令处理器（含 Offboard 驾驶指令锁存）
@@ -135,15 +89,12 @@ type App struct {
 
 // Run 执行完整的上电引导、外设装配、可选 MPU 校准与 10ms 主控制循环（含 2500ms IWDG）。
 func (a *App) Run(spec *AppSpec) {
-	spec.applyDefaults()
-	a.spec = spec
-
 	BootSequence(spec.Pins.UART, spec.Pins.LED, spec.BootBanner)
 
 	a.Peripherals.Setup(spec)
 	a.Peripherals.PS2.Configure()
 	if spec.Config.HasIMU {
-		a.Peripherals.MPUCalibrated = CalibrateMPU(spec.Pins.UART, a.Peripherals.MPU, spec.MPUCalibrateMs)
+		a.Peripherals.MPUCalibrated = CalibrateMPU(spec.Pins.UART, a.Peripherals.MPU, mpuCalibrateDelayMs)
 	}
 
 	a.State = control.NewState(spec.Config)
@@ -155,7 +106,7 @@ func (a *App) Run(spec *AppSpec) {
 	grid := NewTickGrid(10 * time.Millisecond)
 	var tick uint32
 	var telemetrySeq uint8
-	lastTelemetryMs := -spec.TelemetryIntervalMs
+	lastTelemetryMs := -telemetryIntervalMs
 
 	for {
 		nowMs := grid.Next()
@@ -188,9 +139,9 @@ func (a *App) Run(spec *AppSpec) {
 			}
 		}
 
-		a.Peripherals.PS2.Recover(nowMs, spec.PS2ReconfigIntervalMs, a.State.Mode, a.State.Armed, board.FeedWatchdog)
+		a.Peripherals.PS2.Recover(nowMs, ps2ReconfigIntervalMs, a.State.Mode, a.State.Armed)
 
-		if nowMs-lastTelemetryMs >= spec.TelemetryIntervalMs {
+		if nowMs-lastTelemetryMs >= telemetryIntervalMs {
 			lastTelemetryMs = nowMs
 			if a.State.TelemetryEnabled {
 				a.Peripherals.SendTelemetry(spec, &a.State, telemetrySeq)
@@ -198,20 +149,19 @@ func (a *App) Run(spec *AppSpec) {
 			}
 		}
 
-		a.Peripherals.ServiceDisplay(spec, nowMs, &a.State, a.drawOLED)
+		allowDisplay := !spec.PauseOLEDOnAvoid || a.State.Avoid.Phase == control.AVOID_IDLE
+		if a.Peripherals.Disp.BeginTick(nowMs, drawIntervalMs, dmaAbortMs, allowDisplay) {
+			if spec.Ext != nil && spec.Ext.DrawOLED != nil {
+				spec.Ext.DrawOLED(a.Peripherals.Disp.Dev, &a.State, spec, &a.Peripherals)
+			} else {
+				DrawStandardOLED(a.Peripherals.Disp.Dev, &a.State, spec, &a.Peripherals)
+			}
+		}
+		a.Peripherals.Disp.EndTick(nowMs, flushIntervalMs, allowDisplay)
 
 		if tick%50 == 0 {
 			spec.Pins.LED.Set(!spec.Pins.LED.Get())
 		}
 		tick++
 	}
-}
-
-// drawOLED 将显示重绘委托给车型扩展（若提供）或默认 8 行标准页面。
-func (a *App) drawOLED(d *oled.Device, st *control.State) {
-	if a.spec.Ext != nil && a.spec.Ext.DrawOLED != nil {
-		a.spec.Ext.DrawOLED(d, st, a.spec, &a.Peripherals)
-		return
-	}
-	DrawStandardOLED(d, st, a.spec, &a.Peripherals)
 }

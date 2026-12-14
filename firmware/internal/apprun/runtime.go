@@ -149,9 +149,10 @@ func (r *PS2Reader) Configure() {
 	}
 }
 
-// ClearPressed 在每个 10ms 拍初清零按下边沿，确保 Pressed 为单拍脉冲。
-func (r *PS2Reader) ClearPressed() {
-	r.Pressed = 0
+// clearInputs 清零按键与四轴摇杆快照。
+func (r *PS2Reader) clearInputs() {
+	r.Buttons, r.Pressed = 0, 0
+	r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
 }
 
 // ReadFast 执行单次非阻塞 0x42 快读并更新按键与摇杆快照。
@@ -160,8 +161,7 @@ func (r *PS2Reader) ClearPressed() {
 func (r *PS2Reader) ReadFast(failLimit uint8) {
 	if r.Pad == nil || !r.Present {
 		r.OK = false
-		r.Buttons, r.Pressed = 0, 0
-		r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
+		r.clearInputs()
 		return
 	}
 	if !r.Pad.ReadGamepadFast() {
@@ -172,8 +172,7 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 		if r.FailCount >= failLimit {
 			r.Present = false
 			r.Pad.Reset()
-			r.Buttons, r.Pressed = 0, 0
-			r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
+			r.clearInputs()
 		}
 		return
 	}
@@ -199,9 +198,9 @@ func (r *PS2Reader) ReadFast(failLimit uint8) {
 
 // Recover 仅在非 Offboard、未武装且接收机离线时执行指数退避轻量 Probe + Reconfigure：
 //   - MODE_OFFBOARD 下完全跳过，避免 Reconfigure 阻塞击穿 500ms LinkTimeoutMs；
-//   - 进入 Reconfigure 前主动喂狗，避免不可改的 ConfigGamepad 最坏 ~1.4s 忙等触发 IWDG 复位；
+//   - 进入与退出 Reconfigure 前后均主动喂狗，避免不可改的 ConfigGamepad 最坏 ~1.4s 忙等触发 IWDG 复位；
 //   - 失败时指数退避（1s → 2s → 4s → 8s），防止休眠无线接收机持续每秒卡顿主循环。
-func (r *PS2Reader) Recover(nowMs, intervalMs int64, mode control.Mode, armed bool, feedWdg func()) {
+func (r *PS2Reader) Recover(nowMs, intervalMs int64, mode control.Mode, armed bool) {
 	if armed || mode == control.MODE_OFFBOARD || r.Present || r.Pad == nil {
 		return
 	}
@@ -213,17 +212,16 @@ func (r *PS2Reader) Recover(nowMs, intervalMs int64, mode control.Mode, armed bo
 	if !r.Pad.Probe() {
 		return
 	}
-	if feedWdg != nil {
-		feedWdg()
-	}
-	if r.Pad.Reconfigure() == 0 {
+	board.FeedWatchdog()
+	res := r.Pad.Reconfigure()
+	board.FeedWatchdog()
+	if res == 0 {
 		r.Present = true
 		r.OK = false
 		r.FailCount = 0
 		r.recoverShift = 0
 		r.Pad.Reset()
-		r.Buttons, r.Pressed = 0, 0
-		r.LX, r.LY, r.RX, r.RY = 0, 0, 0, 0
+		r.clearInputs()
 		return
 	}
 	if r.recoverShift < 3 {
@@ -314,44 +312,34 @@ func (r *DisplayRunner) Init(dev *oled.Device, drawIntervalMs, flushIntervalMs i
 	r.dmaStartMs = 0
 }
 
-// Busy 报告 OLED DMA 是否正在占用 I2C1。
-func (r *DisplayRunner) Busy() bool {
-	return r.Dev != nil && r.Dev.Busy()
+// BeginTick 执行 DMA 完成检测与超时强断看门狗；在允许启动且到达重绘周期时返回 true（同时标记 dirty）。
+func (r *DisplayRunner) BeginTick(nowMs, drawIntervalMs, dmaAbortMs int64, allowStart bool) bool {
+	r.serviceDMA(nowMs, dmaAbortMs)
+	if !allowStart || !r.OK || r.Dev == nil {
+		return false
+	}
+	if nowMs-r.lastDrawMs >= drawIntervalMs {
+		r.lastDrawMs = nowMs
+		r.dirty = true
+		return true
+	}
+	return false
+}
+
+// EndTick 在允许启动刷新且帧缓冲为脏时尝试发起非阻塞 DMA 传输。
+func (r *DisplayRunner) EndTick(nowMs, flushIntervalMs int64, allowStart bool) {
+	if !allowStart || !r.OK || r.Dev == nil {
+		return
+	}
+	r.tryStartFlush(nowMs, flushIntervalMs)
 }
 
 // Service 推进一拍显示调度：超时强断 → 定时重绘 → 非阻塞启动 DMA → 5 次失败/超时降级关闭。
 func (r *DisplayRunner) Service(nowMs, drawIntervalMs, flushIntervalMs, dmaAbortMs int64, draw func(*oled.Device)) {
-	r.serviceDMA(nowMs, dmaAbortMs)
-	if !r.OK || r.Dev == nil {
-		return
-	}
-	if nowMs-r.lastDrawMs >= drawIntervalMs {
-		r.lastDrawMs = nowMs
+	if r.BeginTick(nowMs, drawIntervalMs, dmaAbortMs, true) {
 		draw(r.Dev)
-		r.dirty = true
 	}
-	r.tryStartFlush(nowMs, flushIntervalMs)
-}
-
-// ServiceWithState 是零闭包分配版本：通过 allowStart 控制是否允许启动新绘制/DMA 刷新
-// （如避障扫描期置 false），但始终运行 DMA 完成检测与 100ms 卡死强断看门狗，
-// 防止避障期间在途 OLED DMA 卡死锁住整个 I2C1 总线。
-func (r *DisplayRunner) ServiceWithState(
-	nowMs, drawIntervalMs, flushIntervalMs, dmaAbortMs int64,
-	allowStart bool,
-	st *control.State,
-	draw func(*oled.Device, *control.State),
-) {
-	r.serviceDMA(nowMs, dmaAbortMs)
-	if !allowStart || !r.OK || r.Dev == nil {
-		return
-	}
-	if nowMs-r.lastDrawMs >= drawIntervalMs {
-		r.lastDrawMs = nowMs
-		draw(r.Dev, st)
-		r.dirty = true
-	}
-	r.tryStartFlush(nowMs, flushIntervalMs)
+	r.EndTick(nowMs, flushIntervalMs, true)
 }
 
 func (r *DisplayRunner) serviceDMA(nowMs, dmaAbortMs int64) {
@@ -492,21 +480,6 @@ func BuildTelemetry(
 	return t
 }
 
-// SendTelemetryUART 零闭包版本：直接将遥测帧经 UART 有界写出。
-func SendTelemetryUART(
-	uart *machine.UART,
-	st *control.State,
-	in control.Inputs,
-	frame control.DriveFrame,
-	encL, encR int16,
-	obstacle bool,
-	servos ServoSnapshot,
-	seq uint8,
-) {
-	t := BuildTelemetry(st, in, frame, encL, encR, obstacle, servos)
-	WriteFrame(uart, protocol.EncodeTelemetry(t, seq))
-}
-
 // CalibrateMPU 执行统一的 MPU6050 上电探测与静止零偏校准（akeman / tt 共用）。
 func CalibrateMPU(uart *machine.UART, mpu *mpu6050.Dev, delayMs int64) bool {
 	if mpu == nil {
@@ -575,22 +548,16 @@ func ObstacleDetected(f control.DriveFrame, in control.Inputs, thresholdMM int32
 type SonarServo struct {
 	Channel        uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）
 	Enabled        bool  // 是否实际连接了声呐扫描舵机；false 时 Set 成为空操作
-	BaseMs         int64 // 跨角静音窗基础等待时长（ms），覆盖舵机起动死区
-	MsPerDeg       int64 // 跨角静音窗角度系数（ms/deg），按转动幅度线性估算到位耗时
-	MaxMuteMs      int64 // 单次跨角静音窗上限（ms），防止长静音窗拖慢响应
 	LastAngle      int16 // 最近一次成功写入 PCA9685 的声呐角（0..180°，初始 90°）
 	AngleSet       bool  // 是否已向硬件写入过至少一次声呐角
 	lastResetAngle int16 // 上一次清空超声中值滤波与设置静音窗时的角度（用于累计跨角判定）
 	MuteUntilMs    int64 // 静音窗截止时间戳（ms）；nowMs < MuteUntilMs 期间丢弃回波不入滤波器
 }
 
-// Init 初始化默认朝前 90° 与屏蔽标定参数。
-func (s *SonarServo) Init(channel uint8, enabled bool, baseMs, msPerDeg, maxMuteMs int64) {
+// Init 初始化默认朝前 90° 与通道使能状态。
+func (s *SonarServo) Init(channel uint8, enabled bool) {
 	s.Channel = channel
 	s.Enabled = enabled
-	s.BaseMs = baseMs
-	s.MsPerDeg = msPerDeg
-	s.MaxMuteMs = maxMuteMs
 	s.LastAngle = control.SONAR_CENTER_DEG
 	s.lastResetAngle = control.SONAR_CENTER_DEG
 	s.AngleSet = false
@@ -649,7 +616,7 @@ func (s *SonarServo) Set(servos *servo.Controller, flt *SonarFilter, angle int16
 		if cumDiff > muteDiff {
 			muteDiff = cumDiff
 		}
-		s.MuteUntilMs = nowMs + SonarMuteMs(muteDiff, s.BaseMs, s.MsPerDeg, s.MaxMuteMs)
+		s.MuteUntilMs = nowMs + SonarMuteMs(muteDiff, sonarServoBaseMs, sonarServoMsPerDeg, sonarMuteMaxMs)
 	}
 }
 

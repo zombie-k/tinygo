@@ -105,25 +105,3 @@ var motorCalib = motor.Calib{
 	SwapLR:      false,
 	Deadzone:    0,
 }
-
-const (
-	PS2_READ_TICKS      uint32 = 5
-	IR_READ_TICKS       uint32 = 5
-	SONAR_TRIGGER_TICKS uint32 = 6
-	MPU_UPDATE_TICKS    uint32 = 2
-	ENCODER_READ_TICKS  uint32 = 5 // 仍按 50ms 调度速度环（开环直通）
-
-	PS2_RECONFIG_INTERVAL_MS int64 = 1000
-	PS2_FAIL_LIMIT           uint8 = 3
-	TELEMETRY_INTERVAL_MS    int64 = 100
-	DRAW_INTERVAL_MS         int64 = 250
-	FLUSH_INTERVAL_MS        int64 = 50
-	// 整帧 DMA 正常约 23ms。超过此时仍 Busy 视为卡死（电机 EMI 常见），必须 Abort。
-	DMA_ABORT_MS           int64 = 100
-	MPU_CALIBRATE_DELAY_MS int64 = 2000
-	// 声呐舵机运动中回波屏蔽标定参数：muteMs = BASE + diffDeg * MS_PER_DEG（上限 MAX）。
-	// 实车请用慢动作实测 90°→180° 停稳耗时 T90 后微调 MS_PER_DEG = T90/90 与 ScanSettleMs。
-	SONAR_SERVO_BASE_MS    int64 = 20
-	SONAR_SERVO_MS_PER_DEG int64 = 2
-	SONAR_MUTE_MAX_MS      int64 = 220
-)

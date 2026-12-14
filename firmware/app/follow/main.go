@@ -31,10 +31,8 @@ var (
 	}
 	pitchPulse   bool  // true 表示当前处于上位机 CMD_STEERING_PULSE 脉宽直测模式，跳过角度斜坡输出
 	pitchPulseNs int32 // 脉宽直测模式下要写入 PCA9685 俯仰通道的目标脉宽（ns）
-	pitchCached  bool  // 俯仰通道是否已有上次写入缓存（用于去重避免重复 I2C 事务）
-	lastPitchKey int32 // 上次写入俯仰通道的值（角度模式下为 0..180°，脉宽模式下为 ns）
-	yawCached    bool  // 水平通道是否已有上次写入缓存
-	lastYawKey   int32 // 上次写入水平通道的角度值（0..180°）
+	pitchServo   = cachedServo{ch: pitchChannel}
+	yawServo     = cachedServo{ch: yawChannel}
 
 	followExt = apprun.AppExtension{
 		OnSetup:          onGimbalSetup,
@@ -46,33 +44,20 @@ var (
 	}
 
 	spec = apprun.AppSpec{
-		Name:                  "Follow",
-		Version:               FIRMWARE_VERSION,
-		BootBanner:            "\r\n[STM32] follow firmware booting\r\n",
-		BootOLED:              "follow boot",
-		Pins:                  pins,
-		Config:                cfg,
-		MotorCalib:            motorCalib,
-		MotorHasSTBY:          MOTOR_HAS_STBY,
-		HasLine:               false,
-		HasIR:                 true,
-		HasSonarServoPWM:      HasSonarServoPWM,
-		SonarServoChan:        sonarChannel,
-		PauseOLEDOnAvoid:      false,
-		PS2ReadTicks:          PS2_READ_TICKS,
-		IRReadTicks:           IR_READ_TICKS,
-		SonarTriggerTicks:     SONAR_TRIGGER_TICKS,
-		EncoderReadTicks:      ENCODER_READ_TICKS,
-		PS2ReconfigIntervalMs: PS2_RECONFIG_INTERVAL_MS,
-		PS2FailLimit:          PS2_FAIL_LIMIT,
-		TelemetryIntervalMs:   TELEMETRY_INTERVAL_MS,
-		DrawIntervalMs:        DRAW_INTERVAL_MS,
-		FlushIntervalMs:       FLUSH_INTERVAL_MS,
-		DMAAbortMs:            DMA_ABORT_MS,
-		SonarServoBaseMs:      SONAR_SERVO_BASE_MS,
-		SonarServoMsPerDeg:    SONAR_SERVO_MS_PER_DEG,
-		SonarMuteMaxMs:        SONAR_MUTE_MAX_MS,
-		Ext:                   &followExt,
+		Name:             "Follow",
+		Version:          FIRMWARE_VERSION,
+		BootBanner:       "\r\n[STM32] follow firmware booting\r\n",
+		BootOLED:         "follow boot",
+		Pins:             pins,
+		Config:           cfg,
+		MotorCalib:       motorCalib,
+		MotorHasSTBY:     MOTOR_HAS_STBY,
+		HasLine:          false,
+		HasIR:            true,
+		HasSonarServoPWM: HasSonarServoPWM,
+		SonarServoChan:   sonarChannel,
+		PauseOLEDOnAvoid: false,
+		Ext:              &followExt,
 	}
 )
 
@@ -86,8 +71,8 @@ func main() {
 
 func onGimbalSetup(p *apprun.Peripherals) {
 	pOut, yOut := gimbal.Step(gimbalCfg)
-	writePitchAngle(p, pOut)
-	writeYawAngle(p, yOut)
+	pitchServo.setAngle(p, pOut)
+	yawServo.setAngle(p, yOut)
 }
 
 func onGimbalClearOverrides() {
@@ -112,11 +97,11 @@ func onGimbalApplyDrive(p *apprun.Peripherals, st *control.State, in control.Inp
 
 	pOut, yOut := gimbal.Step(gimbalCfg)
 	if pitchPulse && control.HostAllows(st, control.PERM_TUNE) {
-		writePitchPulse(p, pitchPulseNs)
+		pitchServo.setPulse(p, pitchPulseNs)
 	} else {
-		writePitchAngle(p, pOut)
+		pitchServo.setAngle(p, pOut)
 	}
-	writeYawAngle(p, yOut)
+	yawServo.setAngle(p, yOut)
 }
 
 func onGimbalApplyAction(p *apprun.Peripherals, a comm.Action) bool {
@@ -127,13 +112,13 @@ func onGimbalApplyAction(p *apprun.Peripherals, a comm.Action) bool {
 		return true
 	case comm.ACTION_STEERING_PULSE:
 		pitchPulse = true
-		pitchPulseNs = clampPitchPulse(a.A)
+		pitchPulseNs = int32(clampInt(int(a.A), int(PITCH_MIN_PULSE_NS), int(PITCH_MAX_PULSE_NS)))
 		deg := int((pitchPulseNs - 500_000) * 180 / 2_000_000)
 		if gimbalCfg.PitchInvert {
 			deg = 180 - deg
 		}
 		gimbal.SyncPitch(deg-gimbalCfg.PitchTrim, gimbalCfg)
-		writePitchPulse(p, pitchPulseNs)
+		pitchServo.setPulse(p, pitchPulseNs)
 		return true
 	case comm.ACTION_STEERING_CENTER:
 		pitchPulse = false
@@ -156,101 +141,51 @@ func gimbalTelemetry(base apprun.ServoSnapshot) apprun.ServoSnapshot {
 	return base
 }
 
-func clampPitchPulse(pulseNs int32) int32 {
-	if pulseNs < PITCH_MIN_PULSE_NS {
-		return PITCH_MIN_PULSE_NS
-	}
-	if pulseNs > PITCH_MAX_PULSE_NS {
-		return PITCH_MAX_PULSE_NS
-	}
-	return pulseNs
+// cachedServo 封装单路云台舵机的 I2C1 抢占写入与模式感知缓存去重；
+// OLED DMA 忙（EnterControl 返回 false）时直接跳过且不更新缓存，留待下一拍重试。
+type cachedServo struct {
+	ch      uint8
+	cached  bool
+	isPulse bool
+	last    int32
 }
 
-func writePitchAngle(p *apprun.Peripherals, angle int) {
+func (s *cachedServo) write(p *apprun.Peripherals, isPulse bool, val int32) {
 	if p.Servos == nil {
 		return
 	}
-	angle = clampInt(angle, 0, 180)
-	key := int32(angle)
-	if pitchCached && !pitchPulse && key == lastPitchKey {
+	if s.cached && s.isPulse == isPulse && val == s.last {
 		return
 	}
 	if !i2cbus.EnterControl() {
 		return
 	}
-	p.Servos.SetAngle(pitchChannel, angle)
+	if isPulse {
+		p.Servos.SetPulse(s.ch, val)
+	} else {
+		p.Servos.SetAngle(s.ch, int(val))
+	}
 	i2cbus.LeaveControl()
-	lastPitchKey = key
-	pitchCached = true
+	s.last = val
+	s.isPulse = isPulse
+	s.cached = true
 }
 
-func writePitchPulse(p *apprun.Peripherals, pulseNs int32) {
-	if p.Servos == nil {
-		return
-	}
-	pulseNs = clampPitchPulse(pulseNs)
-	pitchPulseNs = pulseNs
-	if pitchCached && pitchPulse && pulseNs == lastPitchKey {
-		return
-	}
-	if !i2cbus.EnterControl() {
-		return
-	}
-	p.Servos.SetPulse(pitchChannel, pulseNs)
-	i2cbus.LeaveControl()
-	lastPitchKey = pulseNs
-	pitchCached = true
+func (s *cachedServo) setAngle(p *apprun.Peripherals, angle int) {
+	s.write(p, false, int32(clampInt(angle, 0, 180)))
 }
 
-func writeYawAngle(p *apprun.Peripherals, angle int) {
-	if p.Servos == nil {
-		return
-	}
-	angle = clampInt(angle, 0, 180)
-	key := int32(angle)
-	if yawCached && key == lastYawKey {
-		return
-	}
-	if !i2cbus.EnterControl() {
-		return
-	}
-	p.Servos.SetAngle(yawChannel, angle)
-	i2cbus.LeaveControl()
-	lastYawKey = key
-	yawCached = true
+func (s *cachedServo) setPulse(p *apprun.Peripherals, pulseNs int32) {
+	s.write(p, true, pulseNs)
 }
 
 func drawFollowOLED(d *oled.Device, st *control.State, spec *apprun.AppSpec, p *apprun.Peripherals) {
 	d.Clear()
-	in := p.LastInputs
-	frame := p.LastFrame
 	var buf [64]byte
 
+	apprun.DrawOLEDHeader(d, &buf, st, spec, p)
+
 	line := buf[:0]
-	line = append(line, spec.Name...)
-	line = append(line, ' ')
-	line = append(line, apprun.ModeName(st.Mode)...)
-	line = append(line, ' ')
-	line = append(line, apprun.ArmedName(st.Armed)...)
-	d.ShowLineBytes(0, line)
-
-	line = buf[:0]
-	line = append(line, "D:"...)
-	line = apprun.AppendDistance(line, in)
-	line = append(line, " IR:"...)
-	line = apprun.AppendBit(line, in.IRLeft)
-	line = append(line, '/')
-	line = apprun.AppendBit(line, in.IRRight)
-	d.ShowLineBytes(1, line)
-
-	line = buf[:0]
-	line = append(line, "Thr:"...)
-	line = textfmt.AppendItoa(line, int(frame.Throttle))
-	line = append(line, " Trn:"...)
-	line = textfmt.AppendItoa(line, int(frame.Turn))
-	d.ShowLineBytes(2, line)
-
-	line = buf[:0]
 	line = append(line, "Pit:"...)
 	if pitchPulse {
 		line = textfmt.AppendItoa(line, int(pitchPulseNs/1000))
@@ -259,32 +194,10 @@ func drawFollowOLED(d *oled.Device, st *control.State, spec *apprun.AppSpec, p *
 		line = textfmt.AppendItoa(line, gimbal.CurPitch)
 	}
 	line = append(line, " Obs:"...)
-	line = apprun.AppendBit(line, frame.Flags&control.FLAG_OBSTACLE != 0)
+	line = apprun.AppendBit(line, p.LastFrame.Flags&control.FLAG_OBSTACLE != 0)
 	d.ShowLineBytes(3, line)
 
-	line = buf[:0]
-	line = append(line, "Enc L:"...)
-	line = textfmt.AppendItoa(line, int(p.Enc.CPSL))
-	line = append(line, " R:"...)
-	line = textfmt.AppendItoa(line, int(p.Enc.CPSR))
-	d.ShowLineBytes(4, line)
-
-	line = buf[:0]
-	line = append(line, "PS2:"...)
-	line = apprun.AppendBit(line, p.PS2.OK)
-	line = append(line, " Link:"...)
-	line = apprun.AppendBit(line, st.Mode == control.MODE_OFFBOARD)
-	line = append(line, " FS:"...)
-	line = apprun.AppendBit(line, st.Failsafe)
-	d.ShowLineBytes(5, line)
-
-	line = buf[:0]
-	line = append(line, spec.Version...)
-	line = append(line, ' ')
-	line = append(line, apprun.ReasonName(st.Reason)...)
-	line = append(line, " CL:"...)
-	line = apprun.AppendBit(line, st.Speed.Enabled())
-	d.ShowLineBytes(6, line)
+	apprun.DrawOLEDStatus(d, &buf, 4, st, spec, p)
 
 	line = buf[:0]
 	line = append(line, "Yaw:"...)

@@ -112,25 +112,3 @@ var motorCalib = motor.Calib{
 	SwapLR:      false,
 	Deadzone:    0,
 }
-
-const (
-	// 所有节拍都从唯一的 10ms 控制 tick 分频得到。
-	PS2_READ_TICKS      uint32 = 5 // 50ms：PS2 快读
-	IR_READ_TICKS       uint32 = 5 // 50ms：IR 直接轮询 GPIO
-	SONAR_TRIGGER_TICKS uint32 = 6 // 60ms：满足 HC-SR04 ≥60ms 周期并错开 50ms PS2 拍
-	MPU_UPDATE_TICKS    uint32 = 2 // 20ms：MPU6050 采样与 yaw 积分
-	ENCODER_READ_TICKS  uint32 = 5 // 50ms：正交增量 → 速度环 + counts/s 遥测
-
-	PS2_RECONFIG_INTERVAL_MS int64 = 1000 // 缺失接收机最多每秒重握手一次
-	PS2_FAIL_LIMIT           uint8 = 3    // 连续 3 个坏包 = 接收机掉线
-	TELEMETRY_INTERVAL_MS    int64 = 100  // 遥测事件周期
-	DRAW_INTERVAL_MS         int64 = 250  // 整屏重绘周期
-	FLUSH_INTERVAL_MS        int64 = 50   // 整帧 DMA 刷新最小间隔（传输约 23ms）
-	DMA_ABORT_MS             int64 = 100  // DMA 超过 100ms 仍 Busy 视为卡死，强制 Abort
-	MPU_CALIBRATE_DELAY_MS   int64 = 2000 // 校准前的静止提示时间
-	// 声呐舵机运动中回波屏蔽标定参数：muteMs = BASE + diffDeg * MS_PER_DEG（上限 MAX）。
-	// 实车请用慢动作实测 90°→180° 停稳耗时 T90 后微调 MS_PER_DEG = T90/90 与 ScanSettleMs。
-	SONAR_SERVO_BASE_MS    int64 = 20  // 50Hz PWM 帧对齐基准延迟
-	SONAR_SERVO_MS_PER_DEG int64 = 2   // SG90/MG90S 经验转速 ~2ms/°
-	SONAR_MUTE_MAX_MS      int64 = 220 // 单次屏蔽上限，避免过长侵占稳定窗
-)

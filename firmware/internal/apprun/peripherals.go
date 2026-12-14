@@ -62,9 +62,6 @@ func (p *Peripherals) Setup(spec *AppSpec) {
 	pins := spec.Pins
 	cfg := spec.Config
 
-	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	pins.LED.High()
-
 	p.Drive = motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
 		PWMA:     pins.PWMA,
@@ -96,7 +93,7 @@ func (p *Peripherals) Setup(spec *AppSpec) {
 	}
 
 	p.SonarFlt.MaxGapMs = cfg.SonarValidWindowMs
-	p.SonarSrv.Init(spec.SonarServoChan, spec.HasSonarServoPWM, spec.SonarServoBaseMs, spec.SonarServoMsPerDeg, spec.SonarMuteMaxMs)
+	p.SonarSrv.Init(spec.SonarServoChan, spec.HasSonarServoPWM)
 	p.hostSonarAngle = control.SONAR_CENTER_DEG
 
 	sonar.Register(pins.Trig, pins.Echo)
@@ -142,7 +139,7 @@ func (p *Peripherals) Setup(spec *AppSpec) {
 		d.ShowLineBytes(0, []byte(spec.BootOLED))
 		d.Flush()
 	}
-	p.Disp.Init(d, spec.DrawIntervalMs, spec.FlushIntervalMs)
+	p.Disp.Init(d, drawIntervalMs, flushIntervalMs)
 }
 
 // ReadInputs 按 10ms 主节拍分频采集全部启用的传感器输入。
@@ -152,14 +149,14 @@ func (p *Peripherals) ReadInputs(spec *AppSpec, tick uint32, nowMs int64) contro
 	var in control.Inputs
 	in.NowMs = nowMs
 
-	if tick%spec.SonarTriggerTicks == 0 {
+	if tick%sonarTriggerTicks == 0 {
 		p.SonarSrv.Poll(&p.SonarFlt, nowMs)
 	}
 	in.SonarMM, in.SonarValid = p.SonarFlt.Reading(nowMs, spec.Config.SonarValidWindowMs)
 
-	p.PS2.ClearPressed()
-	if tick%spec.PS2ReadTicks == 0 {
-		p.PS2.ReadFast(spec.PS2FailLimit)
+	p.PS2.Pressed = 0
+	if tick%ps2ReadTicks == 0 {
+		p.PS2.ReadFast(ps2FailLimit)
 	}
 
 	if p.Line != nil {
@@ -171,7 +168,7 @@ func (p *Peripherals) ReadInputs(spec *AppSpec, tick uint32, nowMs int64) contro
 	}
 
 	if spec.HasIR {
-		if tick%spec.IRReadTicks == 0 {
+		if tick%irReadTicks == 0 {
 			p.irLeft = !spec.Pins.IRLeft.Get()
 			p.irRight = !spec.Pins.IRRight.Get()
 		}
@@ -180,7 +177,7 @@ func (p *Peripherals) ReadInputs(spec *AppSpec, tick uint32, nowMs int64) contro
 	}
 
 	if p.MPU != nil {
-		if tick%spec.MPUUpdateTicks == 0 && i2cbus.EnterControl() {
+		if tick%mpuUpdateTicks == 0 && i2cbus.EnterControl() {
 			p.MPU.Update()
 			i2cbus.LeaveControl()
 			p.yawCentiDeg = p.MPU.GetYawCentiDeg()
@@ -190,8 +187,8 @@ func (p *Peripherals) ReadInputs(spec *AppSpec, tick uint32, nowMs int64) contro
 	}
 
 	if spec.Config.HasEncoders {
-		if tick%spec.EncoderReadTicks == 0 {
-			in.EncValid = p.Enc.Read(int32(spec.EncoderReadTicks * 10))
+		if tick%encoderReadTicks == 0 {
+			in.EncValid = p.Enc.Read(int32(encoderReadTicks * 10))
 		}
 		in.EncDeltaL, in.EncDeltaR = p.Enc.DeltaL, p.Enc.DeltaR
 		in.EncLeft = int32(p.Enc.CPSL)
@@ -201,7 +198,7 @@ func (p *Peripherals) ReadInputs(spec *AppSpec, tick uint32, nowMs int64) contro
 		in.EncValid = true
 	}
 
-	in.PS2 = p.PS2.Input(tick%spec.PS2ReadTicks == 0)
+	in.PS2 = p.PS2.Input(tick%ps2ReadTicks == 0)
 
 	p.LastInputs = in
 	return in
@@ -353,11 +350,6 @@ func (p *Peripherals) SendTelemetry(spec *AppSpec, st *control.State, seq uint8)
 		cpsL, cpsR = p.Enc.CPSL, p.Enc.CPSR
 	}
 	obs := ObstacleDetected(p.LastFrame, p.LastInputs, spec.Config.ObstacleDistThresholdMM)
-	SendTelemetryUART(spec.Pins.UART, st, p.LastInputs, p.LastFrame, cpsL, cpsR, obs, snap, seq)
-}
-
-// ServiceDisplay 调度 OLED 重绘与 DMA 刷新。
-func (p *Peripherals) ServiceDisplay(spec *AppSpec, nowMs int64, st *control.State, draw func(*oled.Device, *control.State)) {
-	allowStart := !spec.PauseOLEDOnAvoid || st.Avoid.Phase == control.AVOID_IDLE
-	p.Disp.ServiceWithState(nowMs, spec.DrawIntervalMs, spec.FlushIntervalMs, spec.DMAAbortMs, allowStart, st, draw)
+	t := BuildTelemetry(st, p.LastInputs, p.LastFrame, cpsL, cpsR, obs, snap)
+	WriteFrame(spec.Pins.UART, protocol.EncodeTelemetry(t, seq))
 }

@@ -8,16 +8,11 @@ import (
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// DrawStandardOLED 绘制通用 8 行调试界面（akeman / arcade / tt 共用，零堆分配）；
-// 按车型能力位自动适配 IMU 偏航、避障阶段与编码器行。
-//
-//go:noinline
-func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals) {
-	d.Clear()
-
+// DrawOLEDHeader 绘制四车共用的 OLED 前 3 行（0: 车型/模式/武装，1: 距离/IR/可选偏航，2: 油门/转向），
+// 复用调用方提供的 64B 缓冲，不引入额外分配。
+func DrawOLEDHeader(d *oled.Device, buf *[64]byte, st *control.State, spec *AppSpec, p *Peripherals) {
 	in := p.LastInputs
 	frame := p.LastFrame
-	var buf [64]byte
 
 	line := buf[:0]
 	line = append(line, spec.Name...)
@@ -48,26 +43,14 @@ func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Perip
 	line = append(line, " Trn:"...)
 	line = textfmt.AppendItoa(line, int(frame.Turn))
 	d.ShowLineBytes(2, line)
+}
 
-	line = buf[:0]
-	line = append(line, "Lv:"...)
-	line = textfmt.AppendItoa(line, int(st.Level))
-	line = append(line, " T:"...)
-	line = AppendLine(line, in.Line)
-	d.ShowLineBytes(3, line)
+// DrawOLEDStatus 从 startRow 起绘制四车共用的 3 行状态区（编码器、链路/避障、版本/故障/闭环），
+// 复用调用方提供的 64B 缓冲，不引入额外分配。
+func DrawOLEDStatus(d *oled.Device, buf *[64]byte, startRow int, st *control.State, spec *AppSpec, p *Peripherals) {
+	in := p.LastInputs
 
-	line = buf[:0]
-	if spec.Config.AllowAuto {
-		line = append(line, "E:"...)
-	} else {
-		line = append(line, "Trk:"...)
-	}
-	line = textfmt.AppendItoa(line, int(st.Line.LastError))
-	line = append(line, " A:"...)
-	line = AppendBit(line, st.Line.Active)
-	d.ShowLineBytes(4, line)
-
-	line = buf[:0]
+	line := buf[:0]
 	line = append(line, "Enc L:"...)
 	if spec.Config.HasEncoders {
 		line = textfmt.AppendItoa(line, int(p.Enc.CPSL))
@@ -76,7 +59,7 @@ func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Perip
 	} else {
 		line = append(line, "0 R:0"...)
 	}
-	d.ShowLineBytes(5, line)
+	d.ShowLineBytes(startRow, line)
 
 	line = buf[:0]
 	if spec.Config.AllowAuto {
@@ -96,7 +79,7 @@ func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Perip
 		line = append(line, " FS:"...)
 		line = AppendBit(line, st.Failsafe)
 	}
-	d.ShowLineBytes(6, line)
+	d.ShowLineBytes(startRow+1, line)
 
 	line = buf[:0]
 	line = append(line, spec.Version...)
@@ -104,5 +87,36 @@ func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Perip
 	line = append(line, ReasonName(st.Reason)...)
 	line = append(line, " CL:"...)
 	line = AppendBit(line, st.Speed.Enabled())
-	d.ShowLineBytes(7, line)
+	d.ShowLineBytes(startRow+2, line)
+}
+
+// DrawStandardOLED 绘制通用 8 行调试界面（akeman / arcade / tt 共用）；
+// 按车型能力位自动适配 IMU 偏航、避障阶段与编码器行。
+//
+//go:noinline
+func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals) {
+	d.Clear()
+	var buf [64]byte
+
+	DrawOLEDHeader(d, &buf, st, spec, p)
+
+	line := buf[:0]
+	line = append(line, "Lv:"...)
+	line = textfmt.AppendItoa(line, int(st.Level))
+	line = append(line, " T:"...)
+	line = AppendLine(line, p.LastInputs.Line)
+	d.ShowLineBytes(3, line)
+
+	line = buf[:0]
+	if spec.Config.AllowAuto {
+		line = append(line, "E:"...)
+	} else {
+		line = append(line, "Trk:"...)
+	}
+	line = textfmt.AppendItoa(line, int(st.Line.LastError))
+	line = append(line, " A:"...)
+	line = AppendBit(line, st.Line.Active)
+	d.ShowLineBytes(4, line)
+
+	DrawOLEDStatus(d, &buf, 5, st, spec, p)
 }

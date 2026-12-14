@@ -94,22 +94,6 @@ const (
 
 	MOTOR_HAS_STBY = false
 
-	PS2_READ_TICKS           uint32 = 5
-	IR_READ_TICKS            uint32 = 5 // 与 akeman/tt 对齐 50ms 轮询
-	SONAR_TRIGGER_TICKS      uint32 = 6
-	ENCODER_READ_TICKS       uint32 = 5
-	PS2_RECONFIG_INTERVAL_MS int64  = 1000
-	PS2_FAIL_LIMIT           uint8  = 3
-	TELEMETRY_INTERVAL_MS    int64  = 100
-	DRAW_INTERVAL_MS         int64  = 250
-	FLUSH_INTERVAL_MS        int64  = 50
-	// 整帧 DMA 正常约 23ms。超过此时仍 Busy 视为卡死，必须 Abort，否则舵机写不进总线。
-	DMA_ABORT_MS int64 = 100
-	// 声呐舵机运动中回波屏蔽标定参数：muteMs = BASE + diffDeg * MS_PER_DEG（上限 MAX）。
-	SONAR_SERVO_BASE_MS    int64 = 20  // 50Hz PWM 帧对齐基准延迟
-	SONAR_SERVO_MS_PER_DEG int64 = 2   // SG90/MG90S 经验转速 ~2ms/°
-	SONAR_MUTE_MAX_MS      int64 = 220 // 单次屏蔽上限
-
 	// FIRMWARE_VERSION 显示在 OLED 最后一行。
 	FIRMWARE_VERSION = "follow"
 )
