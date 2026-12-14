@@ -90,16 +90,11 @@ def format_command(cmd: list[str]) -> str:
     return " ".join(cmd)
 
 
-def desktop_protocol_path() -> Path:
-    """返回 host/desktop/protocol.py 的路径；link-test 与自检共用。"""
-    return Path(__file__).resolve().parent.parent / "desktop" / "protocol.py"
-
-
 def load_protocol():
     """从 host/desktop 动态导入 protocol.py，避免复制一份协议实现。"""
     import importlib.util
 
-    path = desktop_protocol_path()
+    path = Path(__file__).resolve().parent.parent / "desktop" / "protocol.py"
     spec = importlib.util.spec_from_file_location("tinygo_host_protocol", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"无法加载 {path}")
@@ -232,12 +227,7 @@ def cmd_at_scan(args) -> int:
 
 
 def cmd_at_console(args) -> int:
-    require_pyserial()
-    try:
-        ser = open_serial(args.port, args.baud, timeout=0.1)
-    except RuntimeError as exc:
-        print(f"错误: {exc}")
-        return 1
+    ser = open_serial(args.port, args.baud, timeout=0.1)
 
     def reader():
         while True:
@@ -268,13 +258,6 @@ def cmd_at_console(args) -> int:
 
 
 def cmd_configure(args) -> int:
-    plan = [
-        f"AT（握手）",
-        f"AT+ROLE={args.role}",
-        f"AT+UART={args.target_baud},0,0",
-        f"AT+NAME={args.name}",
-        f"AT+PSWD={args.pin}",
-    ]
     # 先校验参数（含 dry-run），防止非法参数在打开串口后才报错泄漏句柄或注入 AT 命令
     if not args.name or len(args.name) > 32 or any(ord(c) < 32 or ord(c) > 126 for c in args.name):
         raise ValueError("--name 必须为 1..32 位可见 ASCII 字符且不含控制符")
@@ -283,19 +266,20 @@ def cmd_configure(args) -> int:
     if args.target_baud <= 0:
         raise ValueError("--target-baud 必须 > 0")
 
+    at_cmds = (
+        f"AT+ROLE={args.role}",
+        f"AT+UART={args.target_baud},0,0",
+        f"AT+NAME={args.name}",
+        f"AT+PSWD={args.pin}",
+    )
     print(f"端口 {args.port} @ AT 波特率 {args.at_baud}")
     print("将写入以下配置（持久化到模块）：")
-    for item in plan:
+    for item in ("AT（握手）", *at_cmds):
         print("  " + item)
     if not args.apply:
         print("dry-run：未写入。确认后加 --apply。")
         return 0
-    require_pyserial()
-    try:
-        ser = open_serial(args.port, args.at_baud, timeout=0.5)
-    except RuntimeError as exc:
-        print(f"错误: {exc}")
-        return 1
+    ser = open_serial(args.port, args.at_baud, timeout=0.5)
 
     ok = True
     try:
@@ -304,8 +288,7 @@ def cmd_configure(args) -> int:
         if "OK" not in resp.upper():
             print("握手失败：确认 AT 模式（慢闪）、38400 波特率、TX/RX 交叉。")
             return 1
-        for cmd in (f"AT+ROLE={args.role}", f"AT+UART={args.target_baud},0,0",
-                    f"AT+NAME={args.name}", f"AT+PSWD={args.pin}"):
+        for cmd in at_cmds:
             resp = at_send(ser, cmd)
             status = "OK" if "OK" in resp.upper() else "FAIL"
             print(f"{cmd} -> {status}: {resp!r}")
@@ -343,23 +326,9 @@ def run_rfcomm(commands: list[list[str]], apply: bool, ignore_first_failure: boo
     return 0
 
 
-def cmd_bind(args) -> int:
-    # 干净系统上预先 release 可能报 "No such device"，允许忽略后继续 bind
-    return run_rfcomm(rfcomm_plan(args.mac, args.device, args.channel), args.apply, ignore_first_failure=True)
-
-
-def cmd_unbind(args) -> int:
-    return run_rfcomm(rfcomm_unbind_plan(args.device), args.apply)
-
-
 def cmd_link_test(args) -> int:
     proto = load_protocol()
-    require_pyserial()
-    try:
-        ser = open_serial(args.port, args.baud, timeout=0.05)
-    except RuntimeError as exc:
-        print(f"错误: {exc}")
-        return 1
+    ser = open_serial(args.port, args.baud, timeout=0.05)
     seq = args.seq & 0xFF
     frame = proto.encode_request(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, seq)
     print(f"TX {frame.hex(' ').upper()}")
@@ -418,16 +387,17 @@ def cmd_link_test(args) -> int:
 
 def cmd_self_test(_args) -> int:
     proto = load_protocol()
-    checks: list[tuple[str, bool]] = []
-    checks.append(("CRC golden", proto.crc8(b"123456789") == 0xF4))
-    checks.append(("Ping golden",
-                   proto.encode_request(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, 0x2A).hex(" ").upper()
-                   == "AA 55 01 01 00 01 2A 00 0C ED"))
-    checks.append(("SetReady/SetTelemetry",
-                   proto.CMD_SYSTEM_SET_READY == 0x11 and proto.CMD_SYSTEM_SET_TELEMETRY == 0x12))
-    checks.append(("MAC normalize", normalize_mac("aa:bb:cc:dd:ee:ff") == "AA:BB:CC:DD:EE:FF"))
-    checks.append(("rfcomm plan", rfcomm_plan("AA:BB:CC:DD:EE:FF")[1]
-                   == ["rfcomm", "bind", "0", "AA:BB:CC:DD:EE:FF", "1"]))
+    checks = [
+        ("CRC golden", proto.crc8(b"123456789") == 0xF4),
+        ("Ping golden",
+         proto.encode_request(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, 0x2A).hex(" ").upper()
+         == "AA 55 01 01 00 01 2A 00 0C ED"),
+        ("SetReady/SetTelemetry",
+         proto.CMD_SYSTEM_SET_READY == 0x11 and proto.CMD_SYSTEM_SET_TELEMETRY == 0x12),
+        ("MAC normalize", normalize_mac("aa:bb:cc:dd:ee:ff") == "AA:BB:CC:DD:EE:FF"),
+        ("rfcomm plan", rfcomm_plan("AA:BB:CC:DD:EE:FF")[1]
+         == ["rfcomm", "bind", "0", "AA:BB:CC:DD:EE:FF", "1"]),
+    ]
     ok = True
     for name, passed in checks:
         print(f"[{'PASS' if passed else 'FAIL'}] {name}")
@@ -479,12 +449,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", type=int, default=0)
     p.add_argument("--channel", type=int, default=1)
     p.add_argument("--apply", action="store_true")
-    p.set_defaults(func=cmd_bind)
+    # 干净系统上预先 release 可能报 "No such device"，允许忽略后继续 bind
+    p.set_defaults(func=lambda a: run_rfcomm(rfcomm_plan(a.mac, a.device, a.channel), a.apply, ignore_first_failure=True))
 
     p = sub.add_parser("unbind", help="释放 rfcomm 绑定（默认 dry-run）")
     p.add_argument("--device", type=int, default=0)
     p.add_argument("--apply", action="store_true")
-    p.set_defaults(func=cmd_unbind)
+    p.set_defaults(func=lambda a: run_rfcomm(rfcomm_unbind_plan(a.device), a.apply))
 
     p = sub.add_parser("link-test", help="通过 SPP 发送 System.Ping")
     p.add_argument("--port", default="/dev/rfcomm0")

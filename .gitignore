@@ -6,3 +6,4 @@ pcb/*
 lib/*
 vision/models/*
 hardware/*
+.agents/*

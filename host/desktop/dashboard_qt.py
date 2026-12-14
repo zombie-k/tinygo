@@ -36,30 +36,28 @@ host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 import queue
 import threading
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ground_station import GroundStation  # noqa: E402
 
 
 from ui.qt_compat import (  # noqa: E402
-    AlignCenter, AlignLeft, AlignVCenter, Antialiasing, ClickFocus,
-    DRIVE_KEYS, DashLine, DotLine, EV_KEY_PRESS, EV_KEY_RELEASE,
-    Horizontal, KEY, LeftButton, NoBrush, NoFocus, NoPen,
-    QT_BINDING, Qt, QtCore, QtGui, QtWidgets,
+    DRIVE_KEYS, EV_KEY_PRESS, EV_KEY_RELEASE,
+    Horizontal, KEY, NoFocus,
+    QT_BINDING, QtCore, QtWidgets,
 )
 from ui.styles import (  # noqa: E402
-    BANNER_STYLES, CARD_VAL_STYLE, DARK_QSS, LINE_WEIGHTS, LOG_TAGS,
-    MODE_COLORS, MODE_LABELS, PILL_BAD, PILL_INFO, PILL_OFF, PILL_OK,
+    BANNER_STYLES, CARD_VAL_STYLE, DARK_QSS,
+    MODE_COLORS, PILL_BAD, PILL_INFO, PILL_OFF, PILL_OK,
     PILL_WARN, SEND_COALESCE_MS, SONAR_STOP_MM, line_error, permission_state, pill_style,
 )
 from ui.tabs import TabsBuilderMixin  # noqa: E402
-from ui.widgets import ChassisCanvas, JoystickPad, ScopeCanvas, VisionCanvas  # noqa: E402
+from ui.widgets import ChassisCanvas  # noqa: E402
 
 
 class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
@@ -153,18 +151,26 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         return lb
 
     @staticmethod
-    def _set_checked_silent(w, checked: bool) -> None:
-        if w.isChecked() != checked:
+    def _set_silent(w, val, *, checked: bool = False) -> None:
+        cur = w.isChecked() if checked else w.value()
+        if cur != val:
             w.blockSignals(True)
-            w.setChecked(checked)
+            (w.setChecked if checked else w.setValue)(val)
             w.blockSignals(False)
 
     @staticmethod
-    def _set_value_silent(w, value: int) -> None:
-        if w.value() != value:
-            w.blockSignals(True)
-            w.setValue(value)
-            w.blockSignals(False)
+    def _make_btn(
+        text: str, slot: Callable, obj_name: str = "", tip: str = "", no_focus: bool = False
+    ) -> QtWidgets.QPushButton:
+        b = QtWidgets.QPushButton(text)
+        if obj_name:
+            b.setObjectName(obj_name)
+        if tip:
+            b.setToolTip(tip)
+        if no_focus:
+            b.setFocusPolicy(NoFocus)
+        b.clicked.connect(slot)
+        return b
 
     # ------------------------------------------------------------------ 主布局
     def _build_ui(self, initial_port: str, initial_baud: int) -> None:
@@ -189,31 +195,24 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.cmb_baud.setCurrentText(str(initial_baud))
         self.cmb_baud.setFixedWidth(96)
 
-        btn_ref = QtWidgets.QPushButton("刷新")
-        btn_ref.clicked.connect(lambda: self._refresh_ports(self.cmb_port.currentText()))
-        self.btn_conn = QtWidgets.QPushButton("连接")
-        self.btn_conn.setObjectName("btnPrimary")
-        self.btn_conn.clicked.connect(self._on_connect_serial)
-        btn_demo = QtWidgets.QPushButton("Demo 仿真")
-        btn_demo.clicked.connect(lambda: self._safe(self.gs.connect_demo))
-        btn_disc = QtWidgets.QPushButton("断开")
-        btn_disc.clicked.connect(self._on_disconnect)
+        btn_ref = self._make_btn("刷新", lambda: self._refresh_ports(self.cmb_port.currentText()))
+        self.btn_conn = self._make_btn("连接", self._on_connect_serial, "btnPrimary")
+        btn_demo = self._make_btn("Demo 仿真", lambda: self._safe(self.gs.connect_demo))
+        btn_disc = self._make_btn("断开", self._on_disconnect)
 
-        btn_link = QtWidgets.QPushButton("Offboard + Arm")
-        btn_link.setObjectName("btnPrimary")
-        btn_link.setToolTip("SetMode(Offboard) → SetReady(1) → 开启 150ms SetDrive 保活")
-        btn_link.clicked.connect(lambda: self._safe(self.gs.enter_link_and_arm))
-        btn_arm = QtWidgets.QPushButton("ARM")
-        btn_arm.setObjectName("btnArm")
-        btn_arm.setToolTip("System.SetReady(1)：固件仅在 Offboard 模式下接受")
-        btn_arm.clicked.connect(lambda: self._safe(lambda: self.gs.set_ready(True)))
-        btn_disarm = QtWidgets.QPushButton("DISARM")
-        btn_disarm.setToolTip("System.SetReady(0)：解除武装（解除后允许调参）")
-        btn_disarm.clicked.connect(lambda: self._safe(lambda: self.gs.set_ready(False)))
-        btn_stop = QtWidgets.QPushButton("急停 STOP  (Space)")
-        btn_stop.setObjectName("btnStop")
-        btn_stop.setFocusPolicy(NoFocus)
-        btn_stop.clicked.connect(self._on_stop)
+        btn_link = self._make_btn(
+            "Offboard + Arm", lambda: self._safe(self.gs.enter_link_and_arm), "btnPrimary",
+            "SetMode(Offboard) → SetReady(1) → 开启 150ms SetDrive 保活",
+        )
+        btn_arm = self._make_btn(
+            "ARM", lambda: self._safe(lambda: self.gs.set_ready(True)), "btnArm",
+            "System.SetReady(1)：固件仅在 Offboard 模式下接受",
+        )
+        btn_disarm = self._make_btn(
+            "DISARM", lambda: self._safe(lambda: self.gs.set_ready(False)),
+            tip="System.SetReady(0)：解除武装（解除后允许调参）",
+        )
+        btn_stop = self._make_btn("急停 STOP  (Space)", self._on_stop, "btnStop", no_focus=True)
 
         top.addWidget(QtWidgets.QLabel("端点"))
         for w in (self.cmb_port, self.cmb_baud, btn_ref, self.btn_conn, btn_demo, btn_disc):
@@ -330,10 +329,6 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 pass
 
     # ------------------------------------------------------------------ 驾驶
-    def _scaled(self, turn: int, throttle: int) -> Tuple[int, int]:
-        k = self.sp_scale.value() / 100.0
-        return int(round(turn * k)), int(round(throttle * k))
-
     def _apply_drive(self, turn: int, throttle: int, immediate: bool = False) -> None:
         self.lbl_out.setText(f"下发：油门 {throttle:+d} / 转向 {turn:+d}")
         if immediate:
@@ -343,7 +338,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self._queue("drive", lambda: self.gs.set_drive_target(throttle, turn))
 
     def _on_pad_change(self, turn: int, throttle: int, released: bool) -> None:
-        t, thr = self._scaled(turn, throttle)
+        k = self.sp_scale.value() / 100.0
+        t, thr = int(round(turn * k)), int(round(throttle * k))
         self._apply_drive(t, thr, immediate=released or (t == 0 and thr == 0))
 
     def _on_hold_toggled(self, on: bool) -> None:
@@ -355,35 +351,26 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         """切换 Drive / Wheel：两种命令互斥，切换时先把另一种归零。"""
         self.stack_drive.setCurrentIndex(idx)
         self._clear_keys()
+        self.pad.recenter(notify=False)
+        self._zero_wheels(send=True)
         if idx == 0:
-            self._zero_wheels(send=True)
-            self.pad.recenter(notify=False)
             self._apply_drive(0, 0, immediate=True)
-        else:
-            self.pad.recenter(notify=False)
-            self._zero_wheels(send=True)
 
     def _queue_wheel(self) -> None:
         l, r = self.sp_wl.value(), self.sp_wr.value()
         self._queue("wheel", lambda: self.gs.set_wheel_target(l, r))
 
     def _zero_wheels(self, send: bool = True) -> None:
-        for w in (self.sp_wl, self.sp_wr):
-            self._set_value_silent(w, 0)
-        for w in (self.sl_wl, self.sl_wr):
-            self._set_value_silent(w, 0)
+        for w in (self.sp_wl, self.sp_wr, self.sl_wl, self.sl_wr):
+            self._set_silent(w, 0)
         if send:
             self._pending.pop("wheel", None)
             self._safe(lambda: self.gs.set_wheel_target(0, 0))
 
-    def _keyboard_vector(self) -> Tuple[int, int]:
+    def _apply_keyboard(self) -> None:
         mag = self.sp_kb.value()
         thr = (mag if "fwd" in self._keys else 0) - (mag if "back" in self._keys else 0)
         trn = (mag if "right" in self._keys else 0) - (mag if "left" in self._keys else 0)
-        return trn, thr
-
-    def _apply_keyboard(self) -> None:
-        trn, thr = self._keyboard_vector()
         self.pad.set_external(trn, thr)
         self._apply_drive(trn, thr, immediate=(trn == 0 and thr == 0))
 
@@ -393,10 +380,6 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.pad.set_external(0, 0)
             if self.stack_drive.currentIndex() == 0:
                 self._apply_drive(0, 0, immediate=True)
-
-    def _keyboard_drive_active(self) -> bool:
-        return (self.chk_kb.isChecked() and self.tabs.currentIndex() == 0
-                and self.stack_drive.currentIndex() == 0)
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802 - Qt API
         et = ev.type()
@@ -415,7 +398,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 self._on_stop()
             return True
         action = DRIVE_KEYS.get(key)
-        if action is None or not self._keyboard_drive_active():
+        kb_active = self.chk_kb.isChecked() and self.tabs.currentIndex() == 0 and self.stack_drive.currentIndex() == 0
+        if action is None or not kb_active:
             return False
         if ev.isAutoRepeat():
             return True
@@ -483,16 +467,9 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
     def _on_center_steering(self) -> None:
         self._pending.pop("steer", None)
-        self._set_value_silent(self.sp_str, 90)
-        self._set_value_silent(self.sl_str, 90)
-        self._set_value_silent(self.sp_pulse, 1500)
+        for w, v in ((self.sp_str, 90), (self.sl_str, 90), (self.sp_pulse, 1500)):
+            self._set_silent(w, v)
         self._safe(self.gs.center_steering)
-
-    def _on_ping_sync(self) -> None:
-        def _do() -> None:
-            self.gs.ping()
-            self.gs.request_status()
-        self._safe(_do)
 
     def _on_apply_autotune(self) -> None:
         snap = self.gs.snapshot()
@@ -539,13 +516,9 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         except OSError as exc:
             self.gs.log("ERR", f"导出 CSV 失败: {exc}")
 
-    def _on_clear_logs(self) -> None:
-        self.gs.clear_logs()
-        self.txt_log.clear()
-
     # ------------------------------------------------------------------ 周期刷新
-    def _set_pill(self, key: str, text: str, style: str) -> None:
-        lb = self.pill[key]
+    @staticmethod
+    def _set_label(lb: QtWidgets.QLabel, text: str, style: str) -> None:
         if lb.text() != text:
             lb.setText(text)
         if lb.styleSheet() != style:
@@ -566,40 +539,42 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         tel_cnt = snap.get("telemetry_rx_count", 0)
         age = snap.get("telemetry_age_s")
         if not snap["connected"]:
-            self._set_pill("tel", "未连接", PILL_OFF)
+            tel_pill = ("未连接", PILL_OFF)
         elif age is not None and age < 1.0:
-            self._set_pill("tel", f"{conn_tag} · 遥测 {age * 1000:.0f}ms", PILL_OK)
+            tel_pill = (f"{conn_tag} · 遥测 {age * 1000:.0f}ms", PILL_OK)
         elif age is not None:
-            self._set_pill("tel", f"{conn_tag} · 遥测中断 {age:.1f}s", PILL_BAD)
+            tel_pill = (f"{conn_tag} · 遥测中断 {age:.1f}s", PILL_BAD)
         else:
-            self._set_pill("tel", f"{conn_tag} · 等待遥测…", PILL_WARN)
+            tel_pill = (f"{conn_tag} · 等待遥测…", PILL_WARN)
 
         live = snap["connected"] and age is not None and age < 1.5
         mode_id = tel["mode"]
-        self._set_pill("mode", f"模式 {tel['mode_name']}",
-                       pill_style(MODE_COLORS.get(mode_id, "#334155")) if live else PILL_OFF)
-        self._set_pill("arm", "ARMED" if tel["armed"] else "DISARMED",
-                       pill_style("#15803d", "#ffffff", "#22c55e") if tel["armed"] else PILL_OFF)
-        fs_label = f"FS:{tel.get('failsafe_reason_name', 'ON')}" if (tel["failsafe"] and tel.get("has_ext") and tel.get("failsafe_reason", 0) != 0) else ("FAILSAFE!" if tel["failsafe"] else "FAILSAFE")
-        self._set_pill("fs", fs_label, PILL_BAD if tel["failsafe"] else PILL_OFF)
-        self._set_pill("avoid", "避障中" if tel["avoiding"] else "AVOID", PILL_WARN if tel["avoiding"] else PILL_OFF)
-        self._set_pill("obs", "障碍!" if tel["obstacle"] else "OBSTACLE", PILL_BAD if tel["obstacle"] else PILL_OFF)
-        self._set_pill("link", "LINK", PILL_OK if tel["link_ok"] else PILL_OFF)
-        self._set_pill("ps2", "PS2 在线" if tel["ps2_ok"] else "PS2 离线", PILL_OK if tel["ps2_ok"] else PILL_OFF)
-        self._set_pill("imu", "IMU OK" if tel["imu_ok"] else "IMU OFF", PILL_OK if tel["imu_ok"] else PILL_OFF)
-        self._set_pill("cl", "闭环 ON" if snap["closed_loop"] else "闭环 OFF", PILL_INFO if snap["closed_loop"] else PILL_OFF)
-        self._set_pill("drv", "UART 驾驶 ON" if snap["uart_drive"] else "UART 驾驶 OFF",
-                       PILL_OK if snap["uart_drive"] else PILL_OFF)
+        fs_label = (
+            f"FS:{tel.get('failsafe_reason_name', 'ON')}"
+            if (tel["failsafe"] and tel.get("has_ext") and tel.get("failsafe_reason", 0) != 0)
+            else ("FAILSAFE!" if tel["failsafe"] else "FAILSAFE")
+        )
+        for key, txt, sty in (
+            ("tel", *tel_pill),
+            ("mode", f"模式 {tel['mode_name']}", pill_style(MODE_COLORS.get(mode_id, "#334155")) if live else PILL_OFF),
+            ("arm", "ARMED" if tel["armed"] else "DISARMED", pill_style("#15803d", "#ffffff", "#22c55e") if tel["armed"] else PILL_OFF),
+            ("fs", fs_label, PILL_BAD if tel["failsafe"] else PILL_OFF),
+            ("avoid", "避障中" if tel["avoiding"] else "AVOID", PILL_WARN if tel["avoiding"] else PILL_OFF),
+            ("obs", "障碍!" if tel["obstacle"] else "OBSTACLE", PILL_BAD if tel["obstacle"] else PILL_OFF),
+            ("link", "LINK", PILL_OK if tel["link_ok"] else PILL_OFF),
+            ("ps2", "PS2 在线" if tel["ps2_ok"] else "PS2 离线", PILL_OK if tel["ps2_ok"] else PILL_OFF),
+            ("imu", "IMU OK" if tel["imu_ok"] else "IMU OFF", PILL_OK if tel["imu_ok"] else PILL_OFF),
+            ("cl", "闭环 ON" if snap["closed_loop"] else "闭环 OFF", PILL_INFO if snap["closed_loop"] else PILL_OFF),
+            ("drv", "UART 驾驶 ON" if snap["uart_drive"] else "UART 驾驶 OFF", PILL_OK if snap["uart_drive"] else PILL_OFF),
+        ):
+            self._set_label(self.pill[key], txt, sty)
         self.lbl_stats.setText(f"TX:{st['tx']}  RX:{st['rx']}  TEL:{tel_cnt}  ERR:{st['err']}")
 
         # ---- 权限横幅
-        level, text, drive_ok, tune_ok = permission_state(snap)
+        level, text, drive_ok, _ = permission_state(snap)
         style = BANNER_STYLES[level]
         for bn in (self.banner_drive, self.banner_tune):
-            if bn.text() != text:
-                bn.setText(text)
-            if bn.styleSheet() != style:
-                bn.setStyleSheet(style)
+            self._set_label(bn, text, style)
         if self.pad.live != drive_ok:
             self.pad.live = drive_ok
             self.pad.update()
@@ -608,28 +583,27 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         if mode_id != self._last_mode_id:
             self._last_mode_id = mode_id
             for mid, btn in self._mode_btns.items():
-                if mid == mode_id:
-                    c = MODE_COLORS[mid]
-                    btn.setStyleSheet(f"background-color: {c}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;")
-                else:
-                    btn.setStyleSheet("")
+                btn.setStyleSheet(
+                    f"background-color: {MODE_COLORS[mid]}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;"
+                    if mid == mode_id else ""
+                )
 
         # ---- 后端状态回写（不触发 TX）
         lvl = int(snap["level"])
         if lvl != self._last_level_synced:
             self._last_level_synced = lvl
             if not self.sl_lvl.isSliderDown() and not self.sp_lvl.hasFocus() and "level" not in self._pending:
-                self._set_value_silent(self.sp_lvl, lvl)
-                self._set_value_silent(self.sl_lvl, lvl)
+                for w in (self.sp_lvl, self.sl_lvl):
+                    self._set_silent(w, lvl)
         for chk in (self.chk_cl, self.chk_cl2):
-            self._set_checked_silent(chk, bool(snap["closed_loop"]))
-        self._set_checked_silent(self.chk_tel, bool(snap.get("telemetry_enabled", True)))
+            self._set_silent(chk, bool(snap["closed_loop"]), checked=True)
+        self._set_silent(self.chk_tel, bool(snap.get("telemetry_enabled", True)), checked=True)
         if not self.sp_pulse.hasFocus():
-            self._set_value_silent(self.sp_pulse, int(snap.get("steer_pulse", 1500)))
+            self._set_silent(self.sp_pulse, int(snap.get("steer_pulse", 1500)))
         steer = int(snap.get("steer_angle", 90))
         if not self.sl_str.isSliderDown() and not self.sp_str.hasFocus() and "steer" not in self._pending:
-            self._set_value_silent(self.sp_str, steer)
-            self._set_value_silent(self.sl_str, steer)
+            for w in (self.sp_str, self.sl_str):
+                self._set_silent(w, steer)
 
         # ---- 数值卡
         dist = tel["distance_mm"]
@@ -679,14 +653,12 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 self._agent_synced_once = True
                 if tmode in ("gimbal", "cascade", "chassis"):
                     self.cmb_tmode.setCurrentText(tmode)
-                if ag.get("yaw_kp") is not None:
-                    self.sp_ykp.setValue(float(ag["yaw_kp"]))
-                if ag.get("yaw_kd") is not None:
-                    self.sp_ykd.setValue(float(ag["yaw_kd"]))
-                if ag.get("pitch_kp") is not None:
-                    self.sp_pkp.setValue(float(ag["pitch_kp"]))
-                if ag.get("pitch_kd") is not None:
-                    self.sp_pkd.setValue(float(ag["pitch_kd"]))
+                for sp, key in (
+                    (self.sp_ykp, "yaw_kp"), (self.sp_ykd, "yaw_kd"),
+                    (self.sp_pkp, "pitch_kp"), (self.sp_pkd, "pitch_kd"),
+                ):
+                    if ag.get(key) is not None:
+                        sp.setValue(float(ag[key]))
             mseq, mmeta, mjpeg = self.gs.latest_media()
             if mseq != self._last_media_seq:
                 self._last_media_seq = mseq

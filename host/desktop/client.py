@@ -3,7 +3,7 @@
 ================================================================================
 线程/数据流（先看这里）
 ================================================================================
-Tk 主线程                        读线程（daemon）
+UI 主线程                        读线程（daemon）
     │                                  │
     │ send(dev,cmd,payload)            │ serial.read(64)
     │   ├─ seq = (seq+1)&0xFF          │   ├─ Parser.feed() 处理粘包/半帧
@@ -14,7 +14,7 @@ Tk 主线程                        读线程（daemon）
     └─ drain() 每 50ms 取事件 <────────┘
 --------------------------------------------------------------------------------
 关键约定：
-- 读线程绝不碰 Tk 控件；UI 只通过 `drain()` 消费事件，避免跨线程 GUI 调用。
+- 读线程绝不碰 UI 控件；UI 只通过 `drain()` 消费事件，避免跨线程 GUI 调用。
 - 写串口用锁串行化；`seq` 每帧递增，固件在 RSP 中原样回填。
 - Parser 跨 read 保留半帧状态，自动处理粘包、拆包、噪声与坏 CRC。
 - 未连接/短写会抛异常；UI 捕获后显示并退出 UART 驾驶。
@@ -71,9 +71,11 @@ def parse_endpoint(raw: str) -> Tuple[str, str]:
     return "serial", s
 
 
-def split_host_port(addr: str) -> Tuple[str, int]:
-    host, port_str = addr.rsplit(":", 1)
-    return host, int(port_str)
+def _close_quiet(obj) -> None:
+    try:
+        obj.close()
+    except Exception:
+        pass
 
 
 @dataclass
@@ -95,7 +97,6 @@ class SerialClient:
         self._udp_addr: Optional[Tuple[str, int]] = None    # 树莓派 car-agent 目标 (host, port)
         self._udp_fid = 0                                   # 上行 UDP 分片外层 FrameID 计数器
         self._udp_want_video = True                         # 向 car-agent 保活订阅时是否请求视频流
-        self._parser = proto.Parser()                       # STM32 v1 协议流式解码器（处理粘包/半帧/CRC）
         self._lock = threading.Lock()     # 仅保护状态/统计/媒体快照（永不跨阻塞 I/O 持有，防 GUI 锁护航）
         self._tx_lock = threading.Lock()  # 仅串行化串口/UDP 写出 I/O
         self._conn_gen = 0                # 连接代数令牌：防止异步阻塞 open() 在 disconnect() 之后复活旧连接
@@ -181,7 +182,8 @@ class SerialClient:
             self._conn_gen += 1
             gen = self._conn_gen
         if kind == "udp":
-            host, uport = split_host_port(addr)
+            host, port_str = addr.rsplit(":", 1)
+            uport = int(port_str)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.settimeout(0.05)
             try:
@@ -192,13 +194,12 @@ class SerialClient:
             parser = proto.Parser()
             with self._lock:
                 if self._conn_gen != gen:
-                    sock.close()
+                    _close_quiet(sock)
                     return
                 self._udp_sock = sock
                 self._udp_addr = (host, uport)
                 self._udp_fid = 0
                 self._stop = stop_evt
-                self._parser = parser
                 self._raw_line.clear()
                 self._media_seq = 0
                 self._media_meta = None
@@ -221,10 +222,7 @@ class SerialClient:
                         self._udp_sock = None
                         self._udp_addr = None
                         self._thread = None
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+                _close_quiet(sock)
                 raise
             t.start()
             return
@@ -238,14 +236,10 @@ class SerialClient:
         with self._lock:
             if self._conn_gen != gen:
                 # 阻塞 open() 期间已触发 disconnect() 或更新的 connect()：立刻关闭废弃句柄避免僵尸连接复活
-                try:
-                    ser.close()
-                except Exception:
-                    pass
+                _close_quiet(ser)
                 return
             self._ser = ser
             self._stop = stop_evt
-            self._parser = parser
             self._raw_line.clear()
             self.port = addr
             self.baud = baud
@@ -275,15 +269,9 @@ class SerialClient:
                     sock.sendto(c, uaddr)
             except Exception:
                 pass
-            try:
-                sock.close()
-            except Exception:
-                pass
+            _close_quiet(sock)
         if ser is not None:
-            try:
-                ser.close()
-            except Exception:
-                pass
+            _close_quiet(ser)
         if t is not None and t is not threading.current_thread():
             t.join(timeout=0.5)
         self._emit_raw_lines(flush=True)
@@ -357,7 +345,7 @@ class SerialClient:
                 self._emit_raw_lines(noise)
 
     def drain(self, max_events: int = 200) -> list[FrameEvent]:
-        """非阻塞取出最多 max_events 个事件，供 Tk 主循环批量处理。"""
+        """非阻塞取出最多 max_events 个事件，供 UI 主循环批量处理。"""
         out: list[FrameEvent] = []
         for _ in range(max_events):
             try:
@@ -367,10 +355,17 @@ class SerialClient:
         return out
 
     # ------------------------------------------------------------------ 写
-    def next_seq(self) -> int:
-        with self._lock:
-            self._seq = (self._seq + 1) & 0xFF
-            return self._seq
+    def _next_udp_fid_locked(self) -> int:
+        self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
+        return self._udp_fid
+
+    def _send_udp_chunks(
+        self, sock: socket.socket, uaddr: Tuple[str, int], channel: int, fid: int, raw: bytes
+    ) -> None:
+        chunks = relay.split_chunks(channel, fid, raw)
+        with self._tx_lock:
+            for c in chunks:
+                sock.sendto(c, uaddr)
 
     def _udp_reader(
         self,
@@ -389,16 +384,12 @@ class SerialClient:
                     # 显式使用本线程绑定的 (sock, uaddr)，避免重连竞态下把旧线程心跳写进新套接字。
                     with self._lock:
                         want_v = self._udp_want_video
-                        self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
-                        fid = self._udp_fid
+                        fid = self._next_udp_fid_locked()
                     sub_raw = json.dumps(
                         {"op": relay.OP_SUBSCRIBE, "want_video": want_v},
                         separators=(",", ":"),
                     ).encode("utf-8")
-                    chunks = relay.split_chunks(relay.CHAN_AGENT_CMD, fid, sub_raw)
-                    with self._tx_lock:
-                        for c in chunks:
-                            sock.sendto(c, uaddr)
+                    self._send_udp_chunks(sock, uaddr, relay.CHAN_AGENT_CMD, fid, sub_raw)
                 except Exception:
                     pass
             try:
@@ -415,10 +406,7 @@ class SerialClient:
                     if self._udp_sock is sock:
                         self._udp_sock = None
                         self._udp_addr = None
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+                _close_quiet(sock)
                 return
             pkt = relay.decode_chunk(data)
             if pkt is None:
@@ -456,12 +444,8 @@ class SerialClient:
             uaddr = self._udp_addr
             if sock is None or uaddr is None:
                 raise RuntimeError("未通过 udp:// 连接树莓派 car-agent")
-            self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
-            fid = self._udp_fid
-        chunks = relay.split_chunks(relay.CHAN_AGENT_CMD, fid, raw)
-        with self._tx_lock:
-            for c in chunks:
-                sock.sendto(c, uaddr)
+            fid = self._next_udp_fid_locked()
+        self._send_udp_chunks(sock, uaddr, relay.CHAN_AGENT_CMD, fid, raw)
 
     def send(self, dev: int, cmd: int, payload: bytes = b"") -> int:
         """发送一条 REQ 帧（串口或 UDP 透明路由）；返回序号。写 I/O 仅持 _tx_lock，不阻塞状态快照。"""
@@ -472,17 +456,9 @@ class SerialClient:
             sock = self._udp_sock
             uaddr = self._udp_addr
             ser = self._ser
-            fid = 0
-            if sock is not None and uaddr is not None:
-                self._udp_fid = (self._udp_fid + 1) & 0xFFFFFFFF
-                fid = self._udp_fid
+            fid = self._next_udp_fid_locked() if (sock is not None and uaddr is not None) else 0
         if sock is not None and uaddr is not None:
-            chunks = relay.split_chunks(relay.CHAN_PROTO_TX, fid, frame)
-            with self._tx_lock:
-                for c in chunks:
-                    sock.sendto(c, uaddr)
-            with self._lock:
-                self.tx_count += 1
+            self._send_udp_chunks(sock, uaddr, relay.CHAN_PROTO_TX, fid, frame)
         else:
             if ser is None or not getattr(ser, "is_open", False):
                 raise RuntimeError("串口/UDP 未连接")
@@ -490,8 +466,8 @@ class SerialClient:
                 written = ser.write(frame)
             if written != len(frame):
                 raise RuntimeError(f"串口短写: {written}/{len(frame)}")
-            with self._lock:
-                self.tx_count += 1
+        with self._lock:
+            self.tx_count += 1
         pkt = {"type": proto.TYPE_REQ, "dev": dev, "cmd": cmd, "seq": seq, "payload": bytes(payload)}
         self._put_event(FrameEvent("tx", pkt, time.time(), frame))
         return seq

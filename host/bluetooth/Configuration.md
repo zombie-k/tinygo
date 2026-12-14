@@ -1,7 +1,6 @@
 # HC-05 / HC-06 蓝牙配置与连接指南
 
-本目录的 canonical 工具是 [`btctl.py`](btctl.py)；旧脚本已移到
-[`legacy/`](legacy/) 仅作历史参考。`btctl.py` 覆盖：
+本目录的 canonical 工具是 [`btctl.py`](btctl.py)，覆盖：
 
 ```text
 ports       列出串口
@@ -167,4 +166,3 @@ UART 驾驶仍需在界面显式“启用 UART 驾驶”（Link + Armed），每
 - `bind/unbind` 默认只打印命令；`--apply` 才调用 `sudo`，不自动改系统。
 - `link-test` 只发 Ping，不发送驱动/调参命令；车辆运动仍由
   `host/desktop` 的显式 Link+Armed 控制。
-- 旧脚本 `legacy/` 硬编码端口且会直接写模块，不再作为使用入口。

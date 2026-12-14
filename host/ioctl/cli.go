@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/zombie-k/tinygo/pkg/protocol"
-	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
 // USAGE 是 ioctl 的命令行清单文本；注意 arm 1 必须先 mode offboard。
@@ -28,57 +27,36 @@ const USAGE = `commands:
   servo-pulse <ch> <us>        ch 0=steering; pulse width in MICROSECONDS
   sonar`
 
+var noArgCommands = map[string]func(uint8) protocol.Frame{
+	"stop":   protocol.StopFrame,
+	"ping":   protocol.PingFrame,
+	"status": protocol.StatusFrame,
+	"sonar":  protocol.SonarFrame,
+}
+
 // parseCommand 把 CLI 单词序列转成 protocol.Frame 请求帧。
 func parseCommand(words []string, seq uint8) (protocol.Frame, error) {
 	if len(words) == 0 {
 		return protocol.Frame{}, errors.New("missing command")
 	}
 	name, args := words[0], words[1:]
+	if fn, ok := noArgCommands[name]; ok {
+		if err := exact(args, 0, name); err != nil {
+			return protocol.Frame{}, err
+		}
+		return fn(seq), nil
+	}
 	switch name {
-	case "stop":
-		if err := exact(args, 0, "stop"); err != nil {
-			return protocol.Frame{}, err
-		}
-		return protocol.StopFrame(seq), nil
-	case "ping":
-		if err := exact(args, 0, "ping"); err != nil {
-			return protocol.Frame{}, err
-		}
-		return protocol.PingFrame(seq), nil
-	case "status":
-		if err := exact(args, 0, "status"); err != nil {
-			return protocol.Frame{}, err
-		}
-		return protocol.StatusFrame(seq), nil
-	case "sonar":
-		if err := exact(args, 0, "sonar"); err != nil {
-			return protocol.Frame{}, err
-		}
-		return protocol.SonarFrame(seq), nil
 	case "drive":
-		if err := exact(args, 2, "drive <throttle> <turn>"); err != nil {
+		t, r, err := parsePair(args, "drive <throttle> <turn>", "throttle", "turn", -100, 100, -100, 100)
+		if err != nil {
 			return protocol.Frame{}, err
-		}
-		t, err := parseInt(args[0], -100, 100)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("throttle: %v", err)
-		}
-		r, err := parseInt(args[1], -100, 100)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("turn: %v", err)
 		}
 		return protocol.DriveFrame(seq, int8(t), int8(r)), nil
 	case "wheel":
-		if err := exact(args, 2, "wheel <left> <right>"); err != nil {
+		l, r, err := parsePair(args, "wheel <left> <right>", "left", "right", -100, 100, -100, 100)
+		if err != nil {
 			return protocol.Frame{}, err
-		}
-		l, err := parseInt(args[0], -100, 100)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("left: %v", err)
-		}
-		r, err := parseInt(args[1], -100, 100)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("right: %v", err)
 		}
 		return protocol.WheelFrame(seq, int8(l), int8(r)), nil
 	case "mode":
@@ -100,66 +78,33 @@ func parseCommand(words []string, seq uint8) (protocol.Frame, error) {
 		}
 		return protocol.ModeFrame(seq, mode), nil
 	case "arm":
-		if err := exact(args, 1, "arm 0|1"); err != nil {
+		on, err := parseBool01(name, args)
+		if err != nil {
 			return protocol.Frame{}, err
 		}
-		switch args[0] {
-		case "0":
-			return protocol.ArmFrame(seq, false), nil
-		case "1":
-			return protocol.ArmFrame(seq, true), nil
-		default:
-			return protocol.Frame{}, fmt.Errorf("arm expects 0 or 1, got %q", args[0])
-		}
+		return protocol.ArmFrame(seq, on), nil
 	case "pid":
-		if err := exact(args, 3, "pid <kp> <ki> <kd>"); err != nil {
+		g, err := parsePID3(name, args)
+		if err != nil {
 			return protocol.Frame{}, err
-		}
-		var g [3]int16
-		for i, label := range []string{"kp", "ki", "kd"} {
-			v, err := parseInt(args[i], -32768, 32767)
-			if err != nil {
-				return protocol.Frame{}, fmt.Errorf("%s: %v", label, err)
-			}
-			g[i] = int16(v)
 		}
 		return protocol.PIDFrame(seq, g[0], g[1], g[2]), nil
 	case "speedpid":
-		if err := exact(args, 3, "speedpid <kp> <ki> <kd>"); err != nil {
+		g, err := parsePID3(name, args)
+		if err != nil {
 			return protocol.Frame{}, err
-		}
-		var g [3]int16
-		for i, label := range []string{"kp", "ki", "kd"} {
-			v, err := parseInt(args[i], -32768, 32767)
-			if err != nil {
-				return protocol.Frame{}, fmt.Errorf("%s: %v", label, err)
-			}
-			g[i] = int16(v)
 		}
 		return protocol.SpeedPIDFrame(seq, g[0], g[1], g[2]), nil
 	case "closedloop":
-		if err := exact(args, 1, "closedloop 0|1"); err != nil {
+		on, err := parseBool01(name, args)
+		if err != nil {
 			return protocol.Frame{}, err
 		}
-		switch args[0] {
-		case "0":
-			return protocol.ClosedLoopFrame(seq, false), nil
-		case "1":
-			return protocol.ClosedLoopFrame(seq, true), nil
-		default:
-			return protocol.Frame{}, fmt.Errorf("closedloop expects 0 or 1, got %q", args[0])
-		}
+		return protocol.ClosedLoopFrame(seq, on), nil
 	case "maxpulses":
-		if err := exact(args, 2, "maxpulses <left> <right>"); err != nil {
+		l, r, err := parsePair(args, "maxpulses <left> <right>", "left", "right", 1, 65535, 1, 65535)
+		if err != nil {
 			return protocol.Frame{}, err
-		}
-		l, err := parseInt(args[0], 1, 65535)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("left: %v", err)
-		}
-		r, err := parseInt(args[1], 1, 65535)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("right: %v", err)
 		}
 		return protocol.MaxPulsesFrame(seq, uint16(l), uint16(r)), nil
 	case "level":
@@ -172,34 +117,64 @@ func parseCommand(words []string, seq uint8) (protocol.Frame, error) {
 		}
 		return protocol.LevelFrame(seq, uint8(lv)), nil
 	case "servo":
-		if err := exact(args, 2, "servo <ch> <angle>"); err != nil {
+		ch, angle, err := parsePair(args, "servo <ch> <angle>", "channel", "angle", 0, 255, 0, 180)
+		if err != nil {
 			return protocol.Frame{}, err
-		}
-		ch, err := parseInt(args[0], 0, 255)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("channel: %v", err)
-		}
-		angle, err := parseInt(args[1], 0, 180)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("angle: %v", err)
 		}
 		return protocol.ServoAngleFrame(seq, uint8(ch), uint8(angle))
 	case "servo-pulse":
-		if err := exact(args, 2, "servo-pulse <ch> <us>"); err != nil {
+		ch, us, err := parsePair(args, "servo-pulse <ch> <us>", "channel", "pulse", 0, 255, 0, 65535)
+		if err != nil {
 			return protocol.Frame{}, err
-		}
-		ch, err := parseInt(args[0], 0, 255)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("channel: %v", err)
-		}
-		us, err := parseInt(args[1], 0, 65535)
-		if err != nil {
-			return protocol.Frame{}, fmt.Errorf("pulse: %v", err)
 		}
 		return protocol.ServoPulseFrame(seq, uint8(ch), uint16(us))
 	default:
 		return protocol.Frame{}, fmt.Errorf("unknown command %q", name)
 	}
+}
+
+func parseBool01(name string, args []string) (bool, error) {
+	if err := exact(args, 1, name+" 0|1"); err != nil {
+		return false, err
+	}
+	switch args[0] {
+	case "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s expects 0 or 1, got %q", name, args[0])
+	}
+}
+
+func parsePair(args []string, form, l0, l1 string, lo0, hi0, lo1, hi1 int64) (int64, int64, error) {
+	if err := exact(args, 2, form); err != nil {
+		return 0, 0, err
+	}
+	a, err := parseInt(args[0], lo0, hi0)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%s: %v", l0, err)
+	}
+	b, err := parseInt(args[1], lo1, hi1)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%s: %v", l1, err)
+	}
+	return a, b, nil
+}
+
+func parsePID3(name string, args []string) ([3]int16, error) {
+	var g [3]int16
+	if err := exact(args, 3, name+" <kp> <ki> <kd>"); err != nil {
+		return g, err
+	}
+	for i, label := range []string{"kp", "ki", "kd"} {
+		v, err := parseInt(args[i], -32768, 32767)
+		if err != nil {
+			return g, fmt.Errorf("%s: %v", label, err)
+		}
+		g[i] = int16(v)
+	}
+	return g, nil
 }
 
 func resultName(code uint8) string {
@@ -219,7 +194,7 @@ func resultName(code uint8) string {
 	case protocol.RESULT_UNSUPPORTED:
 		return "UNSUPPORTED"
 	default:
-		return "UNKNOWN(" + textfmt.Itoa(int(code)) + ")"
+		return "UNKNOWN(" + strconv.Itoa(int(code)) + ")"
 	}
 }
 
@@ -234,7 +209,7 @@ func modeName(mode protocol.Mode) string {
 	case protocol.MODE_OFFBOARD:
 		return "offboard"
 	default:
-		return "mode(" + textfmt.Itoa(int(mode)) + ")"
+		return "mode(" + strconv.Itoa(int(mode)) + ")"
 	}
 }
 
@@ -264,23 +239,14 @@ func formatReply(f protocol.Frame) string {
 		return "result: (empty response)"
 	}
 	code := f.Payload[0]
-	return "result: " + resultName(code) + " (" + textfmt.Itoa(int(code)) + ")  payload: " + hexPayload(f.Payload[:f.Len])
+	return "result: " + resultName(code) + " (" + strconv.Itoa(int(code)) + ")  payload: " + hexPayload(f.Payload[:f.Len])
 }
 
 func hexPayload(p []byte) string {
-	const digits = "0123456789ABCDEF"
-	var b strings.Builder
-	for i, v := range p {
-		if i > 0 {
-			b.WriteByte(' ')
-		}
-		b.WriteByte(digits[v>>4])
-		b.WriteByte(digits[v&0xF])
-	}
-	if b.Len() == 0 {
+	if len(p) == 0 {
 		return "(none)"
 	}
-	return b.String()
+	return fmt.Sprintf("% X", p)
 }
 
 func exact(args []string, n int, form string) error {

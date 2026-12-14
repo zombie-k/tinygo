@@ -9,7 +9,7 @@ from ui.qt_compat import (
     AlignCenter, AlignLeft, AlignVCenter, Antialiasing, ClickFocus,
     DashLine, DotLine, LeftButton, NoBrush, NoPen, Qt, QtCore, QtGui, QtWidgets,
 )
-from ui.styles import MODE_COLORS, MODE_LABELS, SONAR_STOP_MM, line_error
+from ui.styles import SONAR_STOP_MM, line_error
 
 # ============================================================================ 自绘控件
 class JoystickPad(QtWidgets.QWidget):
@@ -422,7 +422,6 @@ class VisionCanvas(QtWidgets.QWidget):
         self.setMinimumSize(420, 280)
         self._pixmap: Optional[QtGui.QPixmap] = None  # 最近一帧解码后的树莓派 JPEG 图像缓存
         self._meta: Optional[Dict] = None             # 与 _pixmap 同步配对的视觉检测/跟踪元数据
-        self._frame_count = 0                         # 累计成功解码的视觉帧计数
 
     def update_media(self, meta: Optional[Dict], jpeg: bytes) -> None:
         self._meta = meta
@@ -430,7 +429,6 @@ class VisionCanvas(QtWidgets.QWidget):
             img = QtGui.QImage.fromData(jpeg, "JPG")
             if not img.isNull():
                 self._pixmap = QtGui.QPixmap.fromImage(img)
-                self._frame_count += 1
         self.update()
 
     def clear_media(self) -> None:

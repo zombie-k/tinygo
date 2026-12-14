@@ -287,7 +287,6 @@ class SimulatedPlant:
         y = 0.0
         corr = 0
         e1 = 0
-        e2 = 0
         prev_pwm = 0
         slew = 30
         min_pwm = 5
@@ -575,26 +574,41 @@ def run_autotune(
             "imc_initial": {"kp": kp0, "ki": ki0, "kd": kd0},
             "best": asdict(best),
             "trials": [asdict(x) for x in trials],
-            "go_snippet": (
-                "Speed: control.SpeedConfig{\n"
-                "\tEnabled:         true,\n"
-                f"\tMaxPulsesL:      {model_l.max_pulses_50ms},\n"
-                f"\tMaxPulsesR:      {model_r.max_pulses_50ms},\n"
-                "\tEncoderSignL:    1,\n"
-                "\tEncoderSignR:    1,\n"
-                "\tMinPWM:          5,\n"
-                f"\tKp:              {best.kp},\n"
-                f"\tKi:              {best.ki},\n"
-                f"\tKd:              {best.kd},\n"
-                "\tSlewLimit:       30,\n"
-                "\tStallPWM:        60,\n"
-                "\tStallCycles:     20,\n"
-                "\tControlPeriodMs: 50,\n"
-                "},"
+            "go_snippet": format_speed_config(
+                model_l.max_pulses_50ms,
+                model_r.max_pulses_50ms,
+                best.kp,
+                best.ki,
+                best.kd,
+                enabled=True,
             ),
         }
     finally:
         target.close()
+
+
+def format_speed_config(
+    max_l: int, max_r: int, kp: int, ki: int, kd: int, enabled: bool = True
+) -> str:
+    """生成固件 firmware/control.SpeedConfig Go 结构体片段（供 autotune 与地面站共用）。"""
+    en = "true" if enabled else "false"
+    return (
+        "Speed: control.SpeedConfig{\n"
+        f"\tEnabled:         {en},\n"
+        f"\tMaxPulsesL:      {max_l},\n"
+        f"\tMaxPulsesR:      {max_r},\n"
+        "\tEncoderSignL:    1,\n"
+        "\tEncoderSignR:    1,\n"
+        "\tMinPWM:          5,\n"
+        f"\tKp:              {kp},\n"
+        f"\tKi:              {ki},\n"
+        f"\tKd:              {kd},\n"
+        "\tSlewLimit:       30,\n"
+        "\tStallPWM:        60,\n"
+        "\tStallCycles:     20,\n"
+        "\tControlPeriodMs: 50,\n"
+        "},"
+    )
 
 
 def main() -> int:

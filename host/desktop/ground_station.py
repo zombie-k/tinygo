@@ -7,9 +7,8 @@ host/desktop/ground_station.py — STM32 智能小车上位机核心引擎（纯
   - autotune.py : FOPDT 辨识 + IMC + 闭环坐标下降自动 PID 整定
 
 本模块同时服务于：
-  1. Python 原生可视化上位机（host/desktop/dashboard_py.py）
-  2. 可选本地 Web 仪表盘后端（host/desktop/web_server.py）
-  3. 离线 --demo 仿真模式（无需连接真机即可完整体验驾驶、传感可视化与自动调参）
+  1. Python Qt 原生可视化上位机（host/desktop/dashboard_qt.py）
+  2. 离线 --demo 仿真模式（无需连接真机即可完整体验驾驶、传感可视化与自动调参）
 """
 
 from __future__ import annotations
@@ -20,8 +19,7 @@ import struct
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, fields
 from typing import Deque, Dict, List, Optional, Tuple
 
 import autotune
@@ -31,6 +29,29 @@ from demo_sim import DemoSimulator
 
 MODE_NAMES = proto.MODE_NAMES
 RESULT_NAMES = proto.RESULT_NAMES
+
+_FLAG_BITS = (
+    ("armed", "flags", 0x01),
+    ("ps2_ok", "flags", 0x02),
+    ("avoiding", "flags", 0x04),
+    ("obstacle", "flags", 0x08),
+    ("imu_ok", "flags", 0x10),
+    ("line_active", "flags", 0x20),
+    ("link_ok", "flags", 0x40),
+    ("failsafe", "flags", 0x80),
+    ("closed_loop_active", "flags2", proto.FLAG2_CLOSED_LOOP),
+    ("stalled", "flags2", proto.FLAG2_STALL),
+)
+_FLAG_MAP = {name: (attr, mask) for name, attr, mask in _FLAG_BITS}
+_PROTO_SAME_KEYS = (
+    "mode", "flags", "throttle", "turn", "speed_l", "speed_r",
+    "has_ext", "failsafe_reason", "level", "flags2",
+    "pwm_l", "pwm_r", "pitch_deg", "sonar_deg",
+)
+
+
+def _clamp(val: int, lo: int, hi: int) -> int:
+    return max(lo, min(hi, int(val)))
 
 
 @dataclass
@@ -58,85 +79,37 @@ class TelemetrySnapshot:
     gimbal_yaw_deg: int = proto.ANGLE_INVALID  # 二维云台水平角（0..180°，0xFF=无水平云台）
     sonar_deg: int = proto.ANGLE_INVALID     # 超声扫描舵机当前角（0..180°，0xFF=无扫描舵机）
 
-    @property
-    def closed_loop_active(self) -> bool:
-        return bool(self.flags2 & proto.FLAG2_CLOSED_LOOP)
-
-    @property
-    def stalled(self) -> bool:
-        return bool(self.flags2 & proto.FLAG2_STALL)
+    def __getattr__(self, name: str):
+        spec = _FLAG_MAP.get(name)
+        if spec is not None:
+            return bool(getattr(self, spec[0]) & spec[1])
+        raise AttributeError(name)
 
     @property
     def failsafe_reason_name(self) -> str:
         return proto.FAILSAFE_REASON_NAMES.get(self.failsafe_reason, f"R{self.failsafe_reason}")
 
-    @property
-    def armed(self) -> bool:
-        return bool(self.flags & 0x01)
-
-    @property
-    def ps2_ok(self) -> bool:
-        return bool(self.flags & 0x02)
-
-    @property
-    def avoiding(self) -> bool:
-        return bool(self.flags & 0x04)
-
-    @property
-    def obstacle(self) -> bool:
-        return bool(self.flags & 0x08)
-
-    @property
-    def imu_ok(self) -> bool:
-        return bool(self.flags & 0x10)
-
-    @property
-    def line_active(self) -> bool:
-        return bool(self.flags & 0x20)
-
-    @property
-    def link_ok(self) -> bool:
-        return bool(self.flags & 0x40)
-
-    @property
-    def failsafe(self) -> bool:
-        return bool(self.flags & 0x80)
+    @classmethod
+    def from_proto(cls, tel: Dict, ts: float) -> "TelemetrySnapshot":
+        return cls(
+            ts=ts,
+            distance_mm=tel["distance"],
+            ir_mask=tel["ir"],
+            line_mask=tel["line"],
+            yaw_deg=tel["yaw"] / 100.0,
+            gimbal_yaw_deg=tel["yaw_deg"],
+            **{k: tel[k] for k in _PROTO_SAME_KEYS},
+        )
 
     def to_dict(self) -> Dict:
-        return {
-            "ts": round(self.ts, 3),
-            "mode": self.mode,
-            "mode_name": MODE_NAMES.get(self.mode, f"M{self.mode}"),
-            "flags": self.flags,
-            "armed": self.armed,
-            "ps2_ok": self.ps2_ok,
-            "avoiding": self.avoiding,
-            "obstacle": self.obstacle,
-            "imu_ok": self.imu_ok,
-            "line_active": self.line_active,
-            "link_ok": self.link_ok,
-            "failsafe": self.failsafe,
-            "throttle": self.throttle,
-            "turn": self.turn,
-            "distance_mm": self.distance_mm,
-            "ir_mask": self.ir_mask,
-            "line_mask": self.line_mask,
-            "yaw_deg": round(self.yaw_deg, 2),
-            "speed_l": self.speed_l,
-            "speed_r": self.speed_r,
-            "has_ext": self.has_ext,
-            "failsafe_reason": self.failsafe_reason,
-            "failsafe_reason_name": self.failsafe_reason_name,
-            "level": self.level,
-            "flags2": self.flags2,
-            "closed_loop_active": self.closed_loop_active,
-            "stalled": self.stalled,
-            "pwm_l": self.pwm_l,
-            "pwm_r": self.pwm_r,
-            "pitch_deg": self.pitch_deg,
-            "gimbal_yaw_deg": self.gimbal_yaw_deg,
-            "sonar_deg": self.sonar_deg,
-        }
+        d = {f.name: getattr(self, f.name) for f in fields(self)}
+        d["ts"] = round(self.ts, 3)
+        d["yaw_deg"] = round(self.yaw_deg, 2)
+        d["mode_name"] = MODE_NAMES.get(self.mode, f"M{self.mode}")
+        d["failsafe_reason_name"] = self.failsafe_reason_name
+        for name, attr, mask in _FLAG_BITS:
+            d[name] = bool(getattr(self, attr) & mask)
+        return d
 
 
 class GroundStation:
@@ -154,7 +127,6 @@ class GroundStation:
         self.uart_drive: bool = False
         self._drive_enabled_at: float = 0.0
         self.wheel_mode: bool = False
-        self._cached_ports: List[str] = self.list_ports()
         self.cmd_throttle: int = 0
         self.cmd_turn: int = 0
         self.cmd_wheel_l: int = 0
@@ -186,7 +158,6 @@ class GroundStation:
         # 统计计数（兼容 Demo 与串口模式）
         self.demo_tx: int = 0
         self.demo_rx: int = 0
-        self.demo_err: int = 0
 
         # Demo 仿真器（剥离至 demo_sim.py）
         self._demo = DemoSimulator()
@@ -241,11 +212,6 @@ class GroundStation:
             return 0, None, b""
         return self.client.latest_media()
 
-    def agent_state(self) -> Optional[Dict]:
-        if self.demo_mode:
-            return None
-        return self.client.latest_agent_state()
-
     def set_agent_owner(self, owner: str) -> None:
         self.client.send_agent_cmd({"op": "set_owner", "owner": owner})
         self.log("SYS", f"请求切换树莓派控制权 -> {owner}")
@@ -277,8 +243,7 @@ class GroundStation:
         self.log("SYS", "请求复位树莓派视觉跟踪器（云台回 90°）")
 
     def set_gimbal_angle(self, pitch: int, yaw: int) -> None:
-        p = max(0, min(180, int(pitch)))
-        y = max(0, min(180, int(yaw)))
+        p, y = _clamp(pitch, 0, 180), _clamp(yaw, 0, 180)
         self._send_cmd(
             proto.DEV_STEERING,
             proto.CMD_STEERING_SET_GIMBAL,
@@ -295,7 +260,6 @@ class GroundStation:
             self.baud = baud
             self.telemetry_rx_count = 0
             self.last_telemetry_mono = 0.0
-            self._cached_ports = self.list_ports()
             self._append_log("SYS", f"Connected {port} @ {baud}")
         # 注意：不在打开串口第 0ms 立刻写帧（/dev/rfcomm0 蓝牙刚建链时立刻写会触发 readiness 报错）；
         # 固件开机默认 TelemetryEnabled=true，直接被动接收 10Hz 遥测，按需点 Ping 按钮即可同步状态。
@@ -351,10 +315,7 @@ class GroundStation:
                 self._append_log("TX", f"#{seq} {desc}")
 
     def refresh_ports(self) -> List[str]:
-        ports = self.list_ports()
-        with self._lock:
-            self._cached_ports = ports
-        return ports
+        return self.list_ports()
 
     def ping(self) -> None:
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, b"", "System.Ping")
@@ -373,7 +334,7 @@ class GroundStation:
             )
 
     def set_mode(self, mode: int) -> None:
-        mode = max(0, min(3, int(mode)))
+        mode = _clamp(mode, 0, 3)
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, struct.pack(">B", mode), f"SetMode({MODE_NAMES.get(mode, mode)})")
         with self._lock:
             if mode != 3:
@@ -452,88 +413,63 @@ class GroundStation:
         else:
             self.send_drive(thr, trn)
 
-    def set_drive_target(self, throttle: int, turn: int) -> None:
-        thr = max(-100, min(100, int(throttle)))
-        trn = max(-100, min(100, int(turn)))
+    def _set_motion_target(self, wheel_mode: bool, a: int, b: int) -> None:
+        va, vb = _clamp(a, -100, 100), _clamp(b, -100, 100)
         with self._lock:
-            self.wheel_mode = False
-            self.cmd_throttle = thr
-            self.cmd_turn = trn
+            self.wheel_mode = wheel_mode
+            if wheel_mode:
+                self.cmd_wheel_l, self.cmd_wheel_r = va, vb
+            else:
+                self.cmd_throttle, self.cmd_turn = va, vb
         with self._tx_lock:
             self._flush_drive_locked()
 
-    def send_drive(self, throttle: int, turn: int) -> None:
-        thr = max(-100, min(100, int(throttle)))
-        trn = max(-100, min(100, int(turn)))
-        self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_DRIVE, struct.pack(">bb", thr, trn), "")
+    def _send_chassis_pair(self, cmd: int, a: int, b: int) -> None:
+        self._send_cmd(proto.DEV_CHASSIS, cmd, struct.pack(">bb", _clamp(a, -100, 100), _clamp(b, -100, 100)), "")
         with self._lock:
             if self.demo_mode:
                 self._demo.touch_drive()
+
+    def set_drive_target(self, throttle: int, turn: int) -> None:
+        self._set_motion_target(False, throttle, turn)
+
+    def send_drive(self, throttle: int, turn: int) -> None:
+        self._send_chassis_pair(proto.CMD_CHASSIS_SET_DRIVE, throttle, turn)
 
     def send_wheel(self, left: int, right: int) -> None:
         """纯发送轮速帧（供保活线程调用，不覆写 wheel_mode 避免与 Drive 切换竞态）。"""
-        l = max(-100, min(100, int(left)))
-        r = max(-100, min(100, int(right)))
-        self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", l, r), "")
-        with self._lock:
-            if self.demo_mode:
-                self._demo.touch_drive()
+        self._send_chassis_pair(proto.CMD_CHASSIS_SET_WHEEL, left, right)
 
     def set_wheel_target(self, left: int, right: int) -> None:
-        l = max(-100, min(100, int(left)))
-        r = max(-100, min(100, int(right)))
-        with self._lock:
-            self.wheel_mode = True
-            self.cmd_wheel_l = l
-            self.cmd_wheel_r = r
-        with self._tx_lock:
-            self._flush_drive_locked()
+        self._set_motion_target(True, left, right)
 
     def set_level(self, level: int) -> None:
-        lv = max(0, min(90, int(level)))
+        lv = _clamp(level, 0, 90)
         with self._lock:
             self.level = lv
         if self.connected:
             self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, struct.pack(">B", lv), f"SetLevel({lv})")
 
-    def set_line_pid(self, kp: int, ki: int, kd: int) -> None:
-        kp_i = max(0, min(10000, int(kp)))
-        ki_i = max(0, min(10000, int(ki)))
-        kd_i = max(0, min(10000, int(kd)))
+    def _set_pid3(
+        self, cmd: int, attr: str, vals: Tuple[int, int, int], limits: Tuple[int, int, int], desc: str
+    ) -> None:
+        clamped = [_clamp(v, 0, hi) for v, hi in zip(vals, limits)]
         if self.connected:
-            self._send_cmd(
-                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID,
-                struct.pack(">hhh", kp_i, ki_i, kd_i),
-                f"LinePID({kp_i},{ki_i},{kd_i})",
-            )
+            self._send_cmd(proto.DEV_CHASSIS, cmd, struct.pack(">hhh", *clamped), desc.format(*clamped))
         with self._lock:
-            self.line_pid = [kp_i, ki_i, kd_i]
+            setattr(self, attr, clamped)
+
+    def set_line_pid(self, kp: int, ki: int, kd: int) -> None:
+        self._set_pid3(proto.CMD_CHASSIS_SET_PID, "line_pid", (kp, ki, kd), (10000, 10000, 10000), "LinePID({},{},{})")
 
     def set_heading_pi(self, kp: int, ki: int, deadband_cdeg: int = 100) -> None:
-        kp_i = max(0, min(5000, int(kp)))
-        ki_i = max(0, min(5000, int(ki)))
-        db_i = max(0, min(2000, int(deadband_cdeg)))
-        if self.connected:
-            self._send_cmd(
-                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_HEADING_PI,
-                struct.pack(">hhh", kp_i, ki_i, db_i),
-                f"HeadingPI(Kp={kp_i},Ki={ki_i},DB={db_i})",
-            )
-        with self._lock:
-            self.heading_pi = [kp_i, ki_i, db_i]
+        self._set_pid3(
+            proto.CMD_CHASSIS_SET_HEADING_PI, "heading_pi", (kp, ki, deadband_cdeg),
+            (5000, 5000, 2000), "HeadingPI(Kp={},Ki={},DB={})",
+        )
 
     def set_speed_pid(self, kp: int, ki: int, kd: int) -> None:
-        kp_i = max(0, min(10000, int(kp)))
-        ki_i = max(0, min(10000, int(ki)))
-        kd_i = max(0, min(10000, int(kd)))
-        if self.connected:
-            self._send_cmd(
-                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID,
-                struct.pack(">hhh", kp_i, ki_i, kd_i),
-                f"SpeedPID({kp_i},{ki_i},{kd_i})",
-            )
-        with self._lock:
-            self.speed_pid = [kp_i, ki_i, kd_i]
+        self._set_pid3(proto.CMD_CHASSIS_SET_SPEED_PID, "speed_pid", (kp, ki, kd), (10000, 10000, 10000), "SpeedPID({},{},{})")
 
     def set_closed_loop(self, enabled: bool) -> None:
         with self._lock:
@@ -546,8 +482,7 @@ class GroundStation:
             )
 
     def set_max_pulses(self, left: int, right: int) -> None:
-        l = max(1, min(65535, int(left)))
-        r = max(1, min(65535, int(right)))
+        l, r = _clamp(left, 1, 65535), _clamp(right, 1, 65535)
         with self._lock:
             self.max_pulses = [l, r]
         if self.connected:
@@ -558,7 +493,7 @@ class GroundStation:
             )
 
     def set_steering_angle(self, angle: int) -> None:
-        ang = max(0, min(180, int(angle)))
+        ang = _clamp(angle, 0, 180)
         with self._lock:
             self.steer_angle = ang
             self.steer_pulse = int(round(500 + ang * 2000.0 / 180.0))
@@ -566,7 +501,7 @@ class GroundStation:
             self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, struct.pack(">B", ang), f"SteerAngle({ang})")
 
     def set_steering_pulse(self, us: int) -> None:
-        pulse = max(500, min(2500, int(us)))
+        pulse = _clamp(us, 500, 2500)
         with self._lock:
             self.steer_pulse = pulse
             self.steer_angle = int(round((pulse - 500) * 180.0 / 2000.0))
@@ -581,7 +516,7 @@ class GroundStation:
             self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_CENTER, b"", "SteerCenter(90)")
 
     def set_sonar_angle(self, angle: int) -> None:
-        ang = max(0, min(180, int(angle)))
+        ang = _clamp(angle, 0, 180)
         with self._lock:
             self.sonar_angle = ang
         if self.connected:
@@ -690,7 +625,7 @@ class GroundStation:
             lkp, lki, lkd = self.line_pid
             kp, ki, kd = self.speed_pid
             ml, mr = self.max_pulses
-            cl = "true" if self.closed_loop else "false"
+            cl_enabled = self.closed_loop
             auto_snip = self.autotune_result.get("go_snippet") if self.autotune_result else None
         header = (
             f"HeadingHoldKp:               {hkp},\n"
@@ -701,26 +636,7 @@ class GroundStation:
             f"LineKi:                      {lki},\n"
             f"LineKd:                      {lkd},\n\n"
         )
-        if auto_snip:
-            return header + auto_snip
-        return (
-            header
-            + "Speed: control.SpeedConfig{\n"
-            f"\tEnabled:         {cl},\n"
-            f"\tMaxPulsesL:      {ml},\n"
-            f"\tMaxPulsesR:      {mr},\n"
-            "\tEncoderSignL:    1,\n"
-            "\tEncoderSignR:    1,\n"
-            "\tMinPWM:          5,\n"
-            f"\tKp:              {kp},\n"
-            f"\tKi:              {ki},\n"
-            f"\tKd:              {kd},\n"
-            "\tSlewLimit:       30,\n"
-            "\tStallPWM:        60,\n"
-            "\tStallCycles:     20,\n"
-            "\tControlPeriodMs: 50,\n"
-            "},"
-        )
+        return header + (auto_snip or autotune.format_speed_config(ml, mr, kp, ki, kd, enabled=cl_enabled))
 
     def export_csv(self, out_path: str) -> int:
         with self._lock:
@@ -786,28 +702,7 @@ class GroundStation:
                     tel = proto.decode_telemetry(pkt["payload"])
                     if not tel:
                         continue
-                    snap = TelemetrySnapshot(
-                        ts=time.monotonic() - self.t0,
-                        mode=tel["mode"],
-                        flags=tel["flags"],
-                        throttle=tel["throttle"],
-                        turn=tel["turn"],
-                        distance_mm=tel["distance"],
-                        ir_mask=tel["ir"],
-                        line_mask=tel["line"],
-                        yaw_deg=tel["yaw"] / 100.0,
-                        speed_l=tel["speed_l"],
-                        speed_r=tel["speed_r"],
-                        has_ext=tel["has_ext"],
-                        failsafe_reason=tel["failsafe_reason"],
-                        level=tel["level"],
-                        flags2=tel["flags2"],
-                        pwm_l=tel["pwm_l"],
-                        pwm_r=tel["pwm_r"],
-                        pitch_deg=tel["pitch_deg"],
-                        gimbal_yaw_deg=tel["yaw_deg"],
-                        sonar_deg=tel["sonar_deg"],
-                    )
+                    snap = TelemetrySnapshot.from_proto(tel, time.monotonic() - self.t0)
                     with self._lock:
                         if tel["has_ext"]:
                             self.level = tel["level"]
@@ -887,7 +782,7 @@ class GroundStation:
         with self._lock:
             tx = self.demo_tx if self.demo_mode else cli_tx
             rx = self.demo_rx if self.demo_mode else cli_rx
-            err = self.demo_err if self.demo_mode else cli_err
+            err = 0 if self.demo_mode else cli_err
             return {
                 "connected": self.demo_mode or cli_connected,
                 "is_udp": (not self.demo_mode) and cli_is_udp,
@@ -895,7 +790,6 @@ class GroundStation:
                 "demo_mode": self.demo_mode,
                 "port": self.port,
                 "baud": self.baud,
-                "ports": list(self._cached_ports),
                 "telemetry_rx_count": self.telemetry_rx_count,
                 "telemetry_age_s": round(time.monotonic() - self.last_telemetry_mono, 2) if self.last_telemetry_mono > 0 else None,
                 "uart_drive": self.uart_drive,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Dict
 
-from ui.qt_compat import Horizontal, NoFocus, QtWidgets
+from ui.qt_compat import NoFocus, QtWidgets
 from ui.styles import LOG_TAGS, MODE_LABELS, SONAR_STOP_MM
 from ui.widgets import JoystickPad, ScopeCanvas, VisionCanvas
 
@@ -12,11 +12,29 @@ from ui.widgets import JoystickPad, ScopeCanvas, VisionCanvas
 class TabsBuilderMixin:
     """由 QtGroundStationWindow 混入，拆分右侧五大 Tab 页面（驾驶/视觉/示波器/PID/日志）的控件构建。"""
 
-    def _build_tab_drive(self) -> QtWidgets.QWidget:
+    @staticmethod
+    def _make_page(margins=(12, 10, 12, 10), spacing: int = 8):
         page = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(page)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(*margins)
+        lay.setSpacing(spacing)
+        return page, lay
+
+    @staticmethod
+    def _make_dspin(lo: float, hi: float, val: float) -> QtWidgets.QDoubleSpinBox:
+        sp = QtWidgets.QDoubleSpinBox()
+        sp.setRange(lo, hi)
+        sp.setValue(val)
+        return sp
+
+    @staticmethod
+    def _add_slider_row(grid: QtWidgets.QGridLayout, row: int, label: str, sl, sp) -> None:
+        grid.addWidget(QtWidgets.QLabel(label), row, 0)
+        grid.addWidget(sl, row, 1)
+        grid.addWidget(sp, row, 2)
+
+    def _build_tab_drive(self) -> QtWidgets.QWidget:
+        page, lay = self._make_page()
 
         self.banner_drive = self._banner()
         lay.addWidget(self.banner_drive)
@@ -108,12 +126,8 @@ class TabsBuilderMixin:
         self.sp_wl.valueChanged.connect(lambda v: self.chk_wlink.isChecked() and self.sp_wr.setValue(v))
         btn_wzero = QtWidgets.QPushButton("两轮归零")
         btn_wzero.clicked.connect(self._zero_wheels)
-        gw.addWidget(QtWidgets.QLabel("左轮 L (%)"), 0, 0)
-        gw.addWidget(self.sl_wl, 0, 1)
-        gw.addWidget(self.sp_wl, 0, 2)
-        gw.addWidget(QtWidgets.QLabel("右轮 R (%)"), 1, 0)
-        gw.addWidget(self.sl_wr, 1, 1)
-        gw.addWidget(self.sp_wr, 1, 2)
+        self._add_slider_row(gw, 0, "左轮 L (%)", self.sl_wl, self.sp_wl)
+        self._add_slider_row(gw, 1, "右轮 R (%)", self.sl_wr, self.sp_wr)
         gw.addWidget(self.chk_wlink, 2, 1)
         gw.addWidget(btn_wzero, 2, 2)
         gw.addWidget(self._hint(
@@ -141,22 +155,15 @@ class TabsBuilderMixin:
         btn_center = QtWidgets.QPushButton("回中 Center (0x03)")
         btn_center.clicked.connect(self._on_center_steering)
 
-        gs_.addWidget(QtWidgets.QLabel("速度档 Level"), 0, 0)
-        gs_.addWidget(self.sl_lvl, 0, 1)
-        gs_.addWidget(self.sp_lvl, 0, 2)
-        gs_.addWidget(QtWidgets.QLabel("转向/云台舵机角度"), 1, 0)
-        gs_.addWidget(self.sl_str, 1, 1)
-        gs_.addWidget(self.sp_str, 1, 2)
+        self._add_slider_row(gs_, 0, "速度档 Level", self.sl_lvl, self.sp_lvl)
+        self._add_slider_row(gs_, 1, "转向/云台舵机角度", self.sl_str, self.sp_str)
         pulse_row = QtWidgets.QHBoxLayout()
-        pulse_row.addWidget(self.sp_pulse)
-        pulse_row.addWidget(btn_pulse)
-        pulse_row.addWidget(btn_center)
+        for w in (self.sp_pulse, btn_pulse, btn_center):
+            pulse_row.addWidget(w)
         pulse_row.addStretch(1)
         gs_.addWidget(QtWidgets.QLabel("舵机脉宽微调"), 2, 0)
         gs_.addLayout(pulse_row, 2, 1, 1, 2)
-        gs_.addWidget(QtWidgets.QLabel("声呐云台角度"), 3, 0)
-        gs_.addWidget(self.sl_son, 3, 1)
-        gs_.addWidget(self.sp_son, 3, 2)
+        self._add_slider_row(gs_, 3, "声呐云台角度", self.sl_son, self.sp_son)
         preset = QtWidgets.QHBoxLayout()
         for ang in (0, 45, 90, 135, 180):
             b = QtWidgets.QPushButton(f"{ang}°")
@@ -181,7 +188,7 @@ class TabsBuilderMixin:
         btn_yaw = QtWidgets.QPushButton("IMU 偏航清零")
         btn_yaw.clicked.connect(lambda: self._safe(self.gs.reset_yaw))
         btn_ping = QtWidgets.QPushButton("Ping + 同步状态")
-        btn_ping.clicked.connect(self._on_ping_sync)
+        btn_ping.clicked.connect(lambda: self._safe(lambda: (self.gs.ping(), self.gs.request_status())))
         for w in (self.chk_cl, self.chk_tel):
             act.addWidget(w)
         act.addStretch(1)
@@ -192,10 +199,7 @@ class TabsBuilderMixin:
 
     # ------------------------------------------------------------------ Tab 2：视觉与树莓派
     def _build_tab_vision(self) -> QtWidgets.QWidget:
-        page = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(page)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
+        page, lay = self._make_page()
 
         self.lbl_agent = self._banner()
         self.lbl_agent.setText("未通过 udp:// 连接树莓派 car-agent（直连串口时可在本页下方直测二维云台）")
@@ -217,18 +221,10 @@ class TabsBuilderMixin:
 
         self.cmb_tmode = QtWidgets.QComboBox()
         self.cmb_tmode.addItems(["gimbal", "cascade", "chassis"])
-        self.sp_ykp = QtWidgets.QDoubleSpinBox()
-        self.sp_ykp.setRange(0, 200)
-        self.sp_ykp.setValue(65.0)
-        self.sp_ykd = QtWidgets.QDoubleSpinBox()
-        self.sp_ykd.setRange(0, 100)
-        self.sp_ykd.setValue(14.0)
-        self.sp_pkp = QtWidgets.QDoubleSpinBox()
-        self.sp_pkp.setRange(0, 200)
-        self.sp_pkp.setValue(50.0)
-        self.sp_pkd = QtWidgets.QDoubleSpinBox()
-        self.sp_pkd.setRange(0, 100)
-        self.sp_pkd.setValue(10.0)
+        self.sp_ykp = self._make_dspin(0, 200, 65.0)
+        self.sp_ykd = self._make_dspin(0, 100, 14.0)
+        self.sp_pkp = self._make_dspin(0, 200, 50.0)
+        self.sp_pkd = self._make_dspin(0, 100, 10.0)
         btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
         btn_apply_vis.setObjectName("btnPrimary")
         btn_apply_vis.clicked.connect(
@@ -282,10 +278,7 @@ class TabsBuilderMixin:
 
     # ------------------------------------------------------------------ Tab 3：示波器
     def _build_tab_scope(self) -> QtWidgets.QWidget:
-        page = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(page)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        page, lay = self._make_page((12, 12, 12, 12))
         self.sc_spd = ScopeCanvas("轮速 Wheel Speed (counts/s)", -500, 500, ref_y=0.0)
         self.sc_dst = ScopeCanvas(f"超声距离 (mm)  [红虚线 = {SONAR_STOP_MM}mm 停车阈值]", 0, 2000, ref_y=float(SONAR_STOP_MM))
         self.sc_yaw = ScopeCanvas("IMU 偏航 Yaw (deg)", -35, 35, ref_y=0.0)
@@ -303,51 +296,37 @@ class TabsBuilderMixin:
         lay.addLayout(bar)
         return page
 
-    # ------------------------------------------------------------------ Tab 3：PID 与标定
+    # ------------------------------------------------------------------ Tab 4：PID 与标定
     def _build_tab_pid(self) -> QtWidgets.QWidget:
-        page = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(page)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
+        page, lay = self._make_page()
         self.banner_tune = self._banner()
         lay.addWidget(self.banner_tune)
 
         grp = QtWidgets.QGroupBox("三套固件 PID（整数定点，RAM 生效，断电恢复 config.go 默认值）")
         pg = QtWidgets.QGridLayout(grp)
         pg.setVerticalSpacing(10)
-        hpi, lpid, spid = self.gs.heading_pi, self.gs.line_pid, self.gs.speed_pid
-        self.sp_hkp, self.sp_hki, self.sp_hdb = (self._make_spin(0, 5000, hpi[0]), self._make_spin(0, 5000, hpi[1]),
-                                                 self._make_spin(0, 2000, hpi[2]))
-        self.sp_lkp, self.sp_lki, self.sp_lkd = (self._make_spin(0, 10000, lpid[0]), self._make_spin(0, 10000, lpid[1]),
-                                                 self._make_spin(0, 10000, lpid[2]))
-        self.sp_skp, self.sp_ski, self.sp_skd = (self._make_spin(0, 10000, spid[0]), self._make_spin(0, 10000, spid[1]),
-                                                 self._make_spin(0, 10000, spid[2]))
         for c, t in enumerate(("控制环", "Kp", "Ki", "Kd / 死区(0.01°)", "")):
             lb = QtWidgets.QLabel(t)
             lb.setStyleSheet("color: #94a3b8;")
             pg.addWidget(lb, 0, c)
-        btn_h = QtWidgets.QPushButton("下发航向 PI (0x08)")
-        btn_h.setObjectName("btnTeal")
-        btn_h.clicked.connect(lambda: self._safe(lambda: self.gs.set_heading_pi(
-            self.sp_hkp.value(), self.sp_hki.value(), self.sp_hdb.value())))
-        btn_l = QtWidgets.QPushButton("下发循迹 PID (0x03)")
-        btn_l.setObjectName("btnPrimary")
-        btn_l.clicked.connect(lambda: self._safe(lambda: self.gs.set_line_pid(
-            self.sp_lkp.value(), self.sp_lki.value(), self.sp_lkd.value())))
-        btn_s = QtWidgets.QPushButton("下发速度 PID (0x05)")
-        btn_s.setObjectName("btnPrimary")
-        btn_s.clicked.connect(lambda: self._safe(lambda: self.gs.set_speed_pid(
-            self.sp_skp.value(), self.sp_ski.value(), self.sp_skd.value())))
-        for r, (name, a, b, c, btn) in enumerate((
-            ("Auto 航向保持 PI", self.sp_hkp, self.sp_hki, self.sp_hdb, btn_h),
-            ("5 路循迹 Line PID", self.sp_lkp, self.sp_lki, self.sp_lkd, btn_l),
-            ("编码器速度 Speed PID", self.sp_skp, self.sp_ski, self.sp_skd, btn_s),
-        ), start=1):
+        pid_specs = (
+            ("Auto 航向保持 PI", self.gs.heading_pi, (5000, 5000, 2000),
+             ("sp_hkp", "sp_hki", "sp_hdb"), "下发航向 PI (0x08)", "btnTeal", self.gs.set_heading_pi),
+            ("5 路循迹 Line PID", self.gs.line_pid, (10000, 10000, 10000),
+             ("sp_lkp", "sp_lki", "sp_lkd"), "下发循迹 PID (0x03)", "btnPrimary", self.gs.set_line_pid),
+            ("编码器速度 Speed PID", self.gs.speed_pid, (10000, 10000, 10000),
+             ("sp_skp", "sp_ski", "sp_skd"), "下发速度 PID (0x05)", "btnPrimary", self.gs.set_speed_pid),
+        )
+        for r, (name, init, lims, attrs, btn_txt, obj_name, setter) in enumerate(pid_specs, start=1):
+            spins = tuple(self._make_spin(0, hi, v) for hi, v in zip(lims, init))
+            for attr, sp in zip(attrs, spins):
+                setattr(self, attr, sp)
+            btn = QtWidgets.QPushButton(btn_txt)
+            btn.setObjectName(obj_name)
+            btn.clicked.connect(lambda _=False, fn=setter, ss=spins: self._safe(lambda: fn(*(s.value() for s in ss))))
             pg.addWidget(QtWidgets.QLabel(name), r, 0)
-            pg.addWidget(a, r, 1)
-            pg.addWidget(b, r, 2)
-            pg.addWidget(c, r, 3)
-            pg.addWidget(btn, r, 4)
+            for c, w in enumerate((*spins, btn), start=1):
+                pg.addWidget(w, r, c)
         lay.addWidget(grp)
 
         grp_e = QtWidgets.QGroupBox("编码器量程标定（SetMaxPulses 0x07：100% PWM 时每 50ms 脉冲数）")
@@ -389,20 +368,16 @@ class TabsBuilderMixin:
         lay.addWidget(grp_at, 1)
         return page
 
-    # ------------------------------------------------------------------ Tab 4：日志
+    # ------------------------------------------------------------------ Tab 5：日志
     def _build_tab_log(self) -> QtWidgets.QWidget:
-        page = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(page)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        page, lay = self._make_page((12, 12, 12, 12))
         bar = QtWidgets.QHBoxLayout()
         self.cmb_log = QtWidgets.QComboBox()
-        for t in LOG_TAGS:
-            self.cmb_log.addItem(t)
+        self.cmb_log.addItems(LOG_TAGS)
         self.chk_autoscroll = QtWidgets.QCheckBox("自动滚动")
         self.chk_autoscroll.setChecked(True)
         btn_clr = QtWidgets.QPushButton("清空日志")
-        btn_clr.clicked.connect(self._on_clear_logs)
+        btn_clr.clicked.connect(lambda: (self.gs.clear_logs(), self.txt_log.clear()))
         bar.addWidget(QtWidgets.QLabel("过滤"))
         bar.addWidget(self.cmb_log)
         bar.addWidget(self.chk_autoscroll)
