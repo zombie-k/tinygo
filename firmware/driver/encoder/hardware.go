@@ -4,7 +4,7 @@
 // 定时器的 CH1/CH2；引脚配为上拉输入（F103 的定时器输入走复用输入通路）。
 // 解码：SMCR=0x0003 选择编码器模式 3，在 A、B 的上升沿和下降沿都计数，
 // 即 4 倍频；16 位计数器（ARR=0xFFFF）会自然回绕。
-// 单位：counts（4 倍频后的边沿数）。Get 返回本次增量，GetTotal 返回累计值。
+// 单位：counts（4 倍频后的边沿数）。Get 返回本次增量。
 // 边界：仅支持定时器 1–4，其他编号返回 nil；每个定时器的 CH1/CH2 固定在
 // 硬件引脚上，传入别的引脚会在构造时 panic（静默读到 0 计数更难排查）。
 // 直接写寄存器，只适用于 F103。
@@ -46,7 +46,6 @@ const (
 type HardwareEncoder struct {
 	timBase   uintptr
 	lastCount int16 // 上次读取的 16 位计数器值
-	total     int32 // 累计增量；长时间会话可能溢出回绕
 }
 
 // NewHardwareEncoder 把定时器（1–4）配置成 4 倍频正交解码器。
@@ -125,15 +124,7 @@ func (e *HardwareEncoder) Get() int32 {
 	current := int16(reg16(e.timBase, TIM_CNT).Get())
 	delta := int32(current - e.lastCount) // int16 环绕差，符号正确
 	e.lastCount = current
-	e.total += delta
 	return delta
-}
-
-// GetTotal 返回自构造以来累计的带符号计数（4 倍频边沿数）。
-// 累计值是 int32，约 ±2.1e9 个边沿后按补码回绕；长时间运行的上层代码
-// 必须按环绕处理（或定期用差值归零），不能假设它永不溢出。
-func (e *HardwareEncoder) GetTotal() int32 {
-	return e.total
 }
 
 // enableClock 在指定的 RCC 使能寄存器里置位 mask，打开外设时钟。

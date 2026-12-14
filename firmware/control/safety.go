@@ -56,10 +56,7 @@ func UpdateSafety(st *State, in Inputs, cfg Config, nowMs int64) {
 			// 使重新进入 Offboard 时从干净状态开始。
 			st.Mode = MODE_RC
 			st.LinkStartMs = 0
-			st.PID.Reset()
-			st.Line = LineState{}
-			st.Avoid = AvoidState{}
-			st.Speed.Reset()
+			resetControllers(st)
 			return
 		}
 		st.HostOK = true
@@ -154,11 +151,7 @@ func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
 
 	st.Mode = mode
 	st.Armed = false
-	st.PID.Reset()
-	st.Line = LineState{}
-	st.Avoid = AvoidState{}
-	st.Speed.Reset()
-	st.OffboardObstacleLatched = false
+	resetControllers(st)
 
 	switch {
 	case enteringLink:
@@ -180,6 +173,14 @@ func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
 		st.Failsafe = true
 		st.Reason = FAILSAFE_MODE_CHANGE
 	}
+}
+
+func resetControllers(st *State) {
+	st.PID.Reset()
+	st.Line = LineState{}
+	st.Avoid = AvoidState{}
+	st.Speed.Reset()
+	st.OffboardObstacleLatched = false
 }
 
 // HostAllows 判断上位机能否执行某权限级别的命令（设计 §10.4）。

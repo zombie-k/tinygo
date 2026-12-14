@@ -24,11 +24,6 @@ const (
 	DWT_LAR = 0xE0001FB0
 )
 
-const (
-	US = 1
-	MS = 1000 * US
-)
-
 var (
 	enabled         bool
 	cpuFreq         uint32 // CPU 主频 (Hz)
@@ -167,70 +162,6 @@ func DelayUs(us uint32) {
 	for Get()-start < target {
 		arm.Asm("nop")
 	}
-}
-
-type Ticker struct {
-	next   uint32
-	period uint32
-}
-
-// NewTicker 创建周期触发器。首次 Tick 在 intervalUs 之后（非立即触发）。
-// 调用前应先 Enable；未使能时 period 可能为 0，Tick 会一直返回 false。
-func NewTicker(intervalUs uint32) *Ticker {
-	now := Get()
-	cycles := MicrosToCycles(intervalUs)
-	return &Ticker{next: now + cycles, period: cycles}
-}
-
-func (t *Ticker) Tick() bool {
-	if !enabled || t.period == 0 {
-		return false
-	}
-	now := Get()
-	if int32(now-t.next) >= 0 {
-		t.next += t.period
-		return true
-	}
-	return false
-}
-
-func (t *Ticker) Tick2(now uint32) bool {
-	if !enabled || t.period == 0 {
-		return false
-	}
-	if int32(now-t.next) >= 0 {
-		t.next += t.period
-		return true
-	}
-	return false
-}
-
-// Remaining 返回距离下一次触发还剩多少周期
-// 如果已经过期，返回 0
-func (t *Ticker) Remaining() uint32 {
-	if !enabled {
-		return 0
-	}
-	now := Get()
-
-	diff := t.next - now
-	// 如果 diff > 2^31 (即转为 int32 是负数)，说明 now 已经超过 next 了 (过期)
-	// 或者正好等于 0
-	if int32(diff) <= 0 {
-		return 0
-	}
-	return diff
-}
-
-func (t *Ticker) RemainingWithCycles(now uint32) uint32 {
-	if !enabled {
-		return 0
-	}
-	diff := t.next - now
-	if int32(diff) <= 0 {
-		return 0
-	}
-	return diff
 }
 
 // memoryBarrier 内存屏障，确保指令执行顺序

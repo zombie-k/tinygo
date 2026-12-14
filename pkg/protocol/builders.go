@@ -49,23 +49,31 @@ func ModeFrame(seq uint8, mode Mode) Frame {
 	return NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_SET_MODE, seq, []byte{byte(mode)})
 }
 
+func boolFrame(dev, cmd, seq uint8, v bool) Frame {
+	var p [1]byte
+	if v {
+		p[0] = 1
+	}
+	return NewFrame(TYPE_REQ, dev, cmd, seq, p[:])
+}
+
+func be16x3Frame(dev, cmd, seq uint8, a, b, c int16) Frame {
+	var p [6]byte
+	putBE16(p[0:], a)
+	putBE16(p[2:], b)
+	putBE16(p[4:], c)
+	return NewFrame(TYPE_REQ, dev, cmd, seq, p[:])
+}
+
 // ArmFrame 构造 System.SetReady：armed=true 仅在 Offboard 模式内受理（武装并
 // 清除故障锁存）；armed=false 在任何状态都受理（有序解除武装）。
 func ArmFrame(seq uint8, armed bool) Frame {
-	var p byte
-	if armed {
-		p = 1
-	}
-	return NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_SET_READY, seq, []byte{p})
+	return boolFrame(DEV_SYSTEM, CMD_SYSTEM_SET_READY, seq, armed)
 }
 
 // TelemetryEnableFrame 构造 System.SetTelemetry（开启或关闭 10Hz 遥测推送）。
 func TelemetryEnableFrame(seq uint8, enabled bool) Frame {
-	var p byte
-	if enabled {
-		p = 1
-	}
-	return NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_SET_TELEMETRY, seq, []byte{p})
+	return boolFrame(DEV_SYSTEM, CMD_SYSTEM_SET_TELEMETRY, seq, enabled)
 }
 
 // DriveFrame 构造 Chassis.SetDrive：throttle/turn 为 int8 百分比（-100..100）。
@@ -83,11 +91,7 @@ func WheelFrame(seq uint8, left, right int8) Frame {
 // PIDFrame 构造 Chassis.SetPID：Kp/Ki/Kd 为三个大端 int16，调用方须先把
 // 浮点增益 ×1000（例如 Kp=1.5 → 1500）。仅未武装或 Offboard 时允许调参。
 func PIDFrame(seq uint8, kp, ki, kd int16) Frame {
-	var p [6]byte
-	putBE16(p[0:], kp)
-	putBE16(p[2:], ki)
-	putBE16(p[4:], kd)
-	return NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_SET_PID, seq, p[:])
+	return be16x3Frame(DEV_CHASSIS, CMD_CHASSIS_SET_PID, seq, kp, ki, kd)
 }
 
 // LevelFrame 构造 Chassis.SetLevel（速度档 0..255，固件再按 MaxLevel 夹紧）。
@@ -98,21 +102,13 @@ func LevelFrame(seq, level uint8) Frame {
 // SpeedPIDFrame 构造 Chassis.SetSpeedPID：编码器闭环速度环的 Kp/Ki/Kd，
 // 三个大端 int16，调用方须先把浮点增益 ×1000。仅未武装或 Offboard 时允许调参。
 func SpeedPIDFrame(seq uint8, kp, ki, kd int16) Frame {
-	var p [6]byte
-	putBE16(p[0:], kp)
-	putBE16(p[2:], ki)
-	putBE16(p[4:], kd)
-	return NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_SET_SPEED_PID, seq, p[:])
+	return be16x3Frame(DEV_CHASSIS, CMD_CHASSIS_SET_SPEED_PID, seq, kp, ki, kd)
 }
 
 // ClosedLoopFrame 构造 Chassis.SetClosedLoop：1=启用编码器速度环，
 // 0=关闭并退回目标直通 PWM。仅 PERM_TUNE（未武装或 Offboard）受理。
 func ClosedLoopFrame(seq uint8, enabled bool) Frame {
-	var p byte
-	if enabled {
-		p = 1
-	}
-	return NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_SET_CLOSED_LOOP, seq, []byte{p})
+	return boolFrame(DEV_CHASSIS, CMD_CHASSIS_SET_CLOSED_LOOP, seq, enabled)
 }
 
 // MaxPulsesFrame 构造 Chassis.SetMaxPulses：左右轮满速 50ms 编码器脉冲数，
@@ -157,15 +153,6 @@ func ServoAngleFrame(seq, ch, angle uint8) (Frame, error) {
 	default:
 		return Frame{}, ErrUnsupportedChannel
 	}
-}
-
-// GimbalAngleFrame 构造二维云台双轴原子角度请求帧（DEV_STEERING / CMD_STEERING_GIMBAL）：
-// PAYLOAD[0]=pitch (0..180°), PAYLOAD[1]=yaw (0..180°)。
-func GimbalAngleFrame(seq, pitch, yaw uint8) (Frame, error) {
-	if pitch > 180 || yaw > 180 {
-		return Frame{}, ErrAngleOutOfRange
-	}
-	return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_GIMBAL, seq, []byte{pitch, yaw}), nil
 }
 
 // PitchFrame 将俯仰角饱和夹紧到 0..180° 后构造单轴俯仰帧（DEV_STEERING / CMD_STEERING_ANGLE）。

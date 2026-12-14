@@ -6,15 +6,10 @@ import (
 )
 
 // system 处理 DEV_SYSTEM 命令。
-func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+func (h *Handler) system(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Cmd {
 	case protocol.CMD_SYSTEM_STOP:
-		control.Stop(st, nowMs)
-		b.Stop = true
-		b.clearHostDrive()
-		b.clearActions()
-		h.clearLatchedDrive()
-		b.reply(f, protocol.RESULT_OK)
+		h.execStop(b, f, st, nowMs)
 	case protocol.CMD_SYSTEM_PING:
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_SYSTEM_STATUS:
@@ -45,7 +40,7 @@ func (h *Handler) system(b *Batch, f protocol.Frame, st *control.State, cfg cont
 	}
 }
 
-func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+func (h *Handler) setMode(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	if b.Stop {
 		b.reply(f, protocol.RESULT_BUSY)
 		return
@@ -80,13 +75,11 @@ func (h *Handler) setMode(b *Batch, f protocol.Frame, st *control.State, cfg con
 	if mode == control.MODE_OFFBOARD {
 		h.lastDriveMs = nowMs
 	}
-	b.clearHostDrive()
-	b.clearActions()
-	h.clearLatchedDrive()
+	h.clearBatchState(b)
 	b.reply(f, protocol.RESULT_OK)
 }
 
-func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs int64) {
+func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs int64) {
 	if f.Len < 1 {
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return
@@ -104,25 +97,21 @@ func (h *Handler) setReady(b *Batch, f protocol.Frame, st *control.State, nowMs 
 		control.Arm(st)
 		st.HostOK = true
 		h.lastDriveMs = nowMs
-		b.clearHostDrive()
-		b.clearActions()
-		h.clearLatchedDrive()
+		h.clearBatchState(b)
 		b.reply(f, protocol.RESULT_OK)
 	case 0:
 		control.Disarm(st)
 		if st.Mode == control.MODE_OFFBOARD {
 			h.lastDriveMs = nowMs
 		}
-		b.clearHostDrive()
-		b.clearActions()
-		h.clearLatchedDrive()
+		h.clearBatchState(b)
 		b.reply(f, protocol.RESULT_OK)
 	default:
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 	}
 }
 
-func (b *Batch) status(req protocol.Frame, st *control.State, cfg control.Config) {
+func (b *Batch) status(req *protocol.Frame, st *control.State, cfg control.Config) {
 	var p [5]byte
 	p[0] = protocol.RESULT_OK
 	p[1] = byte(st.Mode)

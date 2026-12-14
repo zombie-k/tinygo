@@ -322,7 +322,6 @@ type State struct {
 	LinkStartMs             int64      // 进入 Offboard 的时间戳（ms）
 	HeadingKp               int32      // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
 	HeadingKi               int32      // 运行时 Auto 航向保持 Ki
-	HeadingKd               int32      // 运行时 Auto 航向保持 Kd（角速度阻尼，抑制差速车左右甩尾）
 	HeadingDeadband         int32      // 运行时 Auto 航向保持死区（0.01°）
 	OffboardObstacleLatched bool       // Offboard 超声门控滞回锁存：触发后需退回阈值+30mm 才解除
 }
@@ -337,7 +336,6 @@ func NewState(cfg Config) State {
 		TelemetryEnabled: true,
 		HeadingKp:        cfg.HeadingHoldKp,
 		HeadingKi:        cfg.HeadingHoldKi,
-		HeadingKd:        cfg.HeadingHoldKd,
 		HeadingDeadband:  cfg.HeadingHoldDeadbandCentiDeg,
 	}
 }

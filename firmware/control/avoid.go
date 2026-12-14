@@ -104,7 +104,7 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 	switch st.Phase {
 	case AVOID_IDLE:
 		// 仅在有正向巡航速度时触发自动避障；Level==0 静止武装时不会原地猛转。
-		if in.CruiseThrottle > 0 && avoidTriggered(in, cfg) {
+		if in.CruiseThrottle > 0 && obstacleDetected(in.IRLeft, in.IRRight, in.DistValid, in.DistMM, cfg.ObstacleDistThresholdMM) {
 			st.Phase = AVOID_STOPPING
 			st.AvoidStartMs = in.NowMs
 			st.HasAvoidStart = true
@@ -145,13 +145,14 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		// 进入本相位时已经下发角度，这里只启动稳定计时，保证舵机获得
 		// 完整的 ScanSettleMs。
 		out.Avoiding = true
-		out.SonarAngle = avoidScanAngle(st.AngleIndex)
+		out.SonarAngle = avoidScanAngles[clampScanIndex(st.AngleIndex)]
 		st.Phase = AVOID_SCAN_SETTLE
 		st.PhaseStartMs = in.NowMs
 
 	case AVOID_SCAN_SETTLE:
 		out.Avoiding = true
-		idx := avoidScanIndex(st)
+		idx := clampScanIndex(st.AngleIndex)
+		st.AngleIndex = idx
 		out.SonarAngle = avoidScanAngles[idx]
 		elapsed := in.NowMs - st.PhaseStartMs
 		if elapsed < cfg.ScanSettleMs {
@@ -167,7 +168,7 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 
 	case AVOID_SCAN_SAMPLE:
 		out.Avoiding = true
-		st.AngleIndex = avoidScanIndexValue(st.AngleIndex) + 1
+		st.AngleIndex = clampScanIndex(st.AngleIndex) + 1
 		st.PhaseStartMs = in.NowMs
 		if st.AngleIndex < len(avoidScanAngles) {
 			st.Phase = AVOID_SCAN_SET
@@ -215,32 +216,32 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 	return out
 }
 
-// avoidTriggered 判断 Auto 是否应启动避障：声呐有效且距离小于阈值，或任一
-// 前向 IR 见障碍。距离等于阈值仍视为可通行。
-func avoidTriggered(in AvoidInput, cfg Config) bool {
-	if in.IRLeft || in.IRRight {
-		return true
-	}
-	return in.DistValid && in.DistMM >= 0 && in.DistMM < cfg.ObstacleDistThresholdMM
-}
-
-// avoidScanAngle 返回扫描索引对应的舵机角度；损坏的索引防御性夹回首个扇区。
-func avoidScanAngle(idx int) int16 {
-	return avoidScanAngles[avoidScanIndexValue(idx)]
-}
-
-// avoidScanIndex 就地夹紧 st.AngleIndex，保证损坏状态不会越界访问四个扇区。
-func avoidScanIndex(st *AvoidState) int {
-	st.AngleIndex = avoidScanIndexValue(st.AngleIndex)
-	return st.AngleIndex
-}
-
-// avoidScanIndexValue 把任意索引夹到 [0,len(avoidScanAngles))。
-func avoidScanIndexValue(idx int) int {
+// clampScanIndex 把任意扫描索引夹到 [0,len(avoidScanAngles))，防止损坏状态越界。
+func clampScanIndex(idx int) int {
 	if idx < 0 || idx >= len(avoidScanAngles) {
 		return 0
 	}
 	return idx
+}
+
+func yawSign(s int32) int32 {
+	if s < 0 {
+		return -1
+	}
+	return 1
+}
+
+// divClamp32 把 int64 乘积按 div 除法并夹到 [-limit, limit]，全程用硬件 int32 SDIV 替代 64 位软除法。
+func divClamp32(prod int64, div, limit int32) int32 {
+	bound := int64(limit) * int64(div)
+	switch {
+	case prod >= bound:
+		return limit
+	case prod <= -bound:
+		return -limit
+	default:
+		return int32(prod) / div
+	}
 }
 
 // avoidEchoGrace 是到位后再等回波的时间。优先用配置的有效窗，至少 50ms。
@@ -325,11 +326,7 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 	if in.IMUOK && cfg.YawSign != 0 {
 		// 统一到“左转 delta 为负、右转 delta 为正”的约定，防御性归一化为 ±1。
-		sign := int32(1)
-		if cfg.YawSign < 0 {
-			sign = -1
-		}
-		delta := (in.YawCentiDeg - st.StartYaw) * sign
+		delta := (in.YawCentiDeg - st.StartYaw) * yawSign(cfg.YawSign)
 		tolerance := cfg.TurnToleranceCentiDeg
 		if tolerance < 0 {
 			tolerance = 0
@@ -396,24 +393,12 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 		return 0
 	}
 
-	dtMs := int64(10)
-	if st.HasCruiseLastMs {
-		if d := in.NowMs - st.CruiseLastMs; d > 0 {
-			if d > 100 {
-				dtMs = 100
-			} else {
-				dtMs = d
-			}
-		}
-	}
+	dtMs := int64(clampDtMs(in.NowMs, st.CruiseLastMs, st.HasCruiseLastMs))
 	st.CruiseLastMs = in.NowMs
 	st.HasCruiseLastMs = true
 
 	// err > 0 表示车向左偏，需要正 turn 向右纠偏；err < 0 表示车向右偏，需要负 turn 向左纠偏。
-	sign := int32(1)
-	if cfg.YawSign < 0 {
-		sign = -1
-	}
+	sign := yawSign(cfg.YawSign)
 
 	// 基于实测 Yaw 变化率估算有符号偏航角速度（0.01°/s，右转为正），经一阶低通（tau=40ms）平滑：
 	// 仅在 Yaw 变化或间隔 >=20ms 时更新，兼容 20ms MPU 采样与偶发 OLED DMA 保持拍，避免 0/2ω 锯齿。
@@ -466,30 +451,13 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 	// 统一在毫转向（×1000）精度下累加 P / I / D，避免三项各自整除截断丢失最多 ~3 个单位纠偏量。
 	// 中间乘积按 int32 安全范围裁剪（最大有效输出 ±maxTurn*1000 ≤ ±100000），全程使用硬件 int32 SDIV。
 	const clampMilli int32 = 200_000
-	pProd := int64(err) * int64(cfg.HeadingHoldKp)
-	var pMilli int32
-	switch {
-	case pProd >= int64(clampMilli)*10:
-		pMilli = clampMilli
-	case pProd <= -int64(clampMilli)*10:
-		pMilli = -clampMilli
-	default:
-		pMilli = int32(pProd) / 10
-	}
+	pMilli := divClamp32(int64(err)*int64(cfg.HeadingHoldKp), 10, clampMilli)
 
 	// 微分阻尼（Derivative on Measurement）：车头向右甩（yawRate>0）时输出负向阻尼提前刹停摆头，
 	// 即使刚进入角度死区也持续压制残余角速度，避免冲出死区另一侧形成左右甩尾。
 	var dMilli int32
 	if cfg.HeadingHoldKd > 0 {
-		dProd := int64(st.CruiseYawRate) * int64(cfg.HeadingHoldKd)
-		switch {
-		case dProd >= int64(clampMilli)*100:
-			dMilli = -clampMilli
-		case dProd <= -int64(clampMilli)*100:
-			dMilli = clampMilli
-		default:
-			dMilli = -(int32(dProd) / 100)
-		}
+		dMilli = -divClamp32(int64(st.CruiseYawRate)*int64(cfg.HeadingHoldKd), 100, clampMilli)
 	}
 
 	var iMilli int32
@@ -504,16 +472,7 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 		maxTurnMilli := int32(maxTurn) * 1000
 		// 条件抗饱和：输出已顶到 ±maxTurn 且误差继续推向饱和侧时冻结积分，避免超调反推。
 		if err != 0 && !(preTotalMilli >= maxTurnMilli && err > 0) && !(preTotalMilli <= -maxTurnMilli && err < 0) {
-			incProd := int64(err) * dtMs
-			var inc int32
-			switch {
-			case incProd >= int64(maxInt)*10:
-				inc = maxInt
-			case incProd <= -int64(maxInt)*10:
-				inc = -maxInt
-			default:
-				inc = int32(incProd) / 10
-			}
+			inc := divClamp32(int64(err)*dtMs, 10, maxInt)
 			nextInt := st.CruiseIntegral + int64(inc)
 			if nextInt > int64(maxInt) {
 				nextInt = int64(maxInt)

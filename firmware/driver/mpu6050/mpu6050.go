@@ -107,19 +107,19 @@ func New(bus drivers.I2C) (*Dev, error) {
 // configure 唤醒设备并配置推荐 PLL 时钟源、42 Hz 数字低通滤波、100 Hz 采样率，
 // 并显式写入默认量程（±250 °/s 与 ±2 g），避免 MCU 热重启时残留旧量程。
 func (d *Dev) configure() error {
-	if err := d.bus.Tx(d.address, []byte{PWR_MGMT_1, CLOCK_PLL_X}, nil); err != nil {
-		return err
+	initRegs := [5][2]byte{
+		{PWR_MGMT_1, CLOCK_PLL_X},
+		{CONFIG, DLPF_42HZ},
+		{SMPLRT_DIV, SMPLRT_100HZ},
+		{GYRO_CONFIG, 0x00},
+		{ACCEL_CONFIG, 0x00},
 	}
-	if err := d.bus.Tx(d.address, []byte{CONFIG, DLPF_42HZ}, nil); err != nil {
-		return err
+	for i := range initRegs {
+		if err := d.bus.Tx(d.address, initRegs[i][:], nil); err != nil {
+			return err
+		}
 	}
-	if err := d.bus.Tx(d.address, []byte{SMPLRT_DIV, SMPLRT_100HZ}, nil); err != nil {
-		return err
-	}
-	if err := d.bus.Tx(d.address, []byte{GYRO_CONFIG, 0x00}, nil); err != nil {
-		return err
-	}
-	return d.bus.Tx(d.address, []byte{ACCEL_CONFIG, 0x00}, nil)
+	return nil
 }
 
 // WhoAmI 读取 WHO_AM_I (0x75) 寄存器，供诊断自检使用（原装芯片为 0x68，部分兼容片为 0x70/0x98）。

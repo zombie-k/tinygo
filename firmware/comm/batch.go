@@ -24,8 +24,8 @@ const (
 
 // Action 是一条由命令处理器产出、交给应用层（Peripherals.ApplyAction）在安全门控后执行的延迟硬件请求。
 type Action struct {
-	Kind    ActionKind // 动作类型，决定 A/B/C 各参数槽的物理语义
-	A, B, C int32      // 通用整数参数槽（角度 0..180° 或脉宽 ns，详见 ActionKind 常量说明）
+	Kind ActionKind // 动作类型，决定 A/B 各参数槽的物理语义
+	A, B int32      // 通用整数参数槽（角度 0..180° 或脉宽 ns，详见 ActionKind 常量说明）
 }
 
 // Reply 是一个响应帧槽位；Valid=false 表示该槽未使用。
@@ -82,17 +82,13 @@ func NewHandler() *Handler {
 // HandleBatch 处理最多 MAX_BATCH 个请求帧，返回 Batch 值副本（供宿主机单测）。
 func (h *Handler) HandleBatch(frames []protocol.Frame, st *control.State, cfg control.Config, nowMs int64) Batch {
 	var b Batch
-	h.HandleBatchInto(&b, frames, st, cfg, nowMs)
+	h.HandleBatchWithStopInto(&b, frames, protocol.Frame{}, false, st, cfg, nowMs)
 	return b
 }
 
-// HandleBatchInto 直接写入调用方提供的 dst，避免在 STM32 有限栈上按值返回 Batch。
-func (h *Handler) HandleBatchInto(dst *Batch, frames []protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
-	h.HandleBatchWithStopInto(dst, frames, protocol.Frame{}, false, st, cfg, nowMs)
-}
-
-// HandleBatchWithStopInto 在 HandleBatchInto 基础上支持追加一条满队带外急停帧（extraStop），
-// 保证已弹出的全部 MAX_BATCH 条普通帧都能保留原 RSP，同时急停帧也回显原 Dev/Seq 并赢过整批。
+// HandleBatchWithStopInto 直接写入调用方提供的 dst（避免在 STM32 有限栈上按值返回 Batch），
+// 并支持追加一条满队带外急停帧（extraStop），保证已弹出的全部 MAX_BATCH 条普通帧都能保留原 RSP，
+// 同时急停帧也回显原 Dev/Seq 并赢过整批。
 func (h *Handler) HandleBatchWithStopInto(
 	dst *Batch,
 	frames []protocol.Frame,
@@ -108,21 +104,18 @@ func (h *Handler) HandleBatchWithStopInto(
 
 	*dst = Batch{}
 	for i := 0; i < len(frames) && i < MAX_BATCH; i++ {
-		f := frames[i]
-		if f.Type != protocol.TYPE_REQ {
+		if frames[i].Type != protocol.TYPE_REQ {
 			continue
 		}
-		h.dispatch(dst, f, st, cfg, nowMs)
+		h.dispatch(dst, &frames[i], st, cfg, nowMs)
 	}
 	if hasExtraStop && extraStop.Type == protocol.TYPE_REQ {
-		h.dispatch(dst, extraStop, st, cfg, nowMs)
+		h.dispatch(dst, &extraStop, st, cfg, nowMs)
 	}
 	dst.Host.LastDriveMs = h.lastDriveMs
 	if dst.Stop {
 		control.Stop(st, nowMs)
-		dst.clearHostDrive()
-		dst.clearActions()
-		h.clearLatchedDrive()
+		h.clearBatchState(dst)
 		return
 	}
 	h.replayLatchedDrive(dst, st)
@@ -157,7 +150,7 @@ func (h *Handler) clearLatchedDrive() {
 	h.drive = latchedDrive{}
 }
 
-func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+func (h *Handler) dispatch(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Dev {
 	case protocol.DEV_SYSTEM:
 		h.system(b, f, st, cfg, nowMs)
@@ -180,7 +173,7 @@ func (h *Handler) dispatch(b *Batch, f protocol.Frame, st *control.State, cfg co
 	}
 }
 
-func (b *Batch) reply(req protocol.Frame, result uint8) {
+func (b *Batch) reply(req *protocol.Frame, result uint8) {
 	var p [1]byte
 	p[0] = result
 	b.addReply(protocol.NewFrame(protocol.TYPE_RSP, req.Dev, req.Cmd, req.Seq, p[:]))
@@ -202,13 +195,34 @@ func (b *Batch) addAction(a Action) {
 	b.ActionN++
 }
 
-func (b *Batch) clearHostDrive() {
+func (h *Handler) clearBatchState(b *Batch) {
 	b.Host.DriveSet = false
 	b.Host.WheelSet = false
 	b.Host.Throttle, b.Host.Turn = 0, 0
 	b.Host.Left, b.Host.Right = 0, 0
+	b.ActionN = 0
+	h.clearLatchedDrive()
 }
 
-func (b *Batch) clearActions() {
-	b.ActionN = 0
+func (h *Handler) execStop(b *Batch, f *protocol.Frame, st *control.State, nowMs int64) {
+	control.Stop(st, nowMs)
+	b.Stop = true
+	h.clearBatchState(b)
+	b.reply(f, protocol.RESULT_OK)
+}
+
+func (b *Batch) requireTune(f *protocol.Frame, minLen uint8, supported bool, st *control.State) bool {
+	if f.Len < minLen {
+		b.reply(f, protocol.RESULT_BAD_PARAM)
+		return false
+	}
+	if !supported {
+		b.reply(f, protocol.RESULT_UNSUPPORTED)
+		return false
+	}
+	if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
+		b.reply(f, protocol.RESULT_BUSY)
+		return false
+	}
+	return true
 }

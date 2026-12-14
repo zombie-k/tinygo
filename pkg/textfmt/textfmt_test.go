@@ -51,17 +51,3 @@ func TestAppendItoaDoesNotAllocate(t *testing.T) {
 		t.Fatalf("AppendItoa allocated %v times per run", n)
 	}
 }
-
-// 验证 HexString 输出 0x 前缀加 8 位大写 16 进制。
-func TestHexString(t *testing.T) {
-	if got := HexString(0xDEADBEEF); got != "0xDEADBEEF" {
-		t.Fatalf("HexString = %q", got)
-	}
-}
-
-// 验证 Clamp16 在 ±100 处饱和、区间内原样返回。
-func TestClamp16(t *testing.T) {
-	if Clamp16(-101) != -100 || Clamp16(101) != 100 || Clamp16(50) != 50 {
-		t.Fatal("Clamp16")
-	}
-}

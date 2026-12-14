@@ -6,88 +6,44 @@ import (
 )
 
 // chassis 处理 DEV_CHASSIS 命令：停车、驾驶、直控轮速、PID、速度环与速度档。
-func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
 	switch f.Cmd {
 	case protocol.CMD_CHASSIS_STOP:
-		control.Stop(st, nowMs)
-		b.Stop = true
-		b.clearHostDrive()
-		b.clearActions()
-		h.clearLatchedDrive()
-		b.reply(f, protocol.RESULT_OK)
+		h.execStop(b, f, st, nowMs)
 	case protocol.CMD_CHASSIS_DRIVE:
-		if f.Len < 2 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
+		throttle, turn, ok := h.requireDrive(b, f, st, nowMs)
+		if !ok {
 			return
 		}
-		h.lastDriveMs = nowMs
-		if !control.HostAllows(st, control.PERM_DRIVE) {
-			b.reply(f, protocol.RESULT_UNSUPPORTED)
-			return
-		}
-		if !st.Armed {
-			b.reply(f, protocol.RESULT_NOT_ARMED)
-			return
-		}
-		throttle := int16(int8(f.Payload[0]))
-		turn := int16(int8(f.Payload[1]))
 		b.Host.DriveSet = true
-		b.Host.Throttle = throttle
-		b.Host.Turn = turn
+		b.Host.Throttle, b.Host.Turn = throttle, turn
 		b.Host.WheelSet = false
 		b.Host.Left, b.Host.Right = 0, 0
 		h.latchDrive(throttle, turn)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_WHEEL:
-		if f.Len < 2 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
+		left, right, ok := h.requireDrive(b, f, st, nowMs)
+		if !ok {
 			return
 		}
-		h.lastDriveMs = nowMs
-		if !control.HostAllows(st, control.PERM_DRIVE) {
-			b.reply(f, protocol.RESULT_UNSUPPORTED)
-			return
-		}
-		if !st.Armed {
-			b.reply(f, protocol.RESULT_NOT_ARMED)
-			return
-		}
-		left := int16(int8(f.Payload[0]))
-		right := int16(int8(f.Payload[1]))
 		b.Host.WheelSet = true
-		b.Host.Left = left
-		b.Host.Right = right
+		b.Host.Left, b.Host.Right = left, right
 		b.Host.DriveSet = false
 		b.Host.Throttle, b.Host.Turn = 0, 0
 		h.latchWheel(left, right)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_PID:
-		if f.Len < 6 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
+		if !b.requireTune(f, 6, true, st) {
 			return
 		}
-		if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
-			b.reply(f, protocol.RESULT_BUSY)
-			return
-		}
-		kp := int32(be16(f.Payload[0:2]))
-		ki := int32(be16(f.Payload[2:4]))
-		kd := int32(be16(f.Payload[4:6]))
-		if kp < MIN_PID_GAIN || kp > MAX_PID_GAIN ||
-			ki < MIN_PID_GAIN || ki > MAX_PID_GAIN ||
-			kd < MIN_PID_GAIN || kd > MAX_PID_GAIN {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
+		kp, ki, kd, ok := parsePIDGains(b, f)
+		if !ok {
 			return
 		}
 		control.SetPID(&st.PID, kp, ki, kd)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_LEVEL:
-		if f.Len < 1 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
-			return
-		}
-		if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
-			b.reply(f, protocol.RESULT_BUSY)
+		if !b.requireTune(f, 1, true, st) {
 			return
 		}
 		level := int16(f.Payload[0])
@@ -97,40 +53,17 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		st.Level = level
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_SPEED_PID:
-		if f.Len < 6 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
+		if !b.requireTune(f, 6, cfg.HasEncoders, st) {
 			return
 		}
-		if !cfg.HasEncoders {
-			b.reply(f, protocol.RESULT_UNSUPPORTED)
-			return
-		}
-		if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
-			b.reply(f, protocol.RESULT_BUSY)
-			return
-		}
-		kp := int32(be16(f.Payload[0:2]))
-		ki := int32(be16(f.Payload[2:4]))
-		kd := int32(be16(f.Payload[4:6]))
-		if kp < MIN_PID_GAIN || kp > MAX_PID_GAIN ||
-			ki < MIN_PID_GAIN || ki > MAX_PID_GAIN ||
-			kd < MIN_PID_GAIN || kd > MAX_PID_GAIN {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
+		kp, ki, kd, ok := parsePIDGains(b, f)
+		if !ok {
 			return
 		}
 		st.Speed.SetPID(kp, ki, kd)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_CLOSED_LOOP:
-		if f.Len < 1 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
-			return
-		}
-		if f.Payload[0] == 1 && !cfg.HasEncoders {
-			b.reply(f, protocol.RESULT_UNSUPPORTED)
-			return
-		}
-		if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
-			b.reply(f, protocol.RESULT_BUSY)
+		if !b.requireTune(f, 1, f.Payload[0] != 1 || cfg.HasEncoders, st) {
 			return
 		}
 		switch f.Payload[0] {
@@ -144,16 +77,7 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		}
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_HEADING_PI:
-		if f.Len < 6 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
-			return
-		}
-		if !cfg.HasIMU {
-			b.reply(f, protocol.RESULT_UNSUPPORTED)
-			return
-		}
-		if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
-			b.reply(f, protocol.RESULT_BUSY)
+		if !b.requireTune(f, 6, cfg.HasIMU, st) {
 			return
 		}
 		kp := int32(be16(f.Payload[0:2]))
@@ -166,16 +90,7 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 		st.SetHeadingHold(kp, ki, db)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_MAX_PULSES:
-		if f.Len < 4 {
-			b.reply(f, protocol.RESULT_BAD_PARAM)
-			return
-		}
-		if !cfg.HasEncoders {
-			b.reply(f, protocol.RESULT_UNSUPPORTED)
-			return
-		}
-		if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
-			b.reply(f, protocol.RESULT_BUSY)
+		if !b.requireTune(f, 4, cfg.HasEncoders, st) {
 			return
 		}
 		left := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])
@@ -189,6 +104,36 @@ func (h *Handler) chassis(b *Batch, f protocol.Frame, st *control.State, cfg con
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}
+}
+
+func (h *Handler) requireDrive(b *Batch, f *protocol.Frame, st *control.State, nowMs int64) (int16, int16, bool) {
+	if f.Len < 2 {
+		b.reply(f, protocol.RESULT_BAD_PARAM)
+		return 0, 0, false
+	}
+	h.lastDriveMs = nowMs
+	if !control.HostAllows(st, control.PERM_DRIVE) {
+		b.reply(f, protocol.RESULT_UNSUPPORTED)
+		return 0, 0, false
+	}
+	if !st.Armed {
+		b.reply(f, protocol.RESULT_NOT_ARMED)
+		return 0, 0, false
+	}
+	return int16(int8(f.Payload[0])), int16(int8(f.Payload[1])), true
+}
+
+func parsePIDGains(b *Batch, f *protocol.Frame) (kp, ki, kd int32, ok bool) {
+	kp = int32(be16(f.Payload[0:2]))
+	ki = int32(be16(f.Payload[2:4]))
+	kd = int32(be16(f.Payload[4:6]))
+	if kp < MIN_PID_GAIN || kp > MAX_PID_GAIN ||
+		ki < MIN_PID_GAIN || ki > MAX_PID_GAIN ||
+		kd < MIN_PID_GAIN || kd > MAX_PID_GAIN {
+		b.reply(f, protocol.RESULT_BAD_PARAM)
+		return 0, 0, 0, false
+	}
+	return kp, ki, kd, true
 }
 
 func be16(p []byte) int16 {

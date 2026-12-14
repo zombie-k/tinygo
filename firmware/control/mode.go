@@ -167,13 +167,8 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		// Offboard 下忽略 START：武装由上位机负责。模式键会退出 Offboard 并由
 		// SetMode 完成 disarm；不支持 AutoAvoid 的车型（AllowAuto=false）忽略 R1/Square，
 		// 避免 Arcade/follow 在 Offboard 模式下误触导致意外退回 RC。
-		switch {
-		case in.PS2.Pressed&BTN_L1 != 0:
-			SetMode(st, cfg, MODE_RC, nowMs)
-		case in.PS2.Pressed&BTN_L2 != 0 && !cfg.DisallowLine:
-			SetMode(st, cfg, MODE_AUTO_LINE, nowMs)
-		case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
-			SetMode(st, cfg, MODE_AUTO_AVOID, nowMs)
+		if mode, ok := modeKeyTarget(in.PS2.Pressed, &cfg); ok {
+			SetMode(st, cfg, mode, nowMs)
 		}
 		return
 	}
@@ -192,13 +187,8 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 
 	// 模式键放在 START 之后处理：同一 tick 同时按下时切换优先，并最终
 	// 保持 disarm。SetMode 会停掉各模式控制器，因此切换后必须重新按 START。
-	switch {
-	case in.PS2.Pressed&BTN_L1 != 0:
-		SetMode(st, cfg, MODE_RC, nowMs)
-	case in.PS2.Pressed&BTN_L2 != 0 && !cfg.DisallowLine:
-		SetMode(st, cfg, MODE_AUTO_LINE, nowMs)
-	case in.PS2.Pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
-		SetMode(st, cfg, MODE_AUTO_AVOID, nowMs)
+	if mode, ok := modeKeyTarget(in.PS2.Pressed, &cfg); ok {
+		SetMode(st, cfg, mode, nowMs)
 	}
 
 	switch {
@@ -210,6 +200,18 @@ func handleButtons(st *State, in Inputs, cfg Config, nowMs int64) (stopped bool)
 		st.Level = 0
 	}
 	return false
+}
+
+func modeKeyTarget(pressed uint16, cfg *Config) (Mode, bool) {
+	switch {
+	case pressed&BTN_L1 != 0:
+		return MODE_RC, true
+	case pressed&BTN_L2 != 0 && !cfg.DisallowLine:
+		return MODE_AUTO_LINE, true
+	case pressed&(BTN_R1|BTN_SQUARE) != 0 && cfg.AllowAuto:
+		return MODE_AUTO_AVOID, true
+	}
+	return 0, false
 }
 
 // updateLine 执行一个循迹 tick。看到线时按操作员速度档行驶；丢线搜索
@@ -261,16 +263,7 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 		throttle = st.Level / 2
 	}
 
-	dtMs := int32(10)
-	if st.Line.HasLastMs {
-		if d := nowMs - st.Line.LastMs; d > 0 {
-			if d > 100 {
-				dtMs = 100
-			} else {
-				dtMs = int32(d)
-			}
-		}
-	}
+	dtMs := clampDtMs(nowMs, st.Line.LastMs, st.Line.HasLastMs)
 	st.Line.LastMs = nowMs
 	st.Line.HasLastMs = true
 
@@ -285,11 +278,10 @@ func updateLine(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 // updateAuto 执行一个自动避障 tick。FSM 直接接收当前武装状态（未武装时
 // 复位）以及操作员速度档作为巡航油门；本函数只上报 FSM 要求的结果。
 func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
-	// 将运行时热调后的航向保持 PID 覆盖到本拍配置副本中（不改全局 cfg）。
+	// 将运行时热调后的航向保持 PI 与死区覆盖到本拍配置副本中（不改全局 cfg；HeadingHoldKd 保持 cfg 原值）。
 	runCfg := cfg
 	runCfg.HeadingHoldKp = st.HeadingKp
 	runCfg.HeadingHoldKi = st.HeadingKi
-	runCfg.HeadingHoldKd = st.HeadingKd
 	runCfg.HeadingHoldDeadbandCentiDeg = st.HeadingDeadband
 	out := UpdateAvoid(&st.Avoid, AvoidInput{
 		NowMs:          nowMs,
@@ -318,7 +310,7 @@ func updateAuto(st *State, in Inputs, cfg Config, nowMs int64) DriveFrame {
 	if out.Brake {
 		f.Flags |= FLAG_BRAKE
 	}
-	if obstacleDetected(in, cfg) {
+	if obstacleDetected(in.IRLeft, in.IRRight, in.SonarValid, in.SonarMM, cfg.ObstacleDistThresholdMM) {
 		f.Flags |= FLAG_OBSTACLE
 	}
 	return f
@@ -345,11 +337,20 @@ func mixWheels(kind ChassisKind, throttle, turn int16) (left, right int16) {
 	return AckermannMix(throttle, turn)
 }
 
-// obstacleDetected 返回 FLAG_OBSTACLE 对应的传感器条件：任一前向 IR 见障碍，
-// 或最新声呐有效读数小于避障阈值。
-func obstacleDetected(in Inputs, cfg Config) bool {
-	if in.IRLeft || in.IRRight {
-		return true
+// obstacleDetected 返回是否存在前向障碍：任一前向 IR 见障碍，或声呐有效读数小于避障阈值。
+func obstacleDetected(irLeft, irRight, distValid bool, distMM, thresholdMM int32) bool {
+	return irLeft || irRight || (distValid && distMM >= 0 && distMM < thresholdMM)
+}
+
+// clampDtMs 计算距上次采样的步长（ms），未建立基线或非正时取默认 10ms，上限夹至 100ms。
+func clampDtMs(nowMs, lastMs int64, hasLast bool) int32 {
+	if hasLast {
+		if d := nowMs - lastMs; d > 0 {
+			if d > 100 {
+				return 100
+			}
+			return int32(d)
+		}
 	}
-	return in.SonarValid && in.SonarMM >= 0 && in.SonarMM < cfg.ObstacleDistThresholdMM
+	return 10
 }

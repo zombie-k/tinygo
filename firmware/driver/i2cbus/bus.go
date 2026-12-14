@@ -110,20 +110,3 @@ func RunControl(fn func()) {
 	fn()
 	LeaveControl()
 }
-
-// Run 即 RunControl（默认按控制优先级理解）。
-func Run(fn func()) { RunControl(fn) }
-
-// TryRunControl：抢占后仍拿不到锁则跳过本周期控制（极少用）。
-func TryRunControl(fn func()) bool {
-	preemptDisplay()
-	if !TryLock() {
-		return false
-	}
-	fn()
-	Unlock()
-	return true
-}
-
-// TryRun 同 TryRunControl。
-func TryRun(fn func()) bool { return TryRunControl(fn) }

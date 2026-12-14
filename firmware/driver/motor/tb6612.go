@@ -112,33 +112,23 @@ func (m *TB6612) SetSpeed(left, right int16) {
 }
 
 // SetSpeedLeft 只设置左轮速度，单位百分比，遵守 Calib 极性/对调/死区标定。
-func (m *TB6612) SetSpeedLeft(left int16) {
-	if m.calib.SwapLR {
-		if m.calib.InvertRight {
-			left = -left
-		}
-		m.set(m.bin1, m.bin2, m.chB, applyDeadzone(left, m.calib.Deadzone))
-		return
-	}
-	if m.calib.InvertLeft {
-		left = -left
-	}
-	m.set(m.ain1, m.ain2, m.chA, applyDeadzone(left, m.calib.Deadzone))
-}
+func (m *TB6612) SetSpeedLeft(left int16) { m.setOne(true, left) }
 
 // SetSpeedRight 只设置右轮速度，单位百分比，遵守 Calib 极性/对调/死区标定。
-func (m *TB6612) SetSpeedRight(right int16) {
-	if m.calib.SwapLR {
+func (m *TB6612) SetSpeedRight(right int16) { m.setOne(false, right) }
+
+func (m *TB6612) setOne(isLeft bool, speed int16) {
+	if isLeft != m.calib.SwapLR {
 		if m.calib.InvertLeft {
-			right = -right
+			speed = -speed
 		}
-		m.set(m.ain1, m.ain2, m.chA, applyDeadzone(right, m.calib.Deadzone))
+		m.set(m.ain1, m.ain2, m.chA, applyDeadzone(speed, m.calib.Deadzone))
 		return
 	}
 	if m.calib.InvertRight {
-		right = -right
+		speed = -speed
 	}
-	m.set(m.bin1, m.bin2, m.chB, applyDeadzone(right, m.calib.Deadzone))
+	m.set(m.bin1, m.bin2, m.chB, applyDeadzone(speed, m.calib.Deadzone))
 }
 
 // Stop 让两个电机滑行：方向脚全低、占空比为 0。

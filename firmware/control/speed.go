@@ -138,11 +138,7 @@ func (s *SpeedState) SetEnabled(enabled bool) {
 // 改变系数后旧误差历史不再适用，复位可避免下一周期出现异常大增量。
 func (s *SpeedState) SetPID(kp, ki, kd int32) {
 	s.cfg.Kp, s.cfg.Ki, s.cfg.Kd = kp, ki, kd
-	s.corrL, s.corrR = 0, 0
-	s.err1L, s.err2L = 0, 0
-	s.err1R, s.err2R = 0, 0
-	s.stallL, s.stallR = 0, 0
-	s.locked = false
+	s.resetFeedback()
 }
 
 // SetMaxPulses 更新满速脉冲基准，非正值忽略。setpoint 与堵转阈值都依赖该
@@ -154,11 +150,7 @@ func (s *SpeedState) SetMaxPulses(left, right int32) {
 	if right > 0 {
 		s.cfg.MaxPulsesR = right
 	}
-	s.corrL, s.corrR = 0, 0
-	s.err1L, s.err2L = 0, 0
-	s.err1R, s.err2R = 0, 0
-	s.stallL, s.stallR = 0, 0
-	s.locked = false
+	s.resetFeedback()
 }
 
 // SetTarget 设置左右轮目标百分比，先夹到 [-100,100]。
@@ -172,26 +164,8 @@ func (s *SpeedState) SetTarget(left, right int16) {
 	right = Clamp100(int32(right))
 
 	// 单轮目标归零时立即清零该轮 PWM 与控制器状态，避免差速原地转或单轮停转滞后 40ms。
-	if left == 0 {
-		s.pwmL = 0
-		s.corrL = 0
-		s.err1L, s.err2L = 0, 0
-		s.stallL = 0
-	} else if s.targetL != 0 && (s.targetL > 0) != (left > 0) {
-		s.corrL = 0
-		s.err1L, s.err2L = 0, 0
-		s.stallL = 0
-	}
-	if right == 0 {
-		s.pwmR = 0
-		s.corrR = 0
-		s.err1R, s.err2R = 0, 0
-		s.stallR = 0
-	} else if s.targetR != 0 && (s.targetR > 0) != (right > 0) {
-		s.corrR = 0
-		s.err1R, s.err2R = 0, 0
-		s.stallR = 0
-	}
+	resetWheelOnTarget(s.targetL, left, &s.pwmL, &s.corrL, &s.err1L, &s.err2L, &s.stallL)
+	resetWheelOnTarget(s.targetR, right, &s.pwmR, &s.corrR, &s.err1R, &s.err2R, &s.stallR)
 
 	s.targetL = left
 	s.targetR = right
@@ -200,14 +174,22 @@ func (s *SpeedState) SetTarget(left, right int16) {
 	}
 }
 
+func resetWheelOnTarget(prev, next int16, pwm *int16, corr, err1, err2 *int32, stall *int) {
+	if next == 0 {
+		*pwm = 0
+	} else if prev == 0 || (prev > 0) == (next > 0) {
+		return
+	}
+	*corr = 0
+	*err1, *err2 = 0, 0
+	*stall = 0
+}
+
 // PID 返回当前速度环增量 PID 系数（×1000），供状态查询/测试使用。
 func (s *SpeedState) PID() (kp, ki, kd int32) { return s.cfg.Kp, s.cfg.Ki, s.cfg.Kd }
 
 // MaxPulses 返回当前左右轮满速每周期脉冲基准。
 func (s *SpeedState) MaxPulses() (left, right int32) { return s.cfg.MaxPulsesL, s.cfg.MaxPulsesR }
-
-// Targets 返回当前左右轮目标百分比。
-func (s *SpeedState) Targets() (int16, int16) { return s.targetL, s.targetR }
 
 // Speeds 返回最近一次 Update 方向修正后的实测每周期脉冲数。
 func (s *SpeedState) Speeds() (int32, int32) { return s.speedL, s.speedR }
@@ -230,6 +212,10 @@ func (s *SpeedState) Reset() {
 func (s *SpeedState) resetRuntime() {
 	s.pwmL, s.pwmR = 0, 0
 	s.speedL, s.speedR = 0, 0
+	s.resetFeedback()
+}
+
+func (s *SpeedState) resetFeedback() {
 	s.corrL, s.corrR = 0, 0
 	s.err1L, s.err2L = 0, 0
 	s.err1R, s.err2R = 0, 0
@@ -421,12 +407,4 @@ func (s *SpeedState) applyDeadzone(out int32) int16 {
 		out = -int32(s.cfg.MinPWM)
 	}
 	return Clamp100(out)
-}
-
-// abs32 返回 int32 的绝对值。仅用于小范围正数比较，不处理 MinInt32 溢出。
-func abs32(v int32) int32 {
-	if v < 0 {
-		return -v
-	}
-	return v
 }

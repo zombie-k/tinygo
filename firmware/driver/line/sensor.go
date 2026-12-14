@@ -50,10 +50,3 @@ func (t *Sensor) Read() [5]bool {
 	}
 	return raw
 }
-
-// GetPinState 把原始电平格式化成显示字符串，例如 " 1 0 1 0 1"。
-// 每路前导一个空格，便于直接贴上 OLED 的定宽行；不做低有效取反。
-func (t *Sensor) GetPinState() string {
-	raw := t.Read()
-	return FormatLevels(raw)
-}
