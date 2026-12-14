@@ -116,12 +116,6 @@ func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	if cfg.YawSign != 1 && cfg.YawSign != -1 {
-		return nil, fmt.Errorf("agent: invalid yaw-sign %v (want +1 or -1)", cfg.YawSign)
-	}
-	if cfg.PitchSign != 1 && cfg.PitchSign != -1 {
-		return nil, fmt.Errorf("agent: invalid pitch-sign %v (want +1 or -1)", cfg.PitchSign)
-	}
 	rot, err := capture.NormalizeRotateDeg(cfg.RotateDeg)
 	if err != nil {
 		return nil, err
@@ -268,15 +262,7 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 			for i, b := range boxes {
 				outBoxes[i] = relay.VisionBox{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
 			}
-			hDZ, vDZ := curParams.Deadzone, curParams.VertDeadzone
-			if curParams.YawEnabled && curParams.GimbalDeadzone > 0 {
-				if curParams.GimbalDeadzone > hDZ {
-					hDZ = curParams.GimbalDeadzone
-				}
-				if curParams.GimbalDeadzone > vDZ {
-					vDZ = curParams.GimbalDeadzone
-				}
-			}
+			hDZ, vDZ := curParams.EffectiveDeadzone()
 			hub.PublishMedia(relay.MediaFrame{
 				Meta: relay.FrameMeta{
 					TimestampMs: now.UnixMilli(),
@@ -328,17 +314,7 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 }
 
 func encodeRawFrameJPEG(raw detect.RawFrame, quality int) []byte {
-	if raw.W <= 0 || raw.H <= 0 || len(raw.Pix) == 0 || (raw.Ch != 3 && raw.Ch != 4) {
-		return nil
-	}
-	if raw.Stride > 0 && raw.Stride != raw.W*raw.Ch {
-		return nil
-	}
-	matType := gocv.MatTypeCV8UC3
-	if raw.Ch == 4 {
-		matType = gocv.MatTypeCV8UC4
-	}
-	m, err := gocv.NewMatFromBytes(raw.H, raw.W, matType, raw.Pix)
+	m, err := capture.FrameToMat(raw)
 	if err != nil {
 		return nil
 	}

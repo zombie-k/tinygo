@@ -26,27 +26,12 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else (hi if v > hi else v)
-
-
-def box_iou(a: "Box", b: "Box") -> float:
-    """计算两个像素矩形框的 IoU（交并比）。"""
-    x1 = max(a.x, b.x)
-    y1 = max(a.y, b.y)
-    x2 = min(a.x + a.w, b.x + b.w)
-    y2 = min(a.y + a.h, b.y + b.h)
-    iw = max(0.0, x2 - x1)
-    ih = max(0.0, y2 - y1)
-    inter = iw * ih
-    if inter <= 0.0:
-        return 0.0
-    union = a.w * a.h + b.w * b.h - inter
-    return inter / union if union > 0.0 else 0.0
 
 
 @dataclass
@@ -59,6 +44,20 @@ class Box:
     h: float = 0.0       # 框高（px）
     score: float = 0.95  # 检测置信度 [0,1]
     label: str = "P0"    # 仿真行人标识（用于 2D/3D 标注）
+
+
+def _box_from_dict(d: Optional[Dict], default_score: float = 0.0, label: str = "") -> Box:
+    """从 Go PascalCase（X/Y/W/H/Score）或 bridge snake_case（x/y/w/h/score）字典构造 Box。"""
+    if not d:
+        return Box(score=default_score, label=label)
+    return Box(
+        x=float(d.get("x", d.get("X", 0.0))),
+        y=float(d.get("y", d.get("Y", 0.0))),
+        w=float(d.get("w", d.get("W", 0.0))),
+        h=float(d.get("h", d.get("H", 0.0))),
+        score=float(d.get("score", d.get("Score", default_score))),
+        label=label,
+    )
 
 
 @dataclass
@@ -92,9 +91,6 @@ class Params:
     min_pitch_deg: float = 5.0           # 启用俯仰三角估距的最小低头角（度）
     hold_ms: float = 300.0               # 目标丢失后底盘指令保持时长（ms）
     pitch_hold_ms: float = 500.0         # 目标丢失后云台开始回中前的等待时长（ms）
-    track_iou_min: float = 0.20          # 连续帧目标锁存的最小 IoU 阈值
-    bottom_clip_ratio: float = 0.96      # 框底边贴近画幅底边的裁切判定比例
-    top_clip_ratio: float = 0.04         # 框顶边贴近画幅顶边的裁切判定比例
     sonar_stop_mm: float = 350.0         # 固件超声前向急停门控阈值（mm）
     sim_vision_fps: float = 10.0         # 模拟树莓派视觉推理帧率（5..30 fps）
 
@@ -196,16 +192,6 @@ class Decision:
     pitch_moved: bool = False      # 本拍云台俯仰角是否发生变化
 
 
-def clip_box(b: Box, frame_w: float, frame_h: float) -> Box:
-    if frame_w <= 0 or frame_h <= 0:
-        return b
-    x1 = clamp(b.x, 0.0, frame_w)
-    y1 = clamp(b.y, 0.0, frame_h)
-    x2 = clamp(b.x + b.w, 0.0, frame_w)
-    y2 = clamp(b.y + b.h, 0.0, frame_h)
-    return Box(x=x1, y=y1, w=max(0.0, x2 - x1), h=max(0.0, y2 - y1), score=b.score, label=b.label)
-
-
 _SIMSTEP_BIN_CACHE: Optional[str] = None
 _SIMSTEP_BUILD_LOCK = threading.Lock()
 
@@ -296,38 +282,19 @@ class Tracker:
         self._need_reset = True
         self.last_cmd = Command(0, 0, self.p.pitch_level)
 
+    _INT_PARAM_FIELDS = (
+        "max_turn", "max_throttle", "pitch_step",
+        "pitch_min", "pitch_max", "pitch_level", "pitch_sign",
+    )
+
     def _params_payload(self) -> Dict:
-        p = self.p
-        return {
-            "frame_w": p.frame_w,
-            "frame_h": p.frame_h,
-            "min_score": p.min_score,
-            "min_height_ratio": p.min_height_ratio,
-            "deadzone": p.deadzone,
-            "vert_deadzone": p.vert_deadzone,
-            "turn_gain": p.turn_gain,
-            "turn_kd": p.turn_kd,
-            "max_turn": int(p.max_turn),
-            "far_height_ratio": p.far_height_ratio,
-            "close_height_ratio": p.close_height_ratio,
-            "max_throttle": int(p.max_throttle),
-            "pitch_gain": p.pitch_gain,
-            "pitch_step": int(p.pitch_step),
-            "pitch_max_deg_per_sec": p.pitch_max_deg_per_sec,
-            "pitch_min": int(p.pitch_min),
-            "pitch_max": int(p.pitch_max),
-            "pitch_level": int(p.pitch_level),
-            "pitch_sign": int(p.pitch_sign),
-            "cam_height_mm": p.cam_height_mm,
-            "person_height_mm": p.person_height_mm,
-            "torso_center_mm": p.torso_center_mm,
-            "vfov_deg": p.vfov_deg,
-            "disagree_ratio": p.disagree_ratio,
-            "min_pitch_deg": p.min_pitch_deg,
-            "hold_ms": p.hold_ms,
-            "pitch_hold_ms": p.pitch_hold_ms,
-            "track_mode": "chassis",
-        }
+        payload = asdict(self.p)
+        payload.pop("sonar_stop_mm", None)
+        payload.pop("sim_vision_fps", None)
+        for k in self._INT_PARAM_FIELDS:
+            payload[k] = int(payload[k])
+        payload["track_mode"] = "chassis"
+        return payload
 
     def update(self, now_ms: float, boxes: List[Box]) -> Tuple[Command, Decision]:
         proc = self._ensure_proc()
@@ -368,24 +335,8 @@ class Tracker:
             state=str(d.get("State", "IDLE")),
             has_selected=bool(d.get("HasSelected", False)),
             selected_index=int(d.get("SelectedIndex", -1)),
-            selected=Box(
-                x=float(sel.get("X", 0.0)),
-                y=float(sel.get("Y", 0.0)),
-                w=float(sel.get("W", 0.0)),
-                h=float(sel.get("H", 0.0)),
-                score=float(sel.get("Score", 0.0)),
-            ),
-            pred_box=(
-                Box(
-                    x=float(pred.get("X", 0.0)),
-                    y=float(pred.get("Y", 0.0)),
-                    w=float(pred.get("W", 0.0)),
-                    h=float(pred.get("H", 0.0)),
-                    score=float(pred.get("Score", 0.0)),
-                )
-                if d.get("HasPredBox")
-                else None
-            ),
+            selected=_box_from_dict(sel),
+            pred_box=_box_from_dict(pred) if d.get("HasPredBox") else None,
             track_locked=bool(d.get("TrackLocked", False)),
             horiz_err=float(d.get("HorizErr", 0.0)),
             vert_err=float(d.get("VertErr", 0.0)),
@@ -739,10 +690,7 @@ class SimWorld:
 
         raw_boxes = data.get("boxes") or []
         self.boxes = [
-            Box(
-                x=float(b["x"]), y=float(b["y"]), w=float(b["w"]), h=float(b["h"]),
-                score=float(b.get("score", 0.9)), label=f"P{i}",
-            )
+            _box_from_dict(b, default_score=0.9, label=f"P{i}")
             for i, b in enumerate(raw_boxes)
         ]
 
@@ -753,16 +701,11 @@ class SimWorld:
             pitch=int(c.get("pitch", self.params.pitch_level)),
         )
         d = data.get("decision") or {}
-        sel = d.get("selected") or {}
         self.decision = Decision(
             state=str(d.get("state", "IDLE")),
             has_selected=bool(d.get("has_selected", False)),
             selected_index=int(d.get("selected_index", -1)),
-            selected=Box(
-                x=float(sel.get("x", 0.0)), y=float(sel.get("y", 0.0)),
-                w=float(sel.get("w", 0.0)), h=float(sel.get("h", 0.0)),
-                score=float(sel.get("score", 0.0)),
-            ),
+            selected=_box_from_dict(d.get("selected")),
             track_locked=bool(d.get("track_locked", False)),
             horiz_err=float(d.get("horiz_err", 0.0)),
             vert_err=float(d.get("vert_err", 0.0)),
@@ -789,7 +732,10 @@ class SimWorld:
             )
         # 实时桥接模式下无框时清空幽灵行人，与真实画面一致
         self.people = reconstructed
+        self._step_actuators(dt)
 
+    def _step_actuators(self, dt: float) -> None:
+        """固件 350mm 超声门控 + ArcadeMix 差速混控 + 运动学更新。"""
         self.sonar_mm = self._measure_sonar_mm()
         self.gated_thr, self.gated_turn, self.sonar_hit = sonar_forward_gate(
             self.cmd, self.sonar_mm, self.params.sonar_stop_mm
@@ -838,12 +784,7 @@ class SimWorld:
                 self.car.pitch_deg = self.cmd.pitch
                 if self.decision.state in ("HOLD", "IDLE"):
                     self.decision.state = "STALE_CAM"
-            self.sonar_mm = self._measure_sonar_mm()
-            self.gated_thr, self.gated_turn, self.sonar_hit = sonar_forward_gate(
-                self.cmd, self.sonar_mm, self.params.sonar_stop_mm
-            )
-            self.car.wheel_l, self.car.wheel_r = arcade_mix(self.gated_thr, self.gated_turn)
-            self._integrate_car_kinematics(dt)
+            self._step_actuators(dt)
             return
 
         # 1. 按可配模拟 YOLO 帧率（sim_vision_fps）投影检测框并推进 Tracker
@@ -863,9 +804,4 @@ class SimWorld:
             self.car.pitch_deg = self.cmd.pitch
 
         # 3. 固件 350mm 超声门控 + ArcadeMix 差速混控 + 运动学更新
-        self.sonar_mm = self._measure_sonar_mm()
-        self.gated_thr, self.gated_turn, self.sonar_hit = sonar_forward_gate(
-            self.cmd, self.sonar_mm, self.params.sonar_stop_mm
-        )
-        self.car.wheel_l, self.car.wheel_r = arcade_mix(self.gated_thr, self.gated_turn)
-        self._integrate_car_kinematics(dt)
+        self._step_actuators(dt)

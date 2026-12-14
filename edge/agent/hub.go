@@ -364,8 +364,7 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 
-	var prev follow.Command
-	var lastDrive, lastGimbal, lastPing time.Time
+	var sched follow.LinkSched
 	var startupAt time.Time
 
 	for {
@@ -411,8 +410,7 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 				h.ownerMu.Unlock()
 				continue
 			}
-			lastDrive, lastGimbal, lastPing = time.Time{}, time.Time{}, time.Time{}
-			prev = follow.Command{}
+			sched.Reset()
 			startupAt = time.Now()
 		}
 
@@ -439,44 +437,28 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 			cmd.Throttle = 0
 			cmd.Turn = 0
 		}
-		sinceDrive := now.Sub(lastDrive)
-		if lastDrive.IsZero() {
-			sinceDrive = follow.DrivePeriod
-		}
-		if follow.ShouldSendDrive(prev, cmd, sinceDrive) {
+		sendDrive, sendGimbal, sendPing := sched.Step(now, cmd)
+		if sendDrive {
 			if !h.sendVisionCarFrame(gen, protocol.DriveFrame(h.nextCarSeq(), cmd.Throttle, cmd.Turn)) {
 				continue
 			}
-			lastDrive = now
 		}
-
-		sinceGimbal := now.Sub(lastGimbal)
-		if lastGimbal.IsZero() {
-			sinceGimbal = follow.DrivePeriod
-		}
-		if follow.ShouldSendGimbal(prev, cmd, sinceGimbal) {
+		if sendGimbal {
+			pitch, yaw, dual := cmd.GimbalAngles()
 			var f protocol.Frame
-			if cmd.YawSet {
-				pitch := cmd.Pitch
-				if !cmd.PitchSet {
-					pitch = 90
-				}
-				f = protocol.GimbalFrame(h.nextCarSeq(), pitch, cmd.Yaw)
+			if dual {
+				f = protocol.GimbalFrame(h.nextCarSeq(), pitch, yaw)
 			} else {
-				f = protocol.PitchFrame(h.nextCarSeq(), cmd.Pitch)
+				f = protocol.PitchFrame(h.nextCarSeq(), pitch)
 			}
 			if !h.sendVisionCarFrame(gen, f) {
 				continue
 			}
-			lastGimbal = now
 		}
-		prev = cmd
-
-		if lastPing.IsZero() || follow.ShouldSendPing(now.Sub(lastPing)) {
+		if sendPing {
 			if !h.sendVisionCarFrame(gen, protocol.PingFrame(h.nextCarSeq())) {
 				continue
 			}
-			lastPing = now
 		}
 	}
 }
@@ -637,20 +619,9 @@ func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 	}
 	switch cmd.Op {
 	case relay.OpSubscribe:
+		now := time.Now()
 		h.subMu.Lock()
-		key := raddr.String()
-		s, ok := h.subs[key]
-		if !ok {
-			if len(h.subs) >= maxUDPPeers {
-				h.pruneSubsLocked(time.Now())
-			}
-			if len(h.subs) < maxUDPPeers {
-				s = &subscriber{addr: raddr, jpegQuality: 70}
-				h.subs[key] = s
-			}
-		}
-		if s != nil {
-			s.lastSeen = time.Now()
+		if s := h.touchSubscriberLocked(raddr, now); s != nil {
 			if cmd.WantVideo != nil {
 				s.wantVideo = *cmd.WantVideo
 			}
@@ -745,6 +716,14 @@ func (h *Hub) touchSubscriber(raddr *net.UDPAddr) {
 	}
 	now := time.Now()
 	h.subMu.Lock()
+	h.touchSubscriberLocked(raddr, now)
+	h.subMu.Unlock()
+}
+
+func (h *Hub) touchSubscriberLocked(raddr *net.UDPAddr, now time.Time) *subscriber {
+	if raddr == nil {
+		return nil
+	}
 	key := raddr.String()
 	s, ok := h.subs[key]
 	if !ok {
@@ -759,7 +738,7 @@ func (h *Hub) touchSubscriber(raddr *net.UDPAddr) {
 	if s != nil {
 		s.lastSeen = now
 	}
-	h.subMu.Unlock()
+	return s
 }
 
 func (h *Hub) mediaTxLoop(ctx context.Context) {

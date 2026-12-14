@@ -46,62 +46,34 @@ type paramOverride struct {
 	TrackMode         *string  `json:"track_mode,omitempty"`            // 协同模式覆盖：chassis / gimbal / cascade
 }
 
+func setIf[T any](dst, src *T) {
+	if src != nil {
+		*dst = *src
+	}
+}
+
 // applyOverrides 将非 nil 的 paramOverride 字段热更新到基础 follow.Params 并返回副本。
 func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	if ov == nil {
 		return p
 	}
-	if ov.FrameW != nil {
-		p.FrameW = *ov.FrameW
-	}
-	if ov.FrameH != nil {
-		p.FrameH = *ov.FrameH
-	}
-	if ov.MinScore != nil {
-		p.MinScore = *ov.MinScore
-	}
-	if ov.MinHeightRatio != nil {
-		p.MinHeight = *ov.MinHeightRatio
-	}
-	if ov.Deadzone != nil {
-		p.Deadzone = *ov.Deadzone
-	}
-	if ov.VertDeadzone != nil {
-		p.VertDeadzone = *ov.VertDeadzone
-	}
-	if ov.TurnGain != nil {
-		p.TurnGain = *ov.TurnGain
-	}
-	if ov.TurnKd != nil {
-		p.TurnKd = *ov.TurnKd
-	}
-	if ov.MaxTurn != nil {
-		p.MaxTurn = *ov.MaxTurn
-	}
-	if ov.FarHeightRatio != nil {
-		p.FarHeight = *ov.FarHeightRatio
-	}
-	if ov.CloseHeightRatio != nil {
-		p.NearHeight = *ov.CloseHeightRatio
-	}
-	if ov.MaxThrottle != nil {
-		p.MaxThrottle = *ov.MaxThrottle
-	}
-	if ov.PitchGain != nil {
-		p.PitchGain = *ov.PitchGain
-	}
-	if ov.PitchStep != nil {
-		p.PitchStep = *ov.PitchStep
-	}
-	if ov.PitchMaxDegPerSec != nil {
-		p.PitchMaxDegPerSec = *ov.PitchMaxDegPerSec
-	}
-	if ov.PitchMin != nil {
-		p.MinPitch = *ov.PitchMin
-	}
-	if ov.PitchMax != nil {
-		p.MaxPitch = *ov.PitchMax
-	}
+	setIf(&p.FrameW, ov.FrameW)
+	setIf(&p.FrameH, ov.FrameH)
+	setIf(&p.MinScore, ov.MinScore)
+	setIf(&p.MinHeight, ov.MinHeightRatio)
+	setIf(&p.Deadzone, ov.Deadzone)
+	setIf(&p.VertDeadzone, ov.VertDeadzone)
+	setIf(&p.TurnGain, ov.TurnGain)
+	setIf(&p.TurnKd, ov.TurnKd)
+	setIf(&p.MaxTurn, ov.MaxTurn)
+	setIf(&p.FarHeight, ov.FarHeightRatio)
+	setIf(&p.NearHeight, ov.CloseHeightRatio)
+	setIf(&p.MaxThrottle, ov.MaxThrottle)
+	setIf(&p.PitchGain, ov.PitchGain)
+	setIf(&p.PitchStep, ov.PitchStep)
+	setIf(&p.PitchMaxDegPerSec, ov.PitchMaxDegPerSec)
+	setIf(&p.MinPitch, ov.PitchMin)
+	setIf(&p.MaxPitch, ov.PitchMax)
 	if ov.PitchLevel != nil {
 		p.LevelPitch = *ov.PitchLevel
 		p.ForwardPitch = *ov.PitchLevel
@@ -109,24 +81,12 @@ func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	if ov.PitchSign != nil {
 		p.PitchSign = float64(*ov.PitchSign)
 	}
-	if ov.CamHeightMM != nil {
-		p.CamHeightMM = *ov.CamHeightMM
-	}
-	if ov.PersonHeightMM != nil {
-		p.PersonHeightMM = *ov.PersonHeightMM
-	}
-	if ov.TorsoCenterMM != nil {
-		p.TorsoCenterMM = *ov.TorsoCenterMM
-	}
-	if ov.VFOVDeg != nil {
-		p.VFOVDeg = *ov.VFOVDeg
-	}
-	if ov.DisagreeRatio != nil {
-		p.DisagreeRatio = *ov.DisagreeRatio
-	}
-	if ov.MinPitchDeg != nil {
-		p.MinPitchDeg = *ov.MinPitchDeg
-	}
+	setIf(&p.CamHeightMM, ov.CamHeightMM)
+	setIf(&p.PersonHeightMM, ov.PersonHeightMM)
+	setIf(&p.TorsoCenterMM, ov.TorsoCenterMM)
+	setIf(&p.VFOVDeg, ov.VFOVDeg)
+	setIf(&p.DisagreeRatio, ov.DisagreeRatio)
+	setIf(&p.MinPitchDeg, ov.MinPitchDeg)
 	if ov.HoldMs != nil {
 		p.LostAfter = time.Duration(*ov.HoldMs * float64(time.Millisecond))
 	}

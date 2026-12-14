@@ -24,8 +24,7 @@ func runSerialLink(ctx context.Context, conn *transport.Conn, latest *capture.Sl
 		_ = sendOffboardStop(conn)
 		return err
 	}
-	var prev follow.Command
-	var lastDrive, lastPing, lastGimbal time.Time
+	var sched follow.LinkSched
 	var lastTelAt time.Time
 	var lastSonarLog uint16 = 0xFFFF
 	grace := time.Now().Add(400 * time.Millisecond)
@@ -45,49 +44,31 @@ func runSerialLink(ctx context.Context, conn *transport.Conn, latest *capture.Sl
 			cmd, _ = latest.Load()
 		}
 		now := time.Now()
-		before := prev
-
-		sinceDrive := now.Sub(lastDrive)
-		if lastDrive.IsZero() {
-			sinceDrive = follow.DrivePeriod
-		}
-		if follow.ShouldSendDrive(before, cmd, sinceDrive) {
+		sendDrive, sendGimbal, sendPing := sched.Step(now, cmd)
+		if sendDrive {
 			if err := conn.Send(protocol.DriveFrame(conn.NextSeq(), cmd.Throttle, cmd.Turn)); err != nil {
 				_ = sendOffboardStop(conn)
 				return err
 			}
-			lastDrive = now
 		}
-
-		sinceGimbal := now.Sub(lastGimbal)
-		if lastGimbal.IsZero() {
-			sinceGimbal = follow.DrivePeriod
-		}
-		if follow.ShouldSendGimbal(before, cmd, sinceGimbal) {
+		if sendGimbal {
+			pitch, yaw, dual := cmd.GimbalAngles()
 			var f protocol.Frame
-			if cmd.YawSet {
-				pitch := cmd.Pitch
-				if !cmd.PitchSet {
-					pitch = 90
-				}
-				f = protocol.GimbalFrame(conn.NextSeq(), pitch, cmd.Yaw)
+			if dual {
+				f = protocol.GimbalFrame(conn.NextSeq(), pitch, yaw)
 			} else {
-				f = protocol.PitchFrame(conn.NextSeq(), cmd.Pitch)
+				f = protocol.PitchFrame(conn.NextSeq(), pitch)
 			}
 			if err := conn.Send(f); err != nil {
 				_ = sendOffboardStop(conn)
 				return err
 			}
-			lastGimbal = now
 		}
-
-		prev = cmd
-		if lastPing.IsZero() || follow.ShouldSendPing(now.Sub(lastPing)) {
+		if sendPing {
 			if err := conn.Send(protocol.PingFrame(conn.NextSeq())); err != nil {
 				_ = sendOffboardStop(conn)
 				return err
 			}
-			lastPing = now
 		}
 		if err := drainTelemetry(conn, grace, &lastTelAt, &lastSonarLog); err != nil {
 			_ = sendOffboardStop(conn)

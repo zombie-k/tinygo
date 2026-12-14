@@ -39,18 +39,6 @@ type Detector struct {
 	topK          int                  // 最终保留的最高分人脸框上限
 }
 
-// New 直接加载 UltraFace ONNX 模型并创建检测器（不经过自动路由）。
-func New(modelPath, sharedLib string) (*Detector, error) {
-	if err := detect.EnsureORT(sharedLib); err != nil {
-		return nil, err
-	}
-	inputs, outputs, err := detect.InspectModelIO(modelPath)
-	if err != nil {
-		return nil, err
-	}
-	return newFromIO(modelPath, inputs, outputs)
-}
-
 func newFromIO(modelPath string, inputs, outputs []ort.InputOutputInfo) (*Detector, error) {
 	layout, err := ParseLayout(detect.ToTensorIOs(inputs), detect.ToTensorIOs(outputs))
 	if err != nil {

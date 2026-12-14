@@ -44,15 +44,7 @@ func drawDecisionOverlay(
 	cxImg, cyImg := w/2, h/2
 
 	// 1. 绘制水平/垂直死区矩形与图像中心十字线
-	hDZ, vDZ := p.Deadzone, p.VertDeadzone
-	if p.YawEnabled && p.GimbalDeadzone > 0 {
-		if p.GimbalDeadzone > hDZ {
-			hDZ = p.GimbalDeadzone
-		}
-		if p.GimbalDeadzone > vDZ {
-			vDZ = p.GimbalDeadzone
-		}
-	}
+	hDZ, vDZ := p.EffectiveDeadzone()
 	dzW := int(math.Round(hDZ * float64(w) / 2.0))
 	dzH := int(math.Round(vDZ * float64(h) / 2.0))
 	gocv.Rectangle(img, image.Rect(cxImg-dzW, cyImg-dzH, cxImg+dzW, cyImg+dzH), colDeadzone, 1)
@@ -72,7 +64,7 @@ func drawDecisionOverlay(
 		}
 		gocv.Rectangle(img, rect, col, 1)
 		lbl := fmt.Sprintf("#%d %.2f h=%.0f%%", i, b.Score, b.H/float64(h)*100)
-		gocv.PutText(img, lbl, image.Pt(rect.Min.X, maxInt(16, rect.Min.Y-4)),
+		gocv.PutText(img, lbl, image.Pt(rect.Min.X, max(16, rect.Min.Y-4)),
 			gocv.FontHersheySimplex, 0.42, col, 1)
 	}
 
@@ -103,7 +95,7 @@ func drawDecisionOverlay(
 
 		lbl := fmt.Sprintf("[%s] %.2f h=%.0f%% dx=%+.2f dy=%+.2f",
 			tag, sel.Score, dec.HeightRatio*100, dec.HorizErr, dec.VertErr)
-		gocv.PutText(img, lbl, image.Pt(rect.Min.X, maxInt(20, rect.Min.Y-8)),
+		gocv.PutText(img, lbl, image.Pt(rect.Min.X, max(20, rect.Min.Y-8)),
 			gocv.FontHersheySimplex, 0.50, col, 2)
 	}
 
@@ -170,23 +162,9 @@ func drawDecisionOverlay(
 }
 
 func boxToRect(b follow.Box, w, h int) image.Rectangle {
-	x0 := maxInt(0, int(math.Floor(b.X)))
-	y0 := maxInt(0, int(math.Floor(b.Y)))
-	x1 := minInt(w-1, int(math.Ceil(b.X+b.W)))
-	y1 := minInt(h-1, int(math.Ceil(b.Y+b.H)))
+	x0 := max(0, int(math.Floor(b.X)))
+	y0 := max(0, int(math.Floor(b.Y)))
+	x1 := min(w-1, int(math.Ceil(b.X+b.W)))
+	y1 := min(h-1, int(math.Ceil(b.Y+b.H)))
 	return image.Rect(x0, y0, x1, y1)
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

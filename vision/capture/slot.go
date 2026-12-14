@@ -1,8 +1,8 @@
 // Package capture 提供与具体视觉业务解耦的通用采集管线：
 //   - Slot[T]：容量为 1 的线程安全最新值槽（零排队延迟）；
 //   - FrameSlot：单生产者/单消费者无撕裂三缓冲帧槽（输出 detect.RawFrame）；
-//   - NormalizeRotateDeg / RotateImage / RotateMat：0/90/180/270° 旋转（倒装/侧装摄像头）；
-//   - CaptureLatest / CaptureLatestWithRotate（//go:build ort）：OpenCV 实时采图协程。
+//   - NormalizeRotateDeg / RotateMat：0/90/180/270° 旋转（倒装/侧装摄像头）；
+//   - CaptureLatestWithRotate（//go:build ort）：OpenCV 实时采图协程。
 package capture
 
 import (

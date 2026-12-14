@@ -17,22 +17,11 @@ import (
 
 func testORTLibPath(t *testing.T) string {
 	t.Helper()
-	var rel string
-	switch runtime.GOOS {
-	case "windows":
-		rel = "../../lib/onnxruntime/onnxruntime.dll"
-	case "linux":
-		switch runtime.GOARCH {
-		case "amd64":
-			rel = "../../lib/onnxruntime/libonnxruntime_x64.so.1.22.0"
-		case "arm64":
-			rel = "../../lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0"
-		}
-	}
+	rel := detect.DefaultORTLib()
 	if rel == "" {
 		t.Skipf("no bundled onnxruntime library for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
-	abs, err := filepath.Abs(rel)
+	abs, err := filepath.Abs(filepath.Join("../..", rel))
 	if err != nil {
 		t.Skip(err)
 	}

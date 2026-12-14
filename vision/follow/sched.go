@@ -37,12 +37,62 @@ func ShouldSendGimbal(prev, next Command, sinceGimbal time.Duration) bool {
 	return sinceGimbal >= DrivePeriod
 }
 
-// ShouldSendPitch 是单轴俯仰判定的语义别名，兼容既有调用与单测。
-func ShouldSendPitch(prev, next Command, sincePitch time.Duration) bool {
-	return ShouldSendGimbal(prev, next, sincePitch)
-}
-
 // ShouldSendPing 到了探活周期就发送。返回 true 不表示链路被续命。
 func ShouldSendPing(sincePing time.Duration) bool {
 	return sincePing >= PingPeriod
+}
+
+// LinkSched 跟踪串口链路的上一拍指令与各帧最后发送时刻，统一驾驶/云台/探活节拍判定。
+type LinkSched struct {
+	prev       Command
+	lastDrive  time.Time
+	lastGimbal time.Time
+	lastPing   time.Time
+}
+
+// Reset 清空历史指令与计时器，用于重新进入 Offboard 控制链路时立即触发首帧下发。
+func (s *LinkSched) Reset() {
+	*s = LinkSched{}
+}
+
+// Step 按当前时刻与目标指令判定本拍需要下发的帧类别，并推进内部节拍状态。
+func (s *LinkSched) Step(now time.Time, cmd Command) (sendDrive, sendGimbal, sendPing bool) {
+	sinceDrive := DrivePeriod
+	if !s.lastDrive.IsZero() {
+		sinceDrive = now.Sub(s.lastDrive)
+	}
+	if ShouldSendDrive(s.prev, cmd, sinceDrive) {
+		sendDrive = true
+		s.lastDrive = now
+	}
+
+	sinceGimbal := DrivePeriod
+	if !s.lastGimbal.IsZero() {
+		sinceGimbal = now.Sub(s.lastGimbal)
+	}
+	if ShouldSendGimbal(s.prev, cmd, sinceGimbal) {
+		sendGimbal = true
+		s.lastGimbal = now
+	}
+
+	s.prev = cmd
+
+	if s.lastPing.IsZero() || ShouldSendPing(now.Sub(s.lastPing)) {
+		sendPing = true
+		s.lastPing = now
+	}
+	return sendDrive, sendGimbal, sendPing
+}
+
+// GimbalAngles 返回下发给固件的云台目标角与是否使用双轴帧（YawSet 为真时 dual=true，
+// 且未置位 PitchSet 时回退水平基准 90°，避免把零值当成机械端点）。
+func (c Command) GimbalAngles() (pitch, yaw int, dual bool) {
+	if c.YawSet {
+		pitch = c.Pitch
+		if !c.PitchSet {
+			pitch = 90
+		}
+		return pitch, c.Yaw, true
+	}
+	return c.Pitch, c.Yaw, false
 }

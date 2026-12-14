@@ -16,29 +16,11 @@ func horizontalRawErr(p Params, b Box) float64 {
 	return clamp(err, -1, 1)
 }
 
-// horizontalErr 返回经单阈值死区裁切后的归一化水平误差 [-1, 1]（右为正）。
-func horizontalErr(p Params, b Box) float64 {
-	err := horizontalRawErr(p, b)
-	if math.Abs(err) < p.Deadzone {
-		return 0
-	}
-	return err
-}
-
 // verticalRawErr 计算未经过死区的归一化垂直误差 [-1, 1]（人在画面中线下方为正）。
 func verticalRawErr(p Params, b Box) float64 {
 	cy := b.Y + b.H/2
 	verr := (cy - p.FrameH/2) / (p.FrameH / 2)
 	return clamp(verr, -1, 1)
-}
-
-// verticalErr 返回经单阈值死区裁切后的归一化垂直误差（主流程使用施密特滞回）。
-func verticalErr(p Params, b Box) float64 {
-	verr := verticalRawErr(p, b)
-	if math.Abs(verr) < p.VertDeadzone {
-		return 0
-	}
-	return verr
 }
 
 // throttleFromHeight 把框高比线性映射到 [0, MaxThrottle]。
@@ -73,20 +55,6 @@ func predictBox(prev Box, vcx, vcy, vw, vh, dt, frameW, frameH float64) Box {
 		h = prev.H
 	}
 	return detect.ClipBox(Box{X: cx - w/2, Y: cy - h/2, W: w, H: h, Score: prev.Score}, frameW, frameH)
-}
-
-// distancesDisagree 比较俯仰三角估距与针孔框高估距；相对差超 DisagreeRatio 返回真。
-func distancesDisagree(p Params, pitch int, boxH float64) bool {
-	dp, okP := pitchDistanceMM(p, pitch)
-	db, okB := boxDistanceMM(p, boxH)
-	if !okP || !okB || db <= 0 {
-		return false
-	}
-	return math.Abs(dp-db)/db > p.DisagreeRatio
-}
-
-func pitchDistanceMM(p Params, pitch int) (float64, bool) {
-	return pitchDistanceMMWithCenterY(p, pitch, p.FrameH/2)
 }
 
 // pitchDistanceMMWithCenterY 在舵机俯仰角基础上叠加框中心像素纵向残差角，

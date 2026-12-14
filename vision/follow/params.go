@@ -207,3 +207,14 @@ func (p Params) TrackMode() TrackMode {
 	}
 	return TrackCascade
 }
+
+// EffectiveDeadzone 返回当前模式下实际生效的水平与垂直死区半径（归一化到 [0, 1]）。
+// 启用二维云台且配置了更大的 GimbalDeadzone 时，双方向同步展开至 GimbalDeadzone。
+func (p Params) EffectiveDeadzone() (hDZ, vDZ float64) {
+	hDZ, vDZ = p.Deadzone, p.VertDeadzone
+	if p.YawEnabled && p.GimbalDeadzone > 0 {
+		hDZ = max(hDZ, p.GimbalDeadzone)
+		vDZ = max(vDZ, p.GimbalDeadzone)
+	}
+	return hDZ, vDZ
+}

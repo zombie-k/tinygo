@@ -282,8 +282,8 @@ func TestGimbalDerivativeDampingBrakesApproach(t *testing.T) {
 	trNoD.Update(t0.Add(50*time.Millisecond), []Box{b2})
 	trWithD.Update(t0.Add(50*time.Millisecond), []Box{b2})
 
-	if trWithD.yawF >= trNoD.yawF {
-		t.Fatalf("expected YawKd to brake approach: withD=%.3f >= noD=%.3f", trWithD.yawF, trNoD.yawF)
+	if trWithD.yaw.angleF >= trNoD.yaw.angleF {
+		t.Fatalf("expected YawKd to brake approach: withD=%.3f >= noD=%.3f", trWithD.yaw.angleF, trNoD.yaw.angleF)
 	}
 }
 
@@ -299,8 +299,8 @@ func TestTrackerUpdateParamsPreservesLockAndGimbal(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		tr.UpdateDebug(t0.Add(time.Duration(i*50)*time.Millisecond), []Box{b})
 	}
-	yawBefore := tr.yawF
-	pitchBefore := tr.pitchF
+	yawBefore := tr.yaw.angleF
+	pitchBefore := tr.pitch.angleF
 	if yawBefore == float64(p.ForwardYaw) || pitchBefore == float64(p.ForwardPitch) {
 		t.Fatalf("expected gimbal to move off center before tuning: yaw=%.2f pitch=%.2f", yawBefore, pitchBefore)
 	}
@@ -309,8 +309,8 @@ func TestTrackerUpdateParamsPreservesLockAndGimbal(t *testing.T) {
 	p.YawGain = 80
 	p.PitchGain = 60
 	tr.UpdateParams(p)
-	if tr.yawF != yawBefore || tr.pitchF != pitchBefore {
-		t.Fatalf("UpdateParams reset gimbal: before=(%.2f,%.2f) after=(%.2f,%.2f)", yawBefore, pitchBefore, tr.yawF, tr.pitchF)
+	if tr.yaw.angleF != yawBefore || tr.pitch.angleF != pitchBefore {
+		t.Fatalf("UpdateParams reset gimbal: before=(%.2f,%.2f) after=(%.2f,%.2f)", yawBefore, pitchBefore, tr.yaw.angleF, tr.pitch.angleF)
 	}
 	_, dec := tr.UpdateDebug(t0.Add(200*time.Millisecond), []Box{b})
 	if !dec.TrackLocked {

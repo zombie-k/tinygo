@@ -15,7 +15,10 @@
 //   - //go:build ort 文件：仅在链接 libonnxruntime.so 时编译。
 package detect
 
-import "image"
+import (
+	"image"
+	"runtime"
+)
 
 // Kind 标识一个视觉检测器插件类型（如 "yolo"、"ultraface"）。
 type Kind string
@@ -89,4 +92,21 @@ type Detector interface {
 
 	// Close 幂等释放推理会话与底层张量资源。
 	Close() error
+}
+
+// DefaultORTLib 返回当前宿主机平台对应的仓库内置 ONNX Runtime 动态库相对路径；
+// 未知平台返回空字符串。
+func DefaultORTLib() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "lib/onnxruntime/onnxruntime.dll"
+	case "linux":
+		switch runtime.GOARCH {
+		case "amd64":
+			return "lib/onnxruntime/libonnxruntime_x64.so.1.22.0"
+		case "arm64":
+			return "lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0"
+		}
+	}
+	return ""
 }

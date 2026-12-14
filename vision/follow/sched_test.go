@@ -61,3 +61,54 @@ func TestShouldSendPing(t *testing.T) {
 		t.Fatal("200ms")
 	}
 }
+
+func TestLinkSchedAndGimbalAngles(t *testing.T) {
+	var s LinkSched
+	t0 := time.Unix(1000, 0)
+	cmd := Command{Throttle: 20, PitchSet: true, Pitch: 85}
+
+	// 首拍应立刻下发驾驶、云台与探活帧
+	d, g, p := s.Step(t0, cmd)
+	if !d || !g || !p {
+		t.Fatalf("first step = (%v,%v,%v), want (true,true,true)", d, g, p)
+	}
+	// 50ms 后同指令不应重发任何帧
+	d, g, p = s.Step(t0.Add(50*time.Millisecond), cmd)
+	if d || g || p {
+		t.Fatalf("50ms same = (%v,%v,%v), want (false,false,false)", d, g, p)
+	}
+	// 70ms 仅云台变化：仅发云台帧，不强制发驾驶帧
+	cmd2 := cmd
+	cmd2.Pitch = 82
+	d, g, p = s.Step(t0.Add(70*time.Millisecond), cmd2)
+	if d || !g || p {
+		t.Fatalf("70ms pitch change = (%v,%v,%v), want (false,true,false)", d, g, p)
+	}
+	// 100ms 到达 DrivePeriod：补发驾驶帧，云台刚发过 30ms 不重发，探活未到 200ms 不发
+	d, g, p = s.Step(t0.Add(100*time.Millisecond), cmd2)
+	if !d || g || p {
+		t.Fatalf("100ms drive refresh = (%v,%v,%v), want (true,false,false)", d, g, p)
+	}
+	// 200ms：驾驶与探活到期，云台距 70ms 已过 130ms 也到期
+	d, g, p = s.Step(t0.Add(200*time.Millisecond), cmd2)
+	if !d || !g || !p {
+		t.Fatalf("200ms all due = (%v,%v,%v), want (true,true,true)", d, g, p)
+	}
+	// Reset 后未置位云台角时仅发驾驶与探活
+	s.Reset()
+	d, g, p = s.Step(t0.Add(210*time.Millisecond), Command{Throttle: 10})
+	if !d || g || !p {
+		t.Fatalf("after reset unset gimbal = (%v,%v,%v), want (true,false,true)", d, g, p)
+	}
+
+	// GimbalAngles：单轴俯仰 / 双轴含 PitchSet / 双轴缺 PitchSet 回退 90°
+	if pitch, yaw, dual := (Command{PitchSet: true, Pitch: 82}).GimbalAngles(); pitch != 82 || yaw != 0 || dual {
+		t.Fatalf("single axis = (%d,%d,%v), want (82,0,false)", pitch, yaw, dual)
+	}
+	if pitch, yaw, dual := (Command{PitchSet: true, Pitch: 82, YawSet: true, Yaw: 105}).GimbalAngles(); pitch != 82 || yaw != 105 || !dual {
+		t.Fatalf("dual axis = (%d,%d,%v), want (82,105,true)", pitch, yaw, dual)
+	}
+	if pitch, yaw, dual := (Command{YawSet: true, Yaw: 105}).GimbalAngles(); pitch != 90 || yaw != 105 || !dual {
+		t.Fatalf("dual fallback pitch = (%d,%d,%v), want (90,105,true)", pitch, yaw, dual)
+	}
+}

@@ -21,7 +21,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"time"
 
@@ -35,28 +34,13 @@ import (
 	"gocv.io/x/gocv"
 )
 
-func defaultORT() string {
-	switch runtime.GOOS {
-	case "windows":
-		return "lib/onnxruntime/onnxruntime.dll"
-	case "linux":
-		switch runtime.GOARCH {
-		case "amd64":
-			return "lib/onnxruntime/libonnxruntime_x64.so.1.22.0"
-		case "arm64":
-			return "lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0"
-		}
-	}
-	return ""
-}
-
 func main() {
 	camera := flag.String("camera", "0", "摄像头设备号（如 0）或 GStreamer 管道")
 	video := flag.String("video", "", "离线视频文件路径（设置后优先于 -camera，适合复现调参）")
 	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270（摄像头倒装填 180）")
 	detectorKind := flag.String("detector", "auto", "检测器插件：auto（按 ONNX 形状自动识别）/ yolo / ultraface")
 	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径（如 vision/models/yolo/yolov8n-320.onnx 或 vision/models/ultraface/version-RFB-320.onnx）")
-	ortLib := flag.String("ort", defaultORT(), "libonnxruntime.so 路径")
+	ortLib := flag.String("ort", detect.DefaultORTLib(), "libonnxruntime.so 路径")
 	trackModeFlag := flag.String("track-mode", "chassis", "跟踪模式：chassis（单轴俯仰+底盘直追）/ gimbal（纯二维云台，底盘静止）/ cascade（二维云台内环+底盘串级外环）")
 	yawSign := flag.Float64("yaw-sign", 1, "水平云台舵机方向符号：+1 或 -1")
 	pitchSign := flag.Float64("pitch-sign", 1, "俯仰云台舵机方向符号：+1 或 -1")
@@ -350,17 +334,11 @@ func main() {
 					cmd.Throttle, cmd.Turn, cmd.Pitch, cmd.Yaw, dec.YawOffsetDeg, dec.BoxDistMM, dec.PitchDistMM, inferMs, fps)
 			} else {
 				if videoCap == nil {
-					matType := gocv.MatTypeCV8UC3
-					if raw.Ch == 4 {
-						matType = gocv.MatTypeCV8UC4
-					}
-					m, err := gocv.NewMatFromBytes(raw.H, raw.W, matType, raw.Pix)
+					cloned, err := capture.FrameToMat(raw)
 					if err != nil {
 						fmt.Fprintf(os.Stderr, "preview: mat convert error: %v\n", err)
 						break
 					}
-					cloned := m.Clone()
-					_ = m.Close()
 					if hasLiveDisplay {
 						_ = liveDisplay.Close()
 					}

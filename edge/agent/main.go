@@ -15,11 +15,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"runtime"
 	"syscall"
 	"time"
 
 	"github.com/zombie-k/tinygo/pkg/transport"
+	"github.com/zombie-k/tinygo/vision/detect"
 )
 
 // visionConfig 统一承载视觉插件参数（ort 与 !ort 构建共享定义）。
@@ -42,21 +42,6 @@ type visionRunner interface {
 	Close() error
 }
 
-func defaultORT() string {
-	switch runtime.GOOS {
-	case "windows":
-		return "lib/onnxruntime/onnxruntime.dll"
-	case "linux":
-		switch runtime.GOARCH {
-		case "amd64":
-			return "lib/onnxruntime/libonnxruntime_x64.so.1.22.0"
-		case "arm64":
-			return "lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0"
-		}
-	}
-	return ""
-}
-
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -74,7 +59,7 @@ func run() error {
 	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270")
 	detectorKind := flag.String("detector", "auto", "检测器：auto / yolo / ultraface")
 	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径")
-	ortLib := flag.String("ort", defaultORT(), "libonnxruntime 路径")
+	ortLib := flag.String("ort", detect.DefaultORTLib(), "libonnxruntime 路径")
 	trackMode := flag.String("track-mode", "gimbal", "视觉跟踪模式：chassis / gimbal / cascade")
 	yawSign := flag.Float64("yaw-sign", 1, "水平云台方向符号：+1 或 -1")
 	pitchSign := flag.Float64("pitch-sign", 1, "俯仰云台方向符号：+1 或 -1")

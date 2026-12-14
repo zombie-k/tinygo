@@ -262,11 +262,6 @@ func (s *throttleSlewLimiter) resetToZero() {
 	s.val = 0
 }
 
-func (s *throttleSlewLimiter) resetUninitialized() {
-	s.initialized = false
-	s.val = 0
-}
-
 func (s *throttleSlewLimiter) apply(target int8, dt, maxAccelPerSec, maxDecelPerSec float64, maxThrottle int8) int8 {
 	t := float64(target)
 	// 安全铁律：目标油门为 0（太近 / VETO / 停车）必须立刻归零，绝不延迟刹车。

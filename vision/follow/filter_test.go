@@ -227,8 +227,8 @@ func TestNaNBoxAndBackwardTimestampSafe(t *testing.T) {
 	tr.Update(t0, []Box{validBox})
 	nanBox := Box{X: math.NaN(), Y: 100, W: 60, H: 120, Score: 0.95}
 	cmd := tr.Update(t0.Add(50*time.Millisecond), []Box{nanBox})
-	if math.IsNaN(tr.pitchF) || math.IsNaN(tr.yawF) || cmd.Pitch < p.MinPitch || cmd.Pitch > p.MaxPitch {
-		t.Fatalf("NaN box poisoned tracker: pitchF=%v yawF=%v cmd=%+v", tr.pitchF, tr.yawF, cmd)
+	if math.IsNaN(tr.pitch.angleF) || math.IsNaN(tr.yaw.angleF) || cmd.Pitch < p.MinPitch || cmd.Pitch > p.MaxPitch {
+		t.Fatalf("NaN box poisoned tracker: pitchF=%v yawF=%v cmd=%+v", tr.pitch.angleF, tr.yaw.angleF, cmd)
 	}
 
 	// 时间戳回跳（早于 lastSeen）+ 丢目标：不得锁死在 HOLD 重放旧油门，必须立即归零

@@ -29,8 +29,6 @@ const Kind detect.Kind = "ultraface"
 const (
 	// PixelMean 是 UltraFace 训练与推理统一的像素均值（RGB 三通道均为 127.0）。
 	PixelMean float32 = 127.0
-	// PixelStd 是 UltraFace 训练与推理统一的像素标准差（128.0）。
-	PixelStd float32 = 128.0
 	// PixelInvStd 是 1 / 128.0，内层循环用乘法替代除法降低 CPU 开销。
 	PixelInvStd float32 = 1.0 / 128.0
 

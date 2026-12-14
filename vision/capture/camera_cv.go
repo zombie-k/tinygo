@@ -12,12 +12,6 @@ import (
 	"gocv.io/x/gocv"
 )
 
-// DefaultCamera 默认用 V4L2 设备 0（libcamera-v4l2 常见）。OpenCV 带 GStreamer 时
-// 可改 -camera 为下列管道字符串：
-//
-//	libcamerasrc ! video/x-raw,width=640,height=480,framerate=15/1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1
-const DefaultCamera = "0"
-
 // RotateMat 将 OpenCV Mat 按顺时针 deg（0/90/180/270）旋转到预分配的 dst 并返回结果 Mat。
 // deg=0 时直接返回 src，不做拷贝；复用 dst 可避免热路径每帧分配 Mat。
 func RotateMat(src gocv.Mat, dst *gocv.Mat, deg int) (gocv.Mat, error) {
@@ -86,13 +80,36 @@ func CopyMatIntoFrame(m gocv.Mat, dst *detect.RawFrame) bool {
 	return true
 }
 
-// CaptureLatest 不停读摄像头，把最新一帧原始 BGR 写入无撕裂三缓冲 FrameSlot。
-func CaptureLatest(ctx context.Context, camera string, dst *FrameSlot) error {
-	return CaptureLatestWithRotate(ctx, camera, 0, dst)
+// FrameToMat 将紧凑存储的 BGR/BGRA detect.RawFrame 拷贝为拥有独立底层内存的 gocv.Mat。
+// 返回的 Mat 不借用 raw.Pix（可安全跨越 FrameSlot 缓冲复用生命周期），由调用方负责 Close。
+func FrameToMat(raw detect.RawFrame) (gocv.Mat, error) {
+	if raw.W <= 0 || raw.H <= 0 || (raw.Ch != 3 && raw.Ch != 4) {
+		return gocv.Mat{}, fmt.Errorf("capture: invalid frame geometry %dx%d ch=%d", raw.W, raw.H, raw.Ch)
+	}
+	rowBytes := raw.W * raw.Ch
+	if raw.Stride > 0 && raw.Stride != rowBytes {
+		return gocv.Mat{}, fmt.Errorf("capture: unsupported frame stride %d (want %d)", raw.Stride, rowBytes)
+	}
+	need := raw.H * rowBytes
+	if len(raw.Pix) < need {
+		return gocv.Mat{}, fmt.Errorf("capture: frame buffer too short (%d < %d)", len(raw.Pix), need)
+	}
+	matType := gocv.MatTypeCV8UC3
+	if raw.Ch == 4 {
+		matType = gocv.MatTypeCV8UC4
+	}
+	// NewMatFromBytes 仅零拷贝借用 raw.Pix，立即 Clone 并释放临时头，保证返回 Mat 独立持有 C++ 内存。
+	view, err := gocv.NewMatFromBytes(raw.H, raw.W, matType, raw.Pix[:need])
+	if err != nil {
+		return gocv.Mat{}, err
+	}
+	owned := view.Clone()
+	_ = view.Close()
+	return owned, nil
 }
 
-// CaptureLatestWithRotate 在 CaptureLatest 基础上支持对采集画面做顺时针 0/90/180/270° 旋转，
-// 用于摄像头倒装（rotateDeg=180）或侧装场景，在进入推理前先将画面转正。
+// CaptureLatestWithRotate 不停读摄像头，按顺时针 0/90/180/270° 旋转画面后写入无撕裂三缓冲 FrameSlot，
+// 用于摄像头正装（0°）、倒装（180°）或侧装场景，在进入推理前先将画面转正。
 func CaptureLatestWithRotate(ctx context.Context, camera string, rotateDeg int, dst *FrameSlot) error {
 	normDeg, err := NormalizeRotateDeg(rotateDeg)
 	if err != nil {
