@@ -27,6 +27,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -51,15 +52,7 @@ func main() {
 	led.High()
 	demo.InitUART()
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
+	_, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
 
 	m := motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
@@ -76,7 +69,7 @@ func main() {
 	})
 	m.Stop()
 
-	banner(disp, "MOTOR CALIB", "LIFT WHEELS!", "edit calib@", "top of main.go")
+	exoled.Banner(disp, "MOTOR CALIB", "LIFT WHEELS!", "edit calib@", "top of main.go")
 	demo.WriteLine("[motor_calib] LIFT WHEELS — TB6612 polarity/deadzone")
 	printCalib()
 	countdown(disp, led, 5)
@@ -106,26 +99,26 @@ func main() {
 		// 5) 死区爬行
 		for _, s := range []int16{1, 2, 3, 5, 8} {
 			runPhase(disp, led, m, "5 crawl", s, s,
-				"speed="+itoa(int(s)), "note min crawl", 1800)
+				"speed="+textfmt.Itoa(int(s)), "note min crawl", 1800)
 		}
 
 		m.Stop()
-		banner(disp, "PASS DONE", "copy calib to", "akeman/arcade", "config.go")
+		exoled.Banner(disp, "PASS DONE", "copy calib to", "akeman/arcade", "config.go")
 		demo.WriteLine("[motor_calib] cycle done — reflash after editing calib")
 		printCalib()
 		demo.WriteLine("var motorCalib = motor.Calib{")
 		demo.WriteLine("  InvertLeft:  " + boolStr(calib.InvertLeft) + ",")
 		demo.WriteLine("  InvertRight: " + boolStr(calib.InvertRight) + ",")
 		demo.WriteLine("  SwapLR:      " + boolStr(calib.SwapLR) + ",")
-		demo.WriteLine("  Deadzone:    " + itoa(int(calib.Deadzone)) + ",")
+		demo.WriteLine("  Deadzone:    " + textfmt.Itoa(int(calib.Deadzone)) + ",")
 		demo.WriteLine("}")
 		time.Sleep(4 * time.Second)
 	}
 }
 
 func runPhase(disp *oled.Device, led machine.Pin, m *motor.TB6612, title string, left, right int16, hint1, hint2 string, ms int) {
-	banner(disp, title, "L="+i16toa(left)+" R="+i16toa(right), hint1, hint2)
-	demo.WriteLine("[motor_calib] " + title + " L=" + i16toa(left) + " R=" + i16toa(right) + " | " + hint1)
+	exoled.Banner(disp, title, "L="+textfmt.Itoa(int(left))+" R="+textfmt.Itoa(int(right)), hint1, hint2)
+	demo.WriteLine("[motor_calib] " + title + " L=" + textfmt.Itoa(int(left)) + " R=" + textfmt.Itoa(int(right)) + " | " + hint1)
 	led.High()
 	m.SetSpeed(left, right)
 	time.Sleep(time.Duration(ms) * time.Millisecond)
@@ -136,7 +129,7 @@ func runPhase(disp *oled.Device, led machine.Pin, m *motor.TB6612, title string,
 
 func countdown(disp *oled.Device, led machine.Pin, sec int) {
 	for i := sec; i > 0; i-- {
-		banner(disp, "START IN", itoa(i)+" s", "LIFT WHEELS", "STBY=hw pullup")
+		exoled.Banner(disp, "START IN", textfmt.Itoa(i)+" s", "LIFT WHEELS", "STBY=hw pullup")
 		demo.WriteKV("[motor_calib] start in", i)
 		led.Set(!led.Get())
 		time.Sleep(time.Second)
@@ -147,21 +140,8 @@ func printCalib() {
 	demo.WriteLine("[motor_calib] Calib InvertL=" + boolStr(calib.InvertLeft) +
 		" InvertR=" + boolStr(calib.InvertRight) +
 		" SwapLR=" + boolStr(calib.SwapLR) +
-		" Deadzone=" + itoa(int(calib.Deadzone)))
+		" Deadzone=" + textfmt.Itoa(int(calib.Deadzone)))
 }
-
-func banner(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
-	disp.Flush()
-}
-
-func itoa(v int) string { return textfmt.Itoa(v) }
-
-func i16toa(v int16) string { return itoa(int(v)) }
 
 func boolStr(v bool) string {
 	if v {

@@ -15,7 +15,7 @@
 //	               （旧 bug：每帧立刻 Abort → 屏永远停在上一阶段）
 //	 8 Live        持续 preempt 循环（板测可长时间挂机）
 //
-//		./firmware/examples/oled/flash.sh
+//		./scripts/flash.sh ./firmware/examples/oled
 package main
 
 import (
@@ -25,6 +25,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -46,15 +47,7 @@ func main() {
 	led.High()
 
 	log("oled: boot; RecoverI2C + Init")
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	disp = oled.New(i2c, 0x3C)
-	disp.Init() // 内部 Flush 黑屏
+	_, disp = exoled.InitI2C(pins.I2CSCL, pins.I2CSDA) // 内部 Flush 黑屏
 	log("oled: init OK; DMA+dblbuf; control>display")
 
 	phaseFlush()
@@ -72,13 +65,13 @@ func main() {
 func phaseFlush() {
 	log("phase1 Flush: begin")
 	for n := 0; n < 16; n++ {
-		draw("phase1 Flush", "n="+itoa(n), "blocking", "must tick")
+		exoled.Show(disp, "phase1 Flush", "n="+textfmt.Itoa(n), "blocking", "must tick")
 		disp.Flush()
 		if disp.Busy() {
 			fail("phase1: Busy after Flush")
 		}
 		blink()
-		log("p1 n=" + itoa(n) + " busy=" + yn(disp.Busy()))
+		log("p1 n=" + textfmt.Itoa(n) + " busy=" + yn(disp.Busy()))
 		time.Sleep(60 * time.Millisecond)
 	}
 	log("phase1 Flush: OK")
@@ -89,8 +82,8 @@ func phaseFlush() {
 func phaseAsyncIdle() {
 	log("phase2 AsyncIdle: begin")
 	for n := 0; n < 24; n++ {
-		draw("phase2 AsyncIdle", "n="+itoa(n), "no preempt", "WaitIdle")
-		ok := flushWait()
+		exoled.Show(disp, "phase2 AsyncIdle", "n="+textfmt.Itoa(n), "no preempt", "WaitIdle")
+		ok := exoled.FlushWait(disp)
 		if !ok {
 			fail("phase2: FlushAsync returned false while idle")
 		}
@@ -98,7 +91,7 @@ func phaseAsyncIdle() {
 			fail("phase2: Busy after WaitIdle")
 		}
 		blink()
-		log("p2 n=" + itoa(n) + " flush=" + yn(ok))
+		log("p2 n=" + textfmt.Itoa(n) + " flush=" + yn(ok))
 		time.Sleep(50 * time.Millisecond)
 	}
 	log("phase2 AsyncIdle: OK")
@@ -165,13 +158,13 @@ func phasePixels() {
 
 func phaseBusyDrop() {
 	log("phase5 BusyDrop: begin")
-	draw("phase5 BusyDrop", "start DMA", "2nd FlushAsync", "must false")
+	exoled.Show(disp, "phase5 BusyDrop", "start DMA", "2nd FlushAsync", "must false")
 	if !disp.FlushAsync() {
 		fail("phase5: first FlushAsync failed")
 	}
 	if !disp.Busy() {
 		// 极快完成时仍再试一次，保证覆盖
-		draw("phase5 BusyDrop", "retry start", "", "")
+		exoled.Show(disp, "phase5 BusyDrop", "retry start", "", "")
 		_ = disp.FlushAsync()
 	}
 	second := disp.FlushAsync()
@@ -192,7 +185,7 @@ func phaseLockFail() {
 	failedOK := false
 	i2cbus.RunControl(func() {
 		held = i2cbus.Busy()
-		draw("phase6 LockFail", "lock held", "FlushAsync?", "")
+		exoled.Show(disp, "phase6 LockFail", "lock held", "FlushAsync?", "")
 		ok := disp.FlushAsync()
 		failedOK = !ok
 		log("p6 under-lock flush=" + yn(ok) + " bus=" + yn(held))
@@ -202,7 +195,7 @@ func phaseLockFail() {
 		fail("phase6: FlushAsync succeeded under RunControl lock")
 	}
 	// 锁释放后应能刷
-	draw("phase6 LockFail", "lock free", "recover Flush", "OK")
+	exoled.Show(disp, "phase6 LockFail", "lock free", "recover Flush", "OK")
 	disp.Flush()
 	if disp.Busy() {
 		fail("phase6: Busy after recover Flush")
@@ -217,7 +210,7 @@ func phasePreemptBurst() {
 	log("phase7 Preempt: begin")
 	preempts := 0
 	for n := 0; n < 48; n++ {
-		draw("phase7 Preempt", "n="+itoa(n), "preempts="+itoa(preempts), "ctrl>oled")
+		exoled.Show(disp, "phase7 Preempt", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "ctrl>oled")
 		flushed := disp.FlushAsync()
 
 		if n%8 == 0 {
@@ -229,20 +222,19 @@ func phasePreemptBurst() {
 				preempts++
 			}
 			// 抢占后阻塞刷干净帧，避免残帧
-			draw("phase7 Preempt", "n="+itoa(n), "preempts="+itoa(preempts), "recovered")
-			disp.Flush()
+			exoled.Banner(disp, "phase7 Preempt", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "recovered")
 		} else {
 			disp.WaitIdle()
 		}
 
 		blink()
-		log("p7 n=" + itoa(n) + " flush=" + yn(flushed) + " preempts=" + itoa(preempts))
+		log("p7 n=" + textfmt.Itoa(n) + " flush=" + yn(flushed) + " preempts=" + textfmt.Itoa(preempts))
 		time.Sleep(40 * time.Millisecond)
 	}
 	if preempts == 0 {
 		log("phase7 Preempt: WARN no in-flight preempt observed (timing)")
 	} else {
-		log("phase7 Preempt: OK preempts=" + itoa(preempts))
+		log("phase7 Preempt: OK preempts=" + textfmt.Itoa(preempts))
 	}
 }
 
@@ -252,7 +244,7 @@ func phaseLive() {
 	log("phase8 Live: looping (preempt every 8 frames)")
 	preempts := 0
 	for n := 0; ; n++ {
-		draw("phase8 Live", "n="+itoa(n), "preempts="+itoa(preempts), "hang OK")
+		exoled.Show(disp, "phase8 Live", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "hang OK")
 		flushed := disp.FlushAsync()
 		if n%8 == 0 {
 			wasBusy := disp.Busy()
@@ -262,38 +254,19 @@ func phaseLive() {
 			if wasBusy {
 				preempts++
 			}
-			draw("phase8 Live", "n="+itoa(n), "preempts="+itoa(preempts), "recovered")
-			disp.Flush()
+			exoled.Banner(disp, "phase8 Live", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "recovered")
 		} else {
 			disp.WaitIdle()
 		}
 		blink()
 		if n%16 == 0 {
-			log("p8 n=" + itoa(n) + " flush=" + yn(flushed) + " preempts=" + itoa(preempts))
+			log("p8 n=" + textfmt.Itoa(n) + " flush=" + yn(flushed) + " preempts=" + textfmt.Itoa(preempts))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
 // ---- helpers ----
-
-func draw(l0, l1, l2, l3 string) {
-	disp.Clear()
-	disp.ShowLine(0, l0)
-	disp.ShowLine(1, l1)
-	if l2 != "" {
-		disp.ShowLine(2, l2)
-	}
-	if l3 != "" {
-		disp.ShowLine(3, l3)
-	}
-}
-
-func flushWait() bool {
-	ok := disp.FlushAsync()
-	disp.WaitIdle()
-	return ok
-}
 
 func drawBorder() {
 	for x := int16(0); x < oled.WIDTH; x++ {
@@ -333,16 +306,13 @@ func log(s string) {
 func fail(s string) {
 	log("FAIL: " + s)
 	if disp != nil {
-		draw("FAIL", s, "LED blink", "check UART")
-		disp.Flush()
+		exoled.Banner(disp, "FAIL", s, "LED blink", "check UART")
 	}
 	for {
 		led.Set(!led.Get())
 		time.Sleep(100 * time.Millisecond)
 	}
 }
-
-func itoa(v int) string { return textfmt.Itoa(v) }
 
 func yn(v bool) string {
 	if v {

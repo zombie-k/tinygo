@@ -10,7 +10,7 @@
 // 轮询 ReadGamepad，连续失败会 RECONFIG；显示低优先（FlushAsync），
 // 偶发 RunControl 演示控制可抢占显示。
 //
-//	./firmware/examples/ps2/flash.sh
+//	./scripts/flash.sh ./firmware/examples/ps2
 //	tinygo build -target=bluepill -size short -o /tmp/ps2_example.elf ./firmware/examples/ps2
 package main
 
@@ -21,8 +21,9 @@ import (
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
-	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exps2"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -40,40 +41,22 @@ func main() {
 		uart.Write([]byte("ps2: DWT failed; timing unreliable\r\n"))
 	}
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
-	show(disp, "PS2 test", "init OLED OK", "scan pad...", "")
-	disp.Flush()
+	_, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
+	exoled.Banner(disp, "PS2 test", "init OLED OK", "scan pad...", "")
 	uart.Write([]byte("ps2: OLED OK; CLK=PA5 ATT=PA4 CMD=PA3 DAT=PA2\r\n"))
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
 
 	// ---- 握手：最多约 10 次 ConfigGamepad ----
-	connected := false
-	var cfgErr int
-	for try := 0; try < 10; try++ {
-		show(disp, "PS2 scan", "try="+itoa(try), "ConfigGamepad", "")
-		disp.Flush()
-		cfgErr = pad.ConfigGamepad(false, true) // 与车上一致：无压力，开震动映射
-		if cfgErr == 0 {
-			connected = true
-			break
-		}
-		uart.Write([]byte("ps2: config err=" + itoa(cfgErr) + " try=" + itoa(try) + "\r\n"))
-		time.Sleep(400 * time.Millisecond)
-	}
+	cfgErr, connected := exps2.Connect(pad, 10, 400*time.Millisecond, true,
+		func(try int) { exoled.Banner(disp, "PS2 scan", "try="+textfmt.Itoa(try), "ConfigGamepad", "") },
+		func(try, errCode int) {
+			uart.Write([]byte("ps2: config err=" + textfmt.Itoa(errCode) + " try=" + textfmt.Itoa(try) + "\r\n"))
+		})
 
 	if !connected {
-		show(disp, "NO PAD", "cfg="+itoa(cfgErr), "check wiring", "ATT CMD DAT")
-		disp.Flush()
-		uart.Write([]byte("ps2: no controller (cfg=" + itoa(cfgErr) + ")\r\n"))
+		exoled.Banner(disp, "NO PAD", "cfg="+textfmt.Itoa(cfgErr), "check wiring", "ATT CMD DAT")
+		uart.Write([]byte("ps2: no controller (cfg=" + textfmt.Itoa(cfgErr) + ")\r\n"))
 		for {
 			led.Set(!led.Get())
 			time.Sleep(200 * time.Millisecond)
@@ -81,8 +64,7 @@ func main() {
 	}
 
 	typ := pad.GetControllerType()
-	show(disp, "PAD OK", typ, "polling...", "")
-	disp.Flush()
+	exoled.Banner(disp, "PAD OK", typ, "polling...", "")
 	uart.Write([]byte("ps2: connected type=" + typ + "\r\n"))
 
 	failStreak := 0
@@ -93,14 +75,12 @@ func main() {
 
 		if !ok {
 			failStreak++
-			show(disp, "READ FAIL", "fail="+itoa(failStreak), "reconfig?", "n="+itoa(n))
-			_ = disp.FlushAsync()
-			disp.WaitIdle()
-			uart.Write([]byte("ps2: read fail streak=" + itoa(failStreak) + "\r\n"))
+			exoled.Show(disp, "READ FAIL", "fail="+textfmt.Itoa(failStreak), "reconfig?", "n="+textfmt.Itoa(n))
+			exoled.FlushWait(disp)
+			uart.Write([]byte("ps2: read fail streak=" + textfmt.Itoa(failStreak) + "\r\n"))
 			led.Low()
 			if failStreak >= 8 {
-				show(disp, "RECONFIG", "ConfigGamepad", "", "")
-				disp.Flush()
+				exoled.Banner(disp, "RECONFIG", "ConfigGamepad", "", "")
 				if pad.ConfigGamepad(false, true) == 0 {
 					failStreak = 0
 					uart.Write([]byte("ps2: reconfig OK\r\n"))
@@ -126,10 +106,10 @@ func main() {
 		if l1 == "" {
 			l1 = "(no key)"
 		}
-		l2 := "L " + i16toa(lx) + " " + i16toa(ly)
-		l3 := "R " + i16toa(rx) + " " + i16toa(ry)
+		l2 := "L " + textfmt.Itoa(int(lx)) + " " + textfmt.Itoa(int(ly))
+		l3 := "R " + textfmt.Itoa(int(rx)) + " " + textfmt.Itoa(int(ry))
 
-		show(disp, l0, l1, l2, l3)
+		exoled.Show(disp, l0, l1, l2, l3)
 		// 显示低优先：可被控制路径抢占
 		if !disp.FlushAsync() {
 			disp.WaitIdle()
@@ -146,23 +126,15 @@ func main() {
 
 		if n%10 == 0 {
 			uart.Write([]byte(
-				"ps2 ok n=" + itoa(n) +
+				"ps2 ok n=" + textfmt.Itoa(n) +
 					" btn=" + btns +
-					" L=" + i16toa(lx) + "," + i16toa(ly) +
-					" R=" + i16toa(rx) + "," + i16toa(ry) +
+					" L=" + textfmt.Itoa(int(lx)) + "," + textfmt.Itoa(int(ly)) +
+					" R=" + textfmt.Itoa(int(rx)) + "," + textfmt.Itoa(int(ry)) +
 					"\r\n",
 			))
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
-}
-
-func show(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
 }
 
 func buttonSummary(pad *ps2.PlayStation) string {
@@ -197,12 +169,4 @@ func buttonSummary(pad *ps2.PlayStation) string {
 	add(pad.Pressed(ps2.PSB_L3), "L3!")
 	add(pad.Pressed(ps2.PSB_R3), "R3!")
 	return s
-}
-
-func itoa(v int) string {
-	return textfmt.Itoa(v)
-}
-
-func i16toa(v int16) string {
-	return itoa(int(v))
 }

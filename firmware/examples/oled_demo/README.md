@@ -15,7 +15,7 @@
 ## 烧录
 
 ```bash
-./firmware/examples/oled_demo/flash.sh
+./scripts/flash.sh ./firmware/examples/oled_demo
 ```
 
 ## 预期

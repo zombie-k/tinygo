@@ -31,9 +31,10 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
-	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
 	"github.com/zombie-k/tinygo/firmware/driver/servo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exps2"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/hostlink"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 	"tinygo.org/x/drivers/pca9685"
@@ -76,17 +77,7 @@ func main() {
 		uart.Write([]byte("manual_ps2: DWT failed; PS2 timing unreliable\r\n"))
 	}
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	time.Sleep(50 * time.Millisecond)
-
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
+	i2c, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
 
 	m := motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
@@ -108,28 +99,18 @@ func main() {
 	ctrl := servo.New(&pca)
 	centerServos(ctrl)
 
-	show(disp, "MANUAL+PS2", "LIFT WHEELS!", "START=arm", "O/SEL=stop")
-	disp.Flush()
+	exoled.Banner(disp, "MANUAL+PS2", "LIFT WHEELS!", "START=arm", "O/SEL=stop")
 	uart.Write([]byte("manual_ps2: TB6612+PCA9685 OK; LIFT WHEELS; START=arm\r\n"))
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-	connected := false
-	var cfgErr int
-	for try := 0; try < 10; try++ {
-		show(disp, "PS2 scan", "try="+itoa(try), "ConfigGamepad", "")
-		disp.Flush()
-		cfgErr = pad.ConfigGamepad(false, true)
-		if cfgErr == 0 {
-			connected = true
-			break
-		}
-		uart.Write([]byte("manual_ps2: config err=" + itoa(cfgErr) + " try=" + itoa(try) + "\r\n"))
-		time.Sleep(400 * time.Millisecond)
-	}
+	cfgErr, connected := exps2.Connect(pad, 10, 400*time.Millisecond, true,
+		func(try int) { exoled.Banner(disp, "PS2 scan", "try="+textfmt.Itoa(try), "ConfigGamepad", "") },
+		func(try, errCode int) {
+			uart.Write([]byte("manual_ps2: config err=" + textfmt.Itoa(errCode) + " try=" + textfmt.Itoa(try) + "\r\n"))
+		})
 	if !connected {
 		m.Stop()
-		show(disp, "NO PAD", "cfg="+itoa(cfgErr), "check wiring", "ATT CMD DAT")
-		disp.Flush()
+		exoled.Banner(disp, "NO PAD", "cfg="+textfmt.Itoa(cfgErr), "check wiring", "ATT CMD DAT")
 		for {
 			led.Set(!led.Get())
 			time.Sleep(200 * time.Millisecond)
@@ -137,8 +118,7 @@ func main() {
 	}
 
 	typ := pad.GetControllerType()
-	show(disp, "PAD OK", typ, "UD thr LR steer", "RY sonar")
-	disp.Flush()
+	exoled.Banner(disp, "PAD OK", typ, "UD thr LR steer", "RY sonar")
 	uart.Write([]byte("manual_ps2: connected type=" + typ + "; D-pad UD/LR drive; RY=sonar\r\n"))
 
 	var (
@@ -158,8 +138,8 @@ func main() {
 			failStreak++
 			m.Stop()
 			armed = false
-			show(disp, "READ FAIL", "fail="+itoa(failStreak), "motors STOP", "")
-			tryFlush(disp, &lastFlushMs, nowMs)
+			exoled.Show(disp, "READ FAIL", "fail="+textfmt.Itoa(failStreak), "motors STOP", "")
+			exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 			led.Set(!led.Get())
 			if failStreak >= 8 {
 				if pad.ConfigGamepad(false, true) == 0 {
@@ -193,8 +173,8 @@ func main() {
 			armed = false
 		}
 
-		throttle, turn := leftDrive(pad)
-		ry := deadzone(pad.GetStick(ps2.PSS_RY))
+		throttle, turn := exps2.LeftDrive(pad, levelPct, stickDeadzone)
+		ry := exps2.Deadzone(pad.GetStick(ps2.PSS_RY), stickDeadzone)
 		var left, right int16
 		if l, r, ok := hostlink.State.WheelFresh(nowMs); ok {
 			left, right = l, r
@@ -206,7 +186,7 @@ func main() {
 		}
 
 		pulse := control.TurnPulseNs(turn, steerCfg)
-		sonarAngle := sonarAngleFromStick(ry)
+		sonarAngle := exps2.SonarAngleFromStick(ry)
 		if hostlink.State.TakeSteerCenter() {
 			pulse = control.TurnPulseNs(0, steerCfg)
 		} else if us, ok := hostlink.State.SteerPulseSet(); ok {
@@ -238,25 +218,25 @@ func main() {
 
 		if !armed {
 			m.Stop()
-			show(disp, armStr+" "+typ,
-				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
-				"RY="+i16toa(ry)+" ang="+i16toa(sonarAngle),
-				"us="+itoa(int(pulse/1000)))
+			exoled.Show(disp, armStr+" "+typ,
+				"thr="+textfmt.Itoa(int(throttle))+" turn="+textfmt.Itoa(int(turn)),
+				"RY="+textfmt.Itoa(int(ry))+" ang="+textfmt.Itoa(int(sonarAngle)),
+				"us="+textfmt.Itoa(int(pulse/1000)))
 		} else if pad.Down(ps2.PSB_CROSS) {
 			m.Brake()
-			show(disp, armStr+" BRAKE",
-				"L="+i16toa(left)+" R="+i16toa(right),
-				"ang="+i16toa(sonarAngle),
+			exoled.Show(disp, armStr+" BRAKE",
+				"L="+textfmt.Itoa(int(left))+" R="+textfmt.Itoa(int(right)),
+				"ang="+textfmt.Itoa(int(sonarAngle)),
 				"release X")
 		} else {
 			m.SetSpeed(left, right)
-			show(disp, armStr+" run",
-				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
-				"L="+i16toa(left)+" R="+i16toa(right),
-				"ang="+i16toa(sonarAngle)+" us="+itoa(int(pulse/1000)))
+			exoled.Show(disp, armStr+" run",
+				"thr="+textfmt.Itoa(int(throttle))+" turn="+textfmt.Itoa(int(turn)),
+				"L="+textfmt.Itoa(int(left))+" R="+textfmt.Itoa(int(right)),
+				"ang="+textfmt.Itoa(int(sonarAngle))+" us="+textfmt.Itoa(int(pulse/1000)))
 		}
 
-		tryFlush(disp, &lastFlushMs, nowMs)
+		exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 		hostlink.SendReport(uart, nowMs, hostlink.Report{
 			Armed:      armed,
 			PS2OK:      failStreak == 0,
@@ -269,12 +249,12 @@ func main() {
 
 		if n%25 == 0 {
 			uart.Write([]byte(
-				"manual_ps2 n=" + itoa(n) +
+				"manual_ps2 n=" + textfmt.Itoa(n) +
 					" armed=" + armStr +
-					" thr=" + i16toa(throttle) + " turn=" + i16toa(turn) +
-					" RY=" + i16toa(ry) +
-					" L=" + i16toa(left) + " R=" + i16toa(right) +
-					" ang=" + i16toa(sonarAngle) +
+					" thr=" + textfmt.Itoa(int(throttle)) + " turn=" + textfmt.Itoa(int(turn)) +
+					" RY=" + textfmt.Itoa(int(ry)) +
+					" L=" + textfmt.Itoa(int(left)) + " R=" + textfmt.Itoa(int(right)) +
+					" ang=" + textfmt.Itoa(int(sonarAngle)) +
 					"\r\n",
 			))
 		}
@@ -287,74 +267,4 @@ func centerServos(ctrl *servo.Controller) {
 		ctrl.SetPulse(STEERING_CHANNEL, control.TurnPulseNs(0, steerCfg))
 		ctrl.SetAngle(SONAR_CHANNEL, int(control.SONAR_CENTER_DEG))
 	})
-}
-
-func sonarAngleFromStick(ly int16) int16 {
-	angle := (int32(ly) + 100) * 180 / 200
-	if angle < 0 {
-		angle = 0
-	} else if angle > 180 {
-		angle = 180
-	}
-	return int16(angle)
-}
-
-func tryFlush(disp *oled.Device, lastFlushMs *int64, nowMs int64) {
-	if disp.Busy() {
-		if *lastFlushMs != 0 && nowMs-*lastFlushMs >= 100 {
-			oled.AbortDMA()
-		} else {
-			return
-		}
-	}
-	if nowMs-*lastFlushMs < flushIntervalMs {
-		return
-	}
-	if disp.FlushAsync() {
-		*lastFlushMs = nowMs
-	}
-}
-
-// leftDrive：十字键 ↑↓ 油门、←→ 转向；该轴未按时回落左摇杆 LY/LX。
-func leftDrive(pad *ps2.PlayStation) (throttle, turn int16) {
-	if pad.Down(ps2.PSB_PAD_UP) {
-		throttle = levelPct
-	} else if pad.Down(ps2.PSB_PAD_DOWN) {
-		throttle = -levelPct
-	} else {
-		ly := deadzone(-pad.GetStick(ps2.PSS_LY))
-		throttle = control.Clamp100(int32(ly) * int32(levelPct) / 90)
-	}
-	if pad.Down(ps2.PSB_PAD_LEFT) {
-		turn = -levelPct
-	} else if pad.Down(ps2.PSB_PAD_RIGHT) {
-		turn = levelPct
-	} else {
-		lx := deadzone(pad.GetStick(ps2.PSS_LX))
-		turn = control.Clamp100(int32(lx) * int32(levelPct) / 90)
-	}
-	return
-}
-
-func deadzone(v int16) int16 {
-	if v > -stickDeadzone && v < stickDeadzone {
-		return 0
-	}
-	return v
-}
-
-func show(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
-}
-
-func itoa(v int) string {
-	return textfmt.Itoa(v)
-}
-
-func i16toa(v int16) string {
-	return itoa(int(v))
 }

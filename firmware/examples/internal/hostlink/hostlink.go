@@ -38,16 +38,7 @@ type Assign struct {
 	SonarAngle   uint8
 	sonarAngleOk bool
 
-	LineKp, LineKi, LineKd    int16
-	linePIDOk                 bool
-	SpeedKp, SpeedKi, SpeedKd int16
-	speedPIDOk                bool
-	ClosedLoop                bool
-	closedLoopOk              bool
-	MaxPulsesL, MaxPulsesR    uint16
-	maxPulsesOk               bool
-	TelemetryOn               bool
-	YawReset                  bool
+	TelemetryOn bool
 
 	telemSeq uint8
 	telemMs  int64
@@ -155,38 +146,15 @@ func (a *Assign) TakeSteerCenter() bool {
 
 func (a *Assign) SonarAngleSet() (uint8, bool) { return a.SonarAngle, a.sonarAngleOk }
 
-func (a *Assign) TakeYawReset() bool {
-	ok := a.YawReset
-	a.YawReset = false
-	return ok
+func disarm() {
+	State.Armed = false
+	State.driveMs = 0
+	State.wheelMs = 0
 }
 
 func apply(uart *machine.UART, f protocol.Frame, nowMs int64) {
 	p := f.Payload[:f.Len]
-	switch f.Dev {
-	case protocol.DEV_SYSTEM:
-		applySystem(uart, f, p)
-	case protocol.DEV_CHASSIS:
-		applyChassis(uart, f, p, nowMs)
-	case protocol.DEV_STEERING:
-		applySteering(uart, f, p)
-	case protocol.DEV_SONAR:
-		applySonar(uart, f, p)
-	default:
-		reply(uart, f, protocol.RESULT_UNKNOWN_CMD)
-	}
-}
-
-func applySystem(uart *machine.UART, f protocol.Frame, p []byte) {
-	switch f.Cmd {
-	case protocol.CMD_SYSTEM_PING:
-		reply(uart, f, protocol.RESULT_OK)
-	case protocol.CMD_SYSTEM_STOP:
-		State.Armed = false
-		State.driveMs = 0
-		State.wheelMs = 0
-		reply(uart, f, protocol.RESULT_OK)
-	case protocol.CMD_SYSTEM_STATUS:
+	if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_STATUS {
 		var s [5]byte
 		s[0] = protocol.RESULT_OK
 		s[1] = byte(State.Mode)
@@ -199,189 +167,167 @@ func applySystem(uart *machine.UART, f protocol.Frame, p []byte) {
 		}
 		s[3] = State.Level
 		replyPayload(uart, f, s[:])
+		return
+	}
+	var code uint8
+	switch f.Dev {
+	case protocol.DEV_SYSTEM:
+		code = applySystem(f.Cmd, p)
+	case protocol.DEV_CHASSIS:
+		code = applyChassis(f.Cmd, p, nowMs)
+	case protocol.DEV_STEERING:
+		code = applySteering(f.Cmd, p)
+	case protocol.DEV_SONAR:
+		code = applySonar(f.Cmd, p)
+	default:
+		code = protocol.RESULT_UNKNOWN_CMD
+	}
+	rsp := [1]byte{code}
+	replyPayload(uart, f, rsp[:])
+}
+
+func applySystem(cmd uint8, p []byte) uint8 {
+	switch cmd {
+	case protocol.CMD_SYSTEM_PING:
+		return protocol.RESULT_OK
+	case protocol.CMD_SYSTEM_STOP:
+		disarm()
+		return protocol.RESULT_OK
 	case protocol.CMD_SYSTEM_SET_MODE:
 		if len(p) < 1 || p[0] > byte(protocol.MODE_OFFBOARD) {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		State.Mode = protocol.Mode(p[0])
-		State.Armed = false
-		State.driveMs = 0
-		State.wheelMs = 0
-		reply(uart, f, protocol.RESULT_OK)
+		disarm()
+		return protocol.RESULT_OK
 	case protocol.CMD_SYSTEM_SET_READY:
 		if len(p) < 1 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		switch p[0] {
 		case 1:
 			if State.Mode != protocol.MODE_OFFBOARD {
-				reply(uart, f, protocol.RESULT_NOT_ARMED)
-				return
+				return protocol.RESULT_NOT_ARMED
 			}
 			State.Armed = true
-			reply(uart, f, protocol.RESULT_OK)
+			return protocol.RESULT_OK
 		case 0:
-			State.Armed = false
-			State.driveMs = 0
-			State.wheelMs = 0
-			reply(uart, f, protocol.RESULT_OK)
+			disarm()
+			return protocol.RESULT_OK
 		default:
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
+			return protocol.RESULT_BAD_PARAM
 		}
 	case protocol.CMD_SYSTEM_SET_TELEMETRY:
 		if len(p) < 1 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		State.TelemetryOn = p[0] != 0
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	default:
-		reply(uart, f, protocol.RESULT_UNKNOWN_CMD)
+		return protocol.RESULT_UNKNOWN_CMD
 	}
 }
 
-func applyChassis(uart *machine.UART, f protocol.Frame, p []byte, nowMs int64) {
-	switch f.Cmd {
+func applyChassis(cmd uint8, p []byte, nowMs int64) uint8 {
+	switch cmd {
 	case protocol.CMD_CHASSIS_STOP:
-		State.Armed = false
-		State.driveMs = 0
-		State.wheelMs = 0
-		reply(uart, f, protocol.RESULT_OK)
+		disarm()
+		return protocol.RESULT_OK
 	case protocol.CMD_CHASSIS_DRIVE:
 		if len(p) < 2 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		if !State.Armed {
-			reply(uart, f, protocol.RESULT_NOT_ARMED)
-			return
+			return protocol.RESULT_NOT_ARMED
 		}
 		State.Throttle = int8(p[0])
 		State.Turn = int8(p[1])
 		State.driveMs = nowMs
 		State.wheelMs = 0
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	case protocol.CMD_CHASSIS_WHEEL:
 		if len(p) < 2 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		if !State.Armed {
-			reply(uart, f, protocol.RESULT_NOT_ARMED)
-			return
+			return protocol.RESULT_NOT_ARMED
 		}
 		State.Left = int8(p[0])
 		State.Right = int8(p[1])
 		State.wheelMs = nowMs
 		State.driveMs = 0
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	case protocol.CMD_CHASSIS_SET_LEVEL:
 		if len(p) < 1 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		State.Level = p[0]
 		if State.Level > 100 {
 			State.Level = 100
 		}
-		reply(uart, f, protocol.RESULT_OK)
-	case protocol.CMD_CHASSIS_SET_PID:
-		if !takePID(p, &State.LineKp, &State.LineKi, &State.LineKd) {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+		return protocol.RESULT_OK
+	case protocol.CMD_CHASSIS_SET_PID, protocol.CMD_CHASSIS_SET_SPEED_PID:
+		if len(p) < 6 {
+			return protocol.RESULT_BAD_PARAM
 		}
-		State.linePIDOk = true
-		reply(uart, f, protocol.RESULT_OK)
-	case protocol.CMD_CHASSIS_SET_SPEED_PID:
-		if !takePID(p, &State.SpeedKp, &State.SpeedKi, &State.SpeedKd) {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
-		}
-		State.speedPIDOk = true
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	case protocol.CMD_CHASSIS_SET_CLOSED_LOOP:
 		if len(p) < 1 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
-		State.ClosedLoop = p[0] != 0
-		State.closedLoopOk = true
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	case protocol.CMD_CHASSIS_SET_MAX_PULSES:
 		if len(p) < 4 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
-		State.MaxPulsesL = u16be(p[0], p[1])
-		State.MaxPulsesR = u16be(p[2], p[3])
-		State.maxPulsesOk = true
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	default:
-		reply(uart, f, protocol.RESULT_UNKNOWN_CMD)
+		return protocol.RESULT_UNKNOWN_CMD
 	}
 }
 
-func applySteering(uart *machine.UART, f protocol.Frame, p []byte) {
-	switch f.Cmd {
+func applySteering(cmd uint8, p []byte) uint8 {
+	switch cmd {
 	case protocol.CMD_STEERING_ANGLE:
 		if len(p) < 1 || p[0] > 180 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		State.SteerAngle = p[0]
 		State.steerAngleOk = true
 		State.steerPulseOk = false
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	case protocol.CMD_STEERING_PULSE:
 		if len(p) < 2 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		State.SteerPulseUs = u16be(p[0], p[1])
 		State.steerPulseOk = true
 		State.steerAngleOk = false
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	case protocol.CMD_STEERING_CENTER:
 		State.steerCenter = true
 		State.steerAngleOk = false
 		State.steerPulseOk = false
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	default:
-		reply(uart, f, protocol.RESULT_UNKNOWN_CMD)
+		return protocol.RESULT_UNKNOWN_CMD
 	}
 }
 
-func applySonar(uart *machine.UART, f protocol.Frame, p []byte) {
-	switch f.Cmd {
+func applySonar(cmd uint8, p []byte) uint8 {
+	switch cmd {
 	case protocol.CMD_SONAR_SET_SERVO:
 		if len(p) < 1 || p[0] > 180 {
-			reply(uart, f, protocol.RESULT_BAD_PARAM)
-			return
+			return protocol.RESULT_BAD_PARAM
 		}
 		State.SonarAngle = p[0]
 		State.sonarAngleOk = true
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	case protocol.CMD_SONAR_READ:
-		reply(uart, f, protocol.RESULT_OK)
+		return protocol.RESULT_OK
 	default:
-		reply(uart, f, protocol.RESULT_UNKNOWN_CMD)
+		return protocol.RESULT_UNKNOWN_CMD
 	}
-}
-
-func takePID(p []byte, kp, ki, kd *int16) bool {
-	if len(p) < 6 {
-		return false
-	}
-	*kp = i16be(p[0], p[1])
-	*ki = i16be(p[2], p[3])
-	*kd = i16be(p[4], p[5])
-	return true
-}
-
-func reply(uart *machine.UART, req protocol.Frame, code uint8) {
-	replyPayload(uart, req, []byte{code})
 }
 
 func replyPayload(uart *machine.UART, req protocol.Frame, payload []byte) {
@@ -393,5 +339,3 @@ func replyPayload(uart *machine.UART, req protocol.Frame, payload []byte) {
 }
 
 func u16be(hi, lo byte) uint16 { return uint16(hi)<<8 | uint16(lo) }
-
-func i16be(hi, lo byte) int16 { return int16(u16be(hi, lo)) }

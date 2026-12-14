@@ -17,8 +17,6 @@
 ## 烧录
 
 ```bash
-./firmware/examples/ps2/flash.sh
-# 或
 ./scripts/flash.sh ./firmware/examples/ps2
 ```
 

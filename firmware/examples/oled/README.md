@@ -15,8 +15,6 @@
 ## 烧录
 
 ```bash
-./firmware/examples/oled/flash.sh
-# 或
 ./scripts/flash.sh ./firmware/examples/oled
 ```
 

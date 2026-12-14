@@ -62,7 +62,29 @@ def run_cmd(cmd):
     return res.returncode, res.stdout.strip(), res.stderr.strip()
 
 
-class PinCtrlBackend:
+class _CliBackend:
+    """共享 pinctrl / raspi-gpio 命令行 set 操作。"""
+
+    name = ""
+
+    def restore(self, bcm, state):
+        args = state if state else ["ip", "pn"]
+        run_cmd([self.name, "set", str(bcm)] + args)
+
+    def set_input(self, bcm, pull):
+        # pull: "pu", "pd", "pn"
+        rc, _, err = run_cmd([self.name, "set", str(bcm), "ip", pull])
+        if rc != 0:
+            raise RuntimeError(f"{self.name} set {bcm} ip {pull}: {err}")
+
+    def set_output(self, bcm, high):
+        drv = "dh" if high else "dl"
+        rc, _, err = run_cmd([self.name, "set", str(bcm), "op", "pn", drv])
+        if rc != 0:
+            raise RuntimeError(f"{self.name} set {bcm} op {drv}: {err}")
+
+
+class PinCtrlBackend(_CliBackend):
     """Bookworm / Pi 4 / Pi 5 内置 pinctrl 后端。"""
 
     name = "pinctrl"
@@ -83,24 +105,6 @@ class PinCtrlBackend:
             return [mode, pull_arg]
         return ["ip", pull_arg]
 
-    def restore(self, bcm, state):
-        if state:
-            run_cmd(["pinctrl", "set", str(bcm)] + state)
-        else:
-            run_cmd(["pinctrl", "set", str(bcm), "ip", "pn"])
-
-    def set_input(self, bcm, pull):
-        # pull: "pu", "pd", "pn"
-        rc, _, err = run_cmd(["pinctrl", "set", str(bcm), "ip", pull])
-        if rc != 0:
-            raise RuntimeError(f"pinctrl set {bcm} ip {pull}: {err}")
-
-    def set_output(self, bcm, high):
-        drv = "dh" if high else "dl"
-        rc, _, err = run_cmd(["pinctrl", "set", str(bcm), "op", "pn", drv])
-        if rc != 0:
-            raise RuntimeError(f"pinctrl set {bcm} op {drv}: {err}")
-
     def read(self, bcm):
         rc, out, err = run_cmd(["pinctrl", "lev", str(bcm)])
         if rc == 0 and out in ("0", "1"):
@@ -115,7 +119,7 @@ class PinCtrlBackend:
         raise RuntimeError(f"无法解析 pinctrl 输出: {out}")
 
 
-class RaspiGpioBackend:
+class RaspiGpioBackend(_CliBackend):
     """Bullseye / Buster 内置 raspi-gpio 后端。"""
 
     name = "raspi-gpio"
@@ -138,23 +142,6 @@ class RaspiGpioBackend:
             drv = "dh" if (m_lvl and m_lvl.group(1) == "1") else "dl"
             return ["op", drv, pull_arg]
         return ["ip", pull_arg]
-
-    def restore(self, bcm, state):
-        if state:
-            run_cmd(["raspi-gpio", "set", str(bcm)] + state)
-        else:
-            run_cmd(["raspi-gpio", "set", str(bcm), "ip", "pn"])
-
-    def set_input(self, bcm, pull):
-        rc, _, err = run_cmd(["raspi-gpio", "set", str(bcm), "ip", pull])
-        if rc != 0:
-            raise RuntimeError(f"raspi-gpio set {bcm} ip {pull}: {err}")
-
-    def set_output(self, bcm, high):
-        drv = "dh" if high else "dl"
-        rc, _, err = run_cmd(["raspi-gpio", "set", str(bcm), "op", "pn", drv])
-        if rc != 0:
-            raise RuntimeError(f"raspi-gpio set {bcm} op {drv}: {err}")
 
     def read(self, bcm):
         rc, out, err = run_cmd(["raspi-gpio", "get", str(bcm)])

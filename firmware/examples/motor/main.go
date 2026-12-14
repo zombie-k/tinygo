@@ -32,8 +32,9 @@ import (
 	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
-	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exps2"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/hostlink"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
@@ -69,17 +70,7 @@ func main() {
 		uart.Write([]byte("motor: DWT failed; PS2 timing unreliable\r\n"))
 	}
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	time.Sleep(50 * time.Millisecond)
-
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
+	_, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
 
 	m := motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
@@ -96,28 +87,18 @@ func main() {
 	})
 	m.Stop()
 
-	show(disp, "MOTOR+PS2", "LIFT WHEELS!", "START=arm", "O/SEL=stop")
-	disp.Flush()
+	exoled.Banner(disp, "MOTOR+PS2", "LIFT WHEELS!", "START=arm", "O/SEL=stop")
 	uart.Write([]byte("motor: TB6612 OK; LIFT WHEELS; START=arm O/SELECT=disarm\r\n"))
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-	connected := false
-	var cfgErr int
-	for try := 0; try < 10; try++ {
-		show(disp, "PS2 scan", "try="+itoa(try), "ConfigGamepad", "")
-		disp.Flush()
-		cfgErr = pad.ConfigGamepad(false, true)
-		if cfgErr == 0 {
-			connected = true
-			break
-		}
-		uart.Write([]byte("motor: config err=" + itoa(cfgErr) + " try=" + itoa(try) + "\r\n"))
-		time.Sleep(400 * time.Millisecond)
-	}
+	cfgErr, connected := exps2.Connect(pad, 10, 400*time.Millisecond, true,
+		func(try int) { exoled.Banner(disp, "PS2 scan", "try="+textfmt.Itoa(try), "ConfigGamepad", "") },
+		func(try, errCode int) {
+			uart.Write([]byte("motor: config err=" + textfmt.Itoa(errCode) + " try=" + textfmt.Itoa(try) + "\r\n"))
+		})
 	if !connected {
 		m.Stop()
-		show(disp, "NO PAD", "cfg="+itoa(cfgErr), "check wiring", "ATT CMD DAT")
-		disp.Flush()
+		exoled.Banner(disp, "NO PAD", "cfg="+textfmt.Itoa(cfgErr), "check wiring", "ATT CMD DAT")
 		for {
 			led.Set(!led.Get())
 			time.Sleep(200 * time.Millisecond)
@@ -125,8 +106,7 @@ func main() {
 	}
 
 	typ := pad.GetControllerType()
-	show(disp, "PAD OK", typ, "START to arm", "UD thr LR turn")
-	disp.Flush()
+	exoled.Banner(disp, "PAD OK", typ, "START to arm", "UD thr LR turn")
 	uart.Write([]byte("motor: connected type=" + typ + "; D-pad UD=thr LR=turn\r\n"))
 
 	armed := false
@@ -141,8 +121,8 @@ func main() {
 			failStreak++
 			m.Stop()
 			armed = false
-			show(disp, "READ FAIL", "fail="+itoa(failStreak), "motors STOP", "")
-			tryFlush(disp, &lastFlushMs, nowMs)
+			exoled.Show(disp, "READ FAIL", "fail="+textfmt.Itoa(failStreak), "motors STOP", "")
+			exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 			led.Set(!led.Get())
 			if failStreak >= 8 {
 				if pad.ConfigGamepad(false, true) == 0 {
@@ -174,7 +154,7 @@ func main() {
 			armed = true
 		}
 
-		throttle, turn := leftDrive(pad)
+		throttle, turn := exps2.LeftDrive(pad, levelPct, stickDeadzone)
 		var left, right int16
 		if l, r, ok := hostlink.State.WheelFresh(nowMs); ok {
 			left, right = l, r
@@ -192,24 +172,24 @@ func main() {
 
 		if !armed {
 			m.Stop()
-			show(disp, armStr+" "+typ, "START=arm",
-				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
+			exoled.Show(disp, armStr+" "+typ, "START=arm",
+				"thr="+textfmt.Itoa(int(throttle))+" turn="+textfmt.Itoa(int(turn)),
 				"L/R idle")
 		} else if pad.Down(ps2.PSB_CROSS) {
 			m.Brake()
-			show(disp, armStr+" BRAKE",
-				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
-				"L="+i16toa(left)+" R="+i16toa(right),
+			exoled.Show(disp, armStr+" BRAKE",
+				"thr="+textfmt.Itoa(int(throttle))+" turn="+textfmt.Itoa(int(turn)),
+				"L="+textfmt.Itoa(int(left))+" R="+textfmt.Itoa(int(right)),
 				"release X")
 		} else {
 			m.SetSpeed(left, right)
-			show(disp, armStr+" run",
-				"thr="+i16toa(throttle)+" turn="+i16toa(turn),
-				"L="+i16toa(left)+" R="+i16toa(right),
+			exoled.Show(disp, armStr+" run",
+				"thr="+textfmt.Itoa(int(throttle))+" turn="+textfmt.Itoa(int(turn)),
+				"L="+textfmt.Itoa(int(left))+" R="+textfmt.Itoa(int(right)),
 				"UD/LR or stick")
 		}
 
-		tryFlush(disp, &lastFlushMs, nowMs)
+		exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 		hostlink.SendReport(uart, nowMs, hostlink.Report{
 			Armed:      armed,
 			PS2OK:      failStreak == 0,
@@ -222,75 +202,13 @@ func main() {
 
 		if n%25 == 0 {
 			uart.Write([]byte(
-				"motor n=" + itoa(n) +
+				"motor n=" + textfmt.Itoa(n) +
 					" armed=" + armStr +
-					" thr=" + i16toa(throttle) + " turn=" + i16toa(turn) +
-					" L=" + i16toa(left) + " R=" + i16toa(right) +
+					" thr=" + textfmt.Itoa(int(throttle)) + " turn=" + textfmt.Itoa(int(turn)) +
+					" L=" + textfmt.Itoa(int(left)) + " R=" + textfmt.Itoa(int(right)) +
 					"\r\n",
 			))
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
-}
-
-// tryFlush：非阻塞刷屏；DMA 在途或间隔未到则丢帧，绝不 WaitIdle。
-// 启动后超过 100ms 仍 Busy → AbortDMA（电机 EMI 常见），避免锁永久占用。
-func tryFlush(disp *oled.Device, lastFlushMs *int64, nowMs int64) {
-	if disp.Busy() {
-		if *lastFlushMs != 0 && nowMs-*lastFlushMs >= 100 {
-			oled.AbortDMA()
-		} else {
-			return
-		}
-	}
-	if nowMs-*lastFlushMs < flushIntervalMs {
-		return
-	}
-	if disp.FlushAsync() {
-		*lastFlushMs = nowMs
-	}
-}
-
-// leftDrive：十字键 ↑↓ 油门、←→ 转向；该轴未按时回落左摇杆 LY/LX。
-func leftDrive(pad *ps2.PlayStation) (throttle, turn int16) {
-	if pad.Down(ps2.PSB_PAD_UP) {
-		throttle = levelPct
-	} else if pad.Down(ps2.PSB_PAD_DOWN) {
-		throttle = -levelPct
-	} else {
-		ly := deadzone(-pad.GetStick(ps2.PSS_LY))
-		throttle = control.Clamp100(int32(ly) * int32(levelPct) / 90)
-	}
-	if pad.Down(ps2.PSB_PAD_LEFT) {
-		turn = -levelPct
-	} else if pad.Down(ps2.PSB_PAD_RIGHT) {
-		turn = levelPct
-	} else {
-		lx := deadzone(pad.GetStick(ps2.PSS_LX))
-		turn = control.Clamp100(int32(lx) * int32(levelPct) / 90)
-	}
-	return
-}
-
-func deadzone(v int16) int16 {
-	if v > -stickDeadzone && v < stickDeadzone {
-		return 0
-	}
-	return v
-}
-
-func show(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
-}
-
-func itoa(v int) string {
-	return textfmt.Itoa(v)
-}
-
-func i16toa(v int16) string {
-	return itoa(int(v))
 }

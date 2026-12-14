@@ -29,6 +29,8 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
 	"github.com/zombie-k/tinygo/firmware/driver/servo"
 	"github.com/zombie-k/tinygo/firmware/driver/sonar"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exps2"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/hostlink"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 	"tinygo.org/x/drivers/pca9685"
@@ -60,52 +62,31 @@ func main() {
 	sonar.EnableIRQ()
 	sonar.Trigger()
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	time.Sleep(50 * time.Millisecond)
-
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
+	i2c, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
 
 	pca := pca9685.New(i2c, 0x40)
 	pca.Configure(pca9685.PWMConfig{Period: servo.PERIOD_NS})
 	ctrl := servo.New(&pca)
 	applySonar(ctrl, control.SONAR_CENTER_DEG)
 
-	show(disp, "SONAR+PS2", "center OK", "scan pad...", "")
-	disp.Flush()
+	exoled.Banner(disp, "SONAR+PS2", "center OK", "scan pad...", "")
 	uart.Write([]byte("sonar: HC-SR04+PCA9685 OK; RY=pan O/START=center\r\n"))
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-	connected := false
-	var cfgErr int
-	for try := 0; try < 10; try++ {
-		show(disp, "PS2 scan", "try="+itoa(try), "ConfigGamepad", "")
-		disp.Flush()
-		cfgErr = pad.ConfigGamepad(false, true)
-		if cfgErr == 0 {
-			connected = true
-			break
-		}
-		uart.Write([]byte("sonar: config err=" + itoa(cfgErr) + " try=" + itoa(try) + "\r\n"))
-		time.Sleep(400 * time.Millisecond)
-	}
+	cfgErr, connected := exps2.Connect(pad, 10, 400*time.Millisecond, true,
+		func(try int) { exoled.Banner(disp, "PS2 scan", "try="+textfmt.Itoa(try), "ConfigGamepad", "") },
+		func(try, errCode int) {
+			uart.Write([]byte("sonar: config err=" + textfmt.Itoa(errCode) + " try=" + textfmt.Itoa(try) + "\r\n"))
+		})
 	if !connected {
-		show(disp, "NO PAD", "cfg="+itoa(cfgErr), "ranging only", "check ATT/DAT")
-		disp.Flush()
+		exoled.Banner(disp, "NO PAD", "cfg="+textfmt.Itoa(cfgErr), "ranging only", "check ATT/DAT")
 		uart.Write([]byte("sonar: no pad; ranging-only loop\r\n"))
 		rangingOnly(led, uart, disp, ctrl)
 		return
 	}
 
 	typ := pad.GetControllerType()
-	show(disp, "PAD OK", typ, "RY pan", "O/ST center")
-	disp.Flush()
+	exoled.Banner(disp, "PAD OK", typ, "RY pan", "O/ST center")
 	uart.Write([]byte("sonar: connected type=" + typ + "; RY=pan\r\n"))
 
 	var (
@@ -123,8 +104,8 @@ func main() {
 		n++
 		if !ok {
 			failStreak++
-			show(disp, "READ FAIL", "fail="+itoa(failStreak), distLine(lastMm), "hold angle")
-			tryFlush(disp, &lastFlushMs, nowMs)
+			exoled.Show(disp, "READ FAIL", "fail="+textfmt.Itoa(failStreak), distLine(lastMm), "hold angle")
+			exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 			led.Set(!led.Get())
 			if failStreak >= 8 {
 				if pad.ConfigGamepad(false, true) == 0 {
@@ -140,12 +121,12 @@ func main() {
 		led.Set(!led.Get())
 
 		hostlink.Poll(uart, nowMs)
-		ry := deadzone(pad.GetStick(ps2.PSS_RY))
+		ry := exps2.Deadzone(pad.GetStick(ps2.PSS_RY), stickDeadzone)
 		if pad.Pressed(ps2.PSB_CIRCLE) || pad.Pressed(ps2.PSB_START) {
 			ry = 0
 			uart.Write([]byte("sonar: center\r\n"))
 		}
-		angle := sonarAngleFromStick(ry)
+		angle := exps2.SonarAngleFromStick(ry)
 		if ang, ok := hostlink.State.SonarAngleSet(); ok {
 			angle = int16(ang)
 		}
@@ -156,11 +137,11 @@ func main() {
 
 		serviceSonar(&lastSonarMs, &lastMm, nowMs)
 
-		show(disp, "OK "+typ,
-			"RY="+i16toa(ry)+" ang="+i16toa(angle),
+		exoled.Show(disp, "OK "+typ,
+			"RY="+textfmt.Itoa(int(ry))+" ang="+textfmt.Itoa(int(angle)),
 			distLine(lastMm),
 			"O/ST center")
-		tryFlush(disp, &lastFlushMs, nowMs)
+		exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 		dist := uint16(0xFFFF)
 		if lastMm >= 0 && lastMm <= 0xFFFF {
 			dist = uint16(lastMm)
@@ -173,8 +154,8 @@ func main() {
 
 		if n%25 == 0 {
 			uart.Write([]byte(
-				"sonar n=" + itoa(n) +
-					" RY=" + i16toa(ry) + " ang=" + i16toa(angle) +
+				"sonar n=" + textfmt.Itoa(n) +
+					" RY=" + textfmt.Itoa(int(ry)) + " ang=" + textfmt.Itoa(int(angle)) +
 					" " + distLine(lastMm) + "\r\n",
 			))
 		}
@@ -200,8 +181,8 @@ func rangingOnly(led machine.Pin, uart *machine.UART, disp *oled.Device, ctrl *s
 			applySonar(ctrl, int16(ang))
 		}
 		serviceSonar(&lastSonarMs, &lastMm, nowMs)
-		show(disp, "NO PAD", "ang=90", distLine(lastMm), "plug PS2")
-		tryFlush(disp, &lastFlushMs, nowMs)
+		exoled.Show(disp, "NO PAD", "ang=90", distLine(lastMm), "plug PS2")
+		exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 		dist := uint16(0xFFFF)
 		if lastMm >= 0 && lastMm <= 0xFFFF {
 			dist = uint16(lastMm)
@@ -229,59 +210,9 @@ func applySonar(ctrl *servo.Controller, angle int16) {
 	ctrl.SetAngle(SONAR_CHANNEL, int(angle))
 }
 
-// sonarAngleFromStick：摇杆 [-100,100] → [0,180]，0→90°（示例用 RY）。
-func sonarAngleFromStick(v int16) int16 {
-	angle := (int32(v) + 100) * 180 / 200
-	if angle < 0 {
-		angle = 0
-	} else if angle > 180 {
-		angle = 180
-	}
-	return int16(angle)
-}
-
-func deadzone(v int16) int16 {
-	if v > -stickDeadzone && v < stickDeadzone {
-		return 0
-	}
-	return v
-}
-
 func distLine(mm int32) string {
 	if mm < 0 {
 		return "mm=----"
 	}
-	return "mm=" + itoa(int(mm))
-}
-
-func tryFlush(disp *oled.Device, lastFlushMs *int64, nowMs int64) {
-	if disp.Busy() {
-		if *lastFlushMs != 0 && nowMs-*lastFlushMs >= 100 {
-			oled.AbortDMA()
-		} else {
-			return
-		}
-	}
-	if nowMs-*lastFlushMs < flushIntervalMs {
-		return
-	}
-	if disp.FlushAsync() {
-		*lastFlushMs = nowMs
-	}
-}
-
-func show(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
-}
-
-func itoa(v int) string {
-	return textfmt.Itoa(v)
-}
-
-func i16toa(v int16) string {
-	return itoa(int(v))
+	return "mm=" + textfmt.Itoa(int(mm))
 }

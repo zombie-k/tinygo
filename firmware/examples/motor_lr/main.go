@@ -41,8 +41,10 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/encoder"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
-	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exps2"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -88,17 +90,7 @@ func main() {
 		uart.Write([]byte("motor_lr: DWT failed; PS2 timing unreliable\r\n"))
 	}
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	time.Sleep(50 * time.Millisecond)
-
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
+	_, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
 
 	m := motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
@@ -123,29 +115,19 @@ func main() {
 	encL.Get()
 	encR.Get()
 
-	show(disp, "MOTOR+ENC L/R", "LIFT WHEELS!", "START=arm", "O/SEL=stop")
-	disp.Flush()
+	exoled.Banner(disp, "MOTOR+ENC L/R", "LIFT WHEELS!", "START=arm", "O/SEL=stop")
 	uart.Write([]byte("motor_lr: TB6612+ENC(TIM3/TIM2) OK; LIFT WHEELS; START=arm O/SEL=stop\r\n"))
 	uart.Write([]byte("motor_lr: Left=UD/LY Right=TRI/SQR/RY L1/R1=level L2=zero X=brake\r\n"))
 
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-	connected := false
-	var cfgErr int
-	for try := 0; try < 10; try++ {
-		show(disp, "PS2 scan", "try="+itoa(try), "ConfigGamepad", "")
-		disp.Flush()
-		cfgErr = pad.ConfigGamepad(false, true)
-		if cfgErr == 0 {
-			connected = true
-			break
-		}
-		uart.Write([]byte("motor_lr: config err=" + itoa(cfgErr) + " try=" + itoa(try) + "\r\n"))
-		time.Sleep(400 * time.Millisecond)
-	}
+	cfgErr, connected := exps2.Connect(pad, 10, 400*time.Millisecond, true,
+		func(try int) { exoled.Banner(disp, "PS2 scan", "try="+textfmt.Itoa(try), "ConfigGamepad", "") },
+		func(try, errCode int) {
+			uart.Write([]byte("motor_lr: config err=" + textfmt.Itoa(errCode) + " try=" + textfmt.Itoa(try) + "\r\n"))
+		})
 	if !connected {
 		m.Stop()
-		show(disp, "NO PAD", "cfg="+itoa(cfgErr), "check wiring", "ATT CMD DAT")
-		disp.Flush()
+		exoled.Banner(disp, "NO PAD", "cfg="+textfmt.Itoa(cfgErr), "check wiring", "ATT CMD DAT")
 		for {
 			led.Set(!led.Get())
 			time.Sleep(200 * time.Millisecond)
@@ -153,8 +135,7 @@ func main() {
 	}
 
 	typ := pad.GetControllerType()
-	show(disp, "PAD OK", typ, "L:UD/LY R:T/S/RY", "START to arm")
-	disp.Flush()
+	exoled.Banner(disp, "PAD OK", typ, "L:UD/LY R:T/S/RY", "START to arm")
 	uart.Write([]byte("motor_lr: connected type=" + typ + "\r\n"))
 
 	// 重新对齐一次编码器窗口，清掉 PS2 握手期间的计数。
@@ -184,10 +165,10 @@ func main() {
 			m.Stop()
 			armed = false
 			driveTicks = 0
-			show(disp, "READ FAIL", "fail="+itoa(failStreak),
-				"d50 L="+i32toa(dL)+" R="+i32toa(dR),
+			exoled.Show(disp, "READ FAIL", "fail="+textfmt.Itoa(failStreak),
+				"d50 L="+textfmt.Itoa(int(dL))+" R="+textfmt.Itoa(int(dR)),
 				"motors STOP")
-			tryFlush(disp, &lastFlushMs, nowMs)
+			exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 			led.Set(!led.Get())
 			if failStreak >= 8 {
 				if pad.ConfigGamepad(false, true) == 0 {
@@ -204,7 +185,7 @@ func main() {
 		if pad.Pressed(ps2.PSB_START) {
 			armed = true
 			driveTicks = 0
-			uart.Write([]byte("motor_lr: ARMED lv=" + i16toa(levelPct) + "%\r\n"))
+			uart.Write([]byte("motor_lr: ARMED lv=" + textfmt.Itoa(int(levelPct)) + "%\r\n"))
 		}
 		if pad.Pressed(ps2.PSB_CIRCLE) || pad.Pressed(ps2.PSB_SELECT) {
 			armed = false
@@ -222,7 +203,7 @@ func main() {
 			} else {
 				levelPct = maxLevelPct
 			}
-			uart.Write([]byte("motor_lr: level=" + i16toa(levelPct) + "%\r\n"))
+			uart.Write([]byte("motor_lr: level=" + textfmt.Itoa(int(levelPct)) + "%\r\n"))
 		}
 		if pad.Pressed(ps2.PSB_L1) {
 			if levelPct-levelStepPct >= minLevelPct {
@@ -230,7 +211,7 @@ func main() {
 			} else {
 				levelPct = minLevelPct
 			}
-			uart.Write([]byte("motor_lr: level=" + i16toa(levelPct) + "%\r\n"))
+			uart.Write([]byte("motor_lr: level=" + textfmt.Itoa(int(levelPct)) + "%\r\n"))
 		}
 
 		left, right := readLR(pad, levelPct)
@@ -245,17 +226,17 @@ func main() {
 		if !armed {
 			m.Stop()
 			driveTicks = 0
-			show(disp, "DIS LV="+i16toa(levelPct)+"% L2=0",
-				"d50 L="+i32toa(dL)+" R="+i32toa(dR),
-				"tot L="+i32toa(totL)+" R="+i32toa(totR),
+			exoled.Show(disp, "DIS LV="+textfmt.Itoa(int(levelPct))+"% L2=0",
+				"d50 L="+textfmt.Itoa(int(dL))+" R="+textfmt.Itoa(int(dR)),
+				"tot L="+textfmt.Itoa(int(totL))+" R="+textfmt.Itoa(int(totR)),
 				"START=arm spinOK")
 		} else if braking {
 			m.Brake()
 			driveTicks = 0
 			diag = "BRAKE"
-			show(disp, "ARM BRAKE",
-				"d50 L="+i32toa(dL)+" R="+i32toa(dR),
-				"tot L="+i32toa(totL)+" R="+i32toa(totR),
+			exoled.Show(disp, "ARM BRAKE",
+				"d50 L="+textfmt.Itoa(int(dL))+" R="+textfmt.Itoa(int(dR)),
+				"tot L="+textfmt.Itoa(int(totL))+" R="+textfmt.Itoa(int(totR)),
 				"release X / O=off")
 		} else {
 			// 分别驱动左/右轮：支持单轮单独测试（例如只推左摇杆时 R=0，只推右摇杆时 L=0）。
@@ -269,11 +250,11 @@ func main() {
 			diag = diagnoseEncoder(left, right, dL, dR, driveTicks)
 			line3 := "ENC:" + diag
 			if diag == "IDLE" {
-				line3 = "T:" + i32toa(totL) + "/" + i32toa(totR)
+				line3 = "T:" + textfmt.Itoa(int(totL)) + "/" + textfmt.Itoa(int(totR))
 			}
-			show(disp, "ARM LV="+i16toa(levelPct)+"%",
-				"P L="+i16toa(left)+" R="+i16toa(right),
-				"E L="+i32toa(dL)+" R="+i32toa(dR),
+			exoled.Show(disp, "ARM LV="+textfmt.Itoa(int(levelPct))+"%",
+				"P L="+textfmt.Itoa(int(left))+" R="+textfmt.Itoa(int(right)),
+				"E L="+textfmt.Itoa(int(dL))+" R="+textfmt.Itoa(int(dR)),
 				line3)
 		}
 
@@ -281,22 +262,22 @@ func main() {
 			lastDiag = diag
 			if armed && !braking && diag != "IDLE" && diag != "SPINUP..." {
 				uart.Write([]byte("motor_lr: ENC DIAG => " + diag +
-					" (pwm L=" + i16toa(left) + " R=" + i16toa(right) +
-					", d50 L=" + i32toa(dL) + " R=" + i32toa(dR) + ")\r\n"))
+					" (pwm L=" + textfmt.Itoa(int(left)) + " R=" + textfmt.Itoa(int(right)) +
+					", d50 L=" + textfmt.Itoa(int(dL)) + " R=" + textfmt.Itoa(int(dR)) + ")\r\n"))
 			}
 		}
 
-		tryFlush(disp, &lastFlushMs, nowMs)
+		exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
 
 		if n%10 == 0 {
 			uart.Write([]byte(
-				"motor_lr n=" + itoa(n) +
+				"motor_lr n=" + textfmt.Itoa(n) +
 					" " + armStr +
-					" lv=" + i16toa(levelPct) + "%" +
-					" pwm=(" + i16toa(left) + "," + i16toa(right) + ")" +
-					" d50=(" + i32toa(dL) + "," + i32toa(dR) + ")" +
-					" cps=(" + i32toa(dL*20) + "," + i32toa(dR*20) + ")" +
-					" tot=(" + i32toa(totL) + "," + i32toa(totR) + ")" +
+					" lv=" + textfmt.Itoa(int(levelPct)) + "%" +
+					" pwm=(" + textfmt.Itoa(int(left)) + "," + textfmt.Itoa(int(right)) + ")" +
+					" d50=(" + textfmt.Itoa(int(dL)) + "," + textfmt.Itoa(int(dR)) + ")" +
+					" cps=(" + textfmt.Itoa(int(dL*20)) + "," + textfmt.Itoa(int(dR*20)) + ")" +
+					" tot=(" + textfmt.Itoa(int(totL)) + "," + textfmt.Itoa(int(totR)) + ")" +
 					" enc=" + diag +
 					"\r\n",
 			))
@@ -320,8 +301,8 @@ func diagnoseEncoder(left, right int16, dL, dR int32, driveTicks int) string {
 
 	// 1) 仅驱动左轮
 	if lAct && !rAct {
-		if abs32(dL) < diagMinDelta {
-			if abs32(dR) >= diagSwapMinDelta {
+		if demo.Abs32(dL) < diagMinDelta {
+			if demo.Abs32(dR) >= diagSwapMinDelta {
 				return "SWAP! L->R"
 			}
 			return "NO ENC L"
@@ -334,8 +315,8 @@ func diagnoseEncoder(left, right int16, dL, dR int32, driveTicks int) string {
 
 	// 2) 仅驱动右轮
 	if rAct && !lAct {
-		if abs32(dR) < diagMinDelta {
-			if abs32(dL) >= diagSwapMinDelta {
+		if demo.Abs32(dR) < diagMinDelta {
+			if demo.Abs32(dL) >= diagSwapMinDelta {
 				return "SWAP! R->L"
 			}
 			return "NO ENC R"
@@ -351,7 +332,7 @@ func diagnoseEncoder(left, right int16, dL, dR int32, driveTicks int) string {
 }
 
 func wheelEncTag(cmd int16, delta int32) string {
-	if abs32(delta) < diagMinDelta {
+	if demo.Abs32(delta) < diagMinDelta {
 		return "NO"
 	}
 	if sameSign(cmd, delta) {
@@ -373,7 +354,7 @@ func readLR(pad *ps2.PlayStation, levelPct int16) (left, right int16) {
 	} else if pad.Down(ps2.PSB_PAD_DOWN) {
 		left = -levelPct
 	} else {
-		ly := deadzone(-pad.GetStick(ps2.PSS_LY))
+		ly := exps2.Deadzone(-pad.GetStick(ps2.PSS_LY), stickDeadzone)
 		left = control.Clamp100(int32(ly) * int32(levelPct) / 90)
 	}
 
@@ -382,35 +363,10 @@ func readLR(pad *ps2.PlayStation, levelPct int16) (left, right int16) {
 	} else if pad.Down(ps2.PSB_SQUARE) {
 		right = -levelPct
 	} else {
-		ry := deadzone(-pad.GetStick(ps2.PSS_RY))
+		ry := exps2.Deadzone(-pad.GetStick(ps2.PSS_RY), stickDeadzone)
 		right = control.Clamp100(int32(ry) * int32(levelPct) / 90)
 	}
 	return left, right
-}
-
-// tryFlush：非阻塞刷屏；DMA 在途或间隔未到则丢帧，绝不 WaitIdle。
-// 启动后超过 100ms 仍 Busy → AbortDMA（电机 EMI 常见），避免锁永久占用。
-func tryFlush(disp *oled.Device, lastFlushMs *int64, nowMs int64) {
-	if disp.Busy() {
-		if *lastFlushMs != 0 && nowMs-*lastFlushMs >= 100 {
-			oled.AbortDMA()
-		} else {
-			return
-		}
-	}
-	if nowMs-*lastFlushMs < flushIntervalMs {
-		return
-	}
-	if disp.FlushAsync() {
-		*lastFlushMs = nowMs
-	}
-}
-
-func deadzone(v int16) int16 {
-	if v > -stickDeadzone && v < stickDeadzone {
-		return 0
-	}
-	return v
 }
 
 func abs16(v int16) int16 {
@@ -418,31 +374,4 @@ func abs16(v int16) int16 {
 		return -v
 	}
 	return v
-}
-
-func abs32(v int32) int32 {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
-
-func show(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
-}
-
-func itoa(v int) string {
-	return textfmt.Itoa(v)
-}
-
-func i16toa(v int16) string {
-	return itoa(int(v))
-}
-
-func i32toa(v int32) string {
-	return itoa(int(v))
 }

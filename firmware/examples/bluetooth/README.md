@@ -19,7 +19,7 @@ OLED 仍为 I2C1 PB6/PB7 @0x3C（无 USB 串口时靠屏看状态）。
 ## 烧录
 
 ```bash
-./firmware/examples/bluetooth/flash.sh
+./scripts/flash.sh ./firmware/examples/bluetooth
 ```
 
 ## host/bluetooth 能不能配对？

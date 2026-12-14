@@ -60,3 +60,11 @@ func WriteBits(label string, bits []bool) {
 	line = append(line, '\r', '\n')
 	UART.Write(line)
 }
+
+// Abs32 返回 int32 绝对值。
+func Abs32(v int32) int32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

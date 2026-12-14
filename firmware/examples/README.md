@@ -21,7 +21,6 @@ AkeMan 完整板；Arcade 只需把 `pins := board.Akeman` 改成
 | `motor_lr` | TB6612 + 编码器 + PS2 + OLED（左右轮独立） | TIM4 20kHz + TIM3/TIM2 编码器（50ms）；不做混控 | START 解锁；左 ↑/↓/LY、右 △/□/RY；L1/R1 调档、L2 清零；自动判编码器通断/左右反接/相序 |
 | `manual_ps2` | motor + servo_ps2 合并 | 电机 + PCA9685 ch0/ch15 + PS2 + OLED；须 TIM1 节拍 | 十字键开车、RY 云台；START 解锁；○ 停+回中 |
 | `manual_motor_sonar` | manual_ps2 + 超声 + 编码闭环 | 同上 + PB10/PB11；TIM3/TIM2 正交解码；follow 同一组 SpeedConfig | 开车方式同 manual_ps2；OLED 出 mm 和速度环 PWM |
-| `motor_bisect` | 卡死因子二分 | 改 `const mode`：频率/占空比/Now/OLED 逐项 | 见目录 README |
 | `motor_calib` | TB6612 极性标定 | 同上；OLED 提示 | Invert/Swap/Deadzone 分阶段 |
 | `turn_calib` | 差速原地转向 + MPU6050 角度标定 | TIM4 电机 + I2C1 MPU6050/OLED + PS2/串口单键 | 复现 `avoid.go` 转向判据；输出切停角、停稳角、过冲角与耗时，支持动态调容差/转速/刹车方式 |
 | `speed_pid_tune` | 速度环自动调参 | 电机+编码器+OLED；须架起车轮；TIM1 节拍补丁 | Sign/MaxPulses/MinPWM → Kp/Ki 扫描；UART 出 SpeedConfig |
@@ -85,7 +84,7 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 - **架起车轮**。`motor`：START 后十字键 ↑↓ 油门、←→ 差速（左摇杆可回落）；○ 上锁；× 刹车。
 - `manual_ps2`：同上 + 转向 ch0 + RY 云台 ch15；○/SELECT 停车并舵机回中；失联自动 Stop。
 - `manual_motor_sonar`：同上再加 HC-SR04、正交编码和 follow 的速度环。给油门后灯仍翻转且松杆能停，说明这组还没复现 follow 的卡死；灯停、轮子不停，则问题出在编码或闭环。
-- **标定用 `motor_calib`**；卡死因子对照见 `motor_bisect`。
+- **标定用 `motor_calib`**。
 - 若电机不转：查 TB6612 STBY、电池、PB8/PB9；极性用 `Calib`，勿改混控符号。
 
 ### sonar

@@ -40,6 +40,9 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/mpu6050"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/ps2"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exps2"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -77,7 +80,6 @@ const (
 	mpuUpdateMs    int64 = 20 // 与 tt 相同的 50Hz MPU6050 轮询节拍
 	loopTickMs     int64 = 10 // 与 tt 相同的 10ms 主循环节拍
 	flushPeriodMs  int64 = 100
-	dmaAbortMs     int64 = 100
 	ps2PeriodTicks int   = 5 // 50ms 读一次 PS2
 )
 
@@ -116,17 +118,17 @@ func main() {
 	}
 	time.Sleep(200 * time.Millisecond)
 
-	uart := pins.UART
-	uart.Configure(machine.UARTConfig{BaudRate: 115200})
+	uart := demo.UART
+	demo.InitUART()
 	led := pins.LED
 	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	led.High()
 
-	put(uart, "\r\n[turn_calib] boot reset="+board.TakeResetReason())
+	demo.WriteLine("\r\n[turn_calib] boot reset=" + board.TakeResetReason())
 	if dwt.Enable() {
-		put(uart, "[turn_calib] DWT enabled")
+		demo.WriteLine("[turn_calib] DWT enabled")
 	} else {
-		put(uart, "[turn_calib] WARN: DWT failed; PS2 unreliable")
+		demo.WriteLine("[turn_calib] WARN: DWT failed; PS2 unreliable")
 	}
 
 	m := motor.NewTB6612(motor.Config{
@@ -145,25 +147,13 @@ func main() {
 	m.Stop()
 	board.DisableJTAG()
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	time.Sleep(50 * time.Millisecond)
-
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
-	show(disp, "TURN CALIB", "MPU init...", "KEEP STILL", "")
-	disp.Flush()
+	i2c, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
+	exoled.Banner(disp, "TURN CALIB", "MPU init...", "KEEP STILL", "")
 
 	mpu, err := mpu6050.New(i2c)
 	if err != nil {
-		show(disp, "MPU ERROR", "not found", "check I2C1", "0x68")
-		disp.Flush()
-		put(uart, "[turn_calib] ERROR: MPU6050 not found at 0x68")
+		exoled.Banner(disp, "MPU ERROR", "not found", "check I2C1", "0x68")
+		demo.WriteLine("[turn_calib] ERROR: MPU6050 not found at 0x68")
 		for {
 			led.Set(!led.Get())
 			time.Sleep(200 * time.Millisecond)
@@ -171,41 +161,32 @@ func main() {
 	}
 	mpu.SetYawAxis(mpuYawAxis, mpuYawSign)
 	if id, err := mpu.WhoAmI(); err == nil {
-		put(uart, "[turn_calib] MPU6050 WHO_AM_I=0x"+hexByte(id))
+		demo.WriteLine("[turn_calib] MPU6050 WHO_AM_I=0x" + hexByte(id))
 	}
-	show(disp, "MPU CALIB", "KEEP STILL 2s", "do not touch", "")
-	disp.Flush()
-	put(uart, "[turn_calib] MPU6050 calibrating in 2s; keep still...")
+	exoled.Banner(disp, "MPU CALIB", "KEEP STILL 2s", "do not touch", "")
+	demo.WriteLine("[turn_calib] MPU6050 calibrating in 2s; keep still...")
 	time.Sleep(2 * time.Second)
 	mpu.Calibrate()
 	if !mpu.Healthy() {
-		show(disp, "MPU FAIL", "calib err", "check wiring", "")
-		disp.Flush()
-		put(uart, "[turn_calib] ERROR: MPU6050 calibration failed")
+		exoled.Banner(disp, "MPU FAIL", "calib err", "check wiring", "")
+		demo.WriteLine("[turn_calib] ERROR: MPU6050 calibration failed")
 		for {
 			led.Set(!led.Get())
 			time.Sleep(200 * time.Millisecond)
 		}
 	}
 	mpu.ResetYaw()
-	put(uart, "[turn_calib] MPU6050 calibrated OK (yaw=0.00)")
+	demo.WriteLine("[turn_calib] MPU6050 calibrated OK (yaw=0.00)")
 
 	// PS2 握手（可选：无手柄时仍可用串口单键 'l'/'r'/'a'/'z'/'b'/'s' 操作）
 	pad := ps2.NewPlayStation(pins.PS2CLK, pins.PS2SEL, pins.PS2CMD, pins.PS2DAT)
-	ps2OK := false
-	for try := 0; try < 3; try++ {
-		if pad.ConfigGamepad(false, false) == 0 {
-			ps2OK = true
-			break
-		}
-		time.Sleep(150 * time.Millisecond)
-	}
+	_, ps2OK := exps2.Connect(pad, 3, 150*time.Millisecond, false, nil, nil)
 	if ps2OK {
-		put(uart, "[turn_calib] PS2 connected: "+pad.GetControllerType())
+		demo.WriteLine("[turn_calib] PS2 connected: " + pad.GetControllerType())
 	} else {
-		put(uart, "[turn_calib] PS2 absent; use UART keys: l/r/a/z/b/+/-/[/]/s")
+		demo.WriteLine("[turn_calib] PS2 absent; use UART keys: l/r/a/z/b/+/-/[/]/s")
 	}
-	put(uart, "[turn_calib] Keys: START=arm O/SEL/s=stop L/R=turn U/D/a=deg TRI/X/+/-=tol L1/R1/[/]=spd R2/b=brk L2/z=zero")
+	demo.WriteLine("[turn_calib] Keys: START=arm O/SEL/s=stop L/R=turn U/D/a=deg TRI/X/+/-=tol L1/R1/[/]=spd R2/b=brk L2/z=zero")
 
 	// 状态变量
 	armed := false
@@ -249,18 +230,45 @@ func main() {
 		if useBrake {
 			brk = "BRAKE"
 		}
-		put(uart, "[turn_calib] START dir="+dir+
-			" tgt="+i32toa(targetAnglesDeg[angleIdx])+"deg"+
-			" spd="+i16toa(speedPct)+"%"+
-			" tol="+fmtCenti(tolCenti)+"deg"+
-			" mode="+brk)
+		demo.WriteLine("[turn_calib] START dir=" + dir +
+			" tgt=" + textfmt.Itoa(int(targetAnglesDeg[angleIdx])) + "deg" +
+			" spd=" + textfmt.Itoa(int(speedPct)) + "%" +
+			" tol=" + fmtCenti(tolCenti) + "deg" +
+			" mode=" + brk)
 	}
 
 	abortStop := func(reason string) {
 		m.Stop()
 		armed = false
 		phase = phaseIdle
-		put(uart, "[turn_calib] STOP ("+reason+")")
+		demo.WriteLine("[turn_calib] STOP (" + reason + ")")
+	}
+
+	var curYaw int32
+	stepAngle := func(delta int) {
+		angleIdx = (angleIdx + len(targetAnglesDeg) + delta) % len(targetAnglesDeg)
+		demo.WriteLine("[turn_calib] target=" + textfmt.Itoa(int(targetAnglesDeg[angleIdx])) + "deg")
+	}
+	stepTol := func(delta int32) {
+		tolCenti = clamp32(tolCenti+delta, 0, maxTolCentiDeg)
+		demo.WriteLine("[turn_calib] tol=" + fmtCenti(tolCenti) + "deg (" + textfmt.Itoa(int(tolCenti)) + ")")
+	}
+	stepSpeed := func(delta int16) {
+		speedPct = clamp16(speedPct+delta, minSpeedPct, maxSpeedPct)
+		demo.WriteLine("[turn_calib] speed=" + textfmt.Itoa(int(speedPct)) + "%")
+	}
+	toggleBrake := func() {
+		useBrake = !useBrake
+		if useBrake {
+			demo.WriteLine("[turn_calib] stopMode=BRAKE")
+		} else {
+			demo.WriteLine("[turn_calib] stopMode=COAST")
+		}
+	}
+	resetYaw := func() {
+		mpu.ResetYaw()
+		curYaw = 0
+		demo.WriteLine("[turn_calib] yaw reset to 0.00")
 	}
 
 	for {
@@ -273,7 +281,7 @@ func main() {
 				mpu.Update()
 			}
 		}
-		curYaw := mpu.GetYawCentiDeg()
+		curYaw = mpu.GetYawCentiDeg()
 
 		// 2. 读取 PS2（每 50ms，且仅在 Idle/已连上手柄时读；转向中仍允许按 ○/SELECT 急停）
 		if ps2OK && tick%ps2PeriodTicks == 0 {
@@ -291,46 +299,33 @@ func main() {
 					if phase == phaseIdle {
 						armed = !armed
 						if armed {
-							put(uart, "[turn_calib] ARMED")
+							demo.WriteLine("[turn_calib] ARMED")
 						} else {
 							m.Stop()
-							put(uart, "[turn_calib] DISARMED")
+							demo.WriteLine("[turn_calib] DISARMED")
 						}
 					}
 				} else if phase == phaseIdle {
 					if pad.Pressed(ps2.PSB_PAD_UP) {
-						angleIdx = (angleIdx + 1) % len(targetAnglesDeg)
-						put(uart, "[turn_calib] target="+i32toa(targetAnglesDeg[angleIdx])+"deg")
+						stepAngle(1)
 					} else if pad.Pressed(ps2.PSB_PAD_DOWN) {
-						angleIdx = (angleIdx + len(targetAnglesDeg) - 1) % len(targetAnglesDeg)
-						put(uart, "[turn_calib] target="+i32toa(targetAnglesDeg[angleIdx])+"deg")
+						stepAngle(-1)
 					}
 					if pad.Pressed(ps2.PSB_TRIANGLE) {
-						tolCenti = clamp32(tolCenti+tolStepCentiDeg, 0, maxTolCentiDeg)
-						put(uart, "[turn_calib] tol="+fmtCenti(tolCenti)+"deg ("+i32toa(tolCenti)+")")
+						stepTol(tolStepCentiDeg)
 					} else if pad.Pressed(ps2.PSB_CROSS) {
-						tolCenti = clamp32(tolCenti-tolStepCentiDeg, 0, maxTolCentiDeg)
-						put(uart, "[turn_calib] tol="+fmtCenti(tolCenti)+"deg ("+i32toa(tolCenti)+")")
+						stepTol(-tolStepCentiDeg)
 					}
 					if pad.Pressed(ps2.PSB_R1) {
-						speedPct = clamp16(speedPct+speedStepPct, minSpeedPct, maxSpeedPct)
-						put(uart, "[turn_calib] speed="+i16toa(speedPct)+"%")
+						stepSpeed(speedStepPct)
 					} else if pad.Pressed(ps2.PSB_L1) {
-						speedPct = clamp16(speedPct-speedStepPct, minSpeedPct, maxSpeedPct)
-						put(uart, "[turn_calib] speed="+i16toa(speedPct)+"%")
+						stepSpeed(-speedStepPct)
 					}
 					if pad.Pressed(ps2.PSB_R2) {
-						useBrake = !useBrake
-						if useBrake {
-							put(uart, "[turn_calib] stopMode=BRAKE")
-						} else {
-							put(uart, "[turn_calib] stopMode=COAST")
-						}
+						toggleBrake()
 					}
 					if pad.Pressed(ps2.PSB_L2) {
-						mpu.ResetYaw()
-						curYaw = 0
-						put(uart, "[turn_calib] yaw reset to 0.00")
+						resetYaw()
 					}
 					if armed {
 						if pad.Pressed(ps2.PSB_PAD_LEFT) {
@@ -360,33 +355,21 @@ func main() {
 				startTurn(false, nowMs)
 			case 'a', 'A':
 				if phase == phaseIdle {
-					angleIdx = (angleIdx + 1) % len(targetAnglesDeg)
-					put(uart, "[turn_calib] target="+i32toa(targetAnglesDeg[angleIdx])+"deg")
+					stepAngle(1)
 				}
 			case '+':
-				tolCenti = clamp32(tolCenti+tolStepCentiDeg, 0, maxTolCentiDeg)
-				put(uart, "[turn_calib] tol="+fmtCenti(tolCenti)+"deg ("+i32toa(tolCenti)+")")
+				stepTol(tolStepCentiDeg)
 			case '-':
-				tolCenti = clamp32(tolCenti-tolStepCentiDeg, 0, maxTolCentiDeg)
-				put(uart, "[turn_calib] tol="+fmtCenti(tolCenti)+"deg ("+i32toa(tolCenti)+")")
+				stepTol(-tolStepCentiDeg)
 			case ']':
-				speedPct = clamp16(speedPct+speedStepPct, minSpeedPct, maxSpeedPct)
-				put(uart, "[turn_calib] speed="+i16toa(speedPct)+"%")
+				stepSpeed(speedStepPct)
 			case '[':
-				speedPct = clamp16(speedPct-speedStepPct, minSpeedPct, maxSpeedPct)
-				put(uart, "[turn_calib] speed="+i16toa(speedPct)+"%")
+				stepSpeed(-speedStepPct)
 			case 'b', 'B':
-				useBrake = !useBrake
-				if useBrake {
-					put(uart, "[turn_calib] stopMode=BRAKE")
-				} else {
-					put(uart, "[turn_calib] stopMode=COAST")
-				}
+				toggleBrake()
 			case 'z', 'Z':
 				if phase == phaseIdle {
-					mpu.ResetYaw()
-					curYaw = 0
-					put(uart, "[turn_calib] yaw reset to 0.00")
+					resetYaw()
 				}
 			}
 		}
@@ -442,7 +425,7 @@ func main() {
 			m.Stop()
 			if nowMs-phaseStartMs >= settleWaitMs {
 				finalDelta := (curYaw - startYaw) * cfgYawSign
-				over := abs32(finalDelta) - abs32(stopYawDelta)
+				over := demo.Abs32(finalDelta) - demo.Abs32(stopYawDelta)
 				lastRes = turnResult{
 					valid:       true,
 					left:        turnLeft,
@@ -456,7 +439,7 @@ func main() {
 					speedPct:    speedPct,
 					tolCentiDeg: tolCenti,
 				}
-				reportResult(uart, lastRes)
+				reportResult(lastRes)
 				phase = phaseIdle
 			}
 		}
@@ -464,16 +447,16 @@ func main() {
 		// 5. 仅在空闲时刷新 OLED（避免转向中与 MPU6050 争抢 I2C1）
 		if phase == phaseIdle {
 			renderOLED(disp, armed, targetAnglesDeg[angleIdx], speedPct, tolCenti, useBrake, curYaw, lastRes)
-			tryFlush(disp, &lastFlushMs, nowMs)
+			exoled.TryFlush(disp, &lastFlushMs, nowMs, flushPeriodMs)
 		}
 
 		// 空闲时每秒打印当前实时 Yaw，方便手转 90°/360° 核对陀螺精度与符号
 		if phase == phaseIdle && nowMs-lastPrintMs >= 1000 {
 			lastPrintMs = nowMs
-			put(uart, "[turn_calib] idle yaw="+fmtCenti(curYaw)+"deg"+
-				" tgt="+i32toa(targetAnglesDeg[angleIdx])+"deg"+
-				" spd="+i16toa(speedPct)+"%"+
-				" tol="+fmtCenti(tolCenti)+"deg")
+			demo.WriteLine("[turn_calib] idle yaw=" + fmtCenti(curYaw) + "deg" +
+				" tgt=" + textfmt.Itoa(int(targetAnglesDeg[angleIdx])) + "deg" +
+				" spd=" + textfmt.Itoa(int(speedPct)) + "%" +
+				" tol=" + fmtCenti(tolCenti) + "deg")
 		}
 
 		if tick%25 == 0 {
@@ -484,7 +467,7 @@ func main() {
 	}
 }
 
-func reportResult(uart *machine.UART, r turnResult) {
+func reportResult(r turnResult) {
 	dir := "R"
 	expectedSign := int32(1)
 	if r.left {
@@ -501,25 +484,25 @@ func reportResult(uart *machine.UART, r turnResult) {
 	}
 	errCenti := r.finalCenti - expectedSign*r.targetDeg*100
 
-	put(uart, "[turn_calib] DONE reason="+reason+
-		" dir="+dir+
-		" tgt="+i32toa(r.targetDeg)+"deg"+
-		" stop="+fmtCenti(r.stopCenti)+"deg"+
-		" final="+fmtCenti(r.finalCenti)+"deg"+
-		" err="+fmtCenti(errCenti)+"deg"+
-		" overshoot="+fmtCenti(r.overCenti)+"deg"+
-		" ms="+i32toa(int32(r.elapsedMs))+
-		" spd="+i16toa(r.speedPct)+"%"+
-		" tol="+i32toa(r.tolCentiDeg)+
-		" mode="+brk)
+	demo.WriteLine("[turn_calib] DONE reason=" + reason +
+		" dir=" + dir +
+		" tgt=" + textfmt.Itoa(int(r.targetDeg)) + "deg" +
+		" stop=" + fmtCenti(r.stopCenti) + "deg" +
+		" final=" + fmtCenti(r.finalCenti) + "deg" +
+		" err=" + fmtCenti(errCenti) + "deg" +
+		" overshoot=" + fmtCenti(r.overCenti) + "deg" +
+		" ms=" + textfmt.Itoa(int(r.elapsedMs)) +
+		" spd=" + textfmt.Itoa(int(r.speedPct)) + "%" +
+		" tol=" + textfmt.Itoa(int(r.tolCentiDeg)) +
+		" mode=" + brk)
 
 	if !r.byIMU {
-		if abs32(r.finalCenti) < 1000 {
-			put(uart, "[turn_calib] WARN: yaw barely changed (<10deg) — check MPU yawAxis (X/Y/Z) or I2C wiring!")
+		if demo.Abs32(r.finalCenti) < 1000 {
+			demo.WriteLine("[turn_calib] WARN: yaw barely changed (<10deg) — check MPU yawAxis (X/Y/Z) or I2C wiring!")
 		} else if (r.left && r.finalCenti > 0) || (!r.left && r.finalCenti < 0) {
-			put(uart, "[turn_calib] WARN: yaw sign REVERSED! flip mpu.SetYawAxis sign or cfg.YawSign!")
+			demo.WriteLine("[turn_calib] WARN: yaw sign REVERSED! flip mpu.SetYawAxis sign or cfg.YawSign!")
 		} else {
-			put(uart, "[turn_calib] WARN: timed out before reaching target — increase TankTurnSpeedPct or Turn*TimeoutMs.")
+			demo.WriteLine("[turn_calib] WARN: timed out before reaching target — increase TankTurnSpeedPct or Turn*TimeoutMs.")
 		}
 		return
 	}
@@ -529,8 +512,8 @@ func reportResult(uart *machine.UART, r turnResult) {
 	if suggestedTol < 0 {
 		suggestedTol = 0
 	}
-	put(uart, "[turn_calib] SUGGEST: if ground angle matches IMU final, set TurnToleranceCentiDeg≈"+
-		i32toa(suggestedTol)+" ("+fmtCenti(suggestedTol)+"deg); else check IMU mount tilt/scale.")
+	demo.WriteLine("[turn_calib] SUGGEST: if ground angle matches IMU final, set TurnToleranceCentiDeg≈" +
+		textfmt.Itoa(int(suggestedTol)) + " (" + fmtCenti(suggestedTol) + "deg); else check IMU mount tilt/scale.")
 }
 
 func renderOLED(disp *oled.Device, armed bool, tgtDeg int32, spd int16, tolCenti int32, useBrake bool, curYaw int32, res turnResult) {
@@ -542,8 +525,8 @@ func renderOLED(disp *oled.Device, armed bool, tgtDeg int32, spd int16, tolCenti
 	if useBrake {
 		bm = "B"
 	}
-	l0 := st + " " + i32toa(tgtDeg) + " S" + i16toa(spd) + " " + bm
-	l1 := "Y:" + fmtCenti(curYaw) + " t" + i32toa(tolCenti/100)
+	l0 := st + " " + textfmt.Itoa(int(tgtDeg)) + " S" + textfmt.Itoa(int(spd)) + " " + bm
+	l1 := "Y:" + fmtCenti(curYaw) + " t" + textfmt.Itoa(int(tolCenti/100))
 	l2 := "L/R:go U/D:deg"
 	l3 := "L2:0 R2:C/B"
 	if res.valid {
@@ -552,38 +535,9 @@ func renderOLED(disp *oled.Device, armed bool, tgtDeg int32, spd int16, tolCenti
 			tag = "OK"
 		}
 		l2 = "F:" + fmtCenti(res.finalCenti) + " O:" + fmtCenti(res.overCenti)
-		l3 = tag + " " + i32toa(int32(res.elapsedMs)) + "ms stp:" + i32toa(res.stopCenti/100)
+		l3 = tag + " " + textfmt.Itoa(int(res.elapsedMs)) + "ms stp:" + textfmt.Itoa(int(res.stopCenti/100))
 	}
-	show(disp, l0, l1, l2, l3)
-}
-
-func tryFlush(disp *oled.Device, lastFlushMs *int64, nowMs int64) {
-	if disp.Busy() {
-		if *lastFlushMs != 0 && nowMs-*lastFlushMs >= dmaAbortMs {
-			oled.AbortDMA()
-		} else {
-			return
-		}
-	}
-	if nowMs-*lastFlushMs < flushPeriodMs {
-		return
-	}
-	if disp.FlushAsync() {
-		*lastFlushMs = nowMs
-	}
-}
-
-func show(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
-}
-
-func put(uart *machine.UART, s string) {
-	uart.Write([]byte(s))
-	uart.Write([]byte("\r\n"))
+	exoled.Show(disp, l0, l1, l2, l3)
 }
 
 // fmtCenti 把 0.01° 格式化为带两位小数的字符串，如 -9050 → "-90.50"。
@@ -597,19 +551,12 @@ func fmtCenti(v int32) string {
 	frac := v % 100
 	f1 := byte('0' + frac/10)
 	f2 := byte('0' + frac%10)
-	return sign + i32toa(deg) + "." + string([]byte{f1, f2})
+	return sign + textfmt.Itoa(int(deg)) + "." + string([]byte{f1, f2})
 }
 
 func hexByte(b byte) string {
 	const t = "0123456789ABCDEF"
 	return string([]byte{t[b>>4], t[b&0x0F]})
-}
-
-func abs32(v int32) int32 {
-	if v < 0 {
-		return -v
-	}
-	return v
 }
 
 func clamp16(v, lo, hi int16) int16 {
@@ -631,6 +578,3 @@ func clamp32(v, lo, hi int32) int32 {
 	}
 	return v
 }
-
-func i16toa(v int16) string { return textfmt.Itoa(int(v)) }
-func i32toa(v int32) string { return textfmt.Itoa(int(v)) }

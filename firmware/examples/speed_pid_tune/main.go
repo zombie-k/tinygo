@@ -25,6 +25,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
@@ -53,15 +54,7 @@ func main() {
 	led.High()
 	demo.InitUART()
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	i2c := machine.I2C1
-	i2c.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	disp := oled.New(i2c, 0x3C)
-	disp.Init()
+	_, disp := exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
 
 	m := motor.NewTB6612(motor.Config{
 		PWM:      board.MotorPWMTimer,
@@ -83,12 +76,12 @@ func main() {
 	encL.Get()
 	encR.Get()
 
-	banner(disp, "SPEED PID", "LIFT WHEELS!", "auto tune", "UART CSV")
+	exoled.Banner(disp, "SPEED PID", "LIFT WHEELS!", "auto tune", "UART CSV")
 	demo.WriteLine("[tune] LIFT WHEELS — speed loop auto-tune")
 	countdown(disp, led, 5)
 
 	signL, signR := measureSigns(disp, led, m, encL, encR)
-	demo.WriteLine("[tune] EncoderSign L=" + i8toa(signL) + " R=" + i8toa(signR))
+	demo.WriteLine("[tune] EncoderSign L=" + textfmt.Itoa(int(signL)) + " R=" + textfmt.Itoa(int(signR)))
 
 	maxL, maxR := measureMaxPulses(disp, led, m, encL, encR, signL, signR)
 	demo.WriteKV("[tune] MaxPulsesL", int(maxL))
@@ -104,9 +97,9 @@ func main() {
 
 	printConfig(signL, signR, maxL, maxR, minPWM, bestKp, bestKi)
 	for {
-		banner(disp, "DONE",
-			"Kp="+itoa(int(bestKp))+" Ki="+itoa(int(bestKi)),
-			"MaxL="+itoa(int(maxL)),
+		exoled.Banner(disp, "DONE",
+			"Kp="+textfmt.Itoa(int(bestKp))+" Ki="+textfmt.Itoa(int(bestKi)),
+			"MaxL="+textfmt.Itoa(int(maxL)),
 			"copy UART cfg")
 		m.Stop()
 		time.Sleep(3 * time.Second)
@@ -114,7 +107,7 @@ func main() {
 }
 
 func measureSigns(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder) (int8, int8) {
-	banner(disp, "1 SIGN", "open +40", "watch dL/dR", "")
+	exoled.Banner(disp, "1 SIGN", "open +40", "watch dL/dR", "")
 	demo.WriteLine("[tune] stage=sign open-loop +40")
 	sumL, sumR := int32(0), int32(0)
 	m.SetSpeed(40, 40)
@@ -141,7 +134,7 @@ func measureSigns(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, enc
 }
 
 func measureMaxPulses(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder, signL, signR int8) (int32, int32) {
-	banner(disp, "2 MAXP", "open 100%", "avg 50ms", "")
+	exoled.Banner(disp, "2 MAXP", "open 100%", "avg 50ms", "")
 	demo.WriteLine("[tune] stage=maxpulses open-loop 100")
 	m.SetSpeed(100, 100)
 	sleepDiscard(encL, encR, 8)
@@ -149,8 +142,8 @@ func measureMaxPulses(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL,
 	n := int32(20)
 	for i := int32(0); i < n; i++ {
 		dl, dr := sample(encL, encR)
-		sumL += abs32(dl * int32(signL))
-		sumR += abs32(dr * int32(signR))
+		sumL += demo.Abs32(dl * int32(signL))
+		sumR += demo.Abs32(dr * int32(signR))
 		led.Set(!led.Get())
 	}
 	m.Stop()
@@ -169,24 +162,24 @@ func measureMaxPulses(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL,
 }
 
 func measureMinPWM(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder) int16 {
-	banner(disp, "3 MINPWM", "scan 1..20", "", "")
+	exoled.Banner(disp, "3 MINPWM", "scan 1..20", "", "")
 	demo.WriteLine("[tune] stage=minpwm")
 	found := int16(5)
 	for s := int16(1); s <= 20; s++ {
-		banner(disp, "3 MINPWM", "try="+i16toa(s), "", "")
+		exoled.Banner(disp, "3 MINPWM", "try="+textfmt.Itoa(int(s)), "", "")
 		m.SetSpeed(s, s)
 		sleepDiscard(encL, encR, 3)
 		moved := 0
 		for i := 0; i < 6; i++ {
 			dl, dr := sample(encL, encR)
-			if abs32(dl) >= 2 || abs32(dr) >= 2 {
+			if demo.Abs32(dl) >= 2 || demo.Abs32(dr) >= 2 {
 				moved++
 			}
 			led.Set(!led.Get())
 		}
 		m.Stop()
 		time.Sleep(200 * time.Millisecond)
-		demo.WriteLine("[tune] minpwm try=" + i16toa(s) + " moved=" + itoa(moved))
+		demo.WriteLine("[tune] minpwm try=" + textfmt.Itoa(int(s)) + " moved=" + textfmt.Itoa(moved))
 		if moved >= 3 {
 			found = s
 			break
@@ -197,7 +190,7 @@ func measureMinPWM(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, en
 
 func sweepKp(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder,
 	signL, signR int8, maxL, maxR int32, minPWM int16) int32 {
-	banner(disp, "4 KP", "Ki=Kd=0", "step 50%", "")
+	exoled.Banner(disp, "4 KP", "Ki=Kd=0", "step 50%", "")
 	demo.WriteLine("[tune] stage=kp sweep")
 	// 50ms 脉冲量纲约 350~450（对象增益 ~4 脉冲/%PWM），Kp>=500 环路增益 >2 会剧烈振荡甚至拉重启。
 	candidates := [...]int32{50, 100, 150, 200, 250, 300, 350}
@@ -220,8 +213,8 @@ func sweepKp(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 
 func sweepKi(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder,
 	signL, signR int8, maxL, maxR int32, minPWM int16, kp int32) int32 {
-	banner(disp, "5 KI", "Kp="+itoa(int(kp)), "step 50%", "")
-	demo.WriteLine("[tune] stage=ki sweep kp=" + itoa(int(kp)))
+	exoled.Banner(disp, "5 KI", "Kp="+textfmt.Itoa(int(kp)), "step 50%", "")
+	demo.WriteLine("[tune] stage=ki sweep kp=" + textfmt.Itoa(int(kp)))
 	candidates := [...]int32{0, 20, 40, 60, 100, 150, 200}
 	bestKi := int32(50)
 	bestScore := int32(1 << 30)
@@ -242,7 +235,7 @@ func sweepKi(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 
 func verify(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder,
 	signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32) {
-	banner(disp, "6 VERIFY", "Kp="+itoa(int(kp)), "Ki="+itoa(int(ki)), "step "+i16toa(stepTarget))
+	exoled.Banner(disp, "6 VERIFY", "Kp="+textfmt.Itoa(int(kp)), "Ki="+textfmt.Itoa(int(ki)), "step "+textfmt.Itoa(int(stepTarget)))
 	demo.WriteLine("[tune] stage=verify")
 	_, _ = trial(disp, led, m, encL, encR, signL, signR, maxL, maxR, minPWM, kp, ki, 0, "verify")
 	// 再用 70% 看一看过冲
@@ -252,10 +245,10 @@ func verify(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *enc
 
 func trial(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *encoder.HardwareEncoder,
 	signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki, kd int32, tag string) (score int32, ok bool) {
-	banner(disp, tag,
-		"Kp="+itoa(int(kp)),
-		"Ki="+itoa(int(ki)),
-		"tgt="+i16toa(stepTarget))
+	exoled.Banner(disp, tag,
+		"Kp="+textfmt.Itoa(int(kp)),
+		"Ki="+textfmt.Itoa(int(ki)),
+		"tgt="+textfmt.Itoa(int(stepTarget)))
 	cfg := baseSpeedCfg(signL, signR, maxL, maxR, minPWM, kp, ki)
 	cfg.Kd = kd
 	return runStep(disp, led, m, encL, encR, cfg, stepTarget, tag)
@@ -302,8 +295,8 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 
 		if st.Locked() {
 			m.Stop()
-			demo.WriteLine("[tune] CSV stage=" + tag + " kp=" + itoa(int(cfg.Kp)) +
-				" ki=" + itoa(int(cfg.Ki)) + " LOCK score=999999")
+			demo.WriteLine("[tune] CSV stage=" + tag + " kp=" + textfmt.Itoa(int(cfg.Kp)) +
+				" ki=" + textfmt.Itoa(int(cfg.Ki)) + " LOCK score=999999")
 			time.Sleep(400 * time.Millisecond)
 			return 999999, false
 		}
@@ -316,7 +309,7 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 		eL := setL - spL
 		eR := setR - spR
 		e := (eL + eR) / 2
-		iae += (abs32(eL) + abs32(eR)) / 2
+		iae += (demo.Abs32(eL) + demo.Abs32(eR)) / 2
 		if spL > setL {
 			if o := spL - setL; o > over {
 				over = o
@@ -336,7 +329,7 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 		havePrev = true
 		// 后 1/3 当稳态
 		if i >= warmupN+measureN*2/3 {
-			steady += (abs32(eL) + abs32(eR)) / 2
+			steady += (demo.Abs32(eL) + demo.Abs32(eR)) / 2
 		}
 	}
 	m.Stop()
@@ -355,13 +348,13 @@ func runStep(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *en
 	score = iae + 80*zc + 3*over + 20*steadyAvg
 	ok = true
 	demo.WriteLine("[tune] CSV stage=" + tag +
-		" kp=" + itoa(int(cfg.Kp)) +
-		" ki=" + itoa(int(cfg.Ki)) +
-		" iae=" + itoa(int(iae)) +
-		" zc=" + itoa(int(zc)) +
-		" over=" + itoa(int(over)) +
-		" steady=" + itoa(int(steadyAvg)) +
-		" score=" + itoa(int(score)))
+		" kp=" + textfmt.Itoa(int(cfg.Kp)) +
+		" ki=" + textfmt.Itoa(int(cfg.Ki)) +
+		" iae=" + textfmt.Itoa(int(iae)) +
+		" zc=" + textfmt.Itoa(int(zc)) +
+		" over=" + textfmt.Itoa(int(over)) +
+		" steady=" + textfmt.Itoa(int(steadyAvg)) +
+		" score=" + textfmt.Itoa(int(score)))
 	_ = disp
 	return score, ok
 }
@@ -370,13 +363,13 @@ func printConfig(signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32
 	demo.WriteLine("----- copy into akeman/arcade config.go -----")
 	demo.WriteLine("Speed: control.SpeedConfig{")
 	demo.WriteLine("  Enabled:         true,")
-	demo.WriteLine("  MaxPulsesL:      " + itoa(int(maxL)) + ",")
-	demo.WriteLine("  MaxPulsesR:      " + itoa(int(maxR)) + ",")
-	demo.WriteLine("  EncoderSignL:    " + i8toa(signL) + ",")
-	demo.WriteLine("  EncoderSignR:    " + i8toa(signR) + ",")
-	demo.WriteLine("  MinPWM:          " + i16toa(minPWM) + ",")
-	demo.WriteLine("  Kp:              " + itoa(int(kp)) + ",")
-	demo.WriteLine("  Ki:              " + itoa(int(ki)) + ",")
+	demo.WriteLine("  MaxPulsesL:      " + textfmt.Itoa(int(maxL)) + ",")
+	demo.WriteLine("  MaxPulsesR:      " + textfmt.Itoa(int(maxR)) + ",")
+	demo.WriteLine("  EncoderSignL:    " + textfmt.Itoa(int(signL)) + ",")
+	demo.WriteLine("  EncoderSignR:    " + textfmt.Itoa(int(signR)) + ",")
+	demo.WriteLine("  MinPWM:          " + textfmt.Itoa(int(minPWM)) + ",")
+	demo.WriteLine("  Kp:              " + textfmt.Itoa(int(kp)) + ",")
+	demo.WriteLine("  Ki:              " + textfmt.Itoa(int(ki)) + ",")
 	demo.WriteLine("  Kd:              0,")
 	demo.WriteLine("  SlewLimit:       30,")
 	demo.WriteLine("  StallPWM:        60,")
@@ -399,28 +392,8 @@ func sleepDiscard(encL, encR *encoder.HardwareEncoder, n int) {
 
 func countdown(disp *oled.Device, led machine.Pin, sec int) {
 	for i := sec; i > 0; i-- {
-		banner(disp, "START IN", itoa(i)+" s", "LIFT WHEELS", "")
+		exoled.Banner(disp, "START IN", textfmt.Itoa(i)+" s", "LIFT WHEELS", "")
 		led.Set(!led.Get())
 		time.Sleep(time.Second)
 	}
 }
-
-func banner(disp *oled.Device, a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
-	disp.Flush()
-}
-
-func abs32(v int32) int32 {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
-
-func itoa(v int) string     { return textfmt.Itoa(v) }
-func i16toa(v int16) string { return itoa(int(v)) }
-func i8toa(v int8) string   { return itoa(int(v)) }

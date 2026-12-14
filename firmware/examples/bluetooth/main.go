@@ -9,7 +9,7 @@
 // 上位机侧用 host/bluetooth/btctl.py：配对/绑定 rfcomm 后 link-test 发 Ping。
 // 本例只认 Ping；不驱动电机。全面联调请烧 akeman/arcade。
 //
-//	./firmware/examples/bluetooth/flash.sh
+//	./scripts/flash.sh ./firmware/examples/bluetooth
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
+	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
 	"github.com/zombie-k/tinygo/pkg/protocol"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
@@ -44,15 +45,8 @@ func main() {
 	uart = pins.UART
 	uart.Configure(machine.UARTConfig{BaudRate: 115200})
 
-	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
-	machine.I2C1.Configure(machine.I2CConfig{
-		Frequency: 400_000,
-		SCL:       pins.I2CSCL,
-		SDA:       pins.I2CSDA,
-	})
-	disp = oled.New(machine.I2C1, 0x3C)
-	disp.Init()
-	show("BT UART1", "wait SPP", "Ping only", "115200")
+	_, disp = exoled.InitI2C(pins.I2CSCL, pins.I2CSDA)
+	exoled.Show(disp, "BT UART1", "wait SPP", "Ping only", "115200")
 
 	var dec protocol.Decoder
 	var tx [protocol.MAX_FRAME]byte
@@ -98,18 +92,9 @@ func main() {
 			if pingOK > 0 {
 				l3 += " @" + textfmt.Itoa(int(lastPing)) + "ms"
 			}
-			show("BT link", l1, l2, l3)
-			_ = disp.FlushAsync()
-			disp.WaitIdle()
+			exoled.Show(disp, "BT link", l1, l2, l3)
+			exoled.FlushWait(disp)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-}
-
-func show(a, b, c, d string) {
-	disp.Clear()
-	disp.ShowLine(0, a)
-	disp.ShowLine(1, b)
-	disp.ShowLine(2, c)
-	disp.ShowLine(3, d)
 }
