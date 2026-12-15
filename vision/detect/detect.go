@@ -2,12 +2,13 @@
 //
 // 架构分层：
 //
-//	vision/detect             核心契约（Box、RawFrame、TargetProfile、Detector 接口）、
-//	                          通用几何运算（IoU、NMS、ClipBox）、插件注册表与 ORT 公共底座。
+//	vision/detect             核心契约（Box、Keypoint、RawFrame、TargetProfile、Detector 接口）、
+//	                          通用几何运算（IoU、NMS、ClipBox）、共享预处理、插件注册表与 ORT 公共底座。
 //	vision/detect/yolo        YOLOv8n / YOLO11n 行人检测插件（自包含，通过 init 自注册）。
 //	vision/detect/ultraface   UltraFace 1MB 人脸检测插件（自包含，通过 init 自注册）。
-//	vision/detect/<new>       未来新增模型只需新建独立子包并在应用入口 blank import，
-//	                          无需修改 vision/detect 或 vision/follow 任何代码。
+//	vision/detect/yunet       OpenCV Zoo YuNet (~230KB) 人脸+5点插件（自包含，通过 init 自注册）。
+//	vision/detect/scrfd       InsightFace SCRFD-500M 人脸+5点插件（自包含，通过 init 自注册）。
+//	vision/detect/yolo26pose  Ultralytics YOLO26n-pose 免NMS行人+17点插件（自包含，通过 init 自注册）。
 //
 // 构建标签约定：
 //   - 无 build tag 文件：纯 Go 实现（接口、几何、注册表、自动判别、各模型前后处理），
@@ -20,7 +21,7 @@ import (
 	"runtime"
 )
 
-// Kind 标识一个视觉检测器插件类型（如 "yolo"、"ultraface"）。
+// Kind 标识一个视觉检测器插件类型（如 "yolo"、"ultraface"、"yunet"、"scrfd"、"yolo26pose"）。
 type Kind string
 
 // KindAuto 表示根据 ONNX 模型的输入/输出张量签名自动匹配已注册插件。
@@ -33,18 +34,27 @@ const KindAuto Kind = "auto"
 type TargetProfile string
 
 const (
-	// TargetPerson 表示全身行人框（例如 COCO class 0 person）。
+	// TargetPerson 表示全身行人框（例如 COCO class 0 person / YOLO26n-pose）。
 	TargetPerson TargetProfile = "person"
 
-	// TargetFace 表示人脸框（例如 UltraFace / RetinaFace 输出）。
+	// TargetFace 表示人脸框（例如 UltraFace / YuNet / SCRFD 输出）。
 	TargetFace TargetProfile = "face"
 )
 
-// Box 是原图像素坐标系下的矩形检测框（左上角 + 宽高 + 置信度）。
+// Keypoint 表示检测目标的单个 2D 关键点（原图像素坐标）。
+//   - 人脸 5 点（YuNet / SCRFD）：[0]=右眼(画面左侧), [1]=左眼(画面右侧), [2]=鼻尖, [3]=右嘴角, [4]=左嘴角
+//   - 人体 17 点（YOLO26n-pose）：标准 COCO-17 顺序（鼻/眼/耳/肩/肘/腕/髋/膝/踝）
+type Keypoint struct {
+	X, Y float64
+	Conf float64 // 单点置信度；无独立单点分数的模型（YuNet/SCRFD）填所属框 Score
+}
+
+// Box 是原图像素坐标系下的矩形检测框（左上角 + 宽高 + 置信度 + 可选关键点）。
 // 所有检测插件在返回前都必须完成坐标反变换与画幅裁切，确保下游拿到的始终是原图像素坐标。
 type Box struct {
 	X, Y, W, H float64
 	Score      float64
+	Keypoints  []Keypoint `json:",omitempty"` // 可选：nil 表示无关键点（旧插件零额外开销）
 }
 
 // RawFrame 是连续内存的原始 BGR/BGRA 图像帧（通常直接来自 OpenCV Mat），
@@ -71,7 +81,7 @@ type TensorIO struct {
 //     面向单推理线程，不支持多 goroutine 并发调用 Detect/DetectBGR；
 //   - Close() 必须保证幂等安全（重复调用不会二次释放底层 C 句柄）。
 type Detector interface {
-	// Name 返回包含输入规格的可读名称（如 "yolo(320x320)"、"ultraface(320x240)"），
+	// Name 返回包含输入规格的可读名称（如 "yolo(320x320)"、"yunet(320x256)"），
 	// 用于启动日志与可视化调试 HUD 显示。
 	Name() string
 

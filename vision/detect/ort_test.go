@@ -11,8 +11,11 @@ import (
 	"testing"
 
 	"github.com/zombie-k/tinygo/vision/detect"
+	"github.com/zombie-k/tinygo/vision/detect/scrfd"
 	"github.com/zombie-k/tinygo/vision/detect/ultraface"
 	"github.com/zombie-k/tinygo/vision/detect/yolo"
+	"github.com/zombie-k/tinygo/vision/detect/yolo26pose"
+	"github.com/zombie-k/tinygo/vision/detect/yunet"
 )
 
 func testORTLibPath(t *testing.T) string {
@@ -59,6 +62,9 @@ func TestOpenAutoAndInferenceAllModels(t *testing.T) {
 		{"ultraface_rfb320_auto", "../models/ultraface/version-RFB-320.onnx", detect.KindAuto, ultraface.Kind, detect.TargetFace},
 		{"ultraface_slim320_explicit", "../models/ultraface/version-slim-320.onnx", ultraface.Kind, ultraface.Kind, detect.TargetFace},
 		{"ultraface_rfb640_auto", "../models/ultraface/version-RFB-640.onnx", detect.KindAuto, ultraface.Kind, detect.TargetFace},
+		{"yunet_2026may_auto", "../models/yunet/face_detection_yunet_2026may.onnx", detect.KindAuto, yunet.Kind, detect.TargetFace},
+		{"scrfd_500m_auto", "../models/scrfd/det_500m.onnx", detect.KindAuto, scrfd.Kind, detect.TargetFace},
+		{"yolo26pose_320_auto", "../models/yolo26/yolo26n-pose-320.onnx", detect.KindAuto, yolo26pose.Kind, detect.TargetPerson},
 	}
 
 	for _, tc := range cases {

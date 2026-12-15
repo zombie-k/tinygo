@@ -24,11 +24,28 @@ var (
 	colHudBg     = color.RGBA{R: 18, G: 22, B: 28, A: 255}
 	colText      = color.RGBA{R: 235, G: 240, B: 245, A: 255}
 	colAccent    = color.RGBA{R: 80, G: 205, B: 255, A: 255}
+
+	// 人脸 5 点配色：右眼/左眼/鼻尖/右嘴角/左嘴角
+	faceKPColors = [5]color.RGBA{
+		{R: 60, G: 240, B: 255, A: 255},
+		{R: 60, G: 240, B: 255, A: 255},
+		{R: 255, G: 230, B: 60, A: 255},
+		{R: 255, G: 130, B: 90, A: 255},
+		{R: 255, G: 130, B: 90, A: 255},
+	}
+
+	// COCO-17 人体骨架连线对
+	coco17Edges = [][2]int{
+		{0, 1}, {0, 2}, {1, 3}, {2, 4}, // 头部五官
+		{5, 6}, {5, 7}, {7, 9}, {6, 8}, {8, 10}, // 双肩与双臂
+		{5, 11}, {6, 12}, {11, 12}, // 躯干
+		{11, 13}, {13, 15}, {12, 14}, {14, 16}, // 双腿
+	}
 )
 
 // drawDecisionOverlay 在视频帧上完整渲染决策过程：
 //  1. 图像中心十字线 + 水平/垂直死区框；
-//  2. 所有 YOLO 候选框（区分过滤/合格）与高亮的最终选中框；
+//  2. 所有候选框（区分过滤/合格）与高亮的最终选中框 + 5点/17点关键点骨架；
 //  3. 目标中心点 + 从画面中心指向目标中心的误差连线；
 //  4. 顶部状态栏 + 底部油门/转向/俯仰实时仪表条与几何估距诊断。
 func drawDecisionOverlay(
@@ -40,7 +57,13 @@ func drawDecisionOverlay(
 	dec follow.Decision,
 	fps, inferMs float64,
 ) {
+	if img == nil || img.Empty() {
+		return
+	}
 	w, h := img.Cols(), img.Rows()
+	if w <= 0 || h <= 0 {
+		return
+	}
 	cxImg, cyImg := w/2, h/2
 
 	// 1. 绘制水平/垂直死区矩形与图像中心十字线
@@ -52,7 +75,7 @@ func drawDecisionOverlay(
 	gocv.Line(img, image.Pt(cxImg, cyImg-14), image.Pt(cxImg, cyImg+14), colCenter, 1)
 	gocv.Circle(img, image.Pt(cxImg, cyImg), 3, colCenter, -1)
 
-	// 2. 绘制所有检测到的 person 候选框
+	// 2. 绘制所有检测到的候选框
 	for i, b := range boxes {
 		if dec.HasSelected && i == dec.SelectedIndex {
 			continue // 选中框最后绘制以置顶高亮
@@ -63,6 +86,7 @@ func drawDecisionOverlay(
 			col = colFiltered
 		}
 		gocv.Rectangle(img, rect, col, 1)
+		drawKeypoints(img, b, w, h, false)
 		lbl := fmt.Sprintf("#%d %.2f h=%.0f%%", i, b.Score, b.H/float64(h)*100)
 		gocv.PutText(img, lbl, image.Pt(rect.Min.X, max(16, rect.Min.Y-4)),
 			gocv.FontHersheySimplex, 0.42, col, 1)
@@ -81,11 +105,21 @@ func drawDecisionOverlay(
 		if dec.State == "VETO" {
 			col = colVeto
 			tag = "VETO"
+		} else if dec.State == "PAUSED" {
+			col = colAccent
+			tag = "PAUSED"
 		} else if dec.TrackLocked {
 			col = colLocked
 			tag = "LOCKED"
 		}
 		gocv.Rectangle(img, rect, col, 3)
+
+		// 从原始选中框取关键点（One-Euro 仅平滑矩形框，不丢弃关键点）
+		kpSrc := dec.RawSelected
+		if dec.SelectedIndex >= 0 && dec.SelectedIndex < len(boxes) {
+			kpSrc = boxes[dec.SelectedIndex]
+		}
+		drawKeypoints(img, kpSrc, w, h, true)
 
 		tx := int(math.Round(sel.X + sel.W/2))
 		ty := int(math.Round(sel.Y + sel.H/2))
@@ -105,6 +139,8 @@ func drawDecisionOverlay(
 	switch dec.State {
 	case "VETO":
 		stateCol = colVeto
+	case "PAUSED":
+		stateCol = colAccent
 	case "HOLD", "RETURN":
 		stateCol = colLocked
 	case "IDLE":
@@ -159,6 +195,55 @@ func drawDecisionOverlay(
 	// 俯仰与水平角标尺（最右）
 	pitTxt := fmt.Sprintf("P:%d Y:%d(%+.0f)", cmd.Pitch, cmd.Yaw, dec.YawOffsetDeg)
 	gocv.PutText(img, pitTxt, image.Pt(435, barY+8), gocv.FontHersheySimplex, 0.46, colText, 1)
+}
+
+func isFiniteKP(kp follow.Keypoint, minConf float64) bool {
+	return !math.IsNaN(kp.X) && !math.IsInf(kp.X, 0) &&
+		!math.IsNaN(kp.Y) && !math.IsInf(kp.Y, 0) &&
+		!math.IsNaN(kp.Conf) && !math.IsInf(kp.Conf, 0) &&
+		kp.Conf >= minConf
+}
+
+func drawKeypoints(img *gocv.Mat, b follow.Box, w, h int, selected bool) {
+	kps := b.Keypoints
+	switch len(kps) {
+	case 5:
+		rad := 2
+		if selected {
+			rad = 3
+		}
+		for i, kp := range kps {
+			if !isFiniteKP(kp, 1e-6) {
+				continue
+			}
+			gocv.Circle(img, kpToPt(kp.X, kp.Y, w, h), rad, faceKPColors[i], -1)
+		}
+	case 17:
+		const minKPConf = 0.30
+		lineW, rad := 1, 2
+		if selected {
+			lineW, rad = 2, 3
+		}
+		for _, e := range coco17Edges {
+			a, c := kps[e[0]], kps[e[1]]
+			if !isFiniteKP(a, minKPConf) || !isFiniteKP(c, minKPConf) {
+				continue
+			}
+			gocv.Line(img, kpToPt(a.X, a.Y, w, h), kpToPt(c.X, c.Y, w, h), colAccent, lineW)
+		}
+		for _, kp := range kps {
+			if !isFiniteKP(kp, minKPConf) {
+				continue
+			}
+			gocv.Circle(img, kpToPt(kp.X, kp.Y, w, h), rad, colLocked, -1)
+		}
+	}
+}
+
+func kpToPt(x, y float64, w, h int) image.Point {
+	px := max(0, min(w-1, int(math.Round(x))))
+	py := max(0, min(h-1, int(math.Round(y))))
+	return image.Pt(px, py)
 }
 
 func boxToRect(b follow.Box, w, h int) image.Rectangle {

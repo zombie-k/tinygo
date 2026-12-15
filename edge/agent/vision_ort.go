@@ -13,8 +13,11 @@ import (
 	"github.com/zombie-k/tinygo/pkg/relay"
 	"github.com/zombie-k/tinygo/vision/capture"
 	"github.com/zombie-k/tinygo/vision/detect"
+	_ "github.com/zombie-k/tinygo/vision/detect/scrfd"
 	_ "github.com/zombie-k/tinygo/vision/detect/ultraface"
 	_ "github.com/zombie-k/tinygo/vision/detect/yolo"
+	_ "github.com/zombie-k/tinygo/vision/detect/yolo26pose"
+	_ "github.com/zombie-k/tinygo/vision/detect/yunet"
 	"github.com/zombie-k/tinygo/vision/follow"
 	"gocv.io/x/gocv"
 )

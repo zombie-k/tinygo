@@ -6,6 +6,7 @@ import "github.com/zombie-k/tinygo/vision/detect"
 // vision/follow 只依赖 detect 抽象契约，不依赖任何具体模型插件。
 type (
 	Box           = detect.Box
+	Keypoint      = detect.Keypoint
 	RawFrame      = detect.RawFrame
 	TargetProfile = detect.TargetProfile
 )
@@ -50,7 +51,7 @@ type Command struct {
 // Decision 记录单拍 UpdateDebug 的内部决策快照，供 PC 可视化调试窗口
 // （cmd/follow-preview）与 3D 桥接服务（follow/bridge）直接渲染真实计算过程。
 type Decision struct {
-	State            string    // "TRACK" / "VETO" / "HOLD" / "RETURN" / "IDLE"
+	State            string    // "TRACK" / "PAUSED" / "VETO" / "HOLD" / "RETURN" / "IDLE"
 	Mode             TrackMode // 当前生效的跟踪模式（chassis / gimbal / cascade）
 	HasSelected      bool      // 本拍是否选中有效目标框
 	SelectedIndex    int       // 选中框在 boxes 中的下标；-1 表示无
@@ -59,7 +60,7 @@ type Decision struct {
 	TrackLocked      bool      // 是否命中上一目标框的 IoU 连续性锁存
 	HorizErr         float64   // 归一化水平误差 [-1, 1]（已过滞回死区）
 	VertErr          float64   // 归一化垂直误差 [-1, 1]（已过滞回死区）
-	HeightRatio      float64   // 框高占画幅高比例 h/H
+	HeightRatio      float64   // 实际驱动油门的有效高比（无关键点为 h/H；有 5/17 点时含瞳距/双肩等效高比）
 	BoxDistMM        float64   // 针孔框高估距（mm）；<=0 表示不可用
 	PitchDistMM      float64   // 俯仰角三角估距（mm）；<=0 表示不可用
 	DistDisagree     bool      // 双估距相对误差是否超 DisagreeRatio

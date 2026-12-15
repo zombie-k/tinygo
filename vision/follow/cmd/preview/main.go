@@ -27,8 +27,11 @@ import (
 	"github.com/zombie-k/tinygo/pkg/transport"
 	"github.com/zombie-k/tinygo/vision/capture"
 	"github.com/zombie-k/tinygo/vision/detect"
+	_ "github.com/zombie-k/tinygo/vision/detect/scrfd"
 	_ "github.com/zombie-k/tinygo/vision/detect/ultraface"
 	_ "github.com/zombie-k/tinygo/vision/detect/yolo"
+	_ "github.com/zombie-k/tinygo/vision/detect/yolo26pose"
+	_ "github.com/zombie-k/tinygo/vision/detect/yunet"
 	"github.com/zombie-k/tinygo/vision/follow"
 	"github.com/zombie-k/tinygo/vision/follow/bridge"
 	"gocv.io/x/gocv"
@@ -38,7 +41,7 @@ func main() {
 	camera := flag.String("camera", "0", "摄像头设备号（如 0）或 GStreamer 管道")
 	video := flag.String("video", "", "离线视频文件路径（设置后优先于 -camera，适合复现调参）")
 	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270（摄像头倒装填 180）")
-	detectorKind := flag.String("detector", "auto", "检测器插件：auto（按 ONNX 形状自动识别）/ yolo / ultraface")
+	detectorKind := flag.String("detector", "auto", "检测器插件：auto（按 ONNX 形状自动识别）/ yolo / ultraface / yunet / scrfd / yolo26pose")
 	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径（如 vision/models/yolo/yolov8n-320.onnx 或 vision/models/ultraface/version-RFB-320.onnx）")
 	ortLib := flag.String("ort", detect.DefaultORTLib(), "libonnxruntime.so 路径")
 	trackModeFlag := flag.String("track-mode", "chassis", "跟踪模式：chassis（单轴俯仰+底盘直追）/ gimbal（纯二维云台，底盘静止）/ cascade（二维云台内环+底盘串级外环）")

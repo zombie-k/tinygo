@@ -7,8 +7,22 @@ import (
 )
 
 // ============================================================================
-// 几何误差、单目双估距与目标关联预测（纯无状态数学函数）
+// 几何误差、单目双估距、关键点尺度估距与姿态手势判定（纯无状态数学函数）
 // ============================================================================
+
+const (
+	// DefaultFaceIPDMM 是成年人双眼瞳距标称值（mm），供 YuNet / SCRFD 5 点人脸估距，
+	// 免疫帽檐、刘海、口罩导致的脸框高度畸变。
+	DefaultFaceIPDMM = 63.0
+
+	// DefaultShoulderWidthMM 是成年人 COCO 双肩关节点间距标称值（mm），供 YOLO26n-pose 17 点估距，
+	// 在近距半身裁切（BottomClipped）或坐姿场景下仍可稳定测距与近距刹车。
+	DefaultShoulderWidthMM = 400.0
+
+	minKeypointConf = 0.40 // 关键点参与估距与手势判定的最低置信度
+	minFaceEyeIPDPx = 6.0  // 过小瞳距像素量化误差过大，回退框高估距
+	minShoulderPx   = 12.0 // 过小肩宽像素量化误差过大，回退框高估距
+)
 
 func horizontalRawErr(p Params, b Box) float64 {
 	cx := b.X + b.W/2
@@ -57,6 +71,18 @@ func predictBox(prev Box, vcx, vcy, vw, vh, dt, frameW, frameH float64) Box {
 	return detect.ClipBox(Box{X: cx - w/2, Y: cy - h/2, W: w, H: h, Score: prev.Score}, frameW, frameH)
 }
 
+// focalLengthPx 根据画面高度与垂直视场角计算针孔等效焦距（像素）。
+func focalLengthPx(p Params) (float64, bool) {
+	if p.FrameH <= 1 || p.VFOVDeg <= 1 || p.VFOVDeg >= 179 {
+		return 0, false
+	}
+	focal := (p.FrameH / 2) / math.Tan(p.VFOVDeg*math.Pi/180/2)
+	if focal <= 0 || math.IsNaN(focal) || math.IsInf(focal, 0) {
+		return 0, false
+	}
+	return focal, true
+}
+
 // pitchDistanceMMWithCenterY 在舵机俯仰角基础上叠加框中心像素纵向残差角，
 // 消除 VertDeadzone（±2.3°）导致的远距三角估距误差。
 func pitchDistanceMMWithCenterY(p Params, pitch int, boxCenterY float64) (float64, bool) {
@@ -65,11 +91,8 @@ func pitchDistanceMMWithCenterY(p Params, pitch int, boxCenterY float64) (float6
 		sign = 1
 	}
 	depRad := (float64(pitch) - float64(p.LevelPitch)) * sign * math.Pi / 180
-	if p.FrameH > 1 && p.VFOVDeg > 1 {
-		focal := (p.FrameH / 2) / math.Tan(p.VFOVDeg*math.Pi/180/2)
-		if focal > 0 {
-			depRad += math.Atan2(boxCenterY-p.FrameH/2, focal)
-		}
+	if focal, ok := focalLengthPx(p); ok {
+		depRad += math.Atan2(boxCenterY-p.FrameH/2, focal)
 	}
 	if math.Abs(depRad)*180/math.Pi < p.MinPitchDeg {
 		return 0, false
@@ -82,15 +105,145 @@ func pitchDistanceMMWithCenterY(p Params, pitch int, boxCenterY float64) (float6
 }
 
 func boxDistanceMM(p Params, boxH float64) (float64, bool) {
-	if boxH <= 1 || p.FrameH <= 1 || p.VFOVDeg <= 1 || p.PersonHeightMM <= 0 {
+	if boxH <= 1 || p.PersonHeightMM <= 0 {
 		return 0, false
 	}
-	focal := (p.FrameH / 2) / math.Tan(p.VFOVDeg*math.Pi/180/2)
+	focal, ok := focalLengthPx(p)
+	if !ok {
+		return 0, false
+	}
 	d := p.PersonHeightMM * focal / boxH
 	if d <= 0 || math.IsNaN(d) || math.IsInf(d, 0) {
 		return 0, false
 	}
 	return d, true
+}
+
+// keypointDistanceMM 利用 5 点人脸瞳距（YuNet/SCRFD）或 17 点人体双肩宽（YOLO26n-pose）做针孔估距，
+// 同时返回换算到与 PersonHeightMM 同量纲的等效框高占比 equivHRatio，供油门线性映射复用。
+// 当关键点缺失、置信度不足、严重侧脸/侧身透视缩短时返回 ok=false，由调用方平滑回退框高估距。
+func keypointDistanceMM(p Params, b Box) (distMM, equivHRatio float64, ok bool) {
+	focal, fok := focalLengthPx(p)
+	if !fok || p.PersonHeightMM <= 0 {
+		return 0, 0, false
+	}
+
+	switch len(b.Keypoints) {
+	case 5:
+		// 5 点人脸约定：[0]=右眼(画面左), [1]=左眼(画面右), [2]=鼻尖, [3]=右嘴角, [4]=左嘴角
+		re, le, nose := b.Keypoints[0], b.Keypoints[1], b.Keypoints[2]
+		if !isValidKP(re, minKeypointConf) || !isValidKP(le, minKeypointConf) {
+			return 0, 0, false
+		}
+		ipdPx := math.Hypot(le.X-re.X, le.Y-re.Y)
+		if ipdPx < minFaceEyeIPDPx {
+			return 0, 0, false
+		}
+		// 过滤极端侧脸透视缩短或异常漂移点（正常正/微侧脸瞳距约占脸宽 25%~85%）
+		if b.W > 0 && (ipdPx < 0.25*b.W || ipdPx > 0.85*b.W) {
+			return 0, 0, false
+		}
+		if isValidKP(nose, minKeypointConf) {
+			minEyeX, maxEyeX := min(re.X, le.X), max(re.X, le.X)
+			margin := 0.20 * ipdPx
+			if nose.X < minEyeX-margin || nose.X > maxEyeX+margin {
+				return 0, 0, false
+			}
+		}
+		d := DefaultFaceIPDMM * focal / ipdPx
+		equiv := (ipdPx * (p.PersonHeightMM / DefaultFaceIPDMM)) / p.FrameH
+		if d <= 0 || math.IsNaN(d) || math.IsInf(d, 0) || equiv <= 0 || math.IsNaN(equiv) || math.IsInf(equiv, 0) {
+			return 0, 0, false
+		}
+		return d, equiv, true
+
+	case 17:
+		// COCO-17 人体约定：[5]=左肩, [6]=右肩
+		ls, rs := b.Keypoints[5], b.Keypoints[6]
+		if !isValidKP(ls, minKeypointConf) || !isValidKP(rs, minKeypointConf) {
+			return 0, 0, false
+		}
+		shPx := math.Hypot(ls.X-rs.X, ls.Y-rs.Y)
+		if shPx < minShoulderPx {
+			return 0, 0, false
+		}
+		// 过滤侧身站立导致的肩宽透视缩短（正常全身肩宽/身高约 0.235，45° 侧转约 0.166；半身裁切时该比值更大不受影响）
+		if b.H > 0 && shPx < 0.14*b.H {
+			return 0, 0, false
+		}
+		if b.W > 0 && shPx > 1.15*b.W {
+			return 0, 0, false
+		}
+		d := DefaultShoulderWidthMM * focal / shPx
+		equiv := (shPx * (p.PersonHeightMM / DefaultShoulderWidthMM)) / p.FrameH
+		if d <= 0 || math.IsNaN(d) || math.IsInf(d, 0) || equiv <= 0 || math.IsNaN(equiv) || math.IsInf(equiv, 0) {
+			return 0, 0, false
+		}
+		return d, equiv, true
+
+	default:
+		return 0, 0, false
+	}
+}
+
+// isHandRaised 判断 COCO-17 姿态目标是否做出“单手或双手举过头顶”暂停/恢复手势：
+//   - 头部垂直基准取鼻尖(0)/左眼(1)/右眼(2)中最高有效点（图像坐标系越靠上 Y 越小）；
+//   - 要求有效肩部低于头部至少 4px（确保人直立，防异常骨架误触）；
+//   - 左腕(9)或右腕(10)有效、严格高于头部基准，且若同侧肘部(7/8)有效则腕高于肘。
+func isHandRaised(b Box) bool {
+	if len(b.Keypoints) != 17 {
+		return false
+	}
+	headY := math.Inf(1)
+	hasHead := false
+	for _, idx := range [3]int{0, 1, 2} {
+		if kp := b.Keypoints[idx]; isValidKP(kp, minKeypointConf) {
+			if kp.Y < headY {
+				headY = kp.Y
+			}
+			hasHead = true
+		}
+	}
+	if !hasHead {
+		return false
+	}
+
+	ls, rs := b.Keypoints[5], b.Keypoints[6]
+	lsOK, rsOK := isValidKP(ls, minKeypointConf), isValidKP(rs, minKeypointConf)
+	if !lsOK && !rsOK {
+		return false
+	}
+	var shoulderY float64
+	switch {
+	case lsOK && rsOK:
+		shoulderY = (ls.Y + rs.Y) / 2
+	case lsOK:
+		shoulderY = ls.Y
+	default:
+		shoulderY = rs.Y
+	}
+	if shoulderY <= headY+4 {
+		return false
+	}
+
+	armRaised := func(wristIdx, elbowIdx int) bool {
+		w := b.Keypoints[wristIdx]
+		if !isValidKP(w, minKeypointConf) || w.Y >= headY {
+			return false
+		}
+		if e := b.Keypoints[elbowIdx]; isValidKP(e, minKeypointConf) && w.Y >= e.Y {
+			return false
+		}
+		return true
+	}
+	return armRaised(9, 7) || armRaised(10, 8)
+}
+
+func isValidKP(kp detect.Keypoint, minConf float64) bool {
+	return !math.IsNaN(kp.X) && !math.IsInf(kp.X, 0) &&
+		!math.IsNaN(kp.Y) && !math.IsInf(kp.Y, 0) &&
+		!math.IsNaN(kp.Conf) && !math.IsInf(kp.Conf, 0) &&
+		kp.Conf >= minConf
 }
 
 // pickIndex 选择本拍跟随目标：先过滤低分/过矮框；若存在正在跟踪的上一目标框且有候选框

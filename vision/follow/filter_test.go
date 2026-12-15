@@ -2,6 +2,7 @@ package follow
 
 import (
 	"math"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -181,7 +182,7 @@ func TestTrackerSmoothingReducesRealWorldCommandJitter(t *testing.T) {
 
 		cf, decF := trFilt.UpdateDebug(ts, []Box{b})
 		cr := trRaw.Update(ts, []Box{b})
-		if i == 0 && decF.RawSelected != b {
+		if i == 0 && !reflect.DeepEqual(decF.RawSelected, b) {
 			t.Fatalf("RawSelected mismatch: got %+v want %+v", decF.RawSelected, b)
 		}
 		if i >= 10 {

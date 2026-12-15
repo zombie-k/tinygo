@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/zombie-k/tinygo/vision/detect"
@@ -63,7 +64,7 @@ func TestToChannelsFirstAndMapBox(t *testing.T) {
 	}
 	mapped := MapBox(detect.Box{X: 10, Y: 50, W: 20, H: 40}, 0.5, 0, 40)
 	want := detect.Box{X: 20, Y: 20, W: 40, H: 80}
-	if mapped != want {
+	if !reflect.DeepEqual(mapped, want) {
 		t.Fatalf("got %+v", mapped)
 	}
 }

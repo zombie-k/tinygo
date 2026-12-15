@@ -17,11 +17,20 @@ import (
 //     底盘油门与转向强制为 0（适合桌面追脸或单独整定云台内环）。
 //  3. TrackCascade（YawEnabled=true, ChassisFollowEnabled=true）：
 //     二维云台 + 底盘串级双环协同跟随：
-//       - 快内环（云台 Yaw，默认 50°/s）：直接追图像水平误差 horizErr，目标高速横穿不丢视野；
+//       - 快内环（云台 Yaw，默认 80°/s）：直接追图像水平误差 horizErr，目标高速横穿不丢视野；
 //       - 慢外环（底盘 Turn）：不直接追 horizErr（防双执行器打架/画龙），而是追踪云台相对
 //         车头的偏航角 yawOffsetDeg = (yawF - ForwardYaw) * YawSign，把车头平稳拉回正对目标；
 //       - 安全联动：云台偏角超过 ChassisTurnOnlyYawDeg（默认 35°）时油门归零先原地转正，
 //         中等偏角按 cos(yawOffsetDeg) 衰减油门，保护前向固定超声/IR 始终对准行进方向。
+//
+// 关键点增强（仅当检测框附带 Keypoints 时自动生效，无关键点模型零开销）：
+//   - 5 点人脸（YuNet / SCRFD）：正面瞳距估距，抗帽檐/刘海/口罩框高畸变；
+//   - 17 点人体（YOLO26n-pose）：双肩宽估距（半身裁切/坐姿近距必刹）+ 举手过头顶 0.5s 切换暂停/恢复。
+
+const (
+	gestureHoldSec    = 0.50 // 连续举手满 0.5s 切换底盘暂停/恢复
+	gestureReleaseSec = 0.20 // 手放下持续 0.2s 复位计时并解除防连发锁（同时容忍单帧手腕漏检）
+)
 
 // derivFilter 实现带一阶低通滤波的连续时间微分器（供云台与底盘 PD 共用）。
 type derivFilter struct {
@@ -148,7 +157,7 @@ func (a *gimbalAxis) trackErr(rawErr, err, dt, seenDt, kp, kd, maxStep, sign flo
 	return a.applyDelta(clamp(omega*dtEff*sign, -maxStep, maxStep), minV, maxV)
 }
 
-// Tracker 维护目标关联、三层防抖滤波、云台双轴浮点积分角以及连续时间 PD 微分状态。
+// Tracker 维护目标关联、三层防抖滤波、云台双轴浮点积分角、连续时间 PD 微分状态与姿态手势暂停态。
 type Tracker struct {
 	p          Params
 	last       Command
@@ -179,6 +188,12 @@ type Tracker struct {
 	vertHyst       deadzoneHysteresis  // 图像垂直死区施密特滞回
 	chassisYawHyst deadzoneHysteresis  // 串级外环云台偏角死区施密特滞回
 	thSlew         throttleSlewLimiter // 油门连续时间斜率限幅（目标 0 立即旁路急停）
+
+	// 17 点姿态手势暂停状态机（零值即非暂停、就绪态）
+	gesturePaused   bool    // true 表示已暂停底盘跟随（云台仍追踪操作员，等待再次举手恢复）
+	gestureHeldSec  float64 // 连续检测到举手过头顶的累计时长（秒）
+	gestureClearSec float64 // 手放下后的连续时长（秒，抗单帧漏检与释放二次触发锁）
+	gestureLatched  bool    // true 表示本轮举手已触发过切换，须放下手 ≥0.2s 后才允许再次切换
 }
 
 // NewTracker 按参数 p 创建跟踪器，云台初始置于 ForwardPitch / ForwardYaw（按机械限位夹紧）。
@@ -192,6 +207,18 @@ func NewTracker(p Params) *Tracker {
 // SetPitch 将当前俯仰角直接同步到指定角度（按机械限位夹紧），供仿真/单元测试使用。
 func (tr *Tracker) SetPitch(deg int) {
 	tr.pitch.set(deg, tr.p.MinPitch, tr.p.MaxPitch)
+}
+
+// Paused 返回当前是否处于举手暂停态（底盘停转、云台保持追踪）。
+func (tr *Tracker) Paused() bool { return tr.gesturePaused }
+
+// SetPaused 手动设置或解除暂停态（同时清空手势计时、防连发锁与底盘转向微分记忆）。
+func (tr *Tracker) SetPaused(paused bool) {
+	tr.gesturePaused = paused
+	tr.resetGestureTimers()
+	if paused {
+		tr.resetChassisMemory()
+	}
 }
 
 // UpdateParams 在线热更新跟踪参数，保留当前目标锁定、滤波状态与云台积分角度。
@@ -277,6 +304,7 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 		timedOut := tr.seen && (now.Sub(tr.lastSeen) >= p.LostAfter || now.Before(tr.lastSeen))
 		if (!locked && qualified > 1) || timedOut {
 			tr.resetControlMemory()
+			tr.resetGestureTimers()
 			if timedOut {
 				tr.thSlew.resetToZero()
 			}
@@ -313,6 +341,49 @@ func (tr *Tracker) resetControlMemory() {
 	tr.chassisYawHyst.reset()
 }
 
+func (tr *Tracker) resetChassisMemory() {
+	tr.thSlew.resetToZero()
+	tr.turnDeriv.reset()
+	tr.chassisYawDeriv.reset()
+	tr.chassisYawHyst.reset()
+}
+
+func (tr *Tracker) resetGestureTimers() {
+	tr.gestureHeldSec = 0
+	tr.gestureClearSec = 0
+	tr.gestureLatched = false
+}
+
+// updateGesturePause 推进 17 点姿态“举手过头顶 0.5s”暂停/恢复切换状态机。
+// 仅在检测到 17 点关键点时更新计时，避免单帧漏检打断，且切换后须放下手 >=0.2s 才允许再次切换。
+func (tr *Tracker) updateGesturePause(rawB Box, seenDt float64) bool {
+	if len(rawB.Keypoints) != 17 {
+		return tr.gesturePaused
+	}
+	stepDt := 0.0
+	if seenDt >= 0.005 && seenDt <= 0.5 {
+		stepDt = seenDt
+	}
+	if isHandRaised(rawB) {
+		tr.gestureClearSec = 0
+		if !tr.gestureLatched {
+			tr.gestureHeldSec += stepDt
+			if tr.gestureHeldSec >= gestureHoldSec {
+				tr.gesturePaused = !tr.gesturePaused
+				tr.gestureLatched = true
+				tr.gestureHeldSec = 0
+			}
+		}
+	} else {
+		tr.gestureClearSec += stepDt
+		if tr.gestureClearSec >= gestureReleaseSec {
+			tr.gestureHeldSec = 0
+			tr.gestureLatched = false
+		}
+	}
+	return tr.gesturePaused
+}
+
 // lost 处理这一拍没有合格目标。
 //   - 从未见到目标：油门/转向为 0，云台停在正前视位置；
 //   - < LostAfter（300ms）：沿用上一拍指令跨过单帧漏检；
@@ -334,36 +405,43 @@ func (tr *Tracker) lost(now time.Time, dt float64) (Command, Decision) {
 			Yaw:      tr.yaw.angle,
 		}
 	}
+	finish := func(cmd Command, state string) (Command, Decision) {
+		dec.State = state
+		if tr.gesturePaused {
+			cmd.Throttle = 0
+			cmd.Turn = 0
+			dec.State = "PAUSED"
+		}
+		return cmd, dec
+	}
 	if !tr.seen {
 		tr.thSlew.resetToZero()
-		return gimbalCmd(), dec
+		return finish(gimbalCmd(), "IDLE")
 	}
 	since := now.Sub(tr.lastSeen)
 	// 时间戳回跳（since < 0）按超时安全停车处理，绝不锁死在 HOLD 持续重放旧油门。
 	if since >= 0 && since < p.LostAfter {
 		prev := tr.last
 		prev.Seen = false
-		dec.State = "HOLD"
-		return prev, dec
+		return finish(prev, "HOLD")
 	}
 
-	// 超过 LostAfter 解除旧目标关联与滤波记忆，避免重新入画时被陈旧状态冲击。
+	// 超过 LostAfter 解除旧目标关联与滤波记忆，但保留 gesturePaused（防止暂停后操作员离开被路人误唤醒）。
 	tr.hasBox = false
 	tr.hasVel = false
+	tr.resetGestureTimers()
 	tr.resetControlMemory()
 	tr.thSlew.resetToZero()
 
 	if since < p.LostAfter+p.PitchHold {
-		dec.State = "HOLD"
-		return gimbalCmd(), dec
+		return finish(gimbalCmd(), "HOLD")
 	}
 	tr.pitch.stepToward(p.ForwardPitch, axisMaxDeltaForDt(p.PitchStep, 1, p.PitchMaxDegPerSec, 8, dt), p.MinPitch, p.MaxPitch)
 	if p.YawEnabled {
 		tr.yaw.stepToward(tr.forwardYaw(), axisMaxDeltaForDt(p.YawStep, 3, p.YawMaxDegPerSec, 12, dt), p.MinYaw, p.MaxYaw)
 	}
-	dec.State = "RETURN"
 	dec.YawOffsetDeg = tr.currentYawOffsetDeg()
-	return gimbalCmd(), dec
+	return finish(gimbalCmd(), "RETURN")
 }
 
 // commandFor 基于平滑目标框 b（原始观测框 rawB）按三种模式分别计算云台与底盘输出。
@@ -387,7 +465,7 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 	}
 	gHErr := tr.gimbalHorizHyst.apply(rawErr, gYawDZ, p.DeadzoneHysteresis)
 
-	// 1. 云台俯仰（所有模式通用，连续时间角速度 PD）
+	// 1. 云台俯仰（所有模式通用，连续时间角速度 PD；手势暂停期间仍保持注视操作员）
 	pitchSign := p.PitchSign
 	if pitchSign == 0 {
 		pitchSign = 1
@@ -408,51 +486,72 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 	}
 	yawOffsetDeg := tr.currentYawOffsetDeg()
 
-	// 3. 底盘转向与油门（按模式分流，彻底消除双执行器冗余耦合）
+	// 3. 单目估距（优先用 5 点瞳距 / 17 点双肩宽，自动兼容无关键点模型）
 	hRatio := b.H / p.FrameH
+	effHRatio := hRatio
 	cy := b.Y + b.H/2
 	dp, okP := pitchDistanceMMWithCenterY(p, pitch, cy)
 	db, okB := boxDistanceMM(p, b.H)
+	if kpDist, kpHRatio, kpOK := keypointDistanceMM(p, rawB); kpOK {
+		db = kpDist
+		okB = true
+		if len(rawB.Keypoints) == 5 {
+			// 5 点正面人脸瞳距直接替代易受帽檐/刘海/口罩影响的脸框高比
+			effHRatio = kpHRatio
+		} else if kpHRatio > effHRatio {
+			// 17 点人体双肩宽取 max(框高比, 肩宽等效高比)：半身裁切/坐姿近距立即触发刹车，侧身不贸然加速
+			effHRatio = kpHRatio
+		}
+	}
 	disagree := okP && okB && db > 0 && math.Abs(dp-db)/db > p.DisagreeRatio
 	bottomClipped := (rawB.Y+rawB.H >= p.FrameH*0.96) || (b.Y+b.H >= p.FrameH*0.96)
 	topClipped := (rawB.Y <= p.FrameH*0.04) || (b.Y <= p.FrameH*0.04)
 
+	// 4. 底盘转向与油门（先检查 17 点举手暂停手势，再按工作模式分流）
 	var turn int8
 	var turnP, turnD float64
 	var th int8
 	var chassisYawErrDeg float64
 	state := "TRACK"
 
-	switch mode {
-	case TrackGimbal:
-		// 纯二维云台模式：底盘保持静止，仅双轴云台追踪居中。
-		tr.thSlew.resetToZero()
+	if tr.updateGesturePause(rawB, seenDt) {
+		// 暂停期间持续清零底盘斜率与转向微分/滞回记忆，防止恢复瞬间用暂停前的旧误差算出巨大微分冲击。
+		tr.resetChassisMemory()
 		turn = 0
 		th = 0
+		state = "PAUSED"
+	} else {
+		switch mode {
+		case TrackGimbal:
+			// 纯二维云台模式：底盘保持静止，仅双轴云台追踪居中。
+			tr.thSlew.resetToZero()
+			turn = 0
+			th = 0
 
-	case TrackCascade:
-		// 串级双环模式：底盘外环追云台相对车头偏角 yawOffsetDeg，而非直接追图像误差 horizErr。
-		turn, chassisYawErrDeg = tr.cascadeChassisTurn(yawOffsetDeg, seenDt)
-		thRaw := throttleFromHeight(p, hRatio)
-		// 大偏角安全策略：保护前向固定超声/IR，偏角过大先原地转正，中等偏角按余弦衰减油门。
-		thRaw = scaleThrottleForYaw(p, thRaw, yawOffsetDeg)
-		// 双估距 VETO：仅在底盘不转、双轴云台误差已归零且本拍未动且近似正前（<10°）时允许否决油门，
-		// 避免 30-60 FPS 下慢速平滑步进 <0.5°/帧时误判 pitchMoved==false 而间歇切断油门。
-		if chassisYawErrDeg == 0 && gVErr == 0 && gHErr == 0 && !pitchMoved && !yawMoved && math.Abs(yawOffsetDeg) < 10.0 &&
-			!bottomClipped && !topClipped && disagree {
-			thRaw = 0
-			state = "VETO"
-		}
-		th = tr.thSlew.apply(thRaw, dt, p.ThrottleMaxAccelPerSec, p.ThrottleMaxDecelPerSec, p.MaxThrottle)
+		case TrackCascade:
+			// 串级双环模式：底盘外环追云台相对车头偏角 yawOffsetDeg，而非直接追图像误差 horizErr。
+			turn, chassisYawErrDeg = tr.cascadeChassisTurn(yawOffsetDeg, seenDt)
+			thRaw := throttleFromHeight(p, effHRatio)
+			// 大偏角安全策略：保护前向固定超声/IR，偏角过大先原地转正，中等偏角按余弦衰减油门。
+			thRaw = scaleThrottleForYaw(p, thRaw, yawOffsetDeg)
+			// 双估距 VETO：仅在底盘不转、双轴云台误差已归零且本拍未动且近似正前（<10°）时允许否决油门，
+			// 避免 30-60 FPS 下慢速平滑步进 <0.5°/帧时误判 pitchMoved==false 而间歇切断油门。
+			if chassisYawErrDeg == 0 && gVErr == 0 && gHErr == 0 && !pitchMoved && !yawMoved && math.Abs(yawOffsetDeg) < 10.0 &&
+				!bottomClipped && !topClipped && disagree {
+				thRaw = 0
+				state = "VETO"
+			}
+			th = tr.thSlew.apply(thRaw, dt, p.ThrottleMaxAccelPerSec, p.ThrottleMaxDecelPerSec, p.MaxThrottle)
 
-	default: // TrackChassis（经典单轴俯仰 + 底盘直接追 horizErr）
-		turn, turnP, turnD = tr.directChassisTurn(rawErr, err, seenDt)
-		thRaw := throttleFromHeight(p, hRatio)
-		if err == 0 && gVErr == 0 && !pitchMoved && !bottomClipped && !topClipped && disagree {
-			thRaw = 0
-			state = "VETO"
+		default: // TrackChassis（经典单轴俯仰 + 底盘直接追 horizErr）
+			turn, turnP, turnD = tr.directChassisTurn(rawErr, err, seenDt)
+			thRaw := throttleFromHeight(p, effHRatio)
+			if err == 0 && gVErr == 0 && !pitchMoved && !bottomClipped && !topClipped && disagree {
+				thRaw = 0
+				state = "VETO"
+			}
+			th = tr.thSlew.apply(thRaw, dt, p.ThrottleMaxAccelPerSec, p.ThrottleMaxDecelPerSec, p.MaxThrottle)
 		}
-		th = tr.thSlew.apply(thRaw, dt, p.ThrottleMaxAccelPerSec, p.ThrottleMaxDecelPerSec, p.MaxThrottle)
 	}
 
 	dec := Decision{
@@ -465,7 +564,7 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 		TrackLocked:      locked,
 		HorizErr:         err,
 		VertErr:          verr,
-		HeightRatio:      hRatio,
+		HeightRatio:      effHRatio,
 		BoxDistMM:        db,
 		PitchDistMM:      dp,
 		DistDisagree:     disagree,
