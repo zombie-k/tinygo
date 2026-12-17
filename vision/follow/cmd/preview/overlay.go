@@ -139,7 +139,7 @@ func drawDecisionOverlay(
 	switch dec.State {
 	case "VETO":
 		stateCol = colVeto
-	case "PAUSED":
+	case "PAUSED", "SCAN":
 		stateCol = colAccent
 	case "HOLD", "RETURN":
 		stateCol = colLocked

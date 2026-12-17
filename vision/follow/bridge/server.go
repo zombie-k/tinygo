@@ -59,7 +59,7 @@ type Box struct {
 
 // Decision 是桥接帧中的跟踪控制律诊断快照（与 follow.Decision 1:1 映射）。
 type Decision struct {
-	State            string  `json:"state"`               // 状态机状态：TRACK / VETO / HOLD / RETURN / IDLE
+	State            string  `json:"state"`               // 状态机状态：TRACK / PAUSED / VETO / HOLD / RETURN / SCAN / IDLE
 	Mode             string  `json:"mode"`                // 当前跟踪协同模式：chassis / gimbal / cascade
 	HasSelected      bool    `json:"has_selected"`        // 本帧是否选中了有效目标
 	SelectedIndex    int     `json:"selected_index"`      // 选中框在 Boxes 中的下标（-1 表示无）

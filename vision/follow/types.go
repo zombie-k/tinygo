@@ -41,7 +41,7 @@ const (
 type Command struct {
 	Throttle int8 // 底盘期望前进/后退油门 [-100,100]（正为前进）
 	Turn     int8 // 底盘期望转向速度 [-100,100]（正为向右转）
-	Seen     bool // 本拍是否处于有效跟踪状态（true=本拍看到有效目标，false=HOLD/RETURN/IDLE）
+	Seen     bool // 本拍是否处于有效跟踪状态（true=本拍看到有效目标，false=HOLD/RETURN/SCAN/IDLE）
 	PitchSet bool // 本拍是否需要向固件更新俯仰舵机角
 	Pitch    int  // 云台俯仰目标角（0..180°，90° 为水平）
 	YawSet   bool // 本拍是否需要通过 CMD_STEERING_GIMBAL 同步下发水平云台角
@@ -51,7 +51,7 @@ type Command struct {
 // Decision 记录单拍 UpdateDebug 的内部决策快照，供 PC 可视化调试窗口
 // （cmd/follow-preview）与 3D 桥接服务（follow/bridge）直接渲染真实计算过程。
 type Decision struct {
-	State            string    // "TRACK" / "PAUSED" / "VETO" / "HOLD" / "RETURN" / "IDLE"
+	State            string    // "TRACK" / "PAUSED" / "VETO" / "HOLD" / "RETURN" / "SCAN" / "IDLE"
 	Mode             TrackMode // 当前生效的跟踪模式（chassis / gimbal / cascade）
 	HasSelected      bool      // 本拍是否选中有效目标框
 	SelectedIndex    int       // 选中框在 boxes 中的下标；-1 表示无

@@ -28,8 +28,22 @@ import (
 //   - 17 点人体（YOLO26n-pose）：双肩宽估距（半身裁切/坐姿近距必刹）+ 举手过头顶 0.5s 切换暂停/恢复。
 
 const (
-	gestureHoldSec    = 0.50 // 连续举手满 0.5s 切换底盘暂停/恢复
-	gestureReleaseSec = 0.20 // 手放下持续 0.2s 复位计时并解除防连发锁（同时容忍单帧手腕漏检）
+	gestureHoldSec          = 0.50 // 连续举手满 0.5s 切换底盘暂停/恢复
+	gestureReleaseSec       = 0.20 // 手放下持续 0.2s 复位计时并解除防连发锁（同时容忍单帧手腕漏检）
+	defaultScanHalfRangeDeg = 60   // 默认相对 ForwardYaw 的单侧扫描幅度（度）
+	defaultScanDegPerSec    = 30.0 // 默认定时扫描水平角速度（°/s）
+	approxHalfHFOVDeg       = 22.0 // 估算目标相对车头逻辑方位时的半水平视场角（度）
+)
+
+type scanPhase uint8
+
+const (
+	scanIdle        scanPhase = iota // 待机计时中（未在扫描）
+	scanToFirst                      // 中位 -> 首侧端点（优先目标最后消失侧，默认左侧）
+	scanDwellFirst                   // 首侧端点短暂停顿（防运动模糊）
+	scanToSecond                     // 首侧端点 -> 对侧端点
+	scanDwellSecond                  // 对侧端点短暂停顿
+	scanToCenter                     // 对侧端点 -> 回正前中位
 )
 
 // derivFilter 实现带一阶低通滤波的连续时间微分器（供云台与底盘 PD 共用）。
@@ -121,12 +135,13 @@ func (a *gimbalAxis) applyDelta(delta float64, minV, maxV int) (int, bool) {
 	return next, moved
 }
 
-func (a *gimbalAxis) stepToward(target int, step float64, minV, maxV int) {
+func (a *gimbalAxis) stepToward(target int, step float64, minV, maxV int) bool {
 	delta := float64(target) - a.angleF
 	if step <= 0 {
 		step = 1
 	}
-	a.applyDelta(clamp(delta, -step, step), minV, maxV)
+	_, moved := a.applyDelta(clamp(delta, -step, step), minV, maxV)
+	return moved
 }
 
 // trackErr 计算单轴云台的连续时间角速度 PD 位移并推进浮点/整数角：
@@ -194,6 +209,12 @@ type Tracker struct {
 	gestureHeldSec  float64 // 连续检测到举手过头顶的累计时长（秒）
 	gestureClearSec float64 // 手放下后的连续时长（秒，抗单帧漏检与释放二次触发锁）
 	gestureLatched  bool    // true 表示本轮举手已触发过切换，须放下手 ≥0.2s 后才允许再次切换
+
+	// 丢目标/待机定时云台水平扫描状态机
+	scanPhase      scanPhase // 当前扫描阶段（scanIdle 表示待机计时中）
+	scanFirstDir   int       // 本轮扫描首侧逻辑方向：-1=左，+1=右（实际舵机角乘以 YawSign）
+	scanSince      time.Time // 复用计时锚点：scanIdle 时记待机起点，端点停顿时记停顿起点
+	lastTargetSide int       // 最近一次见到目标时的逻辑方位：-1=左，+1=右，0=未记录
 }
 
 // NewTracker 按参数 p 创建跟踪器，云台初始置于 ForwardPitch / ForwardYaw（按机械限位夹紧）。
@@ -212,10 +233,11 @@ func (tr *Tracker) SetPitch(deg int) {
 // Paused 返回当前是否处于举手暂停态（底盘停转、云台保持追踪）。
 func (tr *Tracker) Paused() bool { return tr.gesturePaused }
 
-// SetPaused 手动设置或解除暂停态（同时清空手势计时、防连发锁与底盘转向微分记忆）。
+// SetPaused 手动设置或解除暂停态（同时清空手势计时、防连发锁、定时扫描状态与底盘转向微分记忆）。
 func (tr *Tracker) SetPaused(paused bool) {
 	tr.gesturePaused = paused
 	tr.resetGestureTimers()
+	tr.resetScanState()
 	if paused {
 		tr.resetChassisMemory()
 	}
@@ -238,6 +260,9 @@ func (tr *Tracker) UpdateParams(p Params) {
 		}
 		tr.last.YawSet = p.YawEnabled
 		tr.last.Yaw = tr.yaw.angle
+	}
+	if !p.YawEnabled || p.ScanInterval <= 0 {
+		tr.resetScanState()
 	}
 }
 
@@ -282,6 +307,7 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	if !ok {
 		return tr.lost(now, dt)
 	}
+	tr.resetScanState()
 	seenDt := 0.0
 	if tr.seen {
 		seenDt = now.Sub(tr.lastSeen).Seconds()
@@ -354,6 +380,12 @@ func (tr *Tracker) resetGestureTimers() {
 	tr.gestureLatched = false
 }
 
+func (tr *Tracker) resetScanState() {
+	tr.scanPhase = scanIdle
+	tr.scanFirstDir = 0
+	tr.scanSince = time.Time{}
+}
+
 // updateGesturePause 推进 17 点姿态“举手过头顶 0.5s”暂停/恢复切换状态机。
 // 仅在检测到 17 点关键点时更新计时，避免单帧漏检打断，且切换后须放下手 >=0.2s 才允许再次切换。
 func (tr *Tracker) updateGesturePause(rawB Box, seenDt float64) bool {
@@ -384,11 +416,10 @@ func (tr *Tracker) updateGesturePause(rawB Box, seenDt float64) bool {
 	return tr.gesturePaused
 }
 
-// lost 处理这一拍没有合格目标。
-//   - 从未见到目标：油门/转向为 0，云台停在正前视位置；
-//   - < LostAfter（300ms）：沿用上一拍指令跨过单帧漏检；
-//   - LostAfter .. LostAfter+PitchHold：油门/转向归零，云台保持最后角度防眨眼甩头；
-//   - >= LostAfter+PitchHold：Pitch 与 Yaw 按各自角速度平滑回正前方中位。
+// lost 处理这一拍没有合格目标：
+//   - 未见目标（IDLE）：居中待机，启用二维云台定时扫描时每满 ScanInterval 扫一轮；
+//   - < LostAfter：沿用上一拍指令跨过单帧漏检；LostAfter..+PitchHold：车停、云台保持；
+//   - >= LostAfter+PitchHold：平滑回中，居中待机满 ScanInterval 后按周期扫一轮（优先消失侧，PAUSED 禁止扫描）。
 func (tr *Tracker) lost(now time.Time, dt float64) (Command, Decision) {
 	p := tr.p
 	dec := Decision{
@@ -398,24 +429,36 @@ func (tr *Tracker) lost(now time.Time, dt float64) (Command, Decision) {
 		YawOffsetDeg:  tr.currentYawOffsetDeg(),
 	}
 	gimbalCmd := func() Command {
-		return Command{
-			PitchSet: true,
-			Pitch:    tr.pitch.angle,
-			YawSet:   p.YawEnabled,
-			Yaw:      tr.yaw.angle,
-		}
+		return Command{PitchSet: true, Pitch: tr.pitch.angle, YawSet: p.YawEnabled, Yaw: tr.yaw.angle}
 	}
 	finish := func(cmd Command, state string) (Command, Decision) {
 		dec.State = state
 		if tr.gesturePaused {
-			cmd.Throttle = 0
-			cmd.Turn = 0
-			dec.State = "PAUSED"
+			cmd.Throttle, cmd.Turn, dec.State = 0, 0, "PAUSED"
 		}
 		return cmd, dec
 	}
+	tryScan := func() (Command, Decision, bool) {
+		if tr.gesturePaused {
+			tr.resetScanState()
+			return Command{}, Decision{}, false
+		}
+		scanning, sPitch, sYaw := tr.stepIdleScan(now, dt)
+		if !scanning {
+			return Command{}, Decision{}, false
+		}
+		dec.PitchMoved = dec.PitchMoved || sPitch
+		dec.YawMoved = dec.YawMoved || sYaw
+		dec.YawOffsetDeg = tr.currentYawOffsetDeg()
+		cmd, d := finish(gimbalCmd(), "SCAN")
+		return cmd, d, true
+	}
+
 	if !tr.seen {
 		tr.thSlew.resetToZero()
+		if cmd, d, ok := tryScan(); ok {
+			return cmd, d
+		}
 		return finish(gimbalCmd(), "IDLE")
 	}
 	since := now.Sub(tr.lastSeen)
@@ -427,21 +470,145 @@ func (tr *Tracker) lost(now time.Time, dt float64) (Command, Decision) {
 	}
 
 	// 超过 LostAfter 解除旧目标关联与滤波记忆，但保留 gesturePaused（防止暂停后操作员离开被路人误唤醒）。
-	tr.hasBox = false
-	tr.hasVel = false
+	tr.hasBox, tr.hasVel = false, false
 	tr.resetGestureTimers()
 	tr.resetControlMemory()
 	tr.thSlew.resetToZero()
 
 	if since < p.LostAfter+p.PitchHold {
+		tr.resetScanState()
 		return finish(gimbalCmd(), "HOLD")
 	}
-	tr.pitch.stepToward(p.ForwardPitch, axisMaxDeltaForDt(p.PitchStep, 1, p.PitchMaxDegPerSec, 8, dt), p.MinPitch, p.MaxPitch)
+	if tr.scanPhase != scanIdle {
+		if cmd, d, ok := tryScan(); ok {
+			return cmd, d
+		}
+	}
+
+	pitchTarget := clampDeg(p.ForwardPitch, p.MinPitch, p.MaxPitch)
+	yawTarget := clampDeg(tr.forwardYaw(), p.MinYaw, p.MaxYaw)
+	dec.PitchMoved = tr.pitch.stepToward(pitchTarget, axisMaxDeltaForDt(p.PitchStep, 1, p.PitchMaxDegPerSec, 8, dt), p.MinPitch, p.MaxPitch)
 	if p.YawEnabled {
-		tr.yaw.stepToward(tr.forwardYaw(), axisMaxDeltaForDt(p.YawStep, 3, p.YawMaxDegPerSec, 12, dt), p.MinYaw, p.MaxYaw)
+		dec.YawMoved = tr.yaw.stepToward(yawTarget, axisMaxDeltaForDt(p.YawStep, 3, p.YawMaxDegPerSec, 12, dt), p.MinYaw, p.MaxYaw)
 	}
 	dec.YawOffsetDeg = tr.currentYawOffsetDeg()
+
+	centered := math.Abs(tr.pitch.angleF-float64(pitchTarget)) <= 1e-6 &&
+		(!p.YawEnabled || math.Abs(tr.yaw.angleF-float64(yawTarget)) <= 1e-6)
+	if centered {
+		if cmd, d, ok := tryScan(); ok {
+			return cmd, d
+		}
+	}
 	return finish(gimbalCmd(), "RETURN")
+}
+
+func clampDeg(deg, minV, maxV int) int {
+	lo, hi := servoBounds(minV, maxV)
+	return int(math.Round(clamp(float64(deg), lo, hi)))
+}
+
+// stepIdleScan 推进无目标中位待机时的定时云台水平扫描：
+// 中位待机满 ScanInterval -> 首侧端点（停顿 ScanDwell）-> 对侧端点（停顿 ScanDwell）-> 回中并重新计时。
+func (tr *Tracker) stepIdleScan(now time.Time, dt float64) (scanning, pitchMoved, yawMoved bool) {
+	p := tr.p
+	if !p.YawEnabled || p.ScanInterval <= 0 || tr.gesturePaused {
+		tr.resetScanState()
+		return false, false, false
+	}
+	if tr.scanPhase == scanIdle {
+		if tr.scanSince.IsZero() || now.Before(tr.scanSince) {
+			tr.scanSince = now
+			return false, false, false
+		}
+		if now.Sub(tr.scanSince) < p.ScanInterval {
+			return false, false, false
+		}
+		tr.scanFirstDir = -1
+		if tr.lastTargetSide != 0 {
+			tr.scanFirstDir, tr.lastTargetSide = tr.lastTargetSide, 0
+		}
+		tr.scanPhase = scanToFirst
+	}
+
+	center := clampDeg(tr.forwardYaw(), p.MinYaw, p.MaxYaw)
+	halfRange := p.ScanHalfRangeDeg
+	if halfRange <= 0 {
+		halfRange = defaultScanHalfRangeDeg
+	}
+	dir := tr.scanFirstDir
+	if dir == 0 {
+		dir = -1
+	}
+	offset := int(math.Round(float64(dir) * tr.yawSign() * float64(halfRange)))
+	first := clampDeg(center+offset, p.MinYaw, p.MaxYaw)
+	second := clampDeg(center-offset, p.MinYaw, p.MaxYaw)
+	if first == center && second == center {
+		tr.resetScanState()
+		tr.scanSince = now
+		return false, false, false
+	}
+
+	if tr.scanPhase == scanDwellFirst || tr.scanPhase == scanDwellSecond {
+		if tr.scanSince.IsZero() || now.Before(tr.scanSince) {
+			tr.scanSince = now
+		}
+		if p.ScanDwell > 0 && now.Sub(tr.scanSince) < p.ScanDwell {
+			return true, false, false
+		}
+		if tr.scanPhase == scanDwellFirst && second != center {
+			tr.scanPhase = scanToSecond
+		} else {
+			tr.scanPhase = scanToCenter
+		}
+	}
+	if tr.scanPhase == scanToFirst && first == center {
+		tr.scanPhase = scanToSecond
+	}
+	if tr.scanPhase == scanToSecond && second == center {
+		tr.scanPhase = scanToCenter
+	}
+
+	targetYaw := center
+	if tr.scanPhase == scanToFirst {
+		targetYaw = first
+	} else if tr.scanPhase == scanToSecond {
+		targetYaw = second
+	}
+
+	pitchTarget := clampDeg(p.ForwardPitch, p.MinPitch, p.MaxPitch)
+	pitchMoved = tr.pitch.stepToward(pitchTarget, axisMaxDeltaForDt(p.PitchStep, 1, p.PitchMaxDegPerSec, 8, dt), p.MinPitch, p.MaxPitch)
+	scanSpeed := p.ScanDegPerSec
+	if scanSpeed <= 0 {
+		scanSpeed = defaultScanDegPerSec
+	}
+	if p.YawMaxDegPerSec > 0 && scanSpeed > p.YawMaxDegPerSec {
+		scanSpeed = p.YawMaxDegPerSec
+	}
+	yawMoved = tr.yaw.stepToward(targetYaw, axisMaxDeltaForDt(2, 2, scanSpeed, 12, dt), p.MinYaw, p.MaxYaw)
+
+	if math.Abs(tr.yaw.angleF-float64(targetYaw)) <= 1e-6 {
+		switch tr.scanPhase {
+		case scanToFirst:
+			if p.ScanDwell > 0 {
+				tr.scanPhase, tr.scanSince = scanDwellFirst, now
+			} else if second != center {
+				tr.scanPhase = scanToSecond
+			} else {
+				tr.scanPhase = scanToCenter
+			}
+		case scanToSecond:
+			if p.ScanDwell > 0 {
+				tr.scanPhase, tr.scanSince = scanDwellSecond, now
+			} else {
+				tr.scanPhase = scanToCenter
+			}
+		case scanToCenter:
+			tr.resetScanState()
+			tr.scanSince = now
+		}
+	}
+	return true, pitchMoved, yawMoved
 }
 
 // commandFor 基于平滑目标框 b（原始观测框 rawB）按三种模式分别计算云台与底盘输出。
@@ -485,6 +652,12 @@ func (tr *Tracker) commandFor(rawB, b Box, idx int, locked bool, dt, seenDt floa
 		yaw, yawMoved = tr.yaw.trackErr(rawErr, gHErr, dt, seenDt, yawGain, p.YawKd, yawStep, tr.yawSign(), p.MinYaw, p.MaxYaw)
 	}
 	yawOffsetDeg := tr.currentYawOffsetDeg()
+	// 记录目标相对车头的逻辑方位（右为正，左为负），供丢目标后首次定时扫描优先朝消失侧寻人。
+	if lastBearingDeg := yawOffsetDeg + rawErr*approxHalfHFOVDeg; lastBearingDeg > 1.0 {
+		tr.lastTargetSide = 1
+	} else if lastBearingDeg < -1.0 {
+		tr.lastTargetSide = -1
+	}
 
 	// 3. 单目估距（优先用 5 点瞳距 / 17 点双肩宽，自动兼容无关键点模型）
 	hRatio := b.H / p.FrameH

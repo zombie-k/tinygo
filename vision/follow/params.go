@@ -79,6 +79,14 @@ type Params struct {
 	DeadzoneHysteresis     float64 // 施密特死区退出滞回比 (0,1)，默认 0.5（内门槛 = 外门槛 × 0.5）
 	ThrottleMaxAccelPerSec float64 // 油门最大加速爬坡率（刻度/秒），默认 35.0；<=0 不限
 	ThrottleMaxDecelPerSec float64 // 非零目标下的油门减速变化率（刻度/秒），默认 120.0；目标为 0 立即急停
+
+	// ---- 丢目标/待机定时云台扫描（仅 YawEnabled=true 且未 PAUSED 时生效） ----
+	// 无目标回中待机（含开机未见目标 IDLE）每满 ScanInterval 执行一轮水平左右扫描（首侧→端点微停→对侧→端点微停→回中）；
+	// 扫完未发现目标则回中静置等待下一周期；期间捕捉到目标立即切回 TRACK。
+	ScanInterval     time.Duration // 定时扫描间隔（默认 30s；<=0 关闭定时扫描）
+	ScanHalfRangeDeg int           // 相对 ForwardYaw 的单侧扫描幅度（度，默认 60°，受 [MinYaw, MaxYaw] 夹紧）
+	ScanDegPerSec    float64       // 扫描水平角速度（°/s，默认 30°/s；<=0 时回退默认 30°/s）
+	ScanDwell        time.Duration // 左右端点停顿时间（默认 400ms，给检测器 2~3 帧清晰画面；<=0 不停顿）
 }
 
 // DefaultParams 返回全身行人跟随（YOLO）的默认控制律参数。
@@ -138,6 +146,11 @@ func DefaultParams(frameW, frameH float64) Params {
 		DeadzoneHysteresis:     0.5,
 		ThrottleMaxAccelPerSec: 35.0,
 		ThrottleMaxDecelPerSec: 120.0,
+
+		ScanInterval:     30 * time.Second,
+		ScanHalfRangeDeg: 60,
+		ScanDegPerSec:    30.0,
+		ScanDwell:        400 * time.Millisecond,
 	}
 }
 
