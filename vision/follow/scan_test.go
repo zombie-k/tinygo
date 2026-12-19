@@ -28,7 +28,7 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 
 	t0 := time.Unix(1000, 0)
 	cmd, dec := tr.UpdateDebug(t0, nil)
-	if dec.State != "IDLE" || cmd.Yaw != 90 || cmd.Pitch != 90 || cmd.Throttle != 0 || cmd.Turn != 0 {
+	if dec.State != "IDLE" || cmd.Yaw != p.ForwardYaw || cmd.Pitch != p.ForwardPitch || cmd.Throttle != 0 || cmd.Turn != 0 {
 		t.Fatalf("t0 mismatch: cmd=%+v dec=%+v", cmd, dec)
 	}
 
@@ -77,8 +77,8 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 		}
 		if dec.State == "IDLE" {
 			scanEnded = true
-			if cmd.Yaw != 90 || cmd.Pitch != 90 {
-				t.Fatalf("expected centered after scan completes, got pitch=%d yaw=%d", cmd.Pitch, cmd.Yaw)
+			if cmd.Yaw != p.ForwardYaw || cmd.Pitch != p.ForwardPitch {
+				t.Fatalf("expected centered (%d,%d) after scan completes, got pitch=%d yaw=%d", p.ForwardPitch, p.ForwardYaw, cmd.Pitch, cmd.Yaw)
 			}
 			break
 		}
@@ -153,11 +153,11 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 				tr.Update(now, []Box{target})
 			}
 
-			// 丢目标后先经历 HOLD -> RETURN 回中到 90°
+			// 丢目标后先经历 HOLD -> RETURN 回中
 			var centeredAt time.Time
 			var ok bool
 			centeredAt, _, _, ok = advanceNoTarget(tr, now, 100*time.Millisecond, 50, func(c Command, d Decision) bool {
-				return d.State == "RETURN" && c.Pitch == 90 && c.Yaw == 90
+				return d.State == "RETURN" && c.Pitch == p.ForwardPitch && c.Yaw == p.ForwardYaw
 			})
 			if !ok {
 				t.Fatalf("gimbal failed to return to center")
@@ -196,8 +196,8 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 				}
 				if dec.State == "RETURN" {
 					returnedToStandby = true
-					if cmd.Yaw != 90 || cmd.Pitch != 90 {
-						t.Fatalf("expected center after scan, got pitch=%d yaw=%d", cmd.Pitch, cmd.Yaw)
+					if cmd.Yaw != p.ForwardYaw || cmd.Pitch != p.ForwardPitch {
+						t.Fatalf("expected center (%d,%d) after scan, got pitch=%d yaw=%d", p.ForwardPitch, p.ForwardYaw, cmd.Pitch, cmd.Yaw)
 					}
 					break
 				}

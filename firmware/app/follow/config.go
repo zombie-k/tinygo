@@ -82,17 +82,19 @@ const (
 	PITCH_MAX_PULSE_NS int32 = 500_000 + 2_000_000*int32(PITCH_MAX_DEG)/180
 	PITCH_TRIM_DEG     int   = 0
 	PITCH_INVERT       bool  = false // 俯仰舵机反向安装时设为 true（物理角 = 180 - 逻辑角）
+	PITCH_CENTER_DEG   int   = 80    // 俯仰逻辑居中角（度，上电初始位与回中目标角）
 
 	// 云台水平机械软硬限位（以实车标定为准）：[10°, 170°]，防水平旋转缠绕排线与顶死机械端点。
-	YAW_MIN_DEG  int  = 10
-	YAW_MAX_DEG  int  = 170
-	YAW_TRIM_DEG int  = 0
-	YAW_INVERT   bool = true // 本车水平舵机倒装：硬件输出层取反，使 PS2/上位机统一保持“>90° 向右、<90° 向左”
+	YAW_MIN_DEG    int  = 10
+	YAW_MAX_DEG    int  = 170
+	YAW_TRIM_DEG   int  = 0
+	YAW_INVERT     bool = true // 本车水平舵机倒装：硬件输出层取反，使 PS2/上位机统一保持“>90° 向右、<90° 向左”
+	YAW_CENTER_DEG int  = 90   // 水平逻辑居中角（度，上电初始位与回中目标角）
 
 	// 云台平滑与手动调试参数：10ms 主循环下每拍最多步进 1°（100°/s），防止失联回中猛甩；
 	// RC 模式下按住 PS2 十字键每 20ms 步进 1°（50°/s），Circle / R3 一键回中。
 	GIMBAL_SLEW_DEG_PER_TICK int   = 1
-	GIMBAL_MANUAL_STEP_TICKS uint8 = 2
+	GIMBAL_MANUAL_STEP_TICKS uint8 = 5
 
 	MOTOR_HAS_STBY = false
 

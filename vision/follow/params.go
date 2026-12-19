@@ -33,7 +33,7 @@ type Params struct {
 	LostAfter time.Duration
 
 	// ---- 云台俯仰（Pitch）与单目双估距 ----
-	ForwardPitch      int           // 前视俯仰角（度），默认 90
+	ForwardPitch      int           // 前视俯仰角（度），默认 80
 	MinPitch          int           // 俯仰机械下限（度），默认 55
 	MaxPitch          int           // 俯仰机械上限（度），默认 125
 	PitchStep         int           // 退化单拍最大步长（度，首帧或 dt<5ms 单测回退）
@@ -106,7 +106,7 @@ func DefaultParams(frameW, frameH float64) Params {
 		MinScore:    0.45,
 		LostAfter:   300 * time.Millisecond,
 
-		ForwardPitch:      90,
+		ForwardPitch:      80,
 		MinPitch:          15,
 		MaxPitch:          175,
 		PitchStep:         2,

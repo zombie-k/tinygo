@@ -24,32 +24,58 @@ const (
 type GimbalConfig struct {
 	PitchMin        int   // 俯仰逻辑角机械软下限（0..180°，保护 CSI 排线不拉扯）
 	PitchMax        int   // 俯仰逻辑角机械软上限（0..180°）
+	PitchCenter     int   // 俯仰逻辑居中角（度，<=0 时默认 90°）
 	PitchTrim       int   // 俯仰机械中位微调偏置（度），写入舵机前叠加并在软限位内夹紧
 	PitchInvert     bool  // true 时输出到舵机的物理角为 180 - (CurPitch + PitchTrim)
 	YawMin          int   // 水平偏航逻辑角机械软下限（0..180°）
 	YawMax          int   // 水平偏航逻辑角机械软上限（0..180°）
+	YawCenter       int   // 水平偏航逻辑居中角（度，<=0 时默认 90°）
 	YawTrim         int   // 水平偏航机械中位微调偏置（度），修正舵盘安装偏差
 	YawInvert       bool  // true 时输出到舵机的物理角为 180 - (CurYaw + YawTrim)，屏蔽倒装方向
 	SlewDegPerTick  int   // 每 10ms 拍最大变化度数（默认 1° => 100°/s；<=0 表示不限速直达）
 	ManualStepTicks uint8 // 手柄按住十字键时每隔多少拍（×10ms）步进 1°（默认 2 => 50°/s）
 }
 
+func (cfg GimbalConfig) pitchCenter() int {
+	c := cfg.PitchCenter
+	if c <= 0 {
+		c = 90
+	}
+	if cfg.PitchMax > 0 {
+		c = clampInt(c, cfg.PitchMin, cfg.PitchMax)
+	}
+	return c
+}
+
+func (cfg GimbalConfig) yawCenter() int {
+	c := cfg.YawCenter
+	if c <= 0 {
+		c = 90
+	}
+	if cfg.YawMax > 0 {
+		c = clampInt(c, cfg.YawMin, cfg.YawMax)
+	}
+	return c
+}
+
 // Gimbal 保存俯仰与水平两轴的目标角与当前平滑输出角（均处于逻辑坐标系，未叠加 Trim）。
 type Gimbal struct {
-	TargetPitch int   // 俯仰目标逻辑角（度，90° 为水平居中，按 [PitchMin, PitchMax] 夹紧）
+	TargetPitch int   // 俯仰目标逻辑角（度，默认居中见 GimbalConfig.PitchCenter，按 [PitchMin, PitchMax] 夹紧）
 	CurPitch    int   // 经 10ms 斜坡平滑后的当前俯仰逻辑角（度，同时作为遥测 PitchDeg 上报）
-	TargetYaw   int   // 水平偏航目标逻辑角（度，90° 为正前居中，按 [YawMin, YawMax] 夹紧）
+	TargetYaw   int   // 水平偏航目标逻辑角（度，默认居中见 GimbalConfig.YawCenter，按 [YawMin, YawMax] 夹紧）
 	CurYaw      int   // 经 10ms 斜坡平滑后的当前水平逻辑角（度，同时作为遥测 YawDeg 上报）
 	manualDiv   uint8 // MODE_RC 持续按住 PS2 十字键时的步进分频计数器（0..ManualStepTicks-1）
 }
 
-// NewGimbal 创建初始居中（90°, 90°）的云台状态。
-func NewGimbal() Gimbal {
+// NewGimbal 按 cfg 创建初始居中的云台状态（未配置中心角时默认 90°, 90°）。
+func NewGimbal(cfg GimbalConfig) Gimbal {
+	pc := cfg.pitchCenter()
+	yc := cfg.yawCenter()
 	return Gimbal{
-		TargetPitch: 90,
-		CurPitch:    90,
-		TargetYaw:   90,
-		CurYaw:      90,
+		TargetPitch: pc,
+		CurPitch:    pc,
+		TargetYaw:   yc,
+		CurYaw:      yc,
 	}
 }
 
@@ -71,21 +97,21 @@ func (g *Gimbal) SyncPitch(angle int, cfg GimbalConfig) {
 	g.CurPitch = clamped
 }
 
-// Center 将俯仰与水平目标角均设为 90°（当前角会在后续 10ms 拍中经 Step 平滑回中，不猛甩）。
-func (g *Gimbal) Center() {
-	g.TargetPitch = 90
-	g.TargetYaw = 90
+// Center 将俯仰与水平目标角设为配置的居中角（当前角会在后续 10ms 拍中经 Step 平滑回中，不猛甩）。
+func (g *Gimbal) Center(cfg GimbalConfig) {
+	g.TargetPitch = cfg.pitchCenter()
+	g.TargetYaw = cfg.yawCenter()
 }
 
 // UpdateManual 在 MODE_RC 下响应 PS2 十字键与 Circle/R3 回中键：
 //   - 十字键 Up / Down  ：抬头（Pitch-） / 低头（Pitch+）
 //   - 十字键 Left / Right：左转（Yaw-）   / 右转（Yaw+）
-//   - Circle 或 R3 边沿  ：双轴目标一键回中 90°
+//   - Circle 或 R3 边沿  ：双轴目标一键回中（cfg.PitchCenter / cfg.YawCenter）
 //
 // 未按下任何云台相关键时不改写 Target，确保未武装时上位机调参帧（PERM_TUNE）不被覆盖。
 func (g *Gimbal) UpdateManual(buttons, pressed uint16, cfg GimbalConfig) {
 	if pressed&gimbalCenterMask != 0 {
-		g.Center()
+		g.Center(cfg)
 		g.manualDiv = 0
 		return
 	}

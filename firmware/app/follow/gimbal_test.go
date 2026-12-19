@@ -21,7 +21,7 @@ func testGimbalCfg() GimbalConfig {
 
 func TestGimbalSlewAndTrim(t *testing.T) {
 	cfg := testGimbalCfg()
-	g := NewGimbal()
+	g := NewGimbal(cfg)
 
 	// 设置超界目标角，应先被机械限位夹紧到 125 / 30
 	g.SetTargetPitch(170, cfg)
@@ -46,7 +46,7 @@ func TestGimbalSlewAndTrim(t *testing.T) {
 	}
 
 	// Center() 回中时不得瞬间跳变回 90°，必须每拍平滑靠近
-	g.Center()
+	g.Center(cfg)
 	pOut, yOut = g.Step(cfg)
 	if g.CurPitch != 124 || g.CurYaw != 31 {
 		t.Fatalf("center must slew smoothly, got cur=(%d,%d)", g.CurPitch, g.CurYaw)
@@ -57,7 +57,7 @@ func TestGimbalSlewAndTrim(t *testing.T) {
 
 func TestGimbalManualPS2Control(t *testing.T) {
 	cfg := testGimbalCfg()
-	g := NewGimbal()
+	g := NewGimbal(cfg)
 
 	// 1. 按下 Up + Right 首拍立即步进 1°
 	g.UpdateManual(control.BTN_PAD_UP|control.BTN_PAD_RIGHT, control.BTN_PAD_UP|control.BTN_PAD_RIGHT, cfg)
@@ -94,7 +94,7 @@ func TestGimbalInvertHardwareOutput(t *testing.T) {
 	cfg.PitchTrim = 0
 	cfg.YawTrim = 0
 	cfg.YawInvert = true
-	g := NewGimbal()
+	g := NewGimbal(cfg)
 
 	// 逻辑目标向右转到 110°（>90°），倒装舵机物理输出应减小到 180 - 110 = 70°
 	g.SetTargetYaw(110, cfg)
@@ -104,5 +104,36 @@ func TestGimbalInvertHardwareOutput(t *testing.T) {
 	}
 	if g.CurYaw != 110 || yOut != 70 {
 		t.Fatalf("inverted yaw got cur=%d out=%d, want cur=110 out=70", g.CurYaw, yOut)
+	}
+}
+
+func TestGimbalCustomCenter(t *testing.T) {
+	cfg := testGimbalCfg()
+	cfg.PitchCenter = 80
+	cfg.YawCenter = 90
+	cfg.PitchTrim = 0
+	cfg.YawTrim = 0
+
+	g := NewGimbal(cfg)
+	if g.CurPitch != 80 || g.TargetPitch != 80 || g.CurYaw != 90 || g.TargetYaw != 90 {
+		t.Fatalf("init custom center got cur=(%d,%d) target=(%d,%d), want (80,90)",
+			g.CurPitch, g.CurYaw, g.TargetPitch, g.TargetYaw)
+	}
+
+	g.SetTargetPitch(110, cfg)
+	g.SetTargetYaw(120, cfg)
+	for i := 0; i < 40; i++ {
+		g.Step(cfg)
+	}
+
+	g.UpdateManual(control.BTN_CIRCLE, control.BTN_CIRCLE, cfg)
+	if g.TargetPitch != 80 || g.TargetYaw != 90 {
+		t.Fatalf("circle custom center got (%d,%d), want (80,90)", g.TargetPitch, g.TargetYaw)
+	}
+	for i := 0; i < 40; i++ {
+		g.Step(cfg)
+	}
+	if g.CurPitch != 80 || g.CurYaw != 90 {
+		t.Fatalf("settled custom center got (%d,%d), want (80,90)", g.CurPitch, g.CurYaw)
 	}
 }

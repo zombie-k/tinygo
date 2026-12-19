@@ -15,20 +15,22 @@ import (
 var (
 	app apprun.App
 
-	// 二维云台状态（目标角 + 10ms 平滑当前角）；pitchPulse 仅用于上位机脉宽直测模式。
-	gimbal    = NewGimbal()
+	// 二维云台配置与状态（目标角 + 10ms 平滑当前角）；pitchPulse 仅用于上位机脉宽直测模式。
 	gimbalCfg = GimbalConfig{
 		PitchMin:        PITCH_MIN_DEG,
 		PitchMax:        PITCH_MAX_DEG,
+		PitchCenter:     PITCH_CENTER_DEG,
 		PitchTrim:       PITCH_TRIM_DEG,
 		PitchInvert:     PITCH_INVERT,
 		YawMin:          YAW_MIN_DEG,
 		YawMax:          YAW_MAX_DEG,
+		YawCenter:       YAW_CENTER_DEG,
 		YawTrim:         YAW_TRIM_DEG,
 		YawInvert:       YAW_INVERT,
 		SlewDegPerTick:  GIMBAL_SLEW_DEG_PER_TICK,
 		ManualStepTicks: GIMBAL_MANUAL_STEP_TICKS,
 	}
+	gimbal       = NewGimbal(gimbalCfg)
 	pitchPulse   bool  // true 表示当前处于上位机 CMD_STEERING_PULSE 脉宽直测模式，跳过角度斜坡输出
 	pitchPulseNs int32 // 脉宽直测模式下要写入 PCA9685 俯仰通道的目标脉宽（ns）
 	pitchServo   = cachedServo{ch: pitchChannel}
@@ -78,7 +80,7 @@ func onGimbalSetup(p *apprun.Peripherals) {
 
 func onGimbalClearOverrides() {
 	pitchPulse = false
-	gimbal.Center()
+	gimbal.Center(gimbalCfg)
 }
 
 func onGimbalApplyDrive(p *apprun.Peripherals, st *control.State, in control.Inputs, _ control.DriveFrame) {
@@ -93,7 +95,7 @@ func onGimbalApplyDrive(p *apprun.Peripherals, st *control.State, in control.Inp
 	case control.MODE_OFFBOARD:
 	default:
 		pitchPulse = false
-		gimbal.Center()
+		gimbal.Center(gimbalCfg)
 	}
 
 	pOut, yOut := gimbal.Step(gimbalCfg)
@@ -123,7 +125,7 @@ func onGimbalApplyAction(p *apprun.Peripherals, a comm.Action) bool {
 		return true
 	case comm.ACTION_STEERING_CENTER:
 		pitchPulse = false
-		gimbal.Center()
+		gimbal.Center(gimbalCfg)
 		return true
 	case comm.ACTION_GIMBAL_ANGLE:
 		pitchPulse = false

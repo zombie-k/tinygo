@@ -138,14 +138,14 @@ func TestGimbalReturnsBothPitchAndYawWhenTargetLost(t *testing.T) {
 	tr := NewTracker(p)
 	t0 := time.Unix(0, 0)
 
-	// 先让 Pitch 和 Yaw 都离开 90°
+	// 先让 Pitch 和 Yaw 都离开初始居中角
 	topRight := Box{X: 500, Y: 20, W: 60, H: 120, Score: 0.9}
 	var seenCmd Command
 	for i := 0; i < 6; i++ {
 		seenCmd = tr.Update(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{topRight})
 	}
-	if seenCmd.Pitch == 90 || seenCmd.Yaw == 90 {
-		t.Fatalf("expected both axes away from 90, got %+v", seenCmd)
+	if seenCmd.Pitch == p.ForwardPitch || seenCmd.Yaw == p.ForwardYaw {
+		t.Fatalf("expected both axes away from center (%d,%d), got %+v", p.ForwardPitch, p.ForwardYaw, seenCmd)
 	}
 
 	lastSeenAt := t0.Add(500 * time.Millisecond)
@@ -156,14 +156,14 @@ func TestGimbalReturnsBothPitchAndYawWhenTargetLost(t *testing.T) {
 		t.Fatalf("hold mismatch: cmd=%+v dec=%+v want pitch=%d yaw=%d", holdCmd, holdDec, seenCmd.Pitch, seenCmd.Yaw)
 	}
 
-	// 丢目标超过 800ms：进入 RETURN，Pitch 和 Yaw 同步平滑回 90°
+	// 丢目标超过 800ms：进入 RETURN，Pitch 和 Yaw 同步平滑回中
 	var retCmd Command
 	var retDec Decision
 	for i := 9; i <= 25; i++ {
 		retCmd, retDec = tr.UpdateDebug(lastSeenAt.Add(time.Duration(i*100)*time.Millisecond), nil)
 	}
-	if retDec.State != "RETURN" || retCmd.Pitch != 90 || retCmd.Yaw != 90 {
-		t.Fatalf("expected both axes returned to 90: cmd=%+v dec=%+v", retCmd, retDec)
+	if retDec.State != "RETURN" || retCmd.Pitch != p.ForwardPitch || retCmd.Yaw != p.ForwardYaw {
+		t.Fatalf("expected both axes returned to (%d,%d): cmd=%+v dec=%+v", p.ForwardPitch, p.ForwardYaw, retCmd, retDec)
 	}
 }
 
@@ -195,11 +195,13 @@ func TestGimbalClosedLoopStabilityWithDelay(t *testing.T) {
 				delaySteps = 1
 			}
 			// 延迟队列：保存历史下发的整数云台命令（模拟相机采集 + 推理 + 串口 + 舵机响应延迟）
+			initYaw := float64(p.ForwardYaw)
+			initPitch := float64(p.ForwardPitch)
 			yawPipe := make([]float64, delaySteps)
 			pitchPipe := make([]float64, delaySteps)
 			for i := range yawPipe {
-				yawPipe[i] = 90
-				pitchPipe[i] = 90
+				yawPipe[i] = initYaw
+				pitchPipe[i] = initPitch
 			}
 
 			t0 := time.Unix(0, 0)
@@ -214,8 +216,8 @@ func TestGimbalClosedLoopStabilityWithDelay(t *testing.T) {
 				physPitch := pitchPipe[0]
 
 				// 目标在当前相机画面中的归一化误差
-				hErr := (targetYaw - (physYaw - 90.0)) / hfovHalf
-				vErr := (targetPitch - (physPitch - 90.0)) / vfovHalf
+				hErr := (targetYaw - (physYaw - initYaw)) / hfovHalf
+				vErr := (targetPitch - (physPitch - initPitch)) / vfovHalf
 				cx := 320.0 + hErr*320.0
 				cy := 240.0 + vErr*240.0
 				box := Box{X: cx - 35, Y: cy - 35, W: 70, H: 70, Score: 0.92}
@@ -227,10 +229,10 @@ func TestGimbalClosedLoopStabilityWithDelay(t *testing.T) {
 				yawPipe[len(yawPipe)-1] = float64(cmd.Yaw)
 				pitchPipe[len(pitchPipe)-1] = float64(cmd.Pitch)
 
-				if ov := (float64(cmd.Yaw) - 90.0) - targetYaw; ov > maxYawOvershoot {
+				if ov := (float64(cmd.Yaw) - initYaw) - targetYaw; ov > maxYawOvershoot {
 					maxYawOvershoot = ov
 				}
-				if ov := (float64(cmd.Pitch) - 90.0) - targetPitch; ov > maxPitchOvershoot {
+				if ov := (float64(cmd.Pitch) - initPitch) - targetPitch; ov > maxPitchOvershoot {
 					maxPitchOvershoot = ov
 				}
 				// 2.5s 后应已稳态锁死，不应再反复横跳
@@ -242,8 +244,8 @@ func TestGimbalClosedLoopStabilityWithDelay(t *testing.T) {
 				lastCmd = cmd
 			}
 
-			finalYawErr := (float64(lastCmd.Yaw) - 90.0) - targetYaw
-			finalPitchErr := (float64(lastCmd.Pitch) - 90.0) - targetPitch
+			finalYawErr := (float64(lastCmd.Yaw) - initYaw) - targetYaw
+			finalPitchErr := (float64(lastCmd.Pitch) - initPitch) - targetPitch
 			if finalYawErr < -2.5 || finalYawErr > 2.5 {
 				t.Fatalf("final yaw did not converge: cmd.Yaw=%d (err=%.1f°)", lastCmd.Yaw, finalYawErr)
 			}
