@@ -390,8 +390,8 @@ goroutine 只解析字节并入 mailbox。
 
 | 通道 | 接什么 | 跟随固件 |
 |------|--------|----------|
-| 15 | 云台俯仰舵机（Pitch） | `CMD_STEERING_ANGLE` / `CMD_STEERING_GIMBAL`，行程 `[15°, 175°]`（脉宽限位自动联动） |
-| 14 | 云台水平舵机（Yaw） | `CMD_STEERING_GIMBAL`（二维云台主动追踪），行程 `[10°, 170°]`，`YAW_INVERT=true` |
-| 1 | 超声扫描舵机 | RC 模式由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持 `CMD_SONAR_SET_SERVO` |
+| 3 | 云台俯仰舵机（Pitch） | `CMD_STEERING_ANGLE` / `CMD_STEERING_GIMBAL`，行程 `[15°, 175°]`（脉宽限位自动联动） |
+| 2 | 云台水平舵机（Yaw） | `CMD_STEERING_GIMBAL`（二维云台主动追踪），行程 `[10°, 170°]`，`YAW_INVERT=true` |
+| 1 | 超声扫描舵机 | RC 模式由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持 `CMD_SONAR_SET_SERVO` / `CMD_SONAR_SET_PULSE` |
 
 舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md) 与 [`vision-design.md`](vision-design.md)。

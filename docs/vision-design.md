@@ -171,5 +171,5 @@ flowchart LR
 
 STM32 执行器位于 [`firmware/app/follow/main.go`](../firmware/app/follow/main.go) 与 [`firmware/app/follow/gimbal.go`](../firmware/app/follow/gimbal.go)：
 
-- **通道与限位**（[`firmware/app/follow/config.go`](../firmware/app/follow/config.go)）：俯仰 **PCA9685 ch15** `[15°, 175°]`，水平 **PCA9685 ch14** `[10°, 170°]`（`YAW_INVERT=true`，硬件输出层取反，保持逻辑角 `>90°` 向右），声呐 **ch1**。
+- **通道与限位**（[`firmware/app/follow/config.go`](../firmware/app/follow/config.go)）：俯仰 **PCA9685 ch3** `[15°, 175°]`，水平 **PCA9685 ch2** `[10°, 170°]`（`YAW_INVERT=true`，硬件输出层取反，保持逻辑角 `>90°` 向右），声呐 **ch1**。
 - **安全平滑与回中**：10ms 主循环以 `SlewDegPerTick=1°`（100°/s）斜坡平滑推进，防止失联/急停回中 90° 时猛甩排线；RC 模式支持 PS2 十字键手控（每 20ms 步进 1°）及 `Circle`/`R3` 一键回中；I2C1 写入通过 `i2cbus.EnterControl` 抢占 OLED DMA。

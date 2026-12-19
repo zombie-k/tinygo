@@ -105,7 +105,7 @@ type Config struct {
 	HasGimbal        bool        // 是否有二维云台（支持 CMD_STEERING_GIMBAL 双轴原子角）
 	HasIMU           bool        // 是否有 MPU6050
 	HasEncoders      bool        // 是否有正交编码器（无编码器车型禁止上位机开启速度闭环/改速度环参数）
-	HasSonarServo    bool        // 是否有超声扫描舵机（无扫描舵机车型拒绝 CMD_SONAR_SET_SERVO）
+	HasSonarServo    bool        // 是否有超声扫描舵机（无扫描舵机车型拒绝 CMD_SONAR_SET_SERVO/SET_PULSE）
 
 	MaxLevel        int16 // 手动/循迹/巡航的最大速度档 [0,100]
 	SteeringGainPct int16 // 手动转向增益百分比

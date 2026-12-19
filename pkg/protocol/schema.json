@@ -51,7 +51,8 @@
     },
     "sonar": {
       "CMD_SONAR_READ": 1,
-      "CMD_SONAR_SET_SERVO": 2
+      "CMD_SONAR_SET_SERVO": 2,
+      "CMD_SONAR_SET_PULSE": 3
     },
     "line": {
       "CMD_LINE_READ": 1

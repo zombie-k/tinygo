@@ -22,3 +22,17 @@ func TestPulseToTickClamps(t *testing.T) {
 		}
 	}
 }
+
+func TestAnglePulseRoundTripAndClamp(t *testing.T) {
+	for deg := 0; deg <= 180; deg++ {
+		if got := PulseNsToAngle(AngleToPulseNs(deg)); int(got) != deg {
+			t.Fatalf("PulseNsToAngle(AngleToPulseNs(%d)) = %d", deg, got)
+		}
+	}
+	if AngleToPulseNs(-10) != MIN_PULSE_NS || AngleToPulseNs(200) != MAX_PULSE_NS {
+		t.Fatalf("AngleToPulseNs clamp failed")
+	}
+	if PulseNsToAngle(0) != 0 || PulseNsToAngle(5_000_000) != 180 || PulseNsToAngle(1_499_000) != 90 {
+		t.Fatalf("PulseNsToAngle clamp/round failed")
+	}
+}

@@ -22,7 +22,7 @@
 |------|------|----------------|
 | `firmware/app/{akeman,arcade,tt}/main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一启动与 10ms 主循环 | 四套固件消除主循环与外设样板重复，统一 2500ms IWDG |
 | `firmware/app/{akeman,arcade,tt,follow}/config.go` | `control.Config` 参数、板级引脚、周期/通道与电机校准常量 | 参数集中且是纯值；实车调参只改这里 |
-| `firmware/app/follow/{main,gimbal}.go` | 行人跟随差速固件入口 + 纯 Go 二维云台状态机（Pitch ch15 / Yaw ch14）；`cfg.OffboardObstacleGate=true` 启用 `control/link.go` 统一防撞门控 | 统一走 `targets/bluepill-4k.json` 与 `apprun.App.Run` |
+| `firmware/app/follow/{main,gimbal}.go` | 行人跟随差速固件入口 + 纯 Go 二维云台状态机（Pitch ch3 / Yaw ch2）；`cfg.OffboardObstacleGate=true` 启用 `control/link.go` 统一防撞门控 | 统一走 `targets/bluepill-4k.json` 与 `apprun.App.Run` |
 | `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 四车共享运行时：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED framebuffer 渲染与 10ms 主循环 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本包，各车不再各自维护重复的 `io.go`/`ui.go`/`uart.go` |
 | `edge/agent` | 树莓派车端中枢（模式 C 独立运行 / 模式 B UDP 中继 + 可选 `-tags ort` 视觉插件） | 白名单控制权仲裁 + Fail-Closed 遥测看门狗 + 串口连错退出 |
 | `vision/follow` | 跟随库 `package follow`：连续时间 PD、三层防抖滤波、二维云台串级、NaN/时间回跳防护 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |

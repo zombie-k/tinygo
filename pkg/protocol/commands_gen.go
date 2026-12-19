@@ -48,6 +48,7 @@ const (
 const (
 	CMD_SONAR_READ      uint8 = 0x01
 	CMD_SONAR_SET_SERVO uint8 = 0x02
+	CMD_SONAR_SET_PULSE uint8 = 0x03
 )
 
 // line 命令编号。

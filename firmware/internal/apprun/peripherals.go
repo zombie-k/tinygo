@@ -48,8 +48,8 @@ type Peripherals struct {
 	hostSteerPulseNs int32 // 上位机 PERM_TUNE 下发的持久转向脉宽覆盖值（ns）
 	hostSteerActive  bool  // 是否处于上位机转向舵机覆盖态（安全边沿或回中时自动清除）
 
-	hostSonarAngle  int16 // 上位机 PERM_TUNE 下发的持久声呐扫描角覆盖值（0..180°）
-	hostSonarActive bool  // 是否处于上位机声呐舵机覆盖态
+	hostSonarPulseNs int32 // 上位机 PERM_TUNE 下发的持久声呐脉宽覆盖值（ns）
+	hostSonarActive  bool  // 是否处于上位机声呐舵机覆盖态（角度/脉宽统一转脉宽）
 
 	LastInputs control.Inputs     // 本拍采集的传感器快照（供遥测、OLED 与扩展钩子复用）
 	LastFrame  control.DriveFrame // 本拍控制层输出的驾驶帧（供遥测与 OLED 展示）
@@ -94,7 +94,6 @@ func (p *Peripherals) Setup(spec *AppSpec) {
 
 	p.SonarFlt.MaxGapMs = cfg.SonarValidWindowMs
 	p.SonarSrv.Init(spec.SonarServoChan, spec.HasSonarServoPWM)
-	p.hostSonarAngle = control.SONAR_CENTER_DEG
 
 	sonar.Register(pins.Trig, pins.Echo)
 	sonar.EnableIRQ()
@@ -234,12 +233,10 @@ func (p *Peripherals) ApplyDrive(spec *AppSpec, st *control.State, f control.Dri
 		p.setSteering(spec.SteeringServoChan, steer)
 	}
 
-	sonarAng := f.SonarAngle
 	if hostTune && p.hostSonarActive {
-		sonarAng = p.hostSonarAngle
-	}
-	if sonarAng >= 0 {
-		p.SonarSrv.Set(p.Servos, &p.SonarFlt, sonarAng, p.LastInputs.NowMs)
+		p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, p.hostSonarPulseNs, p.LastInputs.NowMs)
+	} else if f.SonarAngle >= 0 {
+		p.SonarSrv.Set(p.Servos, &p.SonarFlt, f.SonarAngle, p.LastInputs.NowMs)
 	}
 
 	if spec.Ext != nil && spec.Ext.OnApplyDrive != nil {
@@ -286,15 +283,14 @@ func (p *Peripherals) ApplyAction(spec *AppSpec, a comm.Action) {
 		p.hostSteerActive = false
 		p.setSteering(spec.SteeringServoChan, control.TurnPulseNs(0, spec.Config.Servo))
 	case comm.ACTION_SONAR_ANGLE:
-		ang := int16(a.A)
-		if ang < 0 {
-			ang = 0
-		} else if ang > 180 {
-			ang = 180
-		}
-		p.hostSonarAngle = ang
+		pulse := servo.AngleToPulseNs(int(a.A))
+		p.hostSonarPulseNs = pulse
 		p.hostSonarActive = true
-		p.SonarSrv.Set(p.Servos, &p.SonarFlt, p.hostSonarAngle, p.LastInputs.NowMs)
+		p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, pulse, p.LastInputs.NowMs)
+	case comm.ACTION_SONAR_PULSE:
+		p.hostSonarPulseNs = a.A
+		p.hostSonarActive = true
+		p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, a.A, p.LastInputs.NowMs)
 	case comm.ACTION_RESET_YAW:
 		if p.MPU != nil && p.MPUCalibrated && p.MPU.Healthy() {
 			p.MPU.ResetYaw()
@@ -328,13 +324,7 @@ func (p *Peripherals) SendTelemetry(spec *AppSpec, st *control.State, seq uint8)
 	if spec.Config.HasSteeringServo && spec.Ext == nil {
 		pitchDeg = 90
 		if p.steerPulseSet {
-			deg := (p.lastSteerPulse - 500_000) * 180 / 2_000_000
-			if deg < 0 {
-				deg = 0
-			} else if deg > 180 {
-				deg = 180
-			}
-			pitchDeg = uint8(deg)
+			pitchDeg = uint8(servo.PulseNsToAngle(p.lastSteerPulse))
 		}
 	}
 	snap := ServoSnapshot{

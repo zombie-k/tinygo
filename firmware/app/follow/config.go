@@ -62,16 +62,16 @@ var cfg = control.Config{
 var pins = board.Akeman
 
 const (
-	// pitchChannel 接二维云台俯仰轴（实板 PCA9685 ch15；若俯仰与水平接反可与 yawChannel 互换）。
-	pitchChannel uint8 = 15
-	// sonarChannel 接超声扫描舵机（默认 PCA9685 ch1，需避免与云台 ch14/15 冲突）。
-	// Armed RC 下由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持上位机 CMD_SONAR_SET_SERVO。
+	// pitchChannel 接二维云台俯仰轴（实板 PCA9685 ch3；若俯仰与水平接反可与 yawChannel 互换）。
+	pitchChannel uint8 = 3
+	// sonarChannel 接超声扫描舵机（默认 PCA9685 ch1，需避免与云台 ch2/3 冲突）。
+	// Armed RC 下由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持上位机 CMD_SONAR_SET_SERVO/SET_PULSE。
 	sonarChannel uint8 = 1
 	// HasSonarServoPWM=true 时向 PCA9685 sonarChannel 输出 PWM；false 时仅跳过舵机写，HC-SR04 仍用 PB10/11。
 	HasSonarServoPWM = true
-	// yawChannel 接二维云台水平轴（实板 PCA9685 ch14）。
+	// yawChannel 接二维云台水平轴（实板 PCA9685 ch2）。
 	// 收到 CMD_STEERING_GIMBAL 时按 [YAW_MIN_DEG, YAW_MAX_DEG] 驱动；未收到或退出 Offboard 时回 90° 中位。
-	yawChannel uint8 = 14
+	yawChannel uint8 = 2
 
 	// 云台俯仰机械软硬限位（以实车标定为准）：脉宽限位由角度常数推导，避免角度/脉宽两套口径漂移。
 	PITCH_MIN_DEG      int   = 15

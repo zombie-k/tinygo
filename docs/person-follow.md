@@ -16,7 +16,7 @@
 - **STM32F103（TinyGo `firmware/app/follow`）**：10ms 主循环，`ArcadeMix` 差速，Offboard 超时 500ms，前向防撞门控统一收口在 `firmware/control/link.go`（`OffboardObstacleGate=true`）：
   - 倒车（`Left+Right<0`）与纯原地旋转（`Left+Right==0`）放行脱困；
   - 净前进且前向 IR 触发（`IRThrottleLimit=0`）或超声 `<350mm`（含 **30mm 滞回**，需 `≥380mm` 解除）：归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`。
-  - PCA9685 通道分配（`firmware/app/follow/config.go`）：**ch15 俯仰** `[15°, 175°]`、**ch14 水平** `[10°, 170°]`（`YAW_INVERT=true`）、**ch1 超声舵机**（RC 由 `RY` 控，Offboard/未武装支持 `CMD_SONAR_SET_SERVO`）。
+  - PCA9685 通道分配（`firmware/app/follow/config.go`）：**ch3 俯仰** `[15°, 175°]`、**ch2 水平** `[10°, 170°]`（`YAW_INVERT=true`）、**ch1 超声舵机**（RC 由 `RY` 控，Offboard/未武装支持 `CMD_SONAR_SET_SERVO` / `CMD_SONAR_SET_PULSE`）。
   - 速度环默认沿用 Arcade 初值（`Kp=150, Ki=50, Kd=0`，`MaxPulses 370/370`）；未标定前可先 `closedloop 0`，避免触发 `StallPWM=60`（1s 堵转锁存）。
 - **笔记本 / Ubuntu PC**：跑 `go test`、`cmd/preview`、3D 仿真与 `host/desktop/main.py` 远程控制/调参。图像不进 STM32；不做 SLAM / 身份识别。
 

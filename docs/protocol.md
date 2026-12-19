@@ -111,9 +111,10 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位；Arcade 无转向舵机：`UNSUPPORTED` |
 | Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件先把 µs 夹到 `MinPulseNs..MaxPulseNs` 再换算 ns；Arcade 无转向舵机：`UNSUPPORTED` |
 | Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`（`follow` 固件同步回中 Pitch+Yaw）；Arcade 无转向舵机：`UNSUPPORTED` |
-| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | 二维云台双轴原子角度（`follow` 固件写入 PCA9685 ch15 俯仰 `[15°,175°]` 与 ch14 水平 `[10°,170°]`，`YAW_INVERT=true`）；需 `HasGimbal` 与 `PERM_TUNE` |
+| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | 二维云台双轴原子角度（`follow` 固件写入 PCA9685 ch3 俯仰 `[15°,175°]` 与 ch2 水平 `[10°,170°]`，`YAW_INVERT=true`）；需 `HasGimbal` 与 `PERM_TUNE` |
 | Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
 | Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | 声呐舵机 ch1 |
+| Sonar | `0x03` | SetPulse | u16 pulse | **线单位 µs**；固件夹到 500–2500µs 再换算 ns；无扫描舵机：`UNSUPPORTED` |
 | Line | `0x01` | Read | 无 | 只回结果码 |
 | IMU | `0x01` | ReadYaw | 无 | 只回结果码 |
 | IMU | `0x02` | ResetYaw | 无 | 仅 AkeMan、MPU 可信时生效；Arcade 无 IMU：`UNSUPPORTED`；仅可调时接受 |
@@ -401,7 +402,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
 | `ioctl maxpulses <l> <r>` | Chassis.SetMaxPulses 2×u16 | 左右满速 50ms 脉冲数，1..65535 |
 | `ioctl level <0-255>` | Chassis.SetLevel u8 | 固件夹到 0..90 |
 | `ioctl servo <ch> <angle>` | ch0=Steering.SetAngle；ch1=Sonar.SetServoAngle | angle 0..180 |
-| `ioctl servo-pulse <ch> <us>` | Steering.SetPulse | **仅 ch0；单位 µs** |
+| `ioctl servo-pulse <ch> <us>` | ch0=Steering.SetPulse；ch1=Sonar.SetPulse | **单位 µs** |
 | `ioctl sonar` | Sonar.Read | 只回结果码 |
 
 退出码：`0` 结果码 OK；`1` 固件返回非 OK；`2` CLI 参数错误；

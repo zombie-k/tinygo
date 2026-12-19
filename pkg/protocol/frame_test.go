@@ -361,6 +361,7 @@ func TestCommandConstantValues(t *testing.T) {
 		{"CMD_STEERING_CENTER", CMD_STEERING_CENTER, 0x03},
 		{"CMD_SONAR_READ", CMD_SONAR_READ, 0x01},
 		{"CMD_SONAR_SET_SERVO", CMD_SONAR_SET_SERVO, 0x02},
+		{"CMD_SONAR_SET_PULSE", CMD_SONAR_SET_PULSE, 0x03},
 		{"CMD_LINE_READ", CMD_LINE_READ, 0x01},
 		{"CMD_IMU_READ_YAW", CMD_IMU_READ_YAW, 0x01},
 		{"CMD_IMU_RESET_YAW", CMD_IMU_RESET_YAW, 0x02},
@@ -380,6 +381,22 @@ func TestCommandConstantValues(t *testing.T) {
 		if tc.got != tc.want {
 			t.Errorf("%s=%#02X, want %#02X", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+func TestServoPulseFrameChannels(t *testing.T) {
+	f0, err := ServoPulseFrame(1, 0, 1500)
+	if err != nil || f0.Dev != DEV_STEERING || f0.Cmd != CMD_STEERING_PULSE || f0.Len != 2 ||
+		f0.Payload[0] != 0x05 || f0.Payload[1] != 0xDC {
+		t.Fatalf("ch0 frame = %+v, err = %v", f0, err)
+	}
+	f1, err := ServoPulseFrame(2, 1, 1500)
+	if err != nil || f1.Dev != DEV_SONAR || f1.Cmd != CMD_SONAR_SET_PULSE || f1.Len != 2 ||
+		f1.Payload[0] != 0x05 || f1.Payload[1] != 0xDC {
+		t.Fatalf("ch1 frame = %+v, err = %v", f1, err)
+	}
+	if _, err := ServoPulseFrame(3, 2, 1500); err != ErrUnsupportedChannel {
+		t.Fatalf("ch2 err = %v, want ErrUnsupportedChannel", err)
 	}
 }
 

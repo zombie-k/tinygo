@@ -24,7 +24,7 @@ const USAGE = `commands:
   maxpulses <l> <r>            full-speed encoder pulses per 50ms (>0)
   level <0-255>
   servo <ch> <angle>           ch 0=steering, 1=sonar; angle 0..180
-  servo-pulse <ch> <us>        ch 0=steering; pulse width in MICROSECONDS
+  servo-pulse <ch> <us>        ch 0=steering, 1=sonar; pulse width in MICROSECONDS
   sonar`
 
 var noArgCommands = map[string]func(uint8) protocol.Frame{

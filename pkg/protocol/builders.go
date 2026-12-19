@@ -165,15 +165,19 @@ func GimbalFrame(seq uint8, pitch, yaw int) Frame {
 	return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_GIMBAL, seq, []byte{clampAngleDeg(pitch), clampAngleDeg(yaw)})
 }
 
-// ServoPulseFrame 构造 Steering.SetPulse：载荷为 u16 大端，线上单位是微秒（µs），
-// 固件内部再 ×1000 换算成 ns。仅转向舵机（ch0）有脉宽命令。
+// ServoPulseFrame 构造舵机脉宽请求：ch0 = Steering.SetPulse，ch1 = Sonar.SetPulse。
+// 载荷为 u16 大端，线上单位是微秒（µs），固件内部再 ×1000 换算成 ns。
 func ServoPulseFrame(seq, ch uint8, us uint16) (Frame, error) {
-	if ch != 0 {
-		return Frame{}, ErrUnsupportedChannel
-	}
 	var p [2]byte
 	putBEU16(p[:], us)
-	return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_PULSE, seq, p[:]), nil
+	switch ch {
+	case 0:
+		return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_PULSE, seq, p[:]), nil
+	case 1:
+		return NewFrame(TYPE_REQ, DEV_SONAR, CMD_SONAR_SET_PULSE, seq, p[:]), nil
+	default:
+		return Frame{}, ErrUnsupportedChannel
+	}
 }
 
 // SonarFrame 构造 Sonar.Read（只读测距）。

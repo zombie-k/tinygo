@@ -31,7 +31,7 @@ Chassis (DEV=0x01):
   0x06 SetClosedLoop(u8) / 0x07 SetMaxPulses(u16,u16)
 Steering (DEV=0x02):
   0x01 SetAngle(u8 angle) / 0x02 SetPulse(u16 us) / 0x03 Center（无载荷）
-Sonar (DEV=0x03): 0x01 Read / 0x02 SetServoAngle(u8 angle)
+Sonar (DEV=0x03): 0x01 Read / 0x02 SetServoAngle(u8 angle) / 0x03 SetPulse(u16 us)
 Line (DEV=0x04): 0x01 Read
 IMU (DEV=0x05): 0x01 ReadYaw / 0x02 ResetYaw
 事件 (TYPE=EVT, DEV=0x00)：0x20 Telemetry（16B），0x21..0x23 预留。

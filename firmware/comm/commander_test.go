@@ -274,11 +274,13 @@ func TestActuatorTuningWhileArmedRejected(t *testing.T) {
 		t.Fatalf("rejected tuning emitted %d actions", b.ActionN)
 	}
 
-	// 第二个更短的批次单独覆盖 IMU.ResetYaw。
+	// 第二个更短的批次单独覆盖 IMU.ResetYaw 与声呐脉宽。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_IMU, protocol.CMD_IMU_RESET_YAW, 5),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 6, 0x05, 0xDC),
 	}, &st, cfg(), 0)
 	wantResult(t, b, 0, protocol.RESULT_BUSY)
+	wantResult(t, b, 1, protocol.RESULT_BUSY)
 	if b.ActionN != 0 {
 		t.Fatalf("rejected yaw reset emitted %d actions", b.ActionN)
 	}
@@ -514,8 +516,12 @@ func TestBadPayloadLengthsAndValues(t *testing.T) {
 
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_TELEMETRY, 13, 2),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 14),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 15, 1),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.RESULT_BAD_PARAM)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.RESULT_BAD_PARAM)
+	}
 }
 
 // 验证 Status 响应 5 字节布局：[OK, mode, armed, level, flags]；
@@ -899,10 +905,12 @@ func TestCapabilityGuardsRejectUnsupported(t *testing.T) {
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 1, 1),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_HEADING_PI, 2, 0, 100, 0, 10, 0, 50),
 		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 3, 90),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 4, 0x05, 0xDC),
 	}, &st, c, 0)
 	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
 	wantResult(t, b, 1, protocol.RESULT_UNSUPPORTED)
 	wantResult(t, b, 2, protocol.RESULT_UNSUPPORTED)
+	wantResult(t, b, 3, protocol.RESULT_UNSUPPORTED)
 }
 
 // TestChassisStopClearsEarlierWheelInSameBatch 覆盖 Chassis.Stop 调用点，
@@ -1155,6 +1163,34 @@ func TestSteeringPulseClampsToServoRange(t *testing.T) {
 		{Kind: ACTION_STEERING_PULSE, A: 2_500_000},
 		{Kind: ACTION_STEERING_PULSE, A: 500_000},
 		{Kind: ACTION_STEERING_PULSE, A: 2_500_000},
+	}
+	if b.ActionN != len(want) {
+		t.Fatalf("ActionN = %d, want %d", b.ActionN, len(want))
+	}
+	for i := range want {
+		if b.Actions[i] != want[i] {
+			t.Fatalf("action %d = %+v, want %+v", i, b.Actions[i], want[i])
+		}
+	}
+}
+
+// 验证 Sonar.SetPulse 夹到扫描舵机 500–2500µs，且不套用转向舵机 cfg.Servo 端点。
+func TestSonarPulseClampsToScanServoRange(t *testing.T) {
+	c := bareCfg()
+	c.HasSonarServo = true
+	st := control.NewState(c)
+	b := NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 1, 0x05, 0xDC), // 1500µs
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 2, 0x0B, 0xB8), // 3000µs
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 3, 0x00, 0x64), // 100µs
+	}, &st, c, 0)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.RESULT_OK)
+	}
+	want := []Action{
+		{Kind: ACTION_SONAR_PULSE, A: 1_500_000},
+		{Kind: ACTION_SONAR_PULSE, A: 2_500_000},
+		{Kind: ACTION_SONAR_PULSE, A: 500_000},
 	}
 	if b.ActionN != len(want) {
 		t.Fatalf("ActionN = %d, want %d", b.ActionN, len(want))

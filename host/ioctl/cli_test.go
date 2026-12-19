@@ -92,6 +92,15 @@ func TestParseSpeedLoopCommands(t *testing.T) {
 			t.Fatalf("maxpulses payload[%d] = 0x%02X, want 0x%02X", i, f.Payload[i], b)
 		}
 	}
+
+	f, err = parseCommand([]string{"servo-pulse", "1", "1500"}, 4)
+	if err != nil {
+		t.Fatalf("servo-pulse sonar: %v", err)
+	}
+	if f.Dev != protocol.DEV_SONAR || f.Cmd != protocol.CMD_SONAR_SET_PULSE || f.Len != 2 ||
+		f.Payload[0] != 0x05 || f.Payload[1] != 0xDC {
+		t.Fatalf("servo-pulse ch1 frame = %+v", f)
+	}
 }
 
 func TestParseSpeedLoopRejectsBadInputs(t *testing.T) {

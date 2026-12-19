@@ -9,7 +9,7 @@
 | `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器；统一 `apprun.RunLoop` + IWDG 2.5s |
 | `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机；统一 `apprun.RunLoop` + IWDG 2.5s |
 | `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU（航向保持 PI）；IR；无编码器/转向舵机；统一 `apprun.RunLoop` + IWDG 2.5s |
-| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch15 / Yaw ch14）+ 声呐舵机（ch1）；`control/link.go` 统一 350mm 超声（30mm 滞回 + `FLAG_BRAKE`）+ IR 门控；IWDG 2.5s |
+| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch3 / Yaw ch2）+ 声呐舵机（ch1）；`control/link.go` 统一 350mm 超声（30mm 滞回 + `FLAG_BRAKE`）+ IR 门控；IWDG 2.5s |
 
 ## 目录
 

@@ -62,17 +62,31 @@ func (c *Controller) SetPulse(channel uint8, pulseNs int32) {
 	c.dev.SetPhased(channel, 0, pulseToTick(pulseNs))
 }
 
-// SetAngle 把角度（度，先夹到 0..180）线性映射到 MIN_PULSE_NS..MAX_PULSE_NS；
+// AngleToPulseNs 把角度（先夹到 0..180）线性映射到 MIN_PULSE_NS..MAX_PULSE_NS；
 // 90° 正好是 1.5 ms 中位。
-// 用 int64 计算脉冲：角度夹取后中间值仅 3.6e8，int32 也放得下，这里用 int64
-// 是防御性写法，避免以后放宽角度范围时溢出。
-func (c *Controller) SetAngle(channel uint8, angle int) {
+func AngleToPulseNs(angle int) int32 {
 	if angle < 0 {
 		angle = 0
-	}
-	if angle > 180 {
+	} else if angle > 180 {
 		angle = 180
 	}
-	pulse := int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(angle)/180
-	c.SetPulse(channel, int32(pulse))
+	return int32(int64(MIN_PULSE_NS) + int64(MAX_PULSE_NS-MIN_PULSE_NS)*int64(angle)/180)
+}
+
+// PulseNsToAngle 把脉宽（先夹到 MIN_PULSE_NS..MAX_PULSE_NS）四舍五入反算为 0..180°。
+// 与 AngleToPulseNs 对所有整数角 0..180 精确可逆。
+func PulseNsToAngle(pulseNs int32) int16 {
+	if pulseNs < MIN_PULSE_NS {
+		pulseNs = MIN_PULSE_NS
+	} else if pulseNs > MAX_PULSE_NS {
+		pulseNs = MAX_PULSE_NS
+	}
+	const span = MAX_PULSE_NS - MIN_PULSE_NS
+	return int16(((pulseNs-MIN_PULSE_NS)*180 + span/2) / span)
+}
+
+// SetAngle 把角度（度，先夹到 0..180）线性映射到 MIN_PULSE_NS..MAX_PULSE_NS；
+// 90° 正好是 1.5 ms 中位。
+func (c *Controller) SetAngle(channel uint8, angle int) {
+	c.SetPulse(channel, AngleToPulseNs(angle))
 }
