@@ -93,7 +93,7 @@ func (p *Peripherals) Setup(spec *AppSpec) {
 	}
 
 	p.SonarFlt.MaxGapMs = cfg.SonarValidWindowMs
-	p.SonarSrv.Init(spec.SonarServoChan, spec.HasSonarServoPWM)
+	p.SonarSrv.Init(spec.SonarServoChan, spec.HasSonarServoPWM, spec.SonarServoTrimNs)
 
 	sonar.Register(pins.Trig, pins.Echo)
 	sonar.EnableIRQ()
@@ -283,7 +283,7 @@ func (p *Peripherals) ApplyAction(spec *AppSpec, a comm.Action) {
 		p.hostSteerActive = false
 		p.setSteering(spec.SteeringServoChan, control.TurnPulseNs(0, spec.Config.Servo))
 	case comm.ACTION_SONAR_ANGLE:
-		pulse := servo.AngleToPulseNs(int(a.A))
+		pulse := p.SonarSrv.AngleToPulseNs(int16(a.A))
 		p.hostSonarPulseNs = pulse
 		p.hostSonarActive = true
 		p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, pulse, p.LastInputs.NowMs)

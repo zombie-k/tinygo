@@ -56,6 +56,7 @@ var (
 		HasIR:            true,
 		HasSonarServoPWM: HasSonarServoPWM,
 		SonarServoChan:   sonarChannel,
+		SonarServoTrimNs: sonarServoTrimNs,
 		PauseOLEDOnAvoid: false,
 		Ext:              &followExt,
 	}

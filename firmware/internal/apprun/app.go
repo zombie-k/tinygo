@@ -67,6 +67,7 @@ type AppSpec struct {
 	HasIR            bool  // 是否装配左右前向红外避障开关
 	HasSonarServoPWM bool  // 声呐是否挂在 PCA9685 扫描舵机上（false 表示固定朝前）
 	SonarServoChan   uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）
+	SonarServoTrimNs int32 // 声呐扫描舵机机械中位微调（ns，线性平移脉宽并夹在 0.5–2.5ms；0 表示默认 90°=1.5ms）
 	PauseOLEDOnAvoid bool  // 避障扫描期间是否暂停启动新 OLED DMA 刷新，降低 I2C1 竞争（仍保持超时强断看门狗）
 
 	IMUYawAxis uint8 // MPU6050 竖直偏航积分轴（mpu6050.YAW_AXIS_X / Y / Z，取决于模块安装朝向）

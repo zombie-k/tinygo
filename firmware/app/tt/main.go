@@ -22,6 +22,7 @@ var (
 		HasIR:            true,
 		HasSonarServoPWM: true,
 		SonarServoChan:   SONAR_SERVO_CHANNEL,
+		SonarServoTrimNs: SONAR_SERVO_TRIM_NS,
 		PauseOLEDOnAvoid: true,
 		// 实测模块立装：Y=俯仰、Z=翻滚，竖直偏航轴为 X
 		IMUYawAxis: mpu6050.YAW_AXIS_X,

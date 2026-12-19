@@ -548,6 +548,7 @@ func ObstacleDetected(f control.DriveFrame, in control.Inputs, thresholdMM int32
 type SonarServo struct {
 	Channel        uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）
 	Enabled        bool  // 是否实际连接了声呐扫描舵机；false 时 Set/SetPulse 成为空操作
+	TrimNs         int32 // 机械中位微调（ns，线性平移脉宽并夹在 0.5–2.5ms）
 	LastAngle      int16 // 最近一次成功写入 PCA9685 的声呐角（0..180°，初始 90°）
 	lastPulseNs    int32 // 最近一次成功写入 PCA9685 的脉宽（ns）
 	written        bool  // 是否已向硬件写入过至少一次
@@ -555,15 +556,21 @@ type SonarServo struct {
 	MuteUntilMs    int64 // 静音窗截止时间戳（ms）；nowMs < MuteUntilMs 期间丢弃回波不入滤波器
 }
 
-// Init 初始化默认朝前 90° 与通道使能状态。
-func (s *SonarServo) Init(channel uint8, enabled bool) {
+// Init 初始化默认朝前 90°、通道使能状态与中位微调。
+func (s *SonarServo) Init(channel uint8, enabled bool, trimNs int32) {
 	s.Channel = channel
 	s.Enabled = enabled
+	s.TrimNs = trimNs
 	s.LastAngle = control.SONAR_CENTER_DEG
 	s.lastResetAngle = control.SONAR_CENTER_DEG
 	s.written = false
 	s.lastPulseNs = 0
 	s.MuteUntilMs = 0
+}
+
+// AngleToPulseNs 把声呐逻辑角 0..180° 经线性平移 TrimNs 换算为脉宽（夹在 0.5–2.5ms）。
+func (s *SonarServo) AngleToPulseNs(angle int16) int32 {
+	return servo.ClampPulseNs(servo.AngleToPulseNs(int(angle)) + s.TrimNs)
 }
 
 // Poll 读取超声波并在非静音窗推进三点中值滤波与新一轮 Trigger。
@@ -592,17 +599,13 @@ func (s *SonarServo) Set(servos *servo.Controller, flt *SonarFilter, angle int16
 	if s.written && diff == 1 && angle != control.SONAR_CENTER_DEG {
 		return
 	}
-	s.writePulse(servos, flt, servo.AngleToPulseNs(int(angle)), angle, nowMs)
+	s.writePulse(servos, flt, s.AngleToPulseNs(angle), angle, nowMs)
 }
 
 // SetPulse 按纳秒脉宽直写声呐舵机（500–2500µs），供上位机标定与角度覆盖复用。
 func (s *SonarServo) SetPulse(servos *servo.Controller, flt *SonarFilter, pulseNs int32, nowMs int64) {
-	if pulseNs < servo.MIN_PULSE_NS {
-		pulseNs = servo.MIN_PULSE_NS
-	} else if pulseNs > servo.MAX_PULSE_NS {
-		pulseNs = servo.MAX_PULSE_NS
-	}
-	s.writePulse(servos, flt, pulseNs, servo.PulseNsToAngle(pulseNs), nowMs)
+	pulseNs = servo.ClampPulseNs(pulseNs)
+	s.writePulse(servos, flt, pulseNs, servo.PulseNsToAngle(pulseNs-s.TrimNs), nowMs)
 }
 
 // writePulse 统一执行脉宽去重、I2C1 控制优先写入、累计 >=5° 跨角排空残留回波与静音窗更新。

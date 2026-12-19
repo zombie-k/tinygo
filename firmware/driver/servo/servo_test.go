@@ -36,3 +36,31 @@ func TestAnglePulseRoundTripAndClamp(t *testing.T) {
 		t.Fatalf("PulseNsToAngle clamp/round failed")
 	}
 }
+
+func TestTrimLinearShiftAndClamp(t *testing.T) {
+	const trimNs int32 = 50_000
+	if got := ClampPulseNs(AngleToPulseNs(90) + trimNs); got != 1_550_000 {
+		t.Fatalf("90 deg + 50us = %d, want 1550000", got)
+	}
+	if got := ClampPulseNs(AngleToPulseNs(45) + trimNs); got != 1_050_000 {
+		t.Fatalf("45 deg + 50us = %d, want 1050000", got)
+	}
+	if got := ClampPulseNs(AngleToPulseNs(135) + trimNs); got != 2_050_000 {
+		t.Fatalf("135 deg + 50us = %d, want 2050000", got)
+	}
+	if got := ClampPulseNs(AngleToPulseNs(180) + trimNs); got != MAX_PULSE_NS {
+		t.Fatalf("180 deg + 50us should clamp to MAX_PULSE_NS, got %d", got)
+	}
+	if got := PulseNsToAngle(1_550_000 - trimNs); got != 90 {
+		t.Fatalf("1550us -> %d, want 90", got)
+	}
+	if got := PulseNsToAngle(MIN_PULSE_NS - trimNs); got != 0 {
+		t.Fatalf("500us - 50us -> %d, want 0", got)
+	}
+	for deg := 0; deg <= 175; deg++ {
+		pulse := ClampPulseNs(AngleToPulseNs(deg) + trimNs)
+		if got := int(PulseNsToAngle(pulse - trimNs)); got != deg {
+			t.Fatalf("roundtrip(%d) = %d", deg, got)
+		}
+	}
+}

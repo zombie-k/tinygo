@@ -228,7 +228,7 @@ goroutine 只解析字节并入 mailbox。
 
 ### 8.2 声呐舵机（两车 ch1）
 
-- `SetAngle(0..180)` 映射到 0.5–2.5ms；**90° = 1.5ms = 车头正前**。
+- 逻辑角 `0..180`，**90° = 车头正前**；按车在 `config.go` 通过 `AppSpec.SonarServoTrimNs` 配置中位微调（线性平移 `AngleToPulseNs(angle) + TrimNs` 并夹紧在 `0.5–2.5ms`，当前实车标定 `+50µs` 使 `90° = 1550µs`）。
 - Manual：RY 摇杆 `(RY+100)*180/200`（LY 控制油门），±90 对应约 9..171°。
 - Line：保持 90°。
 - Auto（AkeMan）：扫描角 `[180,135,45,0]`（左 90/左 45/右 45/右 90）；

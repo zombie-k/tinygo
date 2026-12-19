@@ -76,6 +76,8 @@ const (
 	// SONAR_SERVO_CHANNEL 是 PCA9685 上 HC-SR04 扫描舵机的通道；转向舵机
 	// 通道 0 在 Arcade 上未焊接。
 	SONAR_SERVO_CHANNEL uint8 = 1
+	// SONAR_SERVO_TRIM_NS 是声呐扫描舵机机械中位微调（ns，当前 +50µs 使 90°=1550µs）。
+	SONAR_SERVO_TRIM_NS int32 = 50_000
 
 	// FIRMWARE_VERSION 显示在 OLED 最后一行。
 	FIRMWARE_VERSION = "v2.0"

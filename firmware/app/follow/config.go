@@ -69,6 +69,8 @@ const (
 	sonarChannel uint8 = 1
 	// HasSonarServoPWM=true 时向 PCA9685 sonarChannel 输出 PWM；false 时仅跳过舵机写，HC-SR04 仍用 PB10/11。
 	HasSonarServoPWM = true
+	// sonarServoTrimNs 是超声扫描舵机机械中位微调（ns，当前 +50µs 使 90°=1550µs）。
+	sonarServoTrimNs int32 = 50_000
 	// yawChannel 接二维云台水平轴（实板 PCA9685 ch2）。
 	// 收到 CMD_STEERING_GIMBAL 时按 [YAW_MIN_DEG, YAW_MAX_DEG] 驱动；未收到或退出 Offboard 时回 90° 中位。
 	yawChannel uint8 = 2

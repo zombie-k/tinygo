@@ -22,6 +22,7 @@ var (
 		HasIR:             true,
 		HasSonarServoPWM:  true,
 		SonarServoChan:    SONAR_SERVO_CHANNEL,
+		SonarServoTrimNs:  SONAR_SERVO_TRIM_NS,
 		PauseOLEDOnAvoid:  true,
 		IMUYawAxis:        mpu6050.YAW_AXIS_Y,
 		IMUYawSign:        1,

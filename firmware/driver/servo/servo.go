@@ -37,19 +37,24 @@ func New(dev *pca9685.Dev) *Controller {
 	return &Controller{dev: dev}
 }
 
+// ClampPulseNs 把脉宽夹在安全行程 [MIN_PULSE_NS, MAX_PULSE_NS] 内。
+func ClampPulseNs(pulseNs int32) int32 {
+	if pulseNs < MIN_PULSE_NS {
+		return MIN_PULSE_NS
+	}
+	if pulseNs > MAX_PULSE_NS {
+		return MAX_PULSE_NS
+	}
+	return pulseNs
+}
+
 // pulseToTick 把脉宽换算成 PCA9685 的 off tick，换算前先夹到
 // MIN_PULSE_NS..MAX_PULSE_NS。
 //
 // pulseNs/1000 先把 ns 截断成 µs，再按 tick = µs*4096/20000 线性映射。
 // 例如 0.5 ms→102、1.5 ms→307、2.5 ms→512（均向下取整）。
 func pulseToTick(pulseNs int32) uint32 {
-	if pulseNs < MIN_PULSE_NS {
-		pulseNs = MIN_PULSE_NS
-	}
-	if pulseNs > MAX_PULSE_NS {
-		pulseNs = MAX_PULSE_NS
-	}
-	return uint32(pulseNs/1000) * 4096 / PERIOD_US
+	return uint32(ClampPulseNs(pulseNs)/1000) * 4096 / PERIOD_US
 }
 
 // SetPulse 把通道的脉宽设为 pulseNs（纳秒），先夹到 MIN_PULSE_NS..MAX_PULSE_NS。
@@ -76,11 +81,7 @@ func AngleToPulseNs(angle int) int32 {
 // PulseNsToAngle 把脉宽（先夹到 MIN_PULSE_NS..MAX_PULSE_NS）四舍五入反算为 0..180°。
 // 与 AngleToPulseNs 对所有整数角 0..180 精确可逆。
 func PulseNsToAngle(pulseNs int32) int16 {
-	if pulseNs < MIN_PULSE_NS {
-		pulseNs = MIN_PULSE_NS
-	} else if pulseNs > MAX_PULSE_NS {
-		pulseNs = MAX_PULSE_NS
-	}
+	pulseNs = ClampPulseNs(pulseNs)
 	const span = MAX_PULSE_NS - MIN_PULSE_NS
 	return int16(((pulseNs-MIN_PULSE_NS)*180 + span/2) / span)
 }

@@ -19,6 +19,7 @@ var (
 		HasIR:            false,
 		HasSonarServoPWM: true,
 		SonarServoChan:   SONAR_SERVO_CHANNEL,
+		SonarServoTrimNs: SONAR_SERVO_TRIM_NS,
 		PauseOLEDOnAvoid: false,
 	}
 )
