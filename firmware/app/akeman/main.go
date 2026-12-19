@@ -24,8 +24,8 @@ var (
 		SonarServoChan:    SONAR_SERVO_CHANNEL,
 		SonarServoTrimNs:  SONAR_SERVO_TRIM_NS,
 		PauseOLEDOnAvoid:  true,
-		IMUYawAxis:        mpu6050.YAW_AXIS_Y,
-		IMUYawSign:        1,
+		IMUYawAxis:        mpu6050.YAW_AXIS_X,
+		IMUYawSign:        -1,
 		SteeringServoChan: STEERING_SERVO_CHANNEL,
 	}
 )

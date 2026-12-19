@@ -103,7 +103,7 @@ const (
 )
 
 var motorCalib = motor.Calib{
-	InvertLeft:  false,
+	InvertLeft:  true,
 	InvertRight: false,
 	SwapLR:      false,
 	Deadzone:    0,
