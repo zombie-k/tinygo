@@ -1,19 +1,19 @@
-"""host/desktop/ui/tabs.py — 右侧五大功能 Tab 构建混入（驾驶/视觉/示波器/PID/日志）。"""
+"""host/desktop/ui/tabs.py — 左侧自适应主视口与右侧四大功能 Tab 构建混入。"""
 
 from __future__ import annotations
 
 from typing import Dict
 
-from ui.qt_compat import NoFocus, QtWidgets
+from ui.qt_compat import NoFocus, QtWidgets, Vertical
 from ui.styles import LOG_TAGS, MODE_LABELS, SONAR_STOP_MM
-from ui.widgets import JoystickPad, ScopeCanvas, VisionCanvas
+from ui.widgets import ChassisCanvas, JoystickPad, ScopeCanvas, VisionCanvas
 
 
 class TabsBuilderMixin:
-    """由 QtGroundStationWindow 混入，拆分右侧五大 Tab 页面（驾驶/视觉/示波器/PID/日志）的控件构建。"""
+    """由 QtGroundStationWindow 混入，拆分左栏主视口与右侧四 Tab（驾驶与云台/示波器/调参与标定/日志）的控件构建。"""
 
     @staticmethod
-    def _make_page(margins=(12, 10, 12, 10), spacing: int = 8):
+    def _make_page(margins=(10, 8, 10, 8), spacing: int = 6):
         page = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(page)
         lay.setContentsMargins(*margins)
@@ -25,6 +25,7 @@ class TabsBuilderMixin:
         sp = QtWidgets.QDoubleSpinBox()
         sp.setRange(lo, hi)
         sp.setValue(val)
+        sp.setMinimumWidth(78)
         return sp
 
     @staticmethod
@@ -33,258 +34,335 @@ class TabsBuilderMixin:
         grid.addWidget(sl, row, 1)
         grid.addWidget(sp, row, 2)
 
+    # ------------------------------------------------------------------ 左栏：自适应主视口 + 3x2 遥测卡
+    def _build_left_stage(self) -> QtWidgets.QWidget:
+        left = QtWidgets.QWidget()
+        lv = QtWidgets.QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(6)
+
+        # 顶栏：视图切换 + 一键收起
+        bar = QtWidgets.QHBoxLayout()
+        bar.setSpacing(6)
+        self.btn_view_fpv = QtWidgets.QPushButton("FPV 图传")
+        self.btn_view_chassis = QtWidgets.QPushButton("底盘态势")
+        self.btn_view_split = QtWidgets.QPushButton("上下分屏")
+        self._left_view_btns = {
+            "fpv": self.btn_view_fpv,
+            "chassis": self.btn_view_chassis,
+            "split": self.btn_view_split,
+        }
+        grp_v = QtWidgets.QButtonGroup(left)
+        grp_v.setExclusive(True)
+        for key, btn in self._left_view_btns.items():
+            btn.setCheckable(True)
+            btn.setFocusPolicy(NoFocus)
+            grp_v.addButton(btn)
+            btn.clicked.connect(lambda _=False, k=key: self._set_left_view(k))
+            bar.addWidget(btn)
+        self.btn_view_chassis.setChecked(True)
+        bar.addStretch(1)
+        self.btn_collapse_left = self._make_btn(
+            "◀ 收起", lambda: self._set_left_collapsed(True),
+            tip="折叠左栏，让右侧示波器/调参/日志获得全宽视图", no_focus=True,
+        )
+        bar.addWidget(self.btn_collapse_left)
+        lv.addLayout(bar)
+
+        # 主视口：单实例 VisionCanvas + ChassisCanvas，借 QSplitter(Vertical) 实现单视口/上下分屏零拷贝切换
+        self.viewport_split = QtWidgets.QSplitter(Vertical)
+        self.vision_canvas = VisionCanvas()
+        self.chassis = ChassisCanvas()
+        self.viewport_split.addWidget(self.vision_canvas)
+        self.viewport_split.addWidget(self.chassis)
+        self.vision_canvas.setVisible(False)
+        lv.addWidget(self.viewport_split, 1)
+
+        # 停靠视觉三态条（仅 UDP 有视觉插件时显示，串口/Demo/纯中继彻底隐藏）
+        self.vision_bar = QtWidgets.QWidget()
+        vb = QtWidgets.QHBoxLayout(self.vision_bar)
+        vb.setContentsMargins(0, 0, 0, 0)
+        vb.setSpacing(6)
+        self._vision_mode_btns: Dict[str, QtWidgets.QPushButton] = {}
+        for mode_key, label in (
+            ("stream", "STREAM 纯图传"),
+            ("detect", "DETECT 仅检测"),
+            ("track", "TRACK 追踪"),
+        ):
+            btn = QtWidgets.QPushButton(label)
+            btn.setFocusPolicy(NoFocus)
+            btn.clicked.connect(lambda _=False, m=mode_key: self._safe(lambda: self.gs.set_agent_vision(vision_mode=m)))
+            self._vision_mode_btns[mode_key] = btn
+            vb.addWidget(btn, 1)
+        self.btn_rst_tr = self._make_btn(
+            "复位跟踪", lambda: self._safe(self.gs.reset_agent_tracker),
+            tip="复位树莓派视觉跟踪器（云台回 90°）", no_focus=True,
+        )
+        vb.addWidget(self.btn_rst_tr)
+        self.vision_bar.setVisible(False)
+        lv.addWidget(self.vision_bar)
+
+        # 3x2 等宽遥测数值卡
+        cards = QtWidgets.QGridLayout()
+        cards.setSpacing(6)
+        self.card: Dict[str, QtWidgets.QLabel] = {}
+        for i, (key, label) in enumerate((
+            ("dist", "超声距离"),
+            ("yaw", "IMU 偏航"),
+            ("spd", "轮速 L/R (cps)"),
+            ("line", "循迹 / 误差"),
+            ("cmd", "油门/转向 · PWM"),
+            ("ir", "红外 · 速度档"),
+        )):
+            box, val = self._make_metric_card(label)
+            cards.addWidget(box, i // 3, i % 3)
+            self.card[key] = val
+        lv.addLayout(cards)
+        return left
+
+    # ------------------------------------------------------------------ Tab 1：驾驶与云台（含外层 QScrollArea 兜底）
     def _build_tab_drive(self) -> QtWidgets.QWidget:
-        page, lay = self._make_page()
+        page, lay = self._make_page((10, 8, 10, 8), spacing=6)
 
-        self.banner_drive = self._banner()
-        lay.addWidget(self.banner_drive)
-
-        grp_m = QtWidgets.QGroupBox("运行模式（System.SetMode 0x10，PS2 切换也会实时高亮）")
+        grp_m = QtWidgets.QGroupBox("固件模式（System.SetMode 0x10，PS2 切换实时高亮）")
         hm = QtWidgets.QHBoxLayout(grp_m)
+        hm.setContentsMargins(6, 4, 6, 4)
+        hm.setSpacing(6)
         self._mode_btns: Dict[int, QtWidgets.QPushButton] = {}
         for mid, label in MODE_LABELS.items():
             b = QtWidgets.QPushButton(label)
-            b.setMinimumHeight(34)
+            b.setMinimumHeight(30)
+            b.setFocusPolicy(NoFocus)
             b.clicked.connect(lambda _=False, m=mid: self._safe(lambda: self.gs.set_mode(m)))
             hm.addWidget(b)
             self._mode_btns[mid] = b
         lay.addWidget(grp_m)
 
-        # 驾驶区：Drive / Wheel 切换
-        grp_d = QtWidgets.QGroupBox("UART 驾驶（仅 Offboard+Armed 生效）")
-        vd = QtWidgets.QVBoxLayout(grp_d)
+        # 底盘驾驶区
+        self.grp_drive = QtWidgets.QGroupBox("底盘驾驶（Offboard + Armed 生效）")
+        vd = QtWidgets.QVBoxLayout(self.grp_drive)
+        vd.setContentsMargins(8, 6, 8, 6)
+        vd.setSpacing(6)
+
+        # OwnerVision 内联锁态提示条（放在 drive_controls 外部，确保「切回 PC 接管」始终可点击）
+        self.lock_drive_bar = QtWidgets.QFrame()
+        self.lock_drive_bar.setObjectName("lockBar")
+        hl = QtWidgets.QHBoxLayout(self.lock_drive_bar)
+        hl.setContentsMargins(8, 5, 8, 5)
+        hl.setSpacing(8)
+        lbl_lock = QtWidgets.QLabel("VISION 追踪接管中 — PC 底盘与二维云台直控已锁定")
+        lbl_lock.setStyleSheet("color: #93c5fd; font-weight: 600; background: transparent;")
+        lbl_lock.setWordWrap(True)
+        btn_takeover_inline = self._make_btn(
+            "一键切回 PC 接管", self._on_takeover_pc, "btnTeal",
+            "发送 set_owner(pc)，退出 TRACK 并将控制权交回 PC", no_focus=True,
+        )
+        hl.addWidget(lbl_lock, 1)
+        hl.addWidget(btn_takeover_inline)
+        self.lock_drive_bar.setVisible(False)
+        vd.addWidget(self.lock_drive_bar)
+
+        self.drive_controls = QtWidgets.QWidget()
+        vdc = QtWidgets.QVBoxLayout(self.drive_controls)
+        vdc.setContentsMargins(0, 0, 0, 0)
+        vdc.setSpacing(6)
+
         sw = QtWidgets.QHBoxLayout()
-        self.btn_page_drive = QtWidgets.QPushButton("Drive 油门/转向 (0x01)")
-        self.btn_page_wheel = QtWidgets.QPushButton("Wheel 左/右轮直控 (0x02)")
+        sw.setSpacing(6)
+        self.btn_page_drive = QtWidgets.QPushButton("Drive 摇杆 (0x01)")
+        self.btn_page_wheel = QtWidgets.QPushButton("Wheel 双轮 (0x02)")
         for b in (self.btn_page_drive, self.btn_page_wheel):
             b.setCheckable(True)
             b.setFocusPolicy(NoFocus)
-            b.setMinimumWidth(220)
-            sw.addWidget(b)
+            sw.addWidget(b, 1)
         self.btn_page_drive.setChecked(True)
-        grp_pg = QtWidgets.QButtonGroup(grp_d)
+        grp_pg = QtWidgets.QButtonGroup(self.drive_controls)
         grp_pg.setExclusive(True)
         grp_pg.addButton(self.btn_page_drive)
         grp_pg.addButton(self.btn_page_wheel)
         self.btn_page_drive.clicked.connect(lambda: self._set_drive_page(0))
         self.btn_page_wheel.clicked.connect(lambda: self._set_drive_page(1))
-        sw.addStretch(1)
-        vd.addLayout(sw)
+        vdc.addLayout(sw)
 
         self.stack_drive = QtWidgets.QStackedWidget()
-        vd.addWidget(self.stack_drive, 1)
+        vdc.addWidget(self.stack_drive, 1)
 
         # -- Drive 页
         pg_drive = QtWidgets.QWidget()
         hd = QtWidgets.QHBoxLayout(pg_drive)
-        hd.setContentsMargins(0, 4, 0, 0)
+        hd.setContentsMargins(0, 2, 0, 0)
+        hd.setSpacing(8)
         self.pad = JoystickPad()
         self.pad.on_change = self._on_pad_change
-        hd.addWidget(self.pad, 3)
+        hd.addWidget(self.pad, 2)
 
         side = QtWidgets.QGridLayout()
-        side.setVerticalSpacing(8)
-        self.chk_hold = QtWidgets.QCheckBox("Hold 锁定（松手不回中）")
+        side.setVerticalSpacing(6)
+        side.setHorizontalSpacing(6)
+        self.chk_hold = QtWidgets.QCheckBox("Hold 锁定")
+        self.chk_hold.setToolTip("松手不自动回中")
         self.chk_hold.toggled.connect(self._on_hold_toggled)
-        self.chk_kb = QtWidgets.QCheckBox("键盘驾驶 WASD / 方向键（按住生效，松开归零）")
+        self.chk_kb = QtWidgets.QCheckBox("WASD / 方向键")
+        self.chk_kb.setToolTip("任意右侧 Tab 均生效（输入框聚焦时自动屏蔽，Esc 退回主窗口）")
         self.chk_kb.setChecked(True)
         self.chk_kb.toggled.connect(lambda _on: self._clear_keys())
-        self.sp_scale = self._make_spin(10, 100, 60, 70)
+        self.sp_scale = self._make_spin(10, 100, 60, 68)
         self.sp_scale.setSuffix(" %")
         self.sp_scale.setToolTip("摇杆满偏对应的最大油门/转向百分比（安全限幅）")
-        self.sp_kb = self._make_spin(10, 100, 40, 70)
+        self.sp_kb = self._make_spin(10, 100, 40, 68)
         self.sp_kb.setSuffix(" %")
-        self.lbl_out = QtWidgets.QLabel("下发：油门 +0 / 转向 +0")
-        self.lbl_out.setStyleSheet("font-family: monospace; font-size: 14px; color: #fbbf24;")
+        self.sl_lvl, self.sp_lvl = self._make_slider_pair(
+            0, 90, self.gs.level, lambda v: self._queue("level", lambda: self.gs.set_level(v)), spin_width=64,
+        )
+        self.lbl_out = QtWidgets.QLabel("下发：T:+0 / S:+0")
+        self.lbl_out.setStyleSheet("font-family: monospace; font-size: 13px; color: #fbbf24;")
         btn_zero = QtWidgets.QPushButton("归零")
+        btn_zero.setFocusPolicy(NoFocus)
         btn_zero.clicked.connect(lambda: self.pad.recenter(notify=True))
 
-        side.addWidget(self.chk_hold, 0, 0, 1, 2)
-        side.addWidget(self.chk_kb, 1, 0, 1, 2)
-        side.addWidget(QtWidgets.QLabel("摇杆限幅"), 2, 0)
-        side.addWidget(self.sp_scale, 2, 1)
-        side.addWidget(QtWidgets.QLabel("键盘力度"), 3, 0)
-        side.addWidget(self.sp_kb, 3, 1)
+        chk_row = QtWidgets.QHBoxLayout()
+        chk_row.addWidget(self.chk_hold)
+        chk_row.addWidget(self.chk_kb)
+        chk_row.addStretch(1)
+        side.addLayout(chk_row, 0, 0, 1, 3)
+
+        side.addWidget(QtWidgets.QLabel("摇杆限幅"), 1, 0)
+        side.addWidget(self.sp_scale, 1, 1, 1, 2)
+        side.addWidget(QtWidgets.QLabel("键盘力度"), 2, 0)
+        side.addWidget(self.sp_kb, 2, 1, 1, 2)
+        self._add_slider_row(side, 3, "速度档 Level", self.sl_lvl, self.sp_lvl)
         side.addWidget(self.lbl_out, 4, 0, 1, 2)
-        side.addWidget(btn_zero, 5, 0, 1, 2)
-        side.addWidget(self._hint("PS2 / 固件约定：前推为正油门，右推为正转向（ArcadeMix 左轮 = 油门 + 转向）。"), 6, 0, 1, 2)
-        side.setRowStretch(7, 1)
+        side.addWidget(btn_zero, 4, 2)
+        side.addWidget(self._hint("前推正油门 / 右推正转向；Esc 退出输入框焦点。"), 5, 0, 1, 3)
+        side.setRowStretch(6, 1)
         side_w = QtWidgets.QWidget()
         side_w.setLayout(side)
-        hd.addWidget(side_w, 2)
+        hd.addWidget(side_w, 3)
         self.stack_drive.addWidget(pg_drive)
 
         # -- Wheel 页
         pg_wheel = QtWidgets.QWidget()
         gw = QtWidgets.QGridLayout(pg_wheel)
-        gw.setContentsMargins(0, 8, 0, 0)
-        gw.setVerticalSpacing(12)
+        gw.setContentsMargins(0, 6, 0, 0)
+        gw.setVerticalSpacing(10)
         self.sl_wl, self.sp_wl = self._make_slider_pair(-100, 100, 0, lambda _v: self._queue_wheel())
         self.sl_wr, self.sp_wr = self._make_slider_pair(-100, 100, 0, lambda _v: self._queue_wheel())
         self.chk_wlink = QtWidgets.QCheckBox("左右联动（同值）")
         self.chk_wlink.toggled.connect(lambda on: on and self.sp_wr.setValue(self.sp_wl.value()))
         self.sp_wl.valueChanged.connect(lambda v: self.chk_wlink.isChecked() and self.sp_wr.setValue(v))
         btn_wzero = QtWidgets.QPushButton("两轮归零")
+        btn_wzero.setFocusPolicy(NoFocus)
         btn_wzero.clicked.connect(self._zero_wheels)
         self._add_slider_row(gw, 0, "左轮 L (%)", self.sl_wl, self.sp_wl)
         self._add_slider_row(gw, 1, "右轮 R (%)", self.sl_wr, self.sp_wr)
         gw.addWidget(self.chk_wlink, 2, 1)
         gw.addWidget(btn_wzero, 2, 2)
         gw.addWidget(self._hint(
-            "台架标定：架空车轮，逐个给 +30% 观察转向与遥测轮速符号——正指令应得到正 counts/s；"
-            "若相反，修改 config.go 的 EncoderSignL/R 或电机极性。速度闭环开启时该值是目标速度百分比。"), 3, 0, 1, 3)
+            "台架标定：架空车轮，逐个给 +30% 核对转向与轮速符号；速度闭环开启时为目标速度百分比。"), 3, 0, 1, 3)
         gw.setRowStretch(4, 1)
         self.stack_drive.addWidget(pg_wheel)
-        lay.addWidget(grp_d, 1)
+        vd.addWidget(self.drive_controls)
+        lay.addWidget(self.grp_drive)
 
-        # 执行器与标定
-        grp_s = QtWidgets.QGroupBox("执行器与标定（PERM_TUNE：未武装或 Offboard）")
-        gs_ = QtWidgets.QGridLayout(grp_s)
-        gs_.setVerticalSpacing(8)
-        self.sl_lvl, self.sp_lvl = self._make_slider_pair(
-            0, 90, self.gs.level, lambda v: self._queue("level", lambda: self.gs.set_level(v)))
+        # 舵机与二维云台（PCA9685 ch0~ch3）
+        self.grp_actuators = QtWidgets.QGroupBox("舵机与二维云台（PCA9685 ch0~ch3 · PERM_TUNE）")
+        va = QtWidgets.QVBoxLayout(self.grp_actuators)
+        va.setContentsMargins(8, 6, 8, 6)
+        va.setSpacing(6)
+
+        # ch2/ch3 二维视觉云台子容器（OwnerVision 时整组锁定）
+        self.gimbal_controls = QtWidgets.QWidget()
+        gg = QtWidgets.QGridLayout(self.gimbal_controls)
+        gg.setContentsMargins(0, 0, 0, 0)
+        gg.setVerticalSpacing(5)
+        gg.setHorizontalSpacing(6)
+        queue_gm = lambda _v: self._queue("gimbal", lambda: self.gs.set_gimbal_angle(self.sp_gm_p.value(), self.sp_gm_y.value()))
+        self.sl_gm_y, self.sp_gm_y = self._make_slider_pair(0, 180, 90, queue_gm, spin_width=68)
+        self.sl_gm_p, self.sp_gm_p = self._make_slider_pair(0, 180, 90, queue_gm, spin_width=68)
+        btn_gm_mid = self._make_btn("双轴回中 90°", self._on_gimbal_center, no_focus=True)
+        lbl_gm_tag = self._hint("0x04")
+        self._add_slider_row(gg, 0, "视觉云台 Yaw (ch2)", self.sl_gm_y, self.sp_gm_y)
+        gg.addWidget(btn_gm_mid, 0, 3)
+        self._add_slider_row(gg, 1, "视觉云台 Pitch (ch3)", self.sl_gm_p, self.sp_gm_p)
+        gg.addWidget(lbl_gm_tag, 1, 3)
+        va.addWidget(self.gimbal_controls)
+
+        # ch0 转向 + ch1 声呐扫描
+        gs_ = QtWidgets.QGridLayout()
+        gs_.setVerticalSpacing(5)
+        gs_.setHorizontalSpacing(6)
         self.sl_str, self.sp_str = self._make_slider_pair(
-            0, 180, self.gs.steer_angle, lambda v: self._queue("steer", lambda: self.gs.set_steering_angle(v)))
+            0, 180, self.gs.steer_angle, lambda v: self._queue("steer", lambda: self.gs.set_steering_angle(v)), spin_width=68,
+        )
         self.sl_son, self.sp_son = self._make_slider_pair(
-            0, 180, self.gs.sonar_angle, lambda v: self._queue("sonar", lambda: self.gs.set_sonar_angle(v)))
-        self.sp_pulse = self._make_spin(500, 2500, self.gs.steer_pulse, 90)
+            0, 180, self.gs.sonar_angle, lambda v: self._queue("sonar", lambda: self.gs.set_sonar_angle(v)), spin_width=68,
+        )
+        self.sp_pulse = self._make_spin(500, 2500, self.gs.steer_pulse, 82)
         self.sp_pulse.setSuffix(" µs")
         self.sp_pulse.setSingleStep(10)
-        btn_pulse = QtWidgets.QPushButton("下发脉宽 (0x02)")
-        btn_pulse.clicked.connect(lambda: self._safe(lambda: self.gs.set_steering_pulse(self.sp_pulse.value())))
-        btn_center = QtWidgets.QPushButton("回中 Center (0x03)")
-        btn_center.clicked.connect(self._on_center_steering)
+        btn_pulse = self._make_btn("下发脉宽 (0x02)", lambda: self._safe(lambda: self.gs.set_steering_pulse(self.sp_pulse.value())), no_focus=True)
+        btn_center = self._make_btn("回中 (0x03)", self._on_center_steering, no_focus=True)
 
-        self._add_slider_row(gs_, 0, "速度档 Level", self.sl_lvl, self.sp_lvl)
-        self._add_slider_row(gs_, 1, "转向/云台舵机角度", self.sl_str, self.sp_str)
+        self._add_slider_row(gs_, 0, "转向舵机 (ch0·Akeman)", self.sl_str, self.sp_str)
         pulse_row = QtWidgets.QHBoxLayout()
+        pulse_row.setSpacing(6)
         for w in (self.sp_pulse, btn_pulse, btn_center):
             pulse_row.addWidget(w)
         pulse_row.addStretch(1)
-        gs_.addWidget(QtWidgets.QLabel("舵机脉宽微调"), 2, 0)
-        gs_.addLayout(pulse_row, 2, 1, 1, 2)
-        self._add_slider_row(gs_, 3, "声呐云台角度", self.sl_son, self.sp_son)
+        gs_.addWidget(QtWidgets.QLabel("转向脉宽微调"), 1, 0)
+        gs_.addLayout(pulse_row, 1, 1, 1, 2)
+        self._add_slider_row(gs_, 2, "声呐扫描 (ch1)", self.sl_son, self.sp_son)
         preset = QtWidgets.QHBoxLayout()
+        preset.setSpacing(4)
         for ang in (0, 45, 90, 135, 180):
             b = QtWidgets.QPushButton(f"{ang}°")
-            b.setFixedWidth(56)
+            b.setFixedWidth(48)
+            b.setFocusPolicy(NoFocus)
             b.clicked.connect(lambda _=False, a=ang: self.sp_son.setValue(a))
             preset.addWidget(b)
         preset.addStretch(1)
-        gs_.addWidget(QtWidgets.QLabel("云台预设"), 4, 0)
-        gs_.addLayout(preset, 4, 1, 1, 2)
-        gs_.addWidget(self._hint("Arcade（enc/tt）无转向舵机：舵机命令返回 UNSUPPORTED；follow 车的“舵机”为相机俯仰云台。"
-                                 "脉宽会被固件夹到 cfg.Servo 标定端点。"), 5, 0, 1, 3)
-        lay.addWidget(grp_s)
+        gs_.addWidget(QtWidgets.QLabel("声呐预设"), 3, 0)
+        gs_.addLayout(preset, 3, 1, 1, 2)
+        gs_.addWidget(self._hint(
+            "双车架构（akeman / arcade）：ch0 转向仅 Akeman 生效（Arcade 返回 UNSUPPORTED）；ch1 声呐扫描与 ch2/ch3 二维视觉云台两车通用。"),
+            4, 0, 1, 3,
+        )
+        va.addLayout(gs_)
+        lay.addWidget(self.grp_actuators)
 
-        # 快捷操作
+        # 底部快捷操作条（唯一 chk_cl / chk_tel）
         act = QtWidgets.QHBoxLayout()
-        self.chk_cl = QtWidgets.QCheckBox("编码器速度闭环 (0x06)")
+        act.setSpacing(8)
+        self.chk_cl = QtWidgets.QCheckBox("速度闭环 (0x06)")
         self.chk_cl.setChecked(self.gs.closed_loop)
         self.chk_cl.toggled.connect(lambda on: self._safe(lambda: self.gs.set_closed_loop(on)))
         self.chk_tel = QtWidgets.QCheckBox("10Hz 遥测 (0x12)")
         self.chk_tel.setChecked(self.gs.telemetry_enabled)
         self.chk_tel.toggled.connect(lambda on: self._safe(lambda: self.gs.set_telemetry(on)))
-        btn_yaw = QtWidgets.QPushButton("IMU 偏航清零")
-        btn_yaw.clicked.connect(lambda: self._safe(self.gs.reset_yaw))
-        btn_ping = QtWidgets.QPushButton("Ping + 同步状态")
-        btn_ping.clicked.connect(lambda: self._safe(lambda: (self.gs.ping(), self.gs.request_status())))
+        btn_yaw = self._make_btn("IMU 偏航清零", lambda: self._safe(self.gs.reset_yaw), no_focus=True)
+        btn_ping = self._make_btn("Ping + 同步", lambda: self._safe(lambda: (self.gs.ping(), self.gs.request_status())), no_focus=True)
         for w in (self.chk_cl, self.chk_tel):
             act.addWidget(w)
         act.addStretch(1)
         for w in (btn_yaw, btn_ping):
             act.addWidget(w)
         lay.addLayout(act)
-        return page
+        lay.addStretch(1)
 
-    # ------------------------------------------------------------------ Tab 2：视觉与树莓派
-    def _build_tab_vision(self) -> QtWidgets.QWidget:
-        page, lay = self._make_page()
-
-        self.lbl_agent = self._banner()
-        self.lbl_agent.setText("未通过 udp:// 连接树莓派 car-agent（直连串口时可在本页下方直测二维云台）")
-        lay.addWidget(self.lbl_agent)
-
-        self.vision_canvas = VisionCanvas()
-        lay.addWidget(self.vision_canvas, 1)
-
-        grp_ctrl = QtWidgets.QGroupBox("树莓派视觉形态切换与在线调参（仅 udp:// 连 car-agent 时生效）")
-        gl = QtWidgets.QGridLayout(grp_ctrl)
-        gl.setSpacing(6)
-
-        row0 = QtWidgets.QHBoxLayout()
-        row0.setSpacing(6)
-        self._vision_mode_btns = {}
-        for mode_key, label in (
-            ("stream", "纯图传 STREAM"),
-            ("detect", "图传+检测 DETECT"),
-            ("track", "视觉追踪 TRACK"),
-        ):
-            btn = QtWidgets.QPushButton(label)
-            btn.clicked.connect(lambda _=False, m=mode_key: self._safe(lambda: self.gs.set_agent_vision(vision_mode=m)))
-            self._vision_mode_btns[mode_key] = btn
-            row0.addWidget(btn, 1)
-        self.btn_rst_tr = QtWidgets.QPushButton("复位跟踪器 (回90°)")
-        self.btn_rst_tr.clicked.connect(lambda: self._safe(self.gs.reset_agent_tracker))
-        row0.addWidget(self.btn_rst_tr)
-        gl.addLayout(row0, 0, 0, 1, 6)
-
-        self.cmb_tmode = QtWidgets.QComboBox()
-        self.cmb_tmode.addItems(["gimbal", "cascade", "chassis"])
-        self.sp_ykp = self._make_dspin(0, 200, 65.0)
-        self.sp_ykd = self._make_dspin(0, 100, 14.0)
-        self.sp_pkp = self._make_dspin(0, 200, 50.0)
-        self.sp_pkd = self._make_dspin(0, 100, 10.0)
-        self.btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
-        self.btn_apply_vis.setObjectName("btnPrimary")
-        self.btn_apply_vis.clicked.connect(
-            lambda: self._safe(
-                lambda: self.gs.set_agent_vision(
-                    track_mode=self.cmb_tmode.currentText(),
-                    yaw_kp=self.sp_ykp.value(),
-                    yaw_kd=self.sp_ykd.value(),
-                    pitch_kp=self.sp_pkp.value(),
-                    pitch_kd=self.sp_pkd.value(),
-                )
-            )
-        )
-
-        gl.addWidget(QtWidgets.QLabel("模式"), 1, 0)
-        gl.addWidget(self.cmb_tmode, 1, 1)
-        gl.addWidget(QtWidgets.QLabel("Yaw Kp/Kd"), 1, 2)
-        gl.addWidget(self.sp_ykp, 1, 3)
-        gl.addWidget(self.sp_ykd, 1, 4)
-        gl.addWidget(self.btn_apply_vis, 1, 5)
-
-        gl.addWidget(QtWidgets.QLabel("Pitch Kp/Kd"), 2, 2)
-        gl.addWidget(self.sp_pkp, 2, 3)
-        gl.addWidget(self.sp_pkd, 2, 4)
-        lay.addWidget(grp_ctrl)
-
-        grp_gm = QtWidgets.QGroupBox("二维云台直测（CMD_STEERING_GIMBAL 0x04，直连串口或 PC 接管下可用）")
-        hg = QtWidgets.QHBoxLayout(grp_gm)
-        self.sp_gm_p = self._make_spin(0, 180, 90, 72)
-        self.sp_gm_y = self._make_spin(0, 180, 90, 72)
-        btn_gm_send = QtWidgets.QPushButton("下发 Pitch/Yaw")
-        btn_gm_send.clicked.connect(
-            lambda: self._safe(lambda: self.gs.set_gimbal_angle(self.sp_gm_p.value(), self.sp_gm_y.value()))
-        )
-        btn_gm_mid = QtWidgets.QPushButton("双轴回中 90°")
-        btn_gm_mid.clicked.connect(self._on_gimbal_center)
-        for w in (QtWidgets.QLabel("Pitch°"), self.sp_gm_p, QtWidgets.QLabel("Yaw°"), self.sp_gm_y, btn_gm_send, btn_gm_mid):
-            hg.addWidget(w)
-        hg.addStretch(1)
-        lay.addWidget(grp_gm)
-        return page
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        return scroll
 
     def _on_gimbal_center(self) -> None:
-        self.sp_gm_p.setValue(90)
-        self.sp_gm_y.setValue(90)
+        self._pending.pop("gimbal", None)
+        for w in (self.sp_gm_p, self.sl_gm_p, self.sp_gm_y, self.sl_gm_y):
+            self._set_silent(w, 90)
         self._safe(lambda: self.gs.set_gimbal_angle(90, 90))
 
-    # ------------------------------------------------------------------ Tab 3：示波器
+    # ------------------------------------------------------------------ Tab 2：实时示波器
     def _build_tab_scope(self) -> QtWidgets.QWidget:
-        page, lay = self._make_page((12, 12, 12, 12))
+        page, lay = self._make_page((10, 10, 10, 10))
         self.sc_spd = ScopeCanvas("轮速 Wheel Speed (counts/s)", -500, 500, ref_y=0.0)
         self.sc_dst = ScopeCanvas(f"超声距离 (mm)  [红虚线 = {SONAR_STOP_MM}mm 停车阈值]", 0, 2000, ref_y=float(SONAR_STOP_MM))
         self.sc_yaw = ScopeCanvas("IMU 偏航 Yaw (deg)", -35, 35, ref_y=0.0)
@@ -302,15 +380,33 @@ class TabsBuilderMixin:
         lay.addLayout(bar)
         return page
 
-    # ------------------------------------------------------------------ Tab 4：PID 与标定
-    def _build_tab_pid(self) -> QtWidgets.QWidget:
-        page, lay = self._make_page()
-        self.banner_tune = self._banner()
-        lay.addWidget(self.banner_tune)
+    # ------------------------------------------------------------------ Tab 3：调参与标定（固件 PID + 视觉追踪 PD）
+    def _build_tab_tune(self) -> QtWidgets.QWidget:
+        page, lay = self._make_page((10, 8, 10, 8), spacing=6)
 
+        sw = QtWidgets.QHBoxLayout()
+        sw.setSpacing(6)
+        self.btn_tune_fw = QtWidgets.QPushButton("固件 PID 与 Auto-Tune")
+        self.btn_tune_vis = QtWidgets.QPushButton("视觉追踪 PD (UDP)")
+        grp_t = QtWidgets.QButtonGroup(page)
+        grp_t.setExclusive(True)
+        for idx, b in enumerate((self.btn_tune_fw, self.btn_tune_vis)):
+            b.setCheckable(True)
+            b.setFocusPolicy(NoFocus)
+            grp_t.addButton(b)
+            b.clicked.connect(lambda _=False, i=idx: self._set_tune_subpage(i))
+            sw.addWidget(b, 1)
+        self.btn_tune_fw.setChecked(True)
+        lay.addLayout(sw)
+
+        self.stack_tune = QtWidgets.QStackedWidget()
+        lay.addWidget(self.stack_tune, 1)
+
+        # ---- 子页 A：固件 PID 与 Auto-Tune
+        pg_fw, flay = self._make_page((0, 2, 0, 0), spacing=6)
         grp = QtWidgets.QGroupBox("三套固件 PID（整数定点，RAM 生效，断电恢复 config.go 默认值）")
         pg = QtWidgets.QGridLayout(grp)
-        pg.setVerticalSpacing(10)
+        pg.setVerticalSpacing(8)
         for c, t in enumerate(("控制环", "Kp", "Ki", "Kd / 死区(0.01°)", "")):
             lb = QtWidgets.QLabel(t)
             lb.setStyleSheet("color: #94a3b8;")
@@ -324,7 +420,7 @@ class TabsBuilderMixin:
              ("sp_skp", "sp_ski", "sp_skd"), "下发速度 PID (0x05)", "btnPrimary", self.gs.set_speed_pid),
         )
         for r, (name, init, lims, attrs, btn_txt, obj_name, setter) in enumerate(pid_specs, start=1):
-            spins = tuple(self._make_spin(0, hi, v) for hi, v in zip(lims, init))
+            spins = tuple(self._make_spin(0, hi, v, 76) for hi, v in zip(lims, init))
             for attr, sp in zip(attrs, spins):
                 setattr(self, attr, sp)
             btn = QtWidgets.QPushButton(btn_txt)
@@ -333,22 +429,19 @@ class TabsBuilderMixin:
             pg.addWidget(QtWidgets.QLabel(name), r, 0)
             for c, w in enumerate((*spins, btn), start=1):
                 pg.addWidget(w, r, c)
-        lay.addWidget(grp)
+        flay.addWidget(grp)
 
         grp_e = QtWidgets.QGroupBox("编码器量程标定（SetMaxPulses 0x07：100% PWM 时每 50ms 脉冲数）")
         he = QtWidgets.QHBoxLayout(grp_e)
-        self.sp_mpl = self._make_spin(1, 65535, self.gs.max_pulses[0])
-        self.sp_mpr = self._make_spin(1, 65535, self.gs.max_pulses[1])
+        self.sp_mpl = self._make_spin(1, 65535, self.gs.max_pulses[0], 84)
+        self.sp_mpr = self._make_spin(1, 65535, self.gs.max_pulses[1], 84)
         btn_mp = QtWidgets.QPushButton("下发 MaxPulses")
         btn_mp.setObjectName("btnPrimary")
         btn_mp.clicked.connect(lambda: self._safe(lambda: self.gs.set_max_pulses(self.sp_mpl.value(), self.sp_mpr.value())))
-        self.chk_cl2 = QtWidgets.QCheckBox("闭环 (0x06)")
-        self.chk_cl2.setChecked(self.gs.closed_loop)
-        self.chk_cl2.toggled.connect(lambda on: self._safe(lambda: self.gs.set_closed_loop(on)))
-        for w in (QtWidgets.QLabel("左 L"), self.sp_mpl, QtWidgets.QLabel("右 R"), self.sp_mpr, btn_mp, self.chk_cl2):
+        for w in (QtWidgets.QLabel("左 L"), self.sp_mpl, QtWidgets.QLabel("右 R"), self.sp_mpr, btn_mp):
             he.addWidget(w)
         he.addStretch(1)
-        lay.addWidget(grp_e)
+        flay.addWidget(grp_e)
 
         grp_at = QtWidgets.QGroupBox("速度环一键自动整定（FOPDT 辨识 + IMC 初值 + 闭环坐标下降）")
         vat = QtWidgets.QVBoxLayout(grp_at)
@@ -371,12 +464,67 @@ class TabsBuilderMixin:
         vat.addWidget(self._hint("实机整定会临时独占串口并自动重连；请把车轮架空。Demo/未连接时使用仿真电机模型。"))
         self.sc_tune = ScopeCanvas("Auto-Tune 闭环阶跃响应", 0, 200)
         vat.addWidget(self.sc_tune, 1)
-        lay.addWidget(grp_at, 1)
+        flay.addWidget(grp_at, 1)
+        self.stack_tune.addWidget(pg_fw)
+
+        # ---- 子页 B：视觉追踪 PD (UDP)
+        pg_vis, vlay = self._make_page((0, 2, 0, 0), spacing=8)
+        self.lbl_agent = self._banner()
+        self.lbl_agent.setText("未通过 udp:// 连接树莓派 car-agent")
+        vlay.addWidget(self.lbl_agent)
+
+        grp_v = QtWidgets.QGroupBox("树莓派视觉追踪 PD 参数（仅 udp:// 连 car-agent 且加载模型时生效）")
+        gv = QtWidgets.QGridLayout(grp_v)
+        gv.setVerticalSpacing(8)
+        gv.setHorizontalSpacing(8)
+
+        self.cmb_tmode = QtWidgets.QComboBox()
+        self.cmb_tmode.addItems(["gimbal", "cascade", "chassis"])
+        self.sp_ykp = self._make_dspin(0, 200, 65.0)
+        self.sp_ykd = self._make_dspin(0, 100, 14.0)
+        self.sp_pkp = self._make_dspin(0, 200, 50.0)
+        self.sp_pkd = self._make_dspin(0, 100, 10.0)
+        self.btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
+        self.btn_apply_vis.setObjectName("btnPrimary")
+        self.btn_apply_vis.clicked.connect(
+            lambda: self._safe(
+                lambda: self.gs.set_agent_vision(
+                    track_mode=self.cmb_tmode.currentText(),
+                    yaw_kp=self.sp_ykp.value(),
+                    yaw_kd=self.sp_ykd.value(),
+                    pitch_kp=self.sp_pkp.value(),
+                    pitch_kd=self.sp_pkd.value(),
+                )
+            )
+        )
+        self.btn_rst_tr_tune = QtWidgets.QPushButton("复位跟踪器 (回90°)")
+        self.btn_rst_tr_tune.clicked.connect(lambda: self._safe(self.gs.reset_agent_tracker))
+
+        gv.addWidget(QtWidgets.QLabel("追踪模式 TrackMode"), 0, 0)
+        gv.addWidget(self.cmb_tmode, 0, 1, 1, 2)
+        gv.addWidget(QtWidgets.QLabel("Yaw Kp / Kd"), 1, 0)
+        gv.addWidget(self.sp_ykp, 1, 1)
+        gv.addWidget(self.sp_ykd, 1, 2)
+        gv.addWidget(QtWidgets.QLabel("Pitch Kp / Kd"), 2, 0)
+        gv.addWidget(self.sp_pkp, 2, 1)
+        gv.addWidget(self.sp_pkd, 2, 2)
+
+        vbtn = QtWidgets.QHBoxLayout()
+        vbtn.addWidget(self.btn_apply_vis)
+        vbtn.addWidget(self.btn_rst_tr_tune)
+        vbtn.addStretch(1)
+        gv.addLayout(vbtn, 3, 0, 1, 3)
+        gv.addWidget(self._hint(
+            "可与左侧 FPV 画面并排在线调参：需点击「下发视觉参数」才会发送至 car-agent；"
+            "三态形态切换（STREAM/DETECT/TRACK）位于左侧视口下方。"), 4, 0, 1, 3)
+        vlay.addWidget(grp_v)
+        vlay.addStretch(1)
+        self.stack_tune.addWidget(pg_vis)
         return page
 
-    # ------------------------------------------------------------------ Tab 5：日志
+    # ------------------------------------------------------------------ Tab 4：协议日志
     def _build_tab_log(self) -> QtWidgets.QWidget:
-        page, lay = self._make_page((12, 12, 12, 12))
+        page, lay = self._make_page((10, 10, 10, 10))
         bar = QtWidgets.QHBoxLayout()
         self.cmb_log = QtWidgets.QComboBox()
         self.cmb_log.addItems(LOG_TAGS)

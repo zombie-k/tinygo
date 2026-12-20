@@ -31,6 +31,7 @@ AlignCenter = _qenum(Qt, "AlignCenter", "AlignmentFlag")
 AlignLeft = _qenum(Qt, "AlignLeft", "AlignmentFlag")
 AlignVCenter = _qenum(Qt, "AlignVCenter", "AlignmentFlag")
 Horizontal = _qenum(Qt, "Horizontal", "Orientation")
+Vertical = _qenum(Qt, "Vertical", "Orientation")
 LeftButton = _qenum(Qt, "LeftButton", "MouseButton")
 DashLine = _qenum(Qt, "DashLine", "PenStyle")
 DotLine = _qenum(Qt, "DotLine", "PenStyle")
@@ -43,7 +44,7 @@ EV_KEY_PRESS = _qenum(QtCore.QEvent, "KeyPress", "Type")
 EV_KEY_RELEASE = _qenum(QtCore.QEvent, "KeyRelease", "Type")
 
 KEY = {name: _qenum(Qt, name, "Key") for name in (
-    "Key_Space", "Key_W", "Key_A", "Key_S", "Key_D", "Key_Up", "Key_Down", "Key_Left", "Key_Right",
+    "Key_Space", "Key_Escape", "Key_W", "Key_A", "Key_S", "Key_D", "Key_Up", "Key_Down", "Key_Left", "Key_Right",
 )}
 DRIVE_KEYS = {
     KEY["Key_W"]: "fwd", KEY["Key_Up"]: "fwd",

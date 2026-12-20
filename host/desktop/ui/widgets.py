@@ -9,7 +9,7 @@ from ui.qt_compat import (
     AlignCenter, AlignLeft, AlignVCenter, Antialiasing, ClickFocus,
     DashLine, DotLine, LeftButton, NoBrush, NoPen, Qt, QtCore, QtGui, QtWidgets,
 )
-from ui.styles import SONAR_STOP_MM, line_error
+from ui.styles import COCO17_EDGES, FACE_KP_COLORS, MONO_FONT, SONAR_STOP_MM, filter_keypoints, line_error
 
 # ============================================================================ 自绘控件
 class JoystickPad(QtWidgets.QWidget):
@@ -19,7 +19,7 @@ class JoystickPad(QtWidgets.QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(220, 220)
+        self.setMinimumSize(180, 180)
         self.setFocusPolicy(ClickFocus)  # 点击摇杆即把焦点从输入框移走，键盘驾驶立即可用
         self.on_change: Optional[Callable[[int, int, bool], None]] = None  # 回调 (turn, throttle, released)
         self.hold = False      # 是否锁定摇杆位置（True 时松手不自动回中）
@@ -98,7 +98,8 @@ class JoystickPad(QtWidgets.QWidget):
         p.setRenderHint(Antialiasing)
         cx, cy, r = self._geom()
         p.fillRect(self.rect(), QtGui.QColor("#0b1018"))
-        ring = QtGui.QColor("#10b981") if self.live else QtGui.QColor("#475569")
+        enabled = self.isEnabled()
+        ring = QtGui.QColor("#10b981") if (enabled and self.live) else QtGui.QColor("#334155" if not enabled else "#475569")
 
         p.setPen(QtGui.QPen(ring, 2.0))
         p.setBrush(QtGui.QColor("#111a28"))
@@ -124,24 +125,30 @@ class JoystickPad(QtWidgets.QWidget):
 
         kx, ky = cx + self._x * r, cy - self._y * r
         vec_col = QtGui.QColor("#fbbf24") if self._external else QtGui.QColor("#38bdf8")
-        if not self.live:
+        if not enabled:
+            vec_col = QtGui.QColor("#475569")
+        elif not self.live:
             vec_col = QtGui.QColor("#64748b")
         p.setPen(QtGui.QPen(vec_col, 3.0))
         p.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(kx, ky))
-        p.setPen(QtGui.QPen(QtGui.QColor("#e2e8f0"), 1.5))
+        p.setPen(QtGui.QPen(QtGui.QColor("#94a3b8" if not enabled else "#e2e8f0"), 1.5))
         p.setBrush(vec_col)
         p.drawEllipse(QtCore.QPointF(kx, ky), 15, 15)
 
         t, thr = self.value()
+        f.setFamily(MONO_FONT)
         f.setPointSize(9)
         f.setBold(True)
         p.setFont(f)
-        p.setPen(QtGui.QColor("#e2e8f0"))
+        p.setPen(QtGui.QColor("#94a3b8" if not enabled else "#e2e8f0"))
         txt = f"油门 {thr:+d}  转向 {t:+d}"
         if self.hold:
             txt += "  [HOLD]"
         p.drawText(QtCore.QRectF(0, self.height() - 16, self.width(), 14), AlignCenter, txt)
-        if not self.live:
+        if not enabled:
+            p.setPen(QtGui.QColor("#60a5fa"))
+            p.drawText(QtCore.QRectF(0, 2, self.width(), 14), AlignCenter, "视觉追踪接管中（PC 已锁定）")
+        elif not self.live:
             p.setPen(QtGui.QColor("#f59e0b"))
             p.drawText(QtCore.QRectF(0, 2, self.width(), 14), AlignCenter, "预览：未 Offboard+Armed，不会驱动车轮")
 
@@ -153,7 +160,7 @@ class ChassisCanvas(QtWidgets.QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(340, 330)
+        self.setMinimumSize(280, 240)
         self._snap: dict = {}
 
     def update_snapshot(self, snap: dict) -> None:
@@ -284,6 +291,9 @@ class ChassisCanvas(QtWidgets.QWidget):
             p.drawEllipse(QtCore.QPointF(cx + sx * (body_w * 0.5 - 6), nose_y + 4), 5, 5)
 
         # ---- 7. 左右轮速柱（底部两侧）
+        mf = p.font()
+        mf.setFamily(MONO_FONT)
+        p.setFont(mf)
         bar_h = 70.0
         for side, spd, bx in (("L", sl, 14.0), ("R", sr, w - 34.0)):
             frac = max(-1.0, min(1.0, spd / max_cps))
@@ -314,7 +324,7 @@ class ChassisCanvas(QtWidgets.QWidget):
         p.setPen(scol)
         dist_lbl = "无回波" if not valid else f"{dist} mm"
         p.drawText(QtCore.QRectF(8, 6, w - 90, 18), AlignLeft | AlignVCenter,
-                   f"声呐 {dist_lbl} · 云台 {sonar_ang}°")
+                   f"声呐 {dist_lbl} · 声呐扫描 {sonar_ang}°")
         p.setPen(QtGui.QColor("#94a3b8"))
         p.drawText(QtCore.QRectF(8, 24, w - 90, 18), AlignLeft | AlignVCenter,
                    f"转向舵机 {steer_ang}° ({snap.get('steer_pulse', 1500)}µs)")
@@ -419,7 +429,7 @@ class VisionCanvas(QtWidgets.QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setMinimumSize(420, 280)
+        self.setMinimumSize(360, 240)
         self._pixmap: Optional[QtGui.QPixmap] = None  # 最近一帧解码后的树莓派 JPEG 图像缓存
         self._meta: Optional[Dict] = None             # 与 _pixmap 同步配对的视觉检测/跟踪元数据
 
@@ -435,6 +445,56 @@ class VisionCanvas(QtWidgets.QWidget):
         self._pixmap = None
         self._meta = None
         self.update()
+
+    @staticmethod
+    def _draw_keypoints(
+        p: QtGui.QPainter,
+        raw_kps,
+        ox: float, oy: float, sx: float, sy: float,
+        fw: int, fh: int,
+        *, selected: bool = False, dim: bool = False,
+    ) -> None:
+        kind, pts = filter_keypoints(raw_kps, fw, fh)
+        if not kind:
+            return
+        alpha = 180 if dim else 255
+        if selected:
+            line_w, rad = 2.0, 3.0
+        elif dim:
+            line_w, rad = 1.0, 2.0
+        else:
+            line_w, rad = 1.5, 2.5
+
+        if kind == "face5":
+            p.setPen(NoPen)
+            for idx, pt in enumerate(pts):
+                if pt is None:
+                    continue
+                col = QtGui.QColor(FACE_KP_COLORS[idx])
+                col.setAlpha(alpha)
+                p.setBrush(col)
+                p.drawEllipse(QtCore.QPointF(ox + pt[0] * sx, oy + pt[1] * sy), rad, rad)
+        elif kind == "coco17":
+            edge_col = QtGui.QColor("#50cdff")
+            edge_col.setAlpha(alpha)
+            p.setPen(QtGui.QPen(edge_col, line_w))
+            for i0, i1 in COCO17_EDGES:
+                a, b = pts[i0], pts[i1]
+                if a is None or b is None:
+                    continue
+                p.drawLine(
+                    QtCore.QPointF(ox + a[0] * sx, oy + a[1] * sy),
+                    QtCore.QPointF(ox + b[0] * sx, oy + b[1] * sy),
+                )
+            joint_col = QtGui.QColor("#ffc31e")
+            joint_col.setAlpha(alpha)
+            p.setPen(NoPen)
+            p.setBrush(joint_col)
+            for pt in pts:
+                if pt is None:
+                    continue
+                p.drawEllipse(QtCore.QPointF(ox + pt[0] * sx, oy + pt[1] * sy), rad, rad)
+        p.setBrush(NoBrush)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
         p = QtGui.QPainter(self)
@@ -482,34 +542,49 @@ class VisionCanvas(QtWidgets.QWidget):
             p.drawLine(QtCore.QPointF(cx - 12, cy), QtCore.QPointF(cx + 12, cy))
             p.drawLine(QtCore.QPointF(cx, cy - 12), QtCore.QPointF(cx, cy + 12))
 
-        # 2. 候选框（DETECT / TRACK 态展示；STREAM 态跳过）
+        # 2. 候选目标层（DETECT / TRACK 态展示；先画骨架/关键点，再画检测框）
         boxes = vis.get("boxes") or []
+        sel_idx = int(vis.get("selected_index", -1))
         if vmode in ("detect", "track"):
-            sel_idx = int(vis.get("selected_index", -1))
             box_width = 1.5 if vmode == "detect" else 1.0
+            dim_cand = vmode == "track"
             for i, b in enumerate(boxes):
+                if not isinstance(b, dict):
+                    continue
                 if vmode == "track" and vis.get("has_selected") and i == sel_idx:
                     continue
+                kps = b.get("keypoints")
+                if kps:
+                    self._draw_keypoints(p, kps, ox, oy, sx, sy, fw, fh, selected=False, dim=dim_cand)
                 bx, by, bw, bh = float(b.get("x", 0.0)), float(b.get("y", 0.0)), float(b.get("w", 0.0)), float(b.get("h", 0.0))
-                if bw <= 0 or bh <= 0:
+                if bw <= 0 or bh <= 0 or not all(math.isfinite(v) for v in (bx, by, bw, bh)):
                     continue
                 r = QtCore.QRectF(ox + bx * sx, oy + by * sy, bw * sx, bh * sy)
                 p.setPen(QtGui.QPen(QtGui.QColor("#38bdf8"), box_width))
                 p.setBrush(NoBrush)
                 p.drawRect(r)
 
-        # 3. 选中目标（原始框 + 滤波框 + 中心误差向量，仅 TRACK 态展示）
+        # 3. 选中目标层（原始框 -> 选中骨架/关键点 -> 滤波框 -> 误差向量，仅 TRACK 态展示）
         if vmode == "track" and vis.get("has_selected"):
             rb = vis.get("raw_box") or {}
             rx, ry, rw, rh = float(rb.get("x", 0.0)), float(rb.get("y", 0.0)), float(rb.get("w", 0.0)), float(rb.get("h", 0.0))
-            if rw > 0 and rh > 0:
+            if rw > 0 and rh > 0 and all(math.isfinite(v) for v in (rx, ry, rw, rh)):
                 p.setPen(QtGui.QPen(QtGui.QColor("#93c5fd"), 1, DotLine))
+                p.setBrush(NoBrush)
                 p.drawRect(QtCore.QRectF(ox + rx * sx, oy + ry * sy, rw * sx, rh * sy))
+            sel_kps = None
+            if 0 <= sel_idx < len(boxes) and isinstance(boxes[sel_idx], dict):
+                sel_kps = boxes[sel_idx].get("keypoints")
+            if not sel_kps and isinstance(rb, dict):
+                sel_kps = rb.get("keypoints")
+            if sel_kps:
+                self._draw_keypoints(p, sel_kps, ox, oy, sx, sy, fw, fh, selected=True, dim=False)
             sb = vis.get("selected_box") or {}
             sx0, sy0, sw0, sh0 = float(sb.get("x", 0.0)), float(sb.get("y", 0.0)), float(sb.get("w", 0.0)), float(sb.get("h", 0.0))
-            if sw0 > 0 and sh0 > 0:
+            if sw0 > 0 and sh0 > 0 and all(math.isfinite(v) for v in (sx0, sy0, sw0, sh0)):
                 col = "#ef4444" if vis.get("state") == "VETO" else ("#f59e0b" if vis.get("track_locked") else "#22c55e")
                 p.setPen(QtGui.QPen(QtGui.QColor(col), 2.5))
+                p.setBrush(NoBrush)
                 p.drawRect(QtCore.QRectF(ox + sx0 * sx, oy + sy0 * sy, sw0 * sx, sh0 * sy))
                 tx = ox + (sx0 + sw0 / 2.0) * sx
                 ty = oy + (sy0 + sh0 / 2.0) * sy
@@ -521,6 +596,9 @@ class VisionCanvas(QtWidgets.QWidget):
         # 4. 顶部半透明 HUD 条
         hud_rect = QtCore.QRectF(ox, oy, dw, 24)
         p.fillRect(hud_rect, QtGui.QColor(15, 23, 42, 195))
+        hf = p.font()
+        hf.setFamily(MONO_FONT)
+        p.setFont(hf)
         p.setPen(QtGui.QColor("#f8fafc"))
         if vmode == "stream":
             hud_text = (

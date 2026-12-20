@@ -15,6 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import protocol as proto  # noqa: E402
 import relay  # noqa: E402
 from client import CarClient, parse_endpoint  # noqa: E402
+from ui.styles import (  # noqa: E402
+    DEFAULT_UDP_PRESETS,
+    build_port_options,
+    filter_keypoints,
+    permission_state,
+    vision_ui_state,
+)
 
 
 class TestRelayCodec(unittest.TestCase):
@@ -45,6 +52,34 @@ class TestRelayCodec(unittest.TestCase):
         got_meta, got_jpeg = dec
         self.assertEqual(got_meta, meta)
         self.assertEqual(got_jpeg, jpeg)
+
+    def test_media_frame_keypoints_roundtrip(self) -> None:
+        face5 = [[100.5, 80.2, 0.951], [140.5, 80.4, 0.951], [120.1, 102.3, 0.951], [105.0, 125.6, 0.951], [136.2, 125.8, 0.951]]
+        pose17 = [[200.0 + i * 4.0, 100.0 + i * 6.0, 0.85] for i in range(17)]
+        meta = {
+            "ts_ms": 23456,
+            "owner": relay.OWNER_PC,
+            "vision": {
+                "vision_mode": relay.VISION_DETECT,
+                "detector": "yolo26pose",
+                "state": "DETECT",
+                "frame_w": 640,
+                "frame_h": 480,
+                "boxes": [
+                    {"x": 80, "y": 60, "w": 80, "h": 90, "score": 0.95, "keypoints": face5},
+                    {"x": 190, "y": 90, "w": 120, "h": 260, "score": 0.88, "keypoints": pose17},
+                    {"x": 10, "y": 10, "w": 40, "h": 40, "score": 0.72},
+                ],
+            },
+        }
+        raw = relay.encode_media_frame(meta, b"\xff\xd8\xff\xd9")
+        dec = relay.decode_media_frame(raw)
+        self.assertIsNotNone(dec)
+        got_meta, _ = dec
+        boxes = got_meta["vision"]["boxes"]
+        self.assertEqual(boxes[0]["keypoints"], face5)
+        self.assertEqual(boxes[1]["keypoints"], pose17)
+        self.assertNotIn("keypoints", boxes[2])
 
     def test_go_relay_contract_sync(self) -> None:
         """校验 host/desktop/relay.py 与 Go pkg/relay 源码中的线缆常量及 JSON 字段保持一致。"""
@@ -96,11 +131,13 @@ class TestRelayCodec(unittest.TestCase):
         rsp_keys = go_struct_json_keys(ctl_go, "AgentRsp")
         meta_keys = go_struct_json_keys(med_go, "FrameMeta")
         vis_keys = go_struct_json_keys(med_go, "VisionMeta")
+        box_keys = go_struct_json_keys(med_go, "VisionBox")
 
         self.assertTrue({"op", "want_video", "jpeg_quality", "owner", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= cmd_keys)
         self.assertTrue({"ok", "error", "owner", "has_vision", "has_detector", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= rsp_keys)
         self.assertEqual(meta_keys, {"ts_ms", "owner", "telemetry", "vision"})
         self.assertTrue({"vision_mode", "detector", "track_mode", "state", "frame_w", "frame_h", "fps", "infer_ms", "boxes", "target_throttle", "target_turn", "target_pitch", "target_yaw"} <= vis_keys)
+        self.assertEqual(box_keys, {"x", "y", "w", "h", "score", "keypoints"})
 
     def test_parse_endpoint(self) -> None:
         self.assertEqual(parse_endpoint("/dev/ttyUSB0"), ("serial", "/dev/ttyUSB0"))
@@ -243,6 +280,164 @@ class TestUDPClientLoopback(unittest.TestCase):
             stop.set()
             th.join(timeout=1.0)
             srv.close()
+
+
+class TestDesktopUIHelpers(unittest.TestCase):
+    def test_filter_keypoints_face5_and_anomalies(self) -> None:
+        raw = [
+            [10.0, 20.0, 0.9],               # valid
+            [float("nan"), 20.0, 0.9],       # NaN -> None
+            [641.0, 20.0, 0.9],              # out of bounds -> None
+            [10.0, 20.0, 0.0],               # below 1e-6 -> None
+            [True, 20.0, 0.9],               # bool -> None
+        ]
+        kind, pts = filter_keypoints(raw, 640, 480)
+        self.assertEqual(kind, "face5")
+        self.assertEqual(len(pts), 5)
+        self.assertEqual(pts[0], (10.0, 20.0, 0.9))
+        self.assertEqual(pts[1:], [None, None, None, None])
+
+    def test_filter_keypoints_coco17_and_invalid_lengths(self) -> None:
+        raw = [[100.0 + i, 50.0 + i, 0.8] for i in range(17)]
+        raw[1] = [101.0, 51.0, 0.29]            # below 0.30 -> None
+        raw[2] = [float("inf"), 52.0, 0.9]      # Inf -> None
+        raw[3] = [-0.1, 53.0, 0.9]              # negative coord -> None
+        raw[4] = [104.0, 480.5, 0.9]            # > frame_h -> None
+        raw[5] = [105.0, 55.0]                  # short tuple -> None
+        kind, pts = filter_keypoints(raw, 640, 480)
+        self.assertEqual(kind, "coco17")
+        self.assertEqual(len(pts), 17)
+        self.assertIsNotNone(pts[0])
+        for idx in (1, 2, 3, 4, 5):
+            self.assertIsNone(pts[idx])
+        self.assertIsNotNone(pts[16])
+
+        for bad in (None, [], [[1, 2, 0.9]] * 3, [[1, 2, 0.9]] * 16, [[1, 2, 0.9]] * 18):
+            self.assertEqual(filter_keypoints(bad, 640, 480), ("", []))
+        self.assertEqual(filter_keypoints(raw, 0, 480), ("", []))
+
+    def test_build_port_options_presets_dedup_and_priority(self) -> None:
+        # 无物理串口时保留默认 UDP 预置并默认选中
+        opts, sel = build_port_options([])
+        self.assertEqual(opts, list(DEFAULT_UDP_PRESETS))
+        self.assertEqual(sel, DEFAULT_UDP_PRESETS[0])
+
+        # 物理串口 + 记忆地址 + 默认预置去重保序，记忆地址优先于首个串口
+        opts, sel = build_port_options(
+            ["/dev/ttyUSB0", "/dev/ttyUSB0"],
+            last_port="udp://192.168.1.50:9000",
+        )
+        self.assertEqual(opts, ["/dev/ttyUSB0", "udp://192.168.1.50:9000", "udp://127.0.0.1:9000"])
+        self.assertEqual(sel, "udp://192.168.1.50:9000")
+
+        # CLI/当前输入 prefer 优先于记忆地址，且重复项不重复加入
+        opts, sel = build_port_options(
+            ["/dev/ttyUSB0"],
+            prefer="udp://10.0.0.8:9000",
+            last_port="udp://127.0.0.1:9000",
+        )
+        self.assertEqual(opts, ["/dev/ttyUSB0", "udp://127.0.0.1:9000", "udp://10.0.0.8:9000"])
+        self.assertEqual(sel, "udp://10.0.0.8:9000")
+
+    def test_vision_ui_state_matrix(self) -> None:
+        # 串口 / Demo / 未连接：无视觉流，不锁定
+        s_serial = vision_ui_state({"connected": True, "is_udp": False, "agent": {"owner": "vision", "has_vision": True}})
+        self.assertFalse(s_serial["is_udp"])
+        self.assertFalse(s_serial["can_stream"])
+        self.assertFalse(s_serial["vision_owned"])
+
+        s_disc = vision_ui_state({"connected": False, "is_udp": True, "agent": {"owner": "vision", "has_vision": True}})
+        self.assertFalse(s_disc["is_udp"])
+        self.assertFalse(s_disc["vision_owned"])
+
+        # UDP 纯中继（无摄像头插件）
+        s_relay = vision_ui_state({"connected": True, "is_udp": True, "agent": {"owner": "pc", "has_vision": False}})
+        self.assertTrue(s_relay["is_udp"])
+        self.assertFalse(s_relay["can_stream"])
+        self.assertFalse(s_relay["can_detect"])
+        self.assertFalse(s_relay["vision_owned"])
+
+        # UDP 有视觉但无模型（has_detector=False）：仅 STREAM 可用
+        s_nodet = vision_ui_state({
+            "connected": True,
+            "is_udp": True,
+            "agent": {"owner": "pc", "has_vision": True, "has_detector": False},
+        })
+        self.assertTrue(s_nodet["can_stream"])
+        self.assertFalse(s_nodet["can_detect"])
+        self.assertEqual(s_nodet["vision_mode"], "stream")
+        self.assertFalse(s_nodet["vision_owned"])
+
+        # UDP 完整模型 + TRACK / OwnerVision：触发视觉接管锁定
+        s_track = vision_ui_state({
+            "connected": True,
+            "is_udp": True,
+            "agent": {"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track", "track_mode": "cascade"},
+        })
+        self.assertTrue(s_track["can_stream"])
+        self.assertTrue(s_track["can_detect"])
+        self.assertEqual(s_track["vision_mode"], "track")
+        self.assertEqual(s_track["track_mode"], "cascade")
+        self.assertTrue(s_track["vision_owned"])
+
+        # 仅 vision_mode == "track" 也视为 vision_owned
+        s_track_only = vision_ui_state({
+            "connected": True,
+            "is_udp": True,
+            "agent": {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "track"},
+        })
+        self.assertTrue(s_track_only["vision_owned"])
+
+    def test_permission_state_with_owner_vision_and_failsafe(self) -> None:
+        def make_snap(**overrides):
+            tel = {
+                "mode": 3,
+                "mode_name": "Offboard",
+                "armed": True,
+                "failsafe": False,
+            }
+            tel.update(overrides.pop("telemetry", {}))
+            base = {
+                "connected": True,
+                "is_udp": False,
+                "uart_drive": True,
+                "agent": None,
+                "telemetry": tel,
+            }
+            base.update(overrides)
+            return base
+
+        # 1. 未连接
+        lvl, _, drive_ok, tune_ok = permission_state(make_snap(connected=False))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("off", False, False))
+
+        # 2. 串口 Offboard + Armed + uart_drive -> PERM_DRIVE
+        lvl, _, drive_ok, tune_ok = permission_state(make_snap())
+        self.assertEqual((lvl, drive_ok, tune_ok), ("ok", True, True))
+
+        # 3. UDP OwnerVision / TRACK -> 锁定 PC 驾驶，drive_ok=False
+        lvl, txt, drive_ok, tune_ok = permission_state(make_snap(
+            is_udp=True,
+            agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
+        ))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, True))
+        self.assertIn("VISION", txt)
+
+        # 4. Failsafe 优先级高于 OwnerVision
+        lvl, txt, drive_ok, tune_ok = permission_state(make_snap(
+            is_udp=True,
+            agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
+            telemetry={"armed": False, "failsafe": True},
+        ))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, True))
+        self.assertIn("FAILSAFE", txt)
+
+        # 5. UDP PC 接管（DETECT）恢复正常 PERM_DRIVE
+        lvl, _, drive_ok, tune_ok = permission_state(make_snap(
+            is_udp=True,
+            agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
+        ))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("ok", True, True))
 
 
 if __name__ == "__main__":

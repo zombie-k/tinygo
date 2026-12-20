@@ -13,7 +13,8 @@ host/desktop/relay.py — 与 Go 端 pkg/relay 完全对齐的 Python 中继 UDP
 
 MEDIA_FRAME 逻辑载荷：
   [0..3]         metaLen (uint32 BE)
-  [4..4+metaLen] JSON Meta (UTF-8)
+  [4..4+metaLen] JSON Meta (UTF-8)；其中 vision.boxes[*] 可选 keypoints: [[x, y, conf], ...]
+                 （原图像素坐标 1 位小数 / 置信度 3 位小数，无关键点模型省略该键）
   [4+metaLen..]  原始 JPEG 字节（无摄像头时长度为 0）
 """
 from __future__ import annotations
