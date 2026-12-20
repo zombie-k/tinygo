@@ -1,8 +1,8 @@
-# 硬件说明（AkeMan / Arcade PCB V2）
+# 硬件说明（AkeMan / Arcade / Follow PCB V2）
 
-- 日期：2026-11-23（审计修复后同步）
+- 日期：2026-12-20（固件统一重构后同步）
 - MCU：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
-- 引脚真相：`firmware/board/board.go`（`Akeman` / `Arcade`）
+- 引脚真相：`firmware/board/board.go`（唯一主表 `board.PCB`，兼容别名 `board.Akeman`）
 - 本文状态：与当前代码核对；**实车接线/电气未逐项验证**
 
 > 旧副本 `legacy/pkg/board/pcbv2.go` 只是历史归档，**不是**生产路径；
@@ -10,25 +10,23 @@
 
 ---
 
-## 1. 两车差异总览
+## 1. 四车配置差异总览
 
-两车使用同一 PCB V2 家族、同一 MCU 和绝大多数引脚，差异仅：
+四套生产固件共用同一 PCB V2 家族、同一 MCU 与 `board.PCB` 引脚表，通过各入口编译期常量 `control.Caps` 静态裁剪外设，差异仅：
 
-| 项目 | AkeMan | Arcade |
-|------|--------|--------|
-| Tracking5 | **PC14** | **PC14** |
-| 前向 IR | 左 PC15 / 右 PB1，已启用 | 引脚定义存在，但固件不配置/不读取 |
-| MPU6050 | 0x68，已启用 | 不安装/不使用 |
-| 转向舵机 | PCA9685 ch0，已启用 | 不使用 ch0（`HasSteeringServo=false`） |
-| 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 |
-| 默认模式 | Manual | Line |
-| Auto 避障 | 支持 | 不支持（`AllowAuto=false`） |
-| 固件入口 | `firmware/app/akeman` | `firmware/app/arcade` |
+| 项目 | AkeMan (`akeman`) | Arcade 编码器版 (`arcade/enc`) | Arcade TT 版 (`arcade/tt`) | Follow (`follow`) |
+|------|-------------------|-------------------------------|----------------------------|-------------------|
+| Tracking5 | **PC14** | **PC14** | **PC14** | 不启用（`!CAP_LINE`） |
+| 前向 IR | 左 PC15 / 右 PB1，启用 | 不配置/不读取 | 启用 | 启用（限速 0 急停） |
+| MPU6050 | 0x68，启用 | 不安装/不链接（DCE） | 0x68，启用（航向保持 PID） | 不安装/不链接（DCE） |
+| 编码器 TIM2/3 | 启用（闭环） | 启用（闭环） | 不安装/不链接（开环斜坡） | 启用（闭环） |
+| 转向 / 云台舵机 | ch0 前轮转向（`CAP_STEER_SERVO`） | 不使用 ch0 | 不使用 ch0 | ch3 俯仰 + ch2 水平（`CAP_GIMBAL`） |
+| 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | PCA9685 ch1 | PCA9685 ch1 |
+| 默认模式 / 转向策略 | `MODE_RC` / `STEER_ACKERMANN`（可 `R2` 切 `AR`） | `MODE_RC` / `STEER_ARCADE` | `MODE_RC` / `STEER_ARCADE` | `MODE_RC` / `STEER_ARCADE` |
+| Auto 避障 | 支持（`CAP_AUTO_AVOID`） | 不支持（DCE） | 支持（`CAP_AUTO_AVOID`） | 不支持（DCE） |
+| 固件入口 | `firmware/app/akeman` | `firmware/app/arcade/enc` | `firmware/app/arcade/tt` | `firmware/app/follow` |
 
-其余引脚、电机、编码器、超声、PS2、OLED、I2C、UART 相同。若 Arcade 实物
-确实安装了 ch0 转向舵机，需要改 `firmware/app/arcade/config.go` 的
-`HasSteeringServo`/`Chassis` 并在 `firmware/app/arcade/main.go` 的 `AppSpec` 中开启 ch0 写入（共享外设实现在 `firmware/internal/apprun/peripherals.go`，开放问题
-OI-01）；当前固件不会驱动它。
+其余引脚、电机、超声、PS2、OLED、I2C、UART 相同。若某差速变体实物确实安装了 ch0 前轮转向舵机，只需在其 `config.go` 的 `caps` 中启用 `CAP_STEER_SERVO` 并补齐 `Servo` 标定与 `SteeringServoChan` 即可。
 
 ## 2. MCU、调试与启动指示
 
@@ -90,9 +88,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | 转向舵机 | PCA9685 ch0 | 不使用 | 仅 AkeMan；1.166–1.833ms + trim |
 | 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | 两车都用 |
 
-注意：`board.Arcade` 结构体里仍保留 `IRLeft/IRRight` 字段（同一 PCB
-布局），但 `firmware/internal/apprun/peripherals.go` 按 Arcade 的 `AppSpec` 不配置也不读取它们，遥测 IR
-掩码恒 0。不要因为看到引脚定义就认为 Arcade 有 IR。
+注意：`board.PCB` 结构体包含全板引脚定义（含 `IRLeft/IRRight`），但 `firmware/internal/apprun/peripherals.go` 按各入口编译期常量 `caps` 裁剪：未置位 `CAP_IR` 的 `arcade/enc` 不会配置也不读取这两路引脚，遥测 IR 掩码恒 0。
 
 ## 4. I2C1 总线
 
@@ -229,7 +225,7 @@ goroutine 只解析字节并入 mailbox。
 ### 8.2 声呐舵机（两车 ch1）
 
 - 逻辑角 `0..180`，**90° = 车头正前**；按车在 `config.go` 通过 `AppSpec.SonarServoTrimNs` 配置中位微调（线性平移 `AngleToPulseNs(angle) + TrimNs` 并夹紧在 `0.5–2.5ms`，当前实车标定 `+50µs` 使 `90° = 1550µs`）。
-- Manual：RY 摇杆 `(RY+100)*180/200`（LY 控制油门），±90 对应约 9..171°。
+- Manual（`MODE_RC`）：右摇杆水平轴 `RX` 控制声呐水平扫角 `(100-RX)*180/200`（左推看左 `180°`、居中 `90°`、右推看右 `0°`，与 `avoidScanAngles` 坐标系一致），`±90` 对应约 `171°..9°`；`RY` 留空为安全 no-op。
 - Line：保持 90°。
 - Auto（AkeMan）：扫描角 `[180,135,45,0]`（左 90/左 45/右 45/右 90）；
   退出/失联回 90°。
@@ -286,7 +282,7 @@ goroutine 只解析字节并入 mailbox。
 - 标定：线放 Tracking1 下，OLED 行 4（0 起，物理第 5 行）的
   `E:`（AkeMan）/`Trk:`（Arcade）应为负且车向左修正；否则先改
   `LineOrder`，不要改 PID 符号。
-- **Tracking5 统一为 PC14**：`board.Akeman` 与 `board.Arcade` 引脚一致。
+- **Tracking5 统一为 PC14**：全车统一引用 `board.PCB`（兼容别名 `board.Akeman`）。
 
 ## 12. PS2 手柄
 
@@ -308,7 +304,7 @@ goroutine 只解析字节并入 mailbox。
   armed 时绝不重配置，避免长阻塞拖垮 10ms 环。
 - 摇杆原始 0..255，中心 128，死区 118..138 → 0；映射
   `(raw-128)*90/128`，所以满杆约 ±90（不是 ±100）。硬件层对 `LY` 与 `RY` 均取反，
-  前推为正（`LY` 控制油门，`RY` 控制声呐舵机）。
+  前推为正（`LY` 控制底盘油门，`LX` 控制底盘转向，`RX` 控制声呐水平扫角，`RY`/`L3`/`R3` 为安全 no-op）。
 - 未接手柄不算 failsafe；UI 显示 `DISARMED`。重新连接后必须按 START
   （非 Link）才能 arm。
 - 手柄类型由 0x45 查询的原始字节映射：`DS2_DualShock2=0x03`、
@@ -392,6 +388,6 @@ goroutine 只解析字节并入 mailbox。
 |------|--------|----------|
 | 3 | 云台俯仰舵机（Pitch） | `CMD_STEERING_ANGLE` / `CMD_STEERING_GIMBAL`，行程 `[15°, 175°]`（脉宽限位自动联动） |
 | 2 | 云台水平舵机（Yaw） | `CMD_STEERING_GIMBAL`（二维云台主动追踪），行程 `[10°, 170°]`，`YAW_INVERT=true` |
-| 1 | 超声扫描舵机 | RC 模式由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持 `CMD_SONAR_SET_SERVO` / `CMD_SONAR_SET_PULSE` |
+| 1 | 超声扫描舵机 | RC 模式由 PS2 右摇杆 `RX` 水平扫角驱动（左推 180°..右推 0°），Offboard/未武装下支持 `CMD_SONAR_SET_SERVO` / `CMD_SONAR_SET_PULSE` |
 
 舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md) 与 [`vision-design.md`](vision-design.md)。

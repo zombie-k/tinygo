@@ -46,7 +46,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// ==================== 车型参数区（默认对齐 firmware/app/tt） ====================
+// ==================== 车型参数区（默认对齐 firmware/app/arcade/tt） ====================
 
 // 电机极性标定：对齐 tt/config.go。
 var motorCalib = motor.Calib{
@@ -409,7 +409,11 @@ func main() {
 					phase = phaseSettling
 				}
 			} else {
-				l, r := control.TankMix(speedPct, turnLeft)
+				turn := speedPct
+				if turnLeft {
+					turn = -turn
+				}
+				l, r := control.ArcadeMix(0, turn)
 				m.SetSpeed(l, r)
 			}
 

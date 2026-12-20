@@ -1,7 +1,9 @@
-// 本文件是 TT 两轮车的整车标定与 tick 分频常量：差速混控、开环油门、
-// 循迹 PID、避障阈值/超时以及 PS2/Link 安全参数。
-// 单位：速度/转向为百分比，舵机脉宽 ns，距离 mm，角度 0.01°，时间 ms；
-// PID 增益 ×1000。引脚与 AkeMan 同一自研 PCB（Tracking5=PC14）。
+//go:build tinygo
+
+// 本文件是 Arcade TT 两轮马达版（arcade/tt）的整车标定：差速混控、开环油门、
+// 循迹 PID、避障阈值/超时、IMU 航向保持以及 PS2/Offboard 安全参数。
+// 单位：速度/转向为百分比，距离 mm，角度 0.01°，时间 ms；PID 增益 ×1000。
+// 引脚与 AkeMan 同一自研 PCB（Tracking5=PC14）。
 
 package main
 
@@ -11,23 +13,22 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 )
 
-// cfg 是 TT 的整车标定。它是一个纯值：control 包不猜默认值。
-//
-// TT 与 AkeMan 共用 PCB，但机械是两轮 TT 马达、无编码器、无前轮转向舵机：
-// 差速混控 + 开环 PWM；保留 IR/MPU/扫描声呐，因此开放 RC、AutoLine、AutoAvoid、Offboard。
+const caps control.Caps = control.CAP_IMU |
+	control.CAP_LINE |
+	control.CAP_IR |
+	control.CAP_SONAR_SERVO |
+	control.CAP_AUTO_AVOID |
+	control.CAP_OFFBOARD
+
+// cfg 是 arcade/tt 的整车标定：两轮 TT 马达、无编码器、无前轮转向舵机，
+// 差速混控 + 开环 PWM；保留 IR/MPU/扫描声呐，开放 RC / AutoLine / AutoAvoid / Offboard。
 var cfg = control.Config{
-	DefaultMode:      control.MODE_RC,        // 上电手动，操作员显式武装
-	Chassis:          control.CHASSIS_ARCADE, // 差速：left=throttle+turn
-	AllowAuto:        true,                   // 有 IR/IMU，支持自动避障
-	AllowLink:        true,
-	HasSteeringServo: false, // 无前轮转向；PCA9685 只扫超声舵机
-	HasIMU:           true,
-	HasEncoders:      false, // 无正交编码器，禁止上位机开启闭环
-	HasSonarServo:    true,
+	DefaultMode:  control.MODE_RC,      // 上电手动，操作员显式武装
+	Caps:         caps,                 // 差速开环 + IMU/IR/循迹/避障/声呐/Offboard
+	DefaultSteer: control.STEER_ARCADE, // 差速：left=throttle+turn
 
 	MaxLevel:        90,  // 速度档上限 90%
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益 100%
-	// Servo 留零值：无转向舵机，TurnPulseNs 不会被 io 调用写通道。
 	Servo:           control.ServoConfig{},
 	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
@@ -36,9 +37,7 @@ var cfg = control.Config{
 	ScanSettleMs:              250,
 	AvoidCooldownMs:           300,
 	AvoidPrefer45HysteresisMM: 100,
-	AvoidTurnMode:             control.AVOID_TURN_TANK, // 原地坦克转，不依赖转向舵机
-	TankTurnSpeedPct:          25,                      // 实车 turn_calib 标定：25% + 120ms 刹车，45°/90° 过冲均约 13°
-	ArcTurnThrottlePct:        60,
+	TankTurnSpeedPct:          25,   // 实车 turn_calib 标定：25% + 120ms 刹车，45°/90° 过冲均约 13°
 	Turn45TimeoutMs:           900,  // 实测 ~350ms，留足 2.5× 兜底余量
 	Turn90TimeoutMs:           1400, // 实测 ~580ms
 	Turn180TimeoutMs:          2400, // 实测 ~1050ms
@@ -61,11 +60,10 @@ var cfg = control.Config{
 	LostLinePolicy:  control.LOST_LINE_SEARCH_THEN_STOP,
 	LineOrder:       control.LINE_TRACKING1_LEFTMOST,
 
-	// TT 马达无编码器：默认开环，目标轮速百分比直通为 PWM。
-	// 仍保留 SpeedConfig 结构，便于日后加霍尔/编码器时只改 Enabled 与标定。
+	// TT 马达无编码器：默认开环，仅启用 10ms 斜坡限幅护流并压低航向纠偏滞后。
 	Speed: control.SpeedConfig{
 		Enabled:         false,
-		MaxPulsesL:      1, // 占位；Enabled=false 时不参与计算
+		MaxPulsesL:      1,
 		MaxPulsesR:      1,
 		EncoderSignL:    1,
 		EncoderSignR:    1,
@@ -73,7 +71,7 @@ var cfg = control.Config{
 		Kp:              0,
 		Ki:              0,
 		Kd:              0,
-		SlewLimit:       6, // 开环斜坡限幅：每 10ms 最多变 6%（等价原 30%/50ms 起步护流，但将航向 PWM 滞后由 50ms 降至 10ms）
+		SlewLimit:       6, // 每 10ms 最多变 6%（等价原 30%/50ms 起步护流，航向 PWM 滞后由 50ms 降至 10ms）
 		StallPWM:        100,
 		StallCycles:     255,
 		ControlPeriodMs: 10,
@@ -83,12 +81,11 @@ var cfg = control.Config{
 	LinkTimeoutMs:  500,
 }
 
-// pins 与 AkeMan/Arcade 同一自研 PCB（Tracking5=PC14）。
-var pins = board.Akeman
+// pins 与全车共用自研 PCB（Tracking5=PC14）。
+var pins = board.PCB
 
 const (
-	// SONAR_SERVO_CHANNEL 是 HC-SR04 扫描舵机的 PCA9685 通道。
-	// 通道 0 在 TT 上不接前轮转向舵机，io 不写该通道。
+	// SONAR_SERVO_CHANNEL 是 HC-SR04 扫描舵机的 PCA9685 通道（ch0 不接转向舵机）。
 	SONAR_SERVO_CHANNEL uint8 = 1
 	// SONAR_SERVO_TRIM_NS 是声呐扫描舵机机械中位微调（ns，当前 +50µs 使 90°=1550µs）。
 	SONAR_SERVO_TRIM_NS int32 = 50_000

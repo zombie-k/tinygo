@@ -27,7 +27,7 @@ const (
 )
 
 func main() {
-	pins := board.Akeman // Arcade 用 board.Arcade，ch0 不安装
+	pins := board.Akeman // 全车共用 board.PCB；Arcade 无前轮转向 ch0
 	board.DisableJTAG()
 	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	pins.LED.High()

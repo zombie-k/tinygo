@@ -1,10 +1,6 @@
-package main
+package control
 
-import (
-	"testing"
-
-	"github.com/zombie-k/tinygo/firmware/control"
-)
+import "testing"
 
 func testGimbalCfg() GimbalConfig {
 	return GimbalConfig{
@@ -21,23 +17,20 @@ func testGimbalCfg() GimbalConfig {
 
 func TestGimbalSlewAndTrim(t *testing.T) {
 	cfg := testGimbalCfg()
-	g := NewGimbal(cfg)
+	g := NewGimbalState(cfg)
 
-	// 设置超界目标角，应先被机械限位夹紧到 125 / 30
 	g.SetTargetPitch(170, cfg)
 	g.SetTargetYaw(10, cfg)
 	if g.TargetPitch != 125 || g.TargetYaw != 30 {
 		t.Fatalf("clamped targets = (%d,%d), want (125,30)", g.TargetPitch, g.TargetYaw)
 	}
 
-	// 单拍最多移动 1°，输出叠加 Trim（Pitch -3, Yaw +4）
 	pOut, yOut := g.Step(cfg)
 	if g.CurPitch != 91 || g.CurYaw != 89 || pOut != 88 || yOut != 93 {
 		t.Fatalf("step 1 got cur=(%d,%d) out=(%d,%d), want cur=(91,89) out=(88,93)",
 			g.CurPitch, g.CurYaw, pOut, yOut)
 	}
 
-	// 推进 80 拍后应到达目标端点并稳定
 	for i := 0; i < 80; i++ {
 		pOut, yOut = g.Step(cfg)
 	}
@@ -45,45 +38,42 @@ func TestGimbalSlewAndTrim(t *testing.T) {
 		t.Fatalf("settled got cur=(%d,%d) out=(%d,%d)", g.CurPitch, g.CurYaw, pOut, yOut)
 	}
 
-	// Center() 回中时不得瞬间跳变回 90°，必须每拍平滑靠近
 	g.Center(cfg)
-	pOut, yOut = g.Step(cfg)
+	_, _ = g.Step(cfg)
 	if g.CurPitch != 124 || g.CurYaw != 31 {
 		t.Fatalf("center must slew smoothly, got cur=(%d,%d)", g.CurPitch, g.CurYaw)
 	}
-	_ = pOut
-	_ = yOut
 }
 
 func TestGimbalManualPS2Control(t *testing.T) {
 	cfg := testGimbalCfg()
-	g := NewGimbal(cfg)
+	g := NewGimbalState(cfg)
 
 	// 1. 按下 Up + Right 首拍立即步进 1°
-	g.UpdateManual(control.BTN_PAD_UP|control.BTN_PAD_RIGHT, control.BTN_PAD_UP|control.BTN_PAD_RIGHT, cfg)
+	g.UpdateManual(BTN_PAD_UP|BTN_PAD_RIGHT, BTN_PAD_UP|BTN_PAD_RIGHT, cfg)
 	if g.TargetPitch != 89 || g.TargetYaw != 91 {
 		t.Fatalf("first press got (%d,%d), want (89,91)", g.TargetPitch, g.TargetYaw)
 	}
 
 	// 2. 持续按住第 1 拍分频跳过，第 2 拍再步进 1°
-	g.UpdateManual(control.BTN_PAD_UP|control.BTN_PAD_RIGHT, 0, cfg)
+	g.UpdateManual(BTN_PAD_UP|BTN_PAD_RIGHT, 0, cfg)
 	if g.TargetPitch != 89 || g.TargetYaw != 91 {
 		t.Fatalf("divider tick 1 should hold, got (%d,%d)", g.TargetPitch, g.TargetYaw)
 	}
-	g.UpdateManual(control.BTN_PAD_UP|control.BTN_PAD_RIGHT, 0, cfg)
+	g.UpdateManual(BTN_PAD_UP|BTN_PAD_RIGHT, 0, cfg)
 	if g.TargetPitch != 88 || g.TargetYaw != 92 {
 		t.Fatalf("divider tick 2 got (%d,%d), want (88,92)", g.TargetPitch, g.TargetYaw)
 	}
 
-	// 3. 松开按键后不得覆盖上位机设置的目标角
+	// 3. 松开按键后不得覆盖上位机设置的目标角；R3（实机无此按键）保持安全 no-op
 	g.SetTargetYaw(120, cfg)
-	g.UpdateManual(0, 0, cfg)
+	g.UpdateManual(BTN_R3, BTN_R3, cfg)
 	if g.TargetYaw != 120 {
-		t.Fatalf("idle manual overwrote host target: %d", g.TargetYaw)
+		t.Fatalf("R3 must be no-op, overwrote yaw: %d", g.TargetYaw)
 	}
 
 	// 4. 按下 Circle 一键回中 90°
-	g.UpdateManual(control.BTN_CIRCLE, control.BTN_CIRCLE, cfg)
+	g.UpdateManual(BTN_CIRCLE, BTN_CIRCLE, cfg)
 	if g.TargetPitch != 90 || g.TargetYaw != 90 {
 		t.Fatalf("circle center got (%d,%d), want (90,90)", g.TargetPitch, g.TargetYaw)
 	}
@@ -94,9 +84,8 @@ func TestGimbalInvertHardwareOutput(t *testing.T) {
 	cfg.PitchTrim = 0
 	cfg.YawTrim = 0
 	cfg.YawInvert = true
-	g := NewGimbal(cfg)
+	g := NewGimbalState(cfg)
 
-	// 逻辑目标向右转到 110°（>90°），倒装舵机物理输出应减小到 180 - 110 = 70°
 	g.SetTargetYaw(110, cfg)
 	var yOut int
 	for i := 0; i < 25; i++ {
@@ -114,7 +103,7 @@ func TestGimbalCustomCenter(t *testing.T) {
 	cfg.PitchTrim = 0
 	cfg.YawTrim = 0
 
-	g := NewGimbal(cfg)
+	g := NewGimbalState(cfg)
 	if g.CurPitch != 80 || g.TargetPitch != 80 || g.CurYaw != 90 || g.TargetYaw != 90 {
 		t.Fatalf("init custom center got cur=(%d,%d) target=(%d,%d), want (80,90)",
 			g.CurPitch, g.CurYaw, g.TargetPitch, g.TargetYaw)
@@ -126,7 +115,7 @@ func TestGimbalCustomCenter(t *testing.T) {
 		g.Step(cfg)
 	}
 
-	g.UpdateManual(control.BTN_CIRCLE, control.BTN_CIRCLE, cfg)
+	g.UpdateManual(BTN_CIRCLE, BTN_CIRCLE, cfg)
 	if g.TargetPitch != 80 || g.TargetYaw != 90 {
 		t.Fatalf("circle custom center got (%d,%d), want (80,90)", g.TargetPitch, g.TargetYaw)
 	}
@@ -135,5 +124,58 @@ func TestGimbalCustomCenter(t *testing.T) {
 	}
 	if g.CurPitch != 80 || g.CurYaw != 90 {
 		t.Fatalf("settled custom center got (%d,%d), want (80,90)", g.CurPitch, g.CurYaw)
+	}
+}
+
+// 验证 P0-4 修复：云台手动十字键在 10ms 拍（无需 Attempted）正常步进，且 SELECT 同拍严格压过十字键并回中。
+func TestGimbalInUpdateRateAndSelectPriority(t *testing.T) {
+	cfg := Config{
+		DefaultMode: MODE_RC,
+		Caps:        CAP_GIMBAL | CAP_OFFBOARD,
+		MaxLevel:    90,
+		Gimbal: GimbalConfig{
+			PitchMin:        15,
+			PitchMax:        175,
+			PitchCenter:     80,
+			YawMin:          10,
+			YawMax:          170,
+			YawCenter:       90,
+			SlewDegPerTick:  2,
+			ManualStepTicks: 1,
+		},
+	}
+	st := NewState(cfg)
+
+	// 1. 连续 5 个 10ms 拍按住 Up（仅第 1 拍 Attempted=true，后 4 拍 Attempted=false）：应每拍步进 1°
+	for i := 0; i < 5; i++ {
+		in := Inputs{
+			PS2: PS2Input{
+				Attempted: i == 0,
+				Present:   true,
+				Buttons:   BTN_PAD_UP,
+				Pressed:   0,
+			},
+		}
+		if i == 0 {
+			in.PS2.Pressed = BTN_PAD_UP
+		}
+		f := Update(&st, in, cfg, int64(i*10))
+		if f.GimbalPitch < 0 || f.GimbalYaw < 0 {
+			t.Fatalf("gimbal output missing: %+v", f)
+		}
+	}
+	if st.Gimbal.TargetPitch != 75 {
+		t.Fatalf("10ms manual stepping failed: targetPitch=%d, want 75", st.Gimbal.TargetPitch)
+	}
+
+	// 2. 同拍按住 SELECT + Up：SELECT 急停必须压过十字键并将目标回中至 (80, 90)
+	f := Update(&st, Inputs{
+		PS2: PS2Input{Present: true, Buttons: BTN_SELECT | BTN_PAD_UP},
+	}, cfg, 50)
+	if f.Flags&FLAG_STOPPED == 0 {
+		t.Fatalf("expected FLAG_STOPPED: %08b", f.Flags)
+	}
+	if st.Gimbal.TargetPitch != 80 || st.Gimbal.TargetYaw != 90 {
+		t.Fatalf("SELECT must override D-Pad and center gimbal, got (%d,%d)", st.Gimbal.TargetPitch, st.Gimbal.TargetYaw)
 	}
 }

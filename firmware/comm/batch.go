@@ -51,12 +51,13 @@ const (
 // Batch 是一次 HandleBatch 调用的结果：至多 MAX_REPLIES 个响应槽、MAX_BATCH 个动作槽、
 // 本 tick 的主机输入快照，以及本批是否发生过被接受的 Stop。
 type Batch struct {
-	Replies [MAX_REPLIES]Reply // 本批生成的响应帧固定数组（末槽专供带外急停，零堆分配）
-	ReplyN  int                // Replies 中已填充的有效响应数（0..MAX_REPLIES）
-	Actions [MAX_BATCH]Action  // 本批产生的延迟硬件动作数组（急停或安全边沿跳变时不执行）
-	ActionN int                // Actions 中已填充的有效动作数（0..MAX_BATCH）
-	Stop    bool               // 本批是否收到并执行了系统/底盘急停（置位时清空驾驶与动作并抑制同拍 START）
-	Host    control.HostInput  // 本拍送入 control.Update 的上位机驾驶输入（含最新/重放的锁存指令与心跳时间戳）
+	Replies      [MAX_REPLIES]Reply // 本批生成的响应帧固定数组（末槽专供带外急停，零堆分配）
+	ReplyN       int                // Replies 中已填充的有效响应数（0..MAX_REPLIES）
+	Actions      [MAX_BATCH]Action  // 本批产生的延迟硬件动作数组（急停或安全边沿跳变时不执行）
+	ActionN      int                // Actions 中已填充的有效动作数（0..MAX_BATCH）
+	Stop         bool               // 本批是否收到并执行了系统/底盘急停（置位时清空驾驶与动作并抑制同拍 START）
+	stateChanged bool               // 本批是否发生过 SetMode/SetReady 状态跳变（拒绝同批后续延迟 Action）
+	Host         control.HostInput  // 本拍送入 control.Update 的上位机驾驶输入（含最新/重放的锁存指令与心跳时间戳）
 }
 
 // latchedDrive 在 Offboard+Armed 期间锁存最近一条被接受的驾驶帧，供无新帧的 10ms 拍持续重放。
@@ -222,6 +223,19 @@ func (b *Batch) requireTune(f *protocol.Frame, minLen uint8, supported bool, st 
 		return false
 	}
 	if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
+		b.reply(f, protocol.RESULT_BUSY)
+		return false
+	}
+	return true
+}
+
+// requireAction 校验延迟硬件动作类 PERM_TUNE 命令：若本批已发生 SetMode/SetReady 跳变，
+// 拒绝同批后续 Action（返回 RESULT_BUSY），避免回 OK 却在应用层安全边沿被丢弃。
+func (b *Batch) requireAction(f *protocol.Frame, minLen uint8, supported bool, st *control.State) bool {
+	if !b.requireTune(f, minLen, supported, st) {
+		return false
+	}
+	if b.stateChanged {
 		b.reply(f, protocol.RESULT_BUSY)
 		return false
 	}

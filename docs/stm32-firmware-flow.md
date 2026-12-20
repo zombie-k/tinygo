@@ -1,6 +1,6 @@
 # STM32 固件代码流程图与执行逻辑指南
 
-- 适用代码：`firmware/app/{akeman,arcade,tt,follow}`、`firmware/internal/apprun`、`firmware/board`、`firmware/control`、`firmware/comm`、`firmware/driver/*`
+- 适用代码：`firmware/app/{akeman,arcade/enc,arcade/tt,follow}`、`firmware/internal/apprun`、`firmware/board`、`firmware/control`、`firmware/comm`、`firmware/driver/*`
 - 文档定位：本文是 [`implementation.md`](implementation.md) 的**可视化导读与流程图 Companion**——先看本文的流程图建立全局脉络，需要查具体公式或协议字节时再跳转到 [`algorithms-and-theory.md`](algorithms-and-theory.md)、[`protocol.md`](protocol.md) 与 [`hardware.md`](hardware.md)。
 
 ---
@@ -12,20 +12,20 @@
 ```mermaid
 flowchart TB
     subgraph Apps["生产固件入口 (package main, 统一 4KB 栈 targets/bluepill-4k.json)"]
-        AK["firmware/app/akeman<br/>阿克曼 + 转向舵机 + 编码器 + MPU/IR"]
-        AR["firmware/app/arcade<br/>差速 + 编码器 (无MPU/转向)"]
-        TT["firmware/app/tt<br/>差速 TT 开环 + MPU/IR (无编码器)"]
-        FL["firmware/app/follow<br/>行人跟随差速 + 二维云台 + Offboard统一防撞门控"]
+        AK["firmware/app/akeman<br/>阿克曼/差速双策略 + 转向舵机 + 编码器 + MPU/IR"]
+        AR["firmware/app/arcade/enc<br/>差速 + 编码器 (DCE 裁剪 MPU/转向/避障/云台)"]
+        TT["firmware/app/arcade/tt<br/>差速 TT 开环 + MPU/IR (DCE 裁剪编码器/转向/云台)"]
+        FL["firmware/app/follow<br/>行人跟随差速 + 二维云台 + Offboard防撞 (DCE 裁剪 MPU/循迹/避障)"]
     end
 
     subgraph Runtime["共享运行时与板级层"]
-        RUN["firmware/internal/apprun<br/>EarlyInit / InitI2C1(SWRST自愈) / RunLoop(IWDG 2.5s)<br/>32B有界UART RX / PS2指数退避 / SonarServo / DisplayRunner / 24B遥测"]
-        BRD["firmware/board<br/>Pins引脚表 / DisableJTAG / IWDG硬件看门狗"]
+        RUN["firmware/internal/apprun<br/>EarlyInit / InitI2C1(SWRST自愈) / App.Run(caps, &spec) (IWDG 2.5s)<br/>编译期 Caps 裁剪 / 32B有界UART RX / PS2指数退避 / SonarServo / DisplayRunner / 24B遥测"]
+        BRD["firmware/board<br/>唯一引脚表 board.PCB / DisableJTAG / IWDG硬件看门狗"]
     end
 
     subgraph Pure["纯逻辑层 (无 machine 依赖, 可笔记本 go test)"]
-        COMM["firmware/comm<br/>协议帧解码分发 → 防武装劫持 + Stop-wins 批隔离"]
-        CTRL["firmware/control<br/>安全门(Arm/Stop) / 模式仲裁 / Manual / Line / Auto / Link(Offboard门控) / 速度环"]
+        COMM["firmware/comm<br/>协议帧解码分发 → 防武装劫持 + Stop-wins + 跳变拍 Action 一致性"]
+        CTRL["firmware/control<br/>安全门(Arm/Stop) / 正交转向(AK/AR) / 模式仲裁 / Manual / Line / Auto / Link / 速度环 / 二维云台"]
         PROTO["pkg/protocol<br/>AA 55 帧 / CRC-8 / 24B遥测(兼容16B) / SPSC带外急停邮箱"]
     end
 
@@ -49,7 +49,7 @@ flowchart TB
 | 资源 | 唯一所有者 | 关键注意事项 |
 |------|------------|--------------|
 | `TIM1` | TinyGo 系统节拍 (`time.Sleep` / `Now`) | 必须先执行 `scripts/patch-tinygo-f103-tick.sh` 迁出 `TIM4` |
-| `TIM2` / `TIM3` | 左编码器 (`PA0/PA1`) / 右编码器 (`PA6/PA7`) | `tt` 无编码器不占用 |
+| `TIM2` / `TIM3` | 左编码器 (`PA0/PA1`) / 右编码器 (`PA6/PA7`) | `arcade/tt` 无编码器不占用（DCE 裁剪） |
 | `TIM4` | TB6612 电机 PWM (`PB8/PB9`, 20kHz) | 切勿与未打补丁的 TinyGo 节拍冲突 |
 | `I2C1 (PB6/PB7)` | OLED (`0x3C` DMA) + PCA9685 (`0x40`) + MPU6050 (`0x68`) | 共享 400kHz 总线；控制事务经 `i2cbus.EnterControl/LeaveControl` 抢占 OLED 并等待物理 STOP/BUSY 空闲，卡死自动 `SWRST` + 9-clock 恢复 |
 | `UART1 (PA9/PA10)` | 上位机 / HC-05 蓝牙 / 树莓派 (115200 8N1) | USB-to-TTL 与蓝牙不可同时插在 `PA9/PA10` |
@@ -65,7 +65,7 @@ flowchart TD
     S1 --> S2["apprun.BootSequence()<br/>等 1s 电源稳定 → LED 闪 6 次<br/>打印开机 banner → 开启 DWT 周期计数"]
     S2 --> S3["setup() 硬件构造<br/>1. TB6612 PWM(20kHz) 并立即 Stop() + 再次 DisableJTAG<br/>2. 循迹/超声中断/红外/编码器/PS2<br/>3. apprun.InitI2C1 (9时钟解锁 + 400kHz + 注册 SWRST 运行期自愈)<br/>4. PCA9685回90° → MPU → OLED"]
     S3 --> S4["ps2Rdr.Configure()<br/>单次握手切红灯模拟模式<br/>(失败不致命，留给非 Offboard 指数退避慢恢复)"]
-    S4 --> S5{"本车是否带 MPU?<br/>(akeman / tt)"}
+    S4 --> S5{"本车是否带 MPU?<br/>(akeman / arcade/tt)"}
     S5 -- "是" --> S6["apprun.CalibrateMPU()<br/>探测健康 → 提示静止并阻塞 2s<br/>执行零偏校准 → 锁存 mpuCalibrated"]
     S5 -- "否" --> S7["跳过 MPU 校准"]
     S6 --> S7
@@ -111,24 +111,29 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    U1["1. UpdateSafety<br/>• Link: 超500ms无驱动→LinkLost退Manual<br/>• 非Link: 曾连过PS2且连丢3包→PS2Lost"] --> U2["2. handleButtons<br/>• SELECT(最高优先): 急停+退出Link<br/>• START: 切换武装并清锁存<br/>• L1/L2/R1(Square): 切Manual/Line/Auto(必解除武装)<br/>• △/×: Level ±10 (开机默认0!) / R2清零"]
-    U2 --> U3["3. 模式分支计算<br/>• Manual: LY×Level/100, LX转向, RY舵机<br/>• Line: 5路加权误差 → 真实dt变步长PID<br/>• Auto: 避障FSM (扫描+坦克转)<br/>• Link: 消费上位机锁存 Drive/Wheel"]
+    U1["1. UpdateSafety<br/>• Offboard: 超500ms无驱动→LinkLost退RC<br/>• 非Offboard: 曾连过PS2且连丢3包→PS2Lost<br/>• 同步实时 st.IMUOK"] --> U2["2. handleButtons<br/>• SELECT(最高优先): 急停+退出Offboard+云台回中<br/>• START: 切换武装并清锁存<br/>• L1/L2/R1: 切RC/AutoLine/AutoAvoid(必撤防)<br/>• R2: AK↔AR 转向策略(仅CAP_STEER_SERVO)<br/>• △/×/□: Level +10/-10/清零 / ○: 外设回中"]
+    U2 --> U3["3. 模式分支计算 (正交 mixSteer)<br/>• RC: LY×Level/100, LX转向, RX声呐水平扫角<br/>• AutoLine: 5路加权误差 → 真实dt变步长PID<br/>• AutoAvoid: 避障FSM (扫描+统一AR原地转)<br/>• Offboard: 消费上位机锁存 Drive/Wheel"]
     U3 --> U4["4. ApplySafety 出口门<br/>若 !Armed || Failsafe:<br/>强制 Left=Right=PWM=0, 声呐=90°"]
-    U4 --> U5["5. SpeedState 速度环 (50ms)<br/>• 闭环: 前馈 + 累计增量PID + 斜坡 + 死区<br/>• 开环(TT): 目标 + SlewLimit斜坡 + 死区"]
-    U5 --> U6["6. 堵转检测 (仅闭环)<br/>高PWM低脉冲超20拍→<br/>FailsafeStall + Speed.Reset() + 再次 ApplySafety 归零"]
+    U4 --> U5["5. SpeedState 速度环 + 堵转保护<br/>• 闭环(50ms): 前馈 + 增量PID + 斜坡 + 堵转锁存<br/>• 开环(10ms): 目标 + SlewLimit斜坡 + 死区"]
+    U5 --> U6["6. 二维云台 10ms 状态机 (仅 CAP_GIMBAL)<br/>• SELECT/模式切换/故障边沿优先回中<br/>• RC(!Failsafe) 十字键 10ms 分频手控 + 斜坡输出"]
 ```
 
-### PS2 手柄按键速查（实车操作必看）
+### 全车型唯一 PS2 手柄按键总表（实车操作必看）
 
-| 按键 / 摇杆 | 作用 | 常见误解说明 |
-|-------------|------|--------------|
-| `START` | 武装 / 解除武装（并清除 Failsafe 锁存） | 上电默认 `DISARMED`，必须先按 `START` |
-| `SELECT` | **最高优先级急停**（立刻停车、解除武装、退出 Link） | 任何异常随时按 `SELECT` |
-| `△` / `×` | 速度档 `Level` +10 / -10（`0..90`） | **开机 `Level=0`！不按 `△` 加档，推左摇杆 `LY` 油门永远是 0** |
-| `R2` | `Level` 一键归零 | — |
-| `L1` / `L2` / `R1`（`Square`） | 切换 `Manual` / `Line` / `Auto`（切模式必解除武装） | `Auto` 需 `AllowAuto=true`，遇障会自动扫舵机并原地坦克转 |
-| 左摇杆 `LY` / `LX` | `LY`=手动油门（前推为正，乘以 `Level/100`）；`LX`=转向（不乘 `Level`） | 前向红外触发时前进限速 30%，倒车不限 |
-| 右摇杆 `RY` | 声呐舵机 `0..180°` | 仅武装后生效；松手 `RY=0` 对应 90° 正前方 |
+> 实机 PS2 手柄无 `L3` / `R3`（与 `RY` 一律保持安全 no-op）；未装配对应外设的车型上对应按键一律安全 no-op。
+
+| 按键 / 摇杆 | 触发 | 统一功能定义 | 适用模式与安全考量 |
+|-------------|------|--------------|--------------------|
+| `SELECT` | 电平（最高优先） | **全局急停**：停车、Disarm、锁存 `FAILSAFE_DISARMED`、退出 Offboard 回 `RC`、清上位机覆盖并回中云台/声呐 | **全部模式**；压过同拍一切按键与上位机指令 |
+| `START` | 边沿 | **武装 / 撤防**（武装时清除全部故障与堵转锁存） | 非 Offboard（Offboard 强制忽略）；上电默认 `DISARMED` |
+| `LY` / `LX` | 模拟 | `LY`（前推正）底盘油门 `LY×Level/100`；`LX`（右推正）底盘转向（不乘 `Level`） | `RC` + Armed；前向 IR 限制前进，倒车不限；**开机 `Level=0` 需先按 `△` 加档** |
+| `L1` / `L2` / `R1` | 边沿 | 切换 `MODE_RC` / `MODE_AUTO_LINE`（需 `CAP_LINE`）/ `MODE_AUTO_AVOID`（需 `CAP_AUTO_AVOID`） | **全部模式**；切模式必 Disarm；无对应能力位安全 no-op |
+| `R2` | 边沿 | **切换底盘转向策略**：`STEER_ACKERMANN`（`AK`）↔ `STEER_ARCADE`（`AR`，前轮回正 90° 可原地转） | `RC` 未武装或静止（`\|LY\|<5`）；仅 `CAP_STEER_SERVO`（`akeman`）生效，其余车型 no-op |
+| `△` / `×` / `□` | 边沿 | 速度档 `Level +10` / `-10`（`0..90`）/ **`□` 一键归零（`Level=0`）** | 非 Offboard；三枚档位键集中在右四键区 |
+| `○` | 边沿 | **外设舵机一键回中**：云台回 `(PitchCenter, YawCenter)` + 声呐回 `90°` + 清上位机舵机/云台持久覆盖 | `RC`（`!Failsafe`）；未装配的轴自动跳过 |
+| 十字键 `↑↓←→` | 电平+10ms 分频 | 二维云台 Pitch 抬头/低头、Yaw 左转/右转微调（默认 20ms/° = 50°/s） | `RC`（`!Failsafe` 且非 `SELECT` 拍）；仅 `CAP_GIMBAL`（`follow`）生效 |
+| 右摇杆 `RX` | 模拟（右推正） | **声呐水平扫角 `180°(左)..90°(中)..0°(右)`**，公式 `(100-RX)×180/200` | `RC` + Armed；仅 `CAP_SONAR_SERVO` 生效 |
+| `RY` / `L3` / `R3` | — | **安全 no-op** | 实机无 `L3`/`R3`，`RY` 留空防串轴 |
 
 ---
 
@@ -215,7 +220,7 @@ stateDiagram-v2
 |----------|------------|----------------------|
 | 按 `START` 后转向正常，但推左摇杆 `LY` 油门不动 | 开机 `Level=0`，未按 `△` 加档 | `firmware/control/types.go` (`NewState`)、`manual.go` (`updateManual`) |
 | 电机一转系统延时、节拍乱套或偶发重启 | TinyGo 未打 `TIM1` 补丁，与 `TIM4` PWM 冲突 | `scripts/patch-tinygo-f103-tick.sh`、`firmware/board/board.go` |
-| PS2 响应慢、偶发乱按或无操作乱转 | 坏包校验 / 阻塞重试 / 误按 `□` 进 `Auto` | `firmware/driver/ps2/playstation.go` (`ReadGamepadFast`)、`internal/apprun/runtime.go` |
+| PS2 响应慢、偶发乱按或无操作乱转 | 坏包校验 / 阻塞重试 / 误按 `R1` 进 `AutoAvoid` | `firmware/driver/ps2/playstation.go` (`ReadGamepadFast`)、`internal/apprun/runtime.go` |
 | 舵机抖动或偶尔不响应 | OLED DMA 占总线 / 摇杆未武装 / I2C1 冲突 | `firmware/internal/apprun/runtime.go` (`SonarServo` / `DisplayRunner`)、`firmware/driver/i2cbus/bus.go` |
 | 闭环一给油就锁死停车 (`Stall`) | 编码器极性 `EncoderSign` 反了或 `MaxPulses` 未标定 | `firmware/control/speed.go` (`step`)、`firmware/app/<car>/config.go` |
 | 上位机收不到数据或乱码 | `PA9/PA10` 未交叉接 / 未共地 / 蓝牙与 USB-TTL 冲突 | `firmware/board/board.go`、`host/desktop/ground_station.py` |

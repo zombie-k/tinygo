@@ -53,7 +53,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		st.Level = level
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_SPEED_PID:
-		if !b.requireTune(f, 6, cfg.HasEncoders, st) {
+		if !b.requireTune(f, 6, cfg.Caps&control.CAP_ENCODERS != 0, st) {
 			return
 		}
 		kp, ki, kd, ok := parsePIDGains(b, f)
@@ -63,7 +63,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		st.Speed.SetPID(kp, ki, kd)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_CLOSED_LOOP:
-		if !b.requireTune(f, 1, f.Payload[0] != 1 || cfg.HasEncoders, st) {
+		if !b.requireTune(f, 1, f.Payload[0] != 1 || cfg.Caps&control.CAP_ENCODERS != 0, st) {
 			return
 		}
 		switch f.Payload[0] {
@@ -77,7 +77,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		}
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_HEADING_PI:
-		if !b.requireTune(f, 6, cfg.HasIMU, st) {
+		if !b.requireTune(f, 6, cfg.Caps&control.CAP_IMU != 0, st) {
 			return
 		}
 		kp := int32(be16(f.Payload[0:2]))
@@ -90,7 +90,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		st.SetHeadingHold(kp, ki, db)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_MAX_PULSES:
-		if !b.requireTune(f, 4, cfg.HasEncoders, st) {
+		if !b.requireTune(f, 4, cfg.Caps&control.CAP_ENCODERS != 0, st) {
 			return
 		}
 		left := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])

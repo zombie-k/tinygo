@@ -17,14 +17,30 @@ const (
 	MODE_OFFBOARD Mode = protocol.MODE_OFFBOARD
 )
 
-// ChassisKind 选择该车的驱动混控方式。
-type ChassisKind uint8
+// Caps 是编译期外设与模式能力位掩码：各固件入口以标量常量传入底座，
+// 让 TinyGo/LLVM 常量折叠并死代码消除（DCE）未装配的外设与控制律。
+type Caps uint16
 
 const (
-	// CHASSIS_ACKERMANN 阿克曼式：外侧轮保持油门，内侧轮按转向比例减速。
-	CHASSIS_ACKERMANN ChassisKind = iota
-	// CHASSIS_ARCADE 差速式：left=throttle+turn，right=throttle-turn。
-	CHASSIS_ARCADE
+	CAP_STEER_SERVO Caps = 1 << iota // 前轮转向舵机（PCA9685 ch0）
+	CAP_GIMBAL                       // 二维相机云台（PCA9685 Pitch+Yaw）
+	CAP_IMU                          // MPU6050 偏航传感器（I2C1 0x68）
+	CAP_ENCODERS                     // 左右硬件正交编码器（TIM2/TIM3 + 速度闭环）
+	CAP_LINE                         // 5 路红外循迹阵列
+	CAP_IR                           // 左右前向红外避障开关
+	CAP_SONAR_SERVO                  // 超声扫描舵机（PCA9685 ch1）
+	CAP_AUTO_AVOID                   // 自主避障 FSM
+	CAP_OFFBOARD                     // 上位机 UART Offboard 接管
+)
+
+// SteerStrategy 是运行期底盘转向策略（与物理能力 CAP_STEER_SERVO 正交）。
+type SteerStrategy uint8
+
+const (
+	// STEER_ARCADE 差速混控（ArcadeMix + 前轮回中；throttle=0 时天然退化为原地坦克转）。
+	STEER_ARCADE SteerStrategy = iota
+	// STEER_ACKERMANN 阿克曼混控（AckermannMix + 前轮打角；仅 CAP_STEER_SERVO 合法）。
+	STEER_ACKERMANN
 )
 
 // LineOrder 描述 Tracking1 在五路阵列中的物理位置。
@@ -47,16 +63,6 @@ const (
 	LOST_LINE_CONTINUE
 	// LOST_LINE_STOP 一丢线就停车。
 	LOST_LINE_STOP
-)
-
-// AvoidTurnMode 选择自动避障转向的执行方式。
-type AvoidTurnMode uint8
-
-const (
-	// AVOID_TURN_TANK 坦克转向：左右轮反向等速，舵机保持中位。
-	AVOID_TURN_TANK AvoidTurnMode = iota
-	// AVOID_TURN_ARC 弧线转向：前轮打角 + 阿克曼混控前进。
-	AVOID_TURN_ARC
 )
 
 // FailsafeReason 记录停车/失联的原因（类型别名直接指向 pkg/protocol.FailsafeReason，全仓单一真相源）。
@@ -96,30 +102,22 @@ type ServoConfig struct {
 // 零值配置只适合测试：阈值为 0 时声呐条件永不触发（IR 仍可触发），
 // 超时为 0 时对应 FSM 阶段会立刻推进。
 type Config struct {
-	DefaultMode      Mode        // 上电初始模式
-	Chassis          ChassisKind // 驱动混控方式
-	AllowAuto        bool        // 是否允许进入 AutoAvoid
-	AllowLink        bool        // 是否允许进入 Offboard
-	DisallowLine     bool        // 是否禁止进入 AutoLine（未接循迹传感器的车型如 follow 置 true）
-	HasSteeringServo bool        // 是否有转向舵机（或云台俯仰舵机）
-	HasGimbal        bool        // 是否有二维云台（支持 CMD_STEERING_GIMBAL 双轴原子角）
-	HasIMU           bool        // 是否有 MPU6050
-	HasEncoders      bool        // 是否有正交编码器（无编码器车型禁止上位机开启速度闭环/改速度环参数）
-	HasSonarServo    bool        // 是否有超声扫描舵机（无扫描舵机车型拒绝 CMD_SONAR_SET_SERVO/SET_PULSE）
+	DefaultMode  Mode          // 上电初始模式
+	Caps         Caps          // 编译期外设与模式能力位掩码
+	DefaultSteer SteerStrategy // 上电默认底盘转向策略（STEER_ACKERMANN 仅 CAP_STEER_SERVO 合法）
 
 	MaxLevel        int16 // 手动/循迹/巡航的最大速度档 [0,100]
 	SteeringGainPct int16 // 手动转向增益百分比
 	Servo           ServoConfig
-	IRThrottleLimit int16 // IR 触发时的前进限速 [0,100]
+	Gimbal          GimbalConfig // 二维云台机械限位、中位微调与平滑速率（非云台车为零值）
+	IRThrottleLimit int16        // IR 触发时的前进限速 [0,100]
 
 	ObstacleDistThresholdMM   int32 // 避障触发距离阈值（mm），等于阈值仍可通行
 	SonarValidWindowMs        int64 // 声呐读数有效期（ms），由调用方判定
 	ScanSettleMs              int64 // 扫描舵机到位后的稳定时间（ms）
 	AvoidCooldownMs           int64 // 避障结束后的冷却（ms）
 	AvoidPrefer45HysteresisMM int32 // 90° 扇区优先时允许 45° 落后的容差（mm）
-	AvoidTurnMode             AvoidTurnMode
-	TankTurnSpeedPct          int16 // 坦克转向轮速幅值
-	ArcTurnThrottlePct        int16 // 弧线转向的巡航油门
+	TankTurnSpeedPct          int16 // 避障原地差速转向轮速幅值
 	Turn45TimeoutMs           int64 // 45° 转向时间兜底（ms）
 	Turn90TimeoutMs           int64 // 90° 转向时间兜底（ms）
 	Turn180TimeoutMs          int64 // 180° 转向时间兜底（ms）
@@ -166,8 +164,8 @@ type Safety struct {
 // 上一帧以来新按下的按钮，二者都是逻辑高有效的掩码，使用 Btn* 常量。
 // Pressed 是边沿数据，必须是单 tick 脉冲：硬件层在未读到新帧的 tick 上清零。
 //
-// 摇杆值已归一化：LY 前向为正（硬件层已反转原始 Y 轴），LX 右向为正，
-// 名义范围 [-100,100]。手动模式下 RY 驱动声呐舵机。
+// 摇杆值已归一化：LY 前向为正（硬件层已反转原始 Y 轴），LX/RX 右向为正，
+// 名义范围 [-100,100]。手动模式下 RX 驱动声呐水平扫角（左推 180°..右推 0°）。
 type PS2Input struct {
 	Attempted bool   // 本 tick 是否尝试读取
 	Present   bool   // 是否读到有效帧
@@ -233,22 +231,26 @@ const (
 	// FLAG_BRAKE 建议执行器本拍施加短路制动（例如避障 Stopping 100ms 停稳阶段），
 	// 缩短惯性滑行距离；静态未武装保持期不得置位，仍走自由滑行 Stop()。
 	FLAG_BRAKE
+	// FLAG_CENTER_PERIPH 本拍 PS2 ○ 键请求外设舵机回中（清上位机舵机/云台持久覆盖）。
+	FLAG_CENTER_PERIPH
 )
 
 // DriveFrame 是一个控制 tick 的硬件无关输出。
 // Throttle/Turn 是驾驶意图；Left/Right 是最终轮速目标；PWML/PWMR 是速度环
 // 处理后的电机占空比，硬件层只按 PWM 驱动 TB6612。
 type DriveFrame struct {
-	Mode       Mode       // 本 tick 生效的模式
-	Throttle   int16      // 油门意图 [-100,100]
-	Turn       int16      // 转向意图 [-100,100]
-	Left       int16      // 左轮速度目标 [-100,100]
-	Right      int16      // 右轮速度目标 [-100,100]
-	PWML       int16      // 左轮最终 PWM [-100,100]；闭环关闭时等于 Left
-	PWMR       int16      // 右轮最终 PWM [-100,100]；闭环关闭时等于 Right
-	Steering   int16      // 转向舵机指令 [-100,100]
-	SonarAngle int16      // 声呐舵机角度 [0,180]；-1 表示保持不动（仅 Offboard）
-	Flags      FrameFlags // 显示/遥测标志
+	Mode        Mode       // 本 tick 生效的模式
+	Throttle    int16      // 油门意图 [-100,100]
+	Turn        int16      // 转向意图 [-100,100]
+	Left        int16      // 左轮速度目标 [-100,100]
+	Right       int16      // 右轮速度目标 [-100,100]
+	PWML        int16      // 左轮最终 PWM [-100,100]；闭环关闭时等于 Left
+	PWMR        int16      // 右轮最终 PWM [-100,100]；闭环关闭时等于 Right
+	Steering    int16      // 转向舵机指令 [-100,100]
+	SonarAngle  int16      // 声呐舵机角度 [0,180]；-1 表示保持不动（仅 Offboard）
+	GimbalPitch int16      // 云台俯仰物理输出角 [0,180]；-1 表示未启用云台
+	GimbalYaw   int16      // 云台水平物理输出角 [0,180]；-1 表示未启用云台
+	Flags       FrameFlags // 显示/遥测标志
 }
 
 // LineState 是循迹器跨 tick 的记忆。
@@ -309,30 +311,48 @@ type AvoidState struct {
 // State 是控制器的完整状态。Safety 内嵌，调用方可直接使用 st.Armed、
 // st.Failsafe。
 type State struct {
-	Mode  Mode  // 当前模式
-	Level int16 // 速度档 [0,MaxLevel]
+	Mode  Mode          // 当前模式
+	Steer SteerStrategy // 当前底盘转向策略（STEER_ARCADE 或 STEER_ACKERMANN）
+	Level int16         // 速度档 [0,MaxLevel]
 	Safety
-	PID                     PID        // 循迹 PID 状态
-	Line                    LineState  // 循迹记忆
-	Avoid                   AvoidState // 避障 FSM 记忆
-	Speed                   SpeedState // 编码器闭环速度环
-	PS2FailCount            uint8      // 连续 PS2 读取失败次数
-	PS2EverConnected        bool       // PS2 是否成功读过帧（区分“未接”与“掉线”）
-	TelemetryEnabled        bool       // 是否发送遥测
-	LinkStartMs             int64      // 进入 Offboard 的时间戳（ms）
-	HeadingKp               int32      // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
-	HeadingKi               int32      // 运行时 Auto 航向保持 Ki
-	HeadingDeadband         int32      // 运行时 Auto 航向保持死区（0.01°）
-	OffboardObstacleLatched bool       // Offboard 超声门控滞回锁存：触发后需退回阈值+30mm 才解除
+	IMUOK                   bool        // 运行时 IMU 健康态（由 Update 每拍从 in.IMUOK 同步，供 status/遥测统一口径）
+	PID                     PID         // 循迹 PID 状态
+	Line                    LineState   // 循迹记忆
+	Avoid                   AvoidState  // 避障 FSM 记忆
+	Speed                   SpeedState  // 编码器闭环速度环
+	Gimbal                  GimbalState // 二维云台状态（非云台车为零值）
+	PS2FailCount            uint8       // 连续 PS2 读取失败次数
+	PS2EverConnected        bool        // PS2 是否成功读过帧（区分“未接”与“掉线”）
+	TelemetryEnabled        bool        // 是否发送遥测
+	LinkStartMs             int64       // 进入 Offboard 的时间戳（ms）
+	HeadingKp               int32       // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
+	HeadingKi               int32       // 运行时 Auto 航向保持 Ki
+	HeadingDeadband         int32       // 运行时 Auto 航向保持死区（0.01°）
+	OffboardObstacleLatched bool        // Offboard 超声门控滞回锁存：触发后需退回阈值+30mm 才解除
 }
 
 // NewState 构造初始控制器状态：未武装、速度档 0、避障 Idle、遥测开启，
-// 并按 cfg 装载循迹 PID 与速度环标定。
+// 并按 cfg 装载循迹 PID、速度环与可选云台标定。
 func NewState(cfg Config) State {
+	return NewStateWithCaps(cfg, cfg.Caps)
+}
+
+// NewStateWithCaps 按编译期能力掩码 caps 构造初始控制器状态，便于 TinyGo DCE 裁剪未启用子系统。
+func NewStateWithCaps(cfg Config, caps Caps) State {
+	steer := STEER_ARCADE
+	if cfg.DefaultSteer == STEER_ACKERMANN && caps&CAP_STEER_SERVO != 0 {
+		steer = STEER_ACKERMANN
+	}
+	var gimbal GimbalState
+	if caps&CAP_GIMBAL != 0 {
+		gimbal = NewGimbalState(cfg.Gimbal)
+	}
 	return State{
 		Mode:             cfg.DefaultMode,
+		Steer:            steer,
 		PID:              NewPID(cfg.LineKp, cfg.LineKi, cfg.LineKd, cfg.LineMaxIntegral),
 		Speed:            NewSpeedState(cfg.Speed),
+		Gimbal:           gimbal,
 		TelemetryEnabled: true,
 		HeadingKp:        cfg.HeadingHoldKp,
 		HeadingKi:        cfg.HeadingHoldKi,

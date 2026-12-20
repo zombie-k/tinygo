@@ -1,7 +1,8 @@
+//go:build tinygo
+
 // Package board 是 STM32F103C8T6 自研 PCB 引脚布局的唯一真相来源。
-// 数据流：firmware/{akeman,arcade,tt} 启动时选取 Pins，交给硬件驱动；
-// 驱动层不硬编码引脚号。当前只有一种 PCB，Akeman 与 Arcade 引脚完全一致
-// （Tracking5=PC14）。
+// 数据流：firmware/app/{akeman,arcade/enc,arcade/tt,follow} 启动时选取 board.PCB，交给硬件驱动；
+// 驱动层不硬编码引脚号。全车共用同一块自研 PCB（Tracking5=PC14）。
 //
 // 定时器所有权（F103C8 仅 TIM1–TIM4，各只能有一个主人）：
 //
@@ -59,9 +60,9 @@ type Pins struct {
 	I2CSCL, I2CSDA machine.Pin
 }
 
-// Akeman 是自研 PCB 引脚表（Tracking5=PC14）。
+// PCB 是自研 PCB 唯一主引脚表（Tracking5=PC14）。
 // 注意 Tracking1..3 使用 JTAG 引脚，启动时必须先 DisableJTAG。
-var Akeman = Pins{
+var PCB = Pins{
 	UART: machine.UART1,
 	LED:  machine.LED,
 
@@ -102,8 +103,8 @@ var Akeman = Pins{
 	I2CSDA: machine.PB7,
 }
 
-// Arcade 与 Akeman 使用同一块自研 PCB，引脚完全一致。
-var Arcade = Akeman
+// Akeman 是 PCB 的兼容别名，供 firmware/examples 复用。
+var Akeman = PCB
 
 // MotorPWMTimer 是双车电机 PWM 定时器指针：&TIM4，通道映射到 PB8/PB9
 // （PWMA/PWMB）；必须传指针以匹配 TinyGo machine.TIM 内部的指针身份判断。

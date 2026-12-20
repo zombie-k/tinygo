@@ -34,8 +34,8 @@ type Params struct {
 
 	// ---- 云台俯仰（Pitch）与单目双估距 ----
 	ForwardPitch      int           // 前视俯仰角（度），默认 80
-	MinPitch          int           // 俯仰机械下限（度），默认 55
-	MaxPitch          int           // 俯仰机械上限（度），默认 125
+	MinPitch          int           // 俯仰机械下限（度），默认 15
+	MaxPitch          int           // 俯仰机械上限（度），默认 175
 	PitchStep         int           // 退化单拍最大步长（度，首帧或 dt<5ms 单测回退）
 	PitchMaxDegPerSec float64       // 俯仰最大角速度（°/s），默认 60°/s，帧率无关
 	PitchGain         float64       // 垂直误差 [-1, 1] 到俯仰角速度的连续时间比例增益（°/s），默认 50
@@ -47,7 +47,7 @@ type Params struct {
 	CamHeightMM       float64       // 镜头离地高度（mm）
 	TorsoCenterMM     float64       // 目标框中心离地高度（mm）：全身框约身高一半，人脸框约 1550mm
 	PersonHeightMM    float64       // 目标框对应的真实物理高度（mm）：全身 1700mm，人脸 220mm
-	VFOVDeg           float64       // 镜头垂直视场角（度），默认 67°（Camera Module 3 Wide）
+	VFOVDeg           float64       // 镜头垂直视场角（度），默认 33.1°
 	DisagreeRatio     float64       // |俯仰估距 - 框高估距| / 框高估距 超过此值触发 VETO 锁油门为 0
 	MinPitchDeg       float64       // 俯角绝对值小于此值时 tan 不可靠，跳过俯仰估距核对
 
@@ -59,8 +59,8 @@ type Params struct {
 	YawEnabled            bool    // 是否启用水平云台轴（PCA9685 ch2，走 CMD_STEERING_GIMBAL）
 	ChassisFollowEnabled  bool    // 是否允许底盘输出油门/转向（设为 false 即为纯桌面二维云台模式）
 	ForwardYaw            int     // 云台正前方中位角（度），默认 90
-	MinYaw                int     // 水平云台机械软限位下限（度），默认 30（与固件 YAW_MIN_DEG 双端防护）
-	MaxYaw                int     // 水平云台机械软限位上限（度），默认 150（与固件 YAW_MAX_DEG 双端防护）
+	MinYaw                int     // 水平云台机械软限位下限（度），默认 10（与固件 YAW_MIN_DEG 双端防护）
+	MaxYaw                int     // 水平云台机械软限位上限（度），默认 170（与固件 YAW_MAX_DEG 双端防护）
 	YawStep               int     // 退化单拍最大步长（度，首帧或 dt<5ms 合成单测回退），默认 3
 	YawMaxDegPerSec       float64 // 水平云台最大角速度（°/s），默认 80°/s（快于底盘以实现带宽分离，低于固件 200°/s 上限）
 	YawGain               float64 // 水平误差 [-1, 1] 到水平角速度的连续时间比例增益（°/s），默认 65
@@ -83,8 +83,8 @@ type Params struct {
 	// ---- 丢目标/待机定时云台扫描（仅 YawEnabled=true 且未 PAUSED 时生效） ----
 	// 无目标回中待机（含开机未见目标 IDLE）每满 ScanInterval 执行一轮水平左右扫描（首侧→端点微停→对侧→端点微停→回中）；
 	// 扫完未发现目标则回中静置等待下一周期；期间捕捉到目标立即切回 TRACK。
-	ScanInterval     time.Duration // 定时扫描间隔（默认 30s；<=0 关闭定时扫描）
-	ScanHalfRangeDeg int           // 相对 ForwardYaw 的单侧扫描幅度（度，默认 60°，受 [MinYaw, MaxYaw] 夹紧）
+	ScanInterval     time.Duration // 定时扫描间隔（默认 10s；<=0 关闭定时扫描）
+	ScanHalfRangeDeg int           // 相对 ForwardYaw 的单侧扫描幅度（度，默认 80°，受 [MinYaw, MaxYaw] 夹紧）
 	ScanDegPerSec    float64       // 扫描水平角速度（°/s，默认 30°/s；<=0 时回退默认 30°/s）
 	ScanDwell        time.Duration // 左右端点停顿时间（默认 400ms，给检测器 2~3 帧清晰画面；<=0 不停顿）
 }

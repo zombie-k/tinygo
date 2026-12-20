@@ -10,8 +10,8 @@
 
 ```bash
 ./scripts/flash.sh ./firmware/app/akeman
-./scripts/flash.sh ./firmware/app/arcade
-./scripts/flash.sh ./firmware/app/tt
+./scripts/flash.sh ./firmware/app/arcade/enc
+./scripts/flash.sh ./firmware/app/arcade/tt
 ./scripts/flash.sh ./firmware/app/follow
 ```
 

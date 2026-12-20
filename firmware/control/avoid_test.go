@@ -11,7 +11,7 @@ import "testing"
 // 验证触发后进入 Stopping，100ms 后到 ScanSet 并对准 180°；
 // 稳定结束且回波仍无效时记为 0mm（阻塞），不会当成 999mm 通畅。
 func TestAvoidScanAndTurn(t *testing.T) {
-	cfg := Config{ObstacleDistThresholdMM: 350, ScanSettleMs: 250, AvoidCooldownMs: 300, TankTurnSpeedPct: 50, AvoidTurnMode: AVOID_TURN_TANK, Turn45TimeoutMs: 2500, Turn90TimeoutMs: 3000, Turn180TimeoutMs: 4000}
+	cfg := Config{ObstacleDistThresholdMM: 350, ScanSettleMs: 250, AvoidCooldownMs: 300, TankTurnSpeedPct: 50, Turn45TimeoutMs: 2500, Turn90TimeoutMs: 3000, Turn180TimeoutMs: 4000}
 	var st AvoidState
 	in := AvoidInput{NowMs: 0, DistMM: 200, DistValid: true, Armed: true, CruiseThrottle: 50, Config: cfg}
 	out := UpdateAvoid(&st, in)
@@ -43,7 +43,7 @@ func TestAvoidScanAndTurn(t *testing.T) {
 
 // 验证 IMU 不可用时按 Turn90TimeoutMs 超时刹车并进入 Cooldown，不会无限旋转。
 func TestAvoidTurnTimeFallback(t *testing.T) {
-	cfg := Config{AvoidTurnMode: AVOID_TURN_TANK, TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300}
+	cfg := Config{TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300}
 	st := AvoidState{Phase: AVOID_TURN, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, PhaseStartMs: 0}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 3001, Armed: true, IMUOK: false, Config: cfg})
 	if out.Left != 0 || out.Right != 0 {
@@ -56,7 +56,7 @@ func TestAvoidTurnTimeFallback(t *testing.T) {
 
 // 验证 yaw 跨过 ±180° 后仍按累计角差结束 90° 转向（不做最短角归一化）。
 func TestAvoidTurnContinuousYawBeyond180(t *testing.T) {
-	cfg := Config{AvoidTurnMode: AVOID_TURN_TANK, TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300, TurnToleranceCentiDeg: 500, YawSign: 1}
+	cfg := Config{TankTurnSpeedPct: 50, Turn90TimeoutMs: 3000, AvoidCooldownMs: 300, TurnToleranceCentiDeg: 500, YawSign: 1}
 	st := AvoidState{Phase: AVOID_TURN, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000, PhaseStartMs: 0, StartYaw: 17000}
 	out := UpdateAvoid(&st, AvoidInput{NowMs: 100, Armed: true, YawCentiDeg: 26000, IMUOK: true, Config: cfg})
 	if st.Phase != AVOID_COOLDOWN || out.Left != 0 || out.Right != 0 {
@@ -82,9 +82,7 @@ func avoidTestConfig() Config {
 		ScanSettleMs:              250,
 		AvoidCooldownMs:           300,
 		AvoidPrefer45HysteresisMM: 100,
-		AvoidTurnMode:             AVOID_TURN_TANK,
 		TankTurnSpeedPct:          50,
-		ArcTurnThrottlePct:        60,
 		Turn45TimeoutMs:           2500,
 		Turn90TimeoutMs:           3000,
 		Turn180TimeoutMs:          4000,
@@ -291,24 +289,6 @@ func TestAvoidTankTurnOutput(t *testing.T) {
 	}
 }
 
-// 验证弧线转向输出：油门 60、转向 ±100，阿克曼混控使内轮为 0、外轮为 60。
-func TestAvoidArcTurnOutput(t *testing.T) {
-	cfg := avoidTestConfig()
-	cfg.AvoidTurnMode = AVOID_TURN_ARC
-
-	st := AvoidState{Phase: AVOID_TURN, TurnLeft: true, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
-	out := UpdateAvoid(&st, AvoidInput{NowMs: 10, Armed: true, Config: cfg})
-	if out.Throttle != 60 || out.Turn != -100 || out.Steering != -100 || out.Left != 0 || out.Right != 60 {
-		t.Fatalf("arc left out=%+v", out)
-	}
-
-	st = AvoidState{Phase: AVOID_TURN, TurnLeft: false, TargetCentiDeg: 9000, TurnTimeoutMs: 3000}
-	out = UpdateAvoid(&st, AvoidInput{NowMs: 10, Armed: true, Config: cfg})
-	if out.Throttle != 60 || out.Turn != 100 || out.Steering != 100 || out.Left != 60 || out.Right != 0 {
-		t.Fatalf("arc right out=%+v", out)
-	}
-}
-
 // 验证 yaw 判据：到 target−tolerance 即刹车进 Cooldown；未到继续转；
 // YawSign 取反时方向约定随之翻转。
 func TestAvoidYawEndsTurn(t *testing.T) {
@@ -426,7 +406,6 @@ func TestAvoidSettleSamplesWhenEchoValid(t *testing.T) {
 // 验证 Auto Idle 巡航时的 IMU PI 航向保持：右偏向左纠偏、左偏向右纠偏、死区内保持积分、避障后重锁新航向。
 func TestAvoidHeadingHoldCorrectionAndIntegral(t *testing.T) {
 	cfg := avoidTestConfig()
-	cfg.Chassis = CHASSIS_ARCADE
 	cfg.HeadingHoldKp = 200
 	cfg.HeadingHoldKi = 50
 	cfg.HeadingHoldDeadbandCentiDeg = 100 // 1.0°
@@ -487,7 +466,6 @@ func TestAvoidHeadingHoldCorrectionAndIntegral(t *testing.T) {
 func TestAvoidHeadingHoldDampingSuppressesFishtail(t *testing.T) {
 	sim := func(kp, ki, kd, db int32, maxTurn int16, pwmHoldTicks int) (maxAbsDeg float64, zeroCrossings int, finalAbsDeg float64) {
 		cfg := avoidTestConfig()
-		cfg.Chassis = CHASSIS_ARCADE
 		cfg.HeadingHoldKp = kp
 		cfg.HeadingHoldKi = ki
 		cfg.HeadingHoldKd = kd

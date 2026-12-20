@@ -8,20 +8,18 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 )
 
-// cfg 是跟随车的差速标定。它组装现有 control.Config，不改 akeman / arcade / tt。
-// 底盘用 ArcadeMix。云台俯仰走已有的 DEV_STEERING，所以 HasSteeringServo 为真；
-// 这个“转向舵机”在本固件里是摄像头俯仰，不是前轮。水平云台不占这条命令。
+const caps control.Caps = control.CAP_GIMBAL |
+	control.CAP_ENCODERS |
+	control.CAP_IR |
+	control.CAP_SONAR_SERVO |
+	control.CAP_OFFBOARD
+
+// cfg 是跟随车的差速 + 二维云台标定：CAP_GIMBAL 与前轮转向能力 CAP_STEER_SERVO 正交，
+// DEV_STEERING 协议命令通过 CAP_GIMBAL 路由至云台俯仰，无需再伪装成前轮转向舵机。
 var cfg = control.Config{
-	DefaultMode:      control.MODE_RC,
-	Chassis:          control.CHASSIS_ARCADE,
-	AllowAuto:        false, // 跟随不借用 Auto 的扫描和坦克转向
-	AllowLink:        true,
-	DisallowLine:     true, // follow 未接五路循迹传感器，禁止切入 MODE_AUTO_LINE
-	HasSteeringServo: true,
-	HasGimbal:        true, // 具备俯仰+水平二维云台，支持 CMD_STEERING_GIMBAL
-	HasIMU:           false,
-	HasEncoders:      true,
-	HasSonarServo:    true,
+	DefaultMode:  control.MODE_RC,
+	Caps:         caps,
+	DefaultSteer: control.STEER_ARCADE,
 
 	MaxLevel:        90,
 	SteeringGainPct: 100,
@@ -36,6 +34,20 @@ var cfg = control.Config{
 		MinPulseNs: PITCH_MIN_PULSE_NS,
 		MidPulseNs: 1_500_000,
 		MaxPulseNs: PITCH_MAX_PULSE_NS,
+	},
+	Gimbal: control.GimbalConfig{
+		PitchMin:        PITCH_MIN_DEG,
+		PitchMax:        PITCH_MAX_DEG,
+		PitchCenter:     PITCH_CENTER_DEG,
+		PitchTrim:       PITCH_TRIM_DEG,
+		PitchInvert:     PITCH_INVERT,
+		YawMin:          YAW_MIN_DEG,
+		YawMax:          YAW_MAX_DEG,
+		YawCenter:       YAW_CENTER_DEG,
+		YawTrim:         YAW_TRIM_DEG,
+		YawInvert:       YAW_INVERT,
+		SlewDegPerTick:  GIMBAL_SLEW_DEG_PER_TICK,
+		ManualStepTicks: GIMBAL_MANUAL_STEP_TICKS,
 	},
 
 	Speed: control.SpeedConfig{
@@ -59,16 +71,14 @@ var cfg = control.Config{
 	OffboardObstacleGate: true,
 }
 
-var pins = board.Akeman
+var pins = board.PCB
 
 const (
 	// pitchChannel 接二维云台俯仰轴（实板 PCA9685 ch3；若俯仰与水平接反可与 yawChannel 互换）。
 	pitchChannel uint8 = 3
 	// sonarChannel 接超声扫描舵机（默认 PCA9685 ch1，需避免与云台 ch2/3 冲突）。
-	// Armed RC 下由 PS2 右摇杆 RY 驱动，Offboard/未武装下支持上位机 CMD_SONAR_SET_SERVO/SET_PULSE。
+	// Armed RC 下由 PS2 右摇杆 RX 驱动，Offboard/未武装下支持上位机 CMD_SONAR_SET_SERVO/SET_PULSE。
 	sonarChannel uint8 = 1
-	// HasSonarServoPWM=true 时向 PCA9685 sonarChannel 输出 PWM；false 时仅跳过舵机写，HC-SR04 仍用 PB10/11。
-	HasSonarServoPWM = true
 	// sonarServoTrimNs 是超声扫描舵机机械中位微调（ns，当前 +50µs 使 90°=1550µs）。
 	sonarServoTrimNs int32 = 50_000
 	// yawChannel 接二维云台水平轴（实板 PCA9685 ch2）。
@@ -92,9 +102,9 @@ const (
 	YAW_CENTER_DEG int  = 90   // 水平逻辑居中角（度，上电初始位与回中目标角）
 
 	// 云台平滑与手动调试参数：10ms 主循环下每拍最多步进 2°（200°/s），防止失联回中猛甩；
-	// RC 模式下按住 PS2 十字键每 10ms 步进 1°（100°/s），Circle / R3 一键回中。
+	// RC 模式下按住 PS2 十字键每 20ms 步进 1°（50°/s，ManualStepTicks=2），○ 一键回中。
 	GIMBAL_SLEW_DEG_PER_TICK int   = 2
-	GIMBAL_MANUAL_STEP_TICKS uint8 = 1
+	GIMBAL_MANUAL_STEP_TICKS uint8 = 2
 
 	MOTOR_HAS_STBY = false
 

@@ -1,3 +1,5 @@
+//go:build tinygo
+
 // 本文件负责启动早期的调试口复用配置。STM32F103 复位后 PA15/PB3/PB4 默认
 // 复用为 JTAG（JTDI/JTDO/NJTRST），而本板把它们用作 Tracking1..3，必须先
 // 调用 DisableJTAG 才能当普通 GPIO。操作只改 AFIO_MAPR 的 SWJ_CFG 位，

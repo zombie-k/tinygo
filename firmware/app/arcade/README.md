@@ -1,32 +1,18 @@
-# Arcade 固件
+# Arcade 差速底盘伞形目录
 
-PCB V2 + STM32F103C8T6（Blue Pill）简化车：Arcade 差速混控、五路循迹、HC-SR04 超声（PCA9685 ch1）、编码器闭环、PS2 手柄与 OLED；**无 MPU6050、无前向 IR、无前轮转向舵机**，因此禁用自动避障（`AllowAuto=false`），上电默认进入 `MODE_AUTO_LINE`（循迹）。
+本目录收口所有无前轮转向舵机的差速（`STEER_ARCADE`）底盘固件；不使用 `-tags`，每个变体保留各自独立可编译的 `package main` 子目录，共用 [`firmware/internal/apprun`](../../internal/apprun) 单一运行时底座并通过编译期常量 `caps` 裁剪外设。
 
-## 相对共享运行时的配置特点
+| 子目录 | 产物 | 定位 | 编码器 | IMU / IR / AutoAvoid | 默认模式 |
+|---|---|---|---|---|---|
+| [`enc/`](enc/README.md) | `/tmp/arcade-enc.elf` | 差速编码器闭环版（原 `arcade`） | TIM2/TIM3 闭环 | 无（DCE 裁剪） | `MODE_RC` |
+| [`tt/`](tt/README.md) | `/tmp/arcade-tt.elf` | 两轮 TT 马达开环版（原 `tt`） | 无（10ms 开环斜坡） | 有（含航向保持 PID） | `MODE_RC` |
 
-- 10ms 共享主循环、UART1、I2C1 仲裁、OLED DMA 与 2500ms IWDG 均委托 [`firmware/internal/apprun`](../../internal/apprun)，详见 [`docs/stm32-firmware-flow.md`](../../../docs/stm32-firmware-flow.md)。
-- 硬件映射以 `board.Arcade`（与 `board.Akeman` 同板，`Tracking5 = PC14`）为准：电机 TB6612FNG TIM4（PB8/PB9，20kHz），编码器 **左 TIM2（PA0/PA1）、右 TIM3（PA6/PA7）**，声呐舵机 ch1（不写 ch0）；详见 [`docs/hardware.md`](../../../docs/hardware.md)。
-- 速度闭环默认 `Kp=150, Ki=50, Kd=0`（`MaxPulses 370/370`），循迹 `LineKd=0`。
-
-## 源文件
-
-| 文件 | 职责 |
-|------|------|
-| `main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一初始化与 10ms 主循环 |
-| `config.go` | `control.Config` 标定参数、`board.Arcade` 引脚与舵机通道常量 |
+未来新增履带车等差速变体时，只需新增独立子目录（如 `firmware/app/arcade/track/`）声明 `caps` 与标定即可，无需修改公共底座或 `scripts/flash.sh`（自动匹配 `*firmware/app/*` 使用 4KB 栈）。
 
 ## 构建 / 烧录
 
 ```bash
 ./scripts/build.sh
-./scripts/flash.sh ./firmware/app/arcade
-# 或手动指定 4KB 栈 target（勿用默认 2KB 的 -target=bluepill）
-tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/arcade.elf ./firmware/app/arcade
+./scripts/flash.sh ./firmware/app/arcade/enc
+./scripts/flash.sh ./firmware/app/arcade/tt
 ```
-
-## PS2 手柄
-
-- `START`：非 Offboard 下 arm/disarm；`SELECT`：急停 disarm 并退出 Offboard。
-- `L1` / `L2`：切 `RC` / `AutoLine`；`R1` / `Square` 因 `AllowAuto=false` 始终忽略（非 Offboard 与 Offboard 下均不切换）。
-- `Triangle` / `Cross`：`level` ±10（`0..90`，开机默认 0）；`R2`：`level` 归零。
-- 左摇杆 `LY` 油门（前推为正）、`LX` 转向；右摇杆 `RY` 声呐舵机（`0..180°`，中位 90°）。详见 [`docs/implementation.md`](../../../docs/implementation.md)。

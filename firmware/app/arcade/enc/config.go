@@ -1,7 +1,8 @@
-// 本文件是 Arcade 的整车标定与 tick 分频常量：差速混控、循迹 PID、声呐
-// 阈值以及 PS2/Link 安全参数；没有转向舵机、IMU 与前向 IR。
-// 单位：速度/转向为百分比，距离 mm，时间 ms；PID 增益 ×1000。所有数值由
-// PCB V2 简化设计与实车标定固定。
+//go:build tinygo
+
+// 本文件是 Arcade（编码器闭环版 arcade/enc）的整车标定：差速混控、编码器闭环、
+// 循迹 PID、声呐阈值以及 PS2/Offboard 安全参数；无前轮转向舵机、无 IMU、无前向 IR。
+// 单位：速度/转向为百分比，距离 mm，时间 ms；PID 增益 ×1000。
 
 package main
 
@@ -11,22 +12,17 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 )
 
-// cfg 是 Arcade 的整车标定。它是一个纯值：control 包不猜默认值，下列字段
-// 由 PCB V2 简化设计与实车标定固定。
-//
-// Arcade 是简化底盘：差速混控，无转向舵机、无 IMU、无前向 IR，因此禁用
-// AutoAvoid 避障；上电直接进入循迹，Link 保留给上位机。
-// 单位：速度/转向为百分比（[0,100] 或 [-100,100]），距离 mm，时间 ms；
-// PID 增益 ×1000。
+const caps control.Caps = control.CAP_ENCODERS |
+	control.CAP_LINE |
+	control.CAP_SONAR_SERVO |
+	control.CAP_OFFBOARD
+
+// cfg 是 arcade/enc 的整车标定：差速混控 + 编码器闭环，上电统一 MODE_RC，
+// 开放 RC / AutoLine / Offboard（无 IMU/IR，禁用 AutoAvoid）。
 var cfg = control.Config{
-	DefaultMode:      control.MODE_AUTO_LINE, // 上电直接循迹
-	Chassis:          control.CHASSIS_ARCADE, // left=throttle+turn, right=throttle-turn
-	AllowAuto:        false,                  // 没有 IR/IMU，不开放自动避障
-	AllowLink:        true,
-	HasSteeringServo: false,
-	HasIMU:           false,
-	HasEncoders:      true,
-	HasSonarServo:    true,
+	DefaultMode:  control.MODE_RC,      // 全车统一上电手动，操作员显式武装
+	Caps:         caps,                 // 差速 + 编码器 + 循迹 + 声呐 + Offboard
+	DefaultSteer: control.STEER_ARCADE, // left=throttle+turn, right=throttle-turn
 
 	MaxLevel:        90,  // 速度档上限 90%
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益
@@ -35,19 +31,15 @@ var cfg = control.Config{
 	ObstacleDistThresholdMM: 350, // 声呐 <350mm 视为障碍；等于阈值仍可通行
 	SonarValidWindowMs:      200, // 回波超过 200ms（约 3×60ms）未更新即无效
 
-	// Servo 留零值：Arcade 没有转向舵机，control 不会用 TurnPulseNs。
 	LineKp:          300,                                // ×1000 = 0.3
 	LineKi:          0,                                  // 循迹不使用积分
-	LineKd:          0,                                  // 与 AkeMan 的 800 不同，Arcade 不用微分
+	LineKd:          0,                                  // 简化底盘不用微分
 	LineMaxIntegral: 100000,                             // 积分项限幅；Ki=0 时实际不生效
 	LineLostMs:      200,                                // 丢线搜索 200ms 后按策略停车
 	LostLinePolicy:  control.LOST_LINE_SEARCH_THEN_STOP, // 先沿最后方向搜索，超时停车
 	LineOrder:       control.LINE_TRACKING1_LEFTMOST,    // Tracking1 在最左
 
-	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲
-	// 增量。增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后
-	// 写 TB6612。MaxPulses 默认为 JBG520 估算值，必须实车标定后才能声称
-	// 速度稳定；首次烧录应架起车轮或先 closedloop 0。
+	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲增量。
 	Speed: control.SpeedConfig{
 		Enabled:         true,
 		MaxPulsesL:      370, // 必须实测：满速直行 50ms 的左轮脉冲数
@@ -55,7 +47,7 @@ var cfg = control.Config{
 		EncoderSignL:    1,   // 前进时脉冲递增填 1，递减填 -1
 		EncoderSignR:    1,
 		MinPWM:          5,   // 电机死区补偿：非零目标至少给 5%
-		Kp:              150, // 增益 ×1000（保守稳态默认值；避免 >=500 离散振荡）
+		Kp:              150, // 增益 ×1000
 		Ki:              50,  // 条件积分项负责消除静差
 		Kd:              0,
 		SlewLimit:       30, // 每 50ms PWM 最多变化 30%
@@ -65,16 +57,14 @@ var cfg = control.Config{
 	},
 
 	StopOnLinkLoss: true, // PS2 连续失败锁存时同时 disarm；Offboard 链路超时总是 disarm
-	LinkTimeoutMs:  500,  // Link 超过 500ms 无驾驶命令即判定失联
+	LinkTimeoutMs:  500,  // Offboard 超过 500ms 无驾驶命令即判定失联
 }
 
-// pins 是 Arcade 板级布局：与 AkeMan 同一 PCB，Tracking5=PC14。
-// 详见 firmware/board。
-var pins = board.Arcade
+// pins 是自研 PCB 板级布局（Tracking5=PC14），详见 firmware/board。
+var pins = board.PCB
 
 const (
-	// SONAR_SERVO_CHANNEL 是 PCA9685 上 HC-SR04 扫描舵机的通道；转向舵机
-	// 通道 0 在 Arcade 上未焊接。
+	// SONAR_SERVO_CHANNEL 是 PCA9685 上 HC-SR04 扫描舵机的通道（ch0 未焊接）。
 	SONAR_SERVO_CHANNEL uint8 = 1
 	// SONAR_SERVO_TRIM_NS 是声呐扫描舵机机械中位微调（ns，当前 +50µs 使 90°=1550µs）。
 	SONAR_SERVO_TRIM_NS int32 = 50_000
@@ -82,8 +72,7 @@ const (
 	// FIRMWARE_VERSION 显示在 OLED 最后一行。
 	FIRMWARE_VERSION = "v2.0"
 
-	// MOTOR_HAS_STBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V；驱动不配置
-	// PB0。若模块把 STBY 改接 GPIO，把这里改为 true。
+	// MOTOR_HAS_STBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V。
 	MOTOR_HAS_STBY = false
 )
 

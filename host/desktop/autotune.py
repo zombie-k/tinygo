@@ -4,7 +4,7 @@
 ================================================================================
 联动架构（完全复用 pkg/protocol v1，无需重烧固件）
 ================================================================================
-  autotune.py (Host)                              STM32 生产固件 (akeman/arcade/follow)
+  autotune.py (Host)                              STM32 生产固件 (akeman/arcade-enc/follow)
   ──────────────────                              ────────────────────────────────────
   1. SetMode(Offboard) + SetReady(1)    ───────▶  进入 Offboard 并武装
   2. SetClosedLoop(0) + SetWheel(U,U)   ───────▶  开环阶跃（测极性、MaxPulses、FOPDT）
@@ -640,7 +640,7 @@ def main() -> int:
             f"ts={tr['settling_time_s']:.2f}s ess={tr['steady_err_pct']:4.1f}% "
             f"zc={tr['zero_crossings']} cost={tr['cost']:.1f}{mark}"
         )
-    print("\n可粘贴到 firmware/app/{akeman,arcade,follow}/config.go 的配置块：\n")
+    print("\n可粘贴到 firmware/app/{akeman,arcade/enc,follow}/config.go 的配置块：\n")
     print(result["go_snippet"])
 
     if args.report:

@@ -304,9 +304,11 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 |------|---------|------|
 | SELECT（电平触发，最高优先级） | 立即 `Stop`：disarm、`FailsafeDisarmed` | `Stop` 后 `SetMode(Manual)`：退出 Link 并 disarm |
 | START（边沿） | 切换 arm：未 armed → arm 并清所有锁存；已 armed → 只 disarm | **忽略**（arm 由主机 `SetReady` 决定） |
-| L1 / L2 / R1（Square，边沿） | 切 Manual / Line / Auto（Auto 需 `AllowAuto`，Line 需 `!DisallowLine`）；切换一律 disarm、PID/Line/Avoid 复位 | 退出 Link 并切到对应模式；不支持的模式键（如 Arcade/follow 的 R1/Square）直接忽略 |
-| Triangle / Cross | level +10 / -10，钳位 0..`MaxLevel(90)` | 同左（但通常无意义） |
-| R2 | level 归零 | 同左 |
+| L1 / L2 / R1（边沿） | 切 `RC` / `AutoLine`（需 `CAP_LINE`）/ `AutoAvoid`（需 `CAP_AUTO_AVOID`）；切换一律 disarm、PID/Line/Avoid 复位 | 退出 Offboard 并切到对应模式；无对应能力位时直接忽略 |
+| R2（边沿） | `RC` 未武装或静止（`\|LY\|<5`）切换 `STEER_ACKERMANN` ↔ `STEER_ARCADE`（仅 `CAP_STEER_SERVO` 生效，切差速时前轮回中） | 忽略 |
+| △ / × / □（边沿） | `level` +10 / -10（钳位 `0..MaxLevel(90)`）/ `□` 一键归零（`Level=0`） | 同左（通常无意义） |
+| ○（边沿） | `RC(!Failsafe)` 外设舵机一键回中（云台 + 声呐 + 清上位机覆盖） | 忽略 |
+| 十字键 ↑↓←→ | `RC(!Failsafe)` 控制二维云台微调（需 `CAP_GIMBAL`，10ms 分频；`SELECT` 拍压过） | 忽略 |
 
 按键只在 `in.PS2.Present` 时处理；`Pressed` 是读包那一拍的脉冲，驱动在
 非读拍会清零，所以按住不会连续触发。按键处理在 START 之后运行模式键，
@@ -398,14 +400,14 @@ turn = 0      ：left = right = throttle
 外侧轮保持油门、内侧轮按转向幅度减速；倒车时按幅值同样减速。AkeMan 的
 转向舵机由 `Steering=turn` 单独驱动（`TurnPulseNs`）。
 
-**TankMix（避障坦克转向）**
+**正交差速原地转（`STEER_ARCADE`, `throttle=0`）**
 
 ```
-左转：left = -speed, right = +speed
-右转：left = +speed, right = -speed
+左转：ArcadeMix(0, -speed) -> left = -speed, right = +speed, Steering = 0
+右转：ArcadeMix(0, +speed) -> left = +speed, right = -speed, Steering = 0
 ```
 
-前轮舵机保持中位，仅用于 Auto 的 Tank 转向。
+前轮舵机强制回中 90°（`Steering=0`），用于所有车型的 AutoAvoid 原地转向及 `akeman` 切换至 `STEER_ARCADE` 后的静止原地转（旧 `TankMix` / `AVOID_TURN_ARC` 已合并删除）。
 
 ### 6.2 Manual
 
@@ -413,16 +415,16 @@ turn = 0      ：left = right = throttle
 
 ```go
 throttle = LY * level / 100
-turn     = LX * SteeringGainPct / 100   // 不再乘 level
-sonar    = (RY + 100) * 180 / 200       // 钳位 0..180
+turn     = LX * SteeringGainPct / 100       // 不再乘 level
+sonar    = (100 - RX) * 180 / 200           // 钳位 0..180（左推 180°..居中 90°..右推 0°，需 CAP_SONAR_SERVO）
 若 IRLeft || IRRight 且 throttle > IRThrottleLimit(30)：
-    throttle = 30                       // 只限前进，倒车不受限
+    throttle = 30                           // 只限前进，倒车不受限
 ```
 
-- `LY` 与 `RY` 均已在 `apprun.PS2Reader` 硬件层取反，前推为正；`LX` 右为正。
+- `LY` 已在 `apprun.PS2Reader` 硬件层取反，前推为正；`LX`/`RX` 右推为正；`RY`/`L3`/`R3` 安全 no-op。
 - 转向不乘 level：低速也能打满方向；`SteeringGainPct` 默认 100。
 - Manual 也经过 `ApplySafety`；未 arm/失联时无输出。
-- AkeMan 输出 `Steering=turn` 给 ch0；Arcade 不写转向舵机。
+- `akeman` 在 `STEER_ACKERMANN` 下输出 `Steering=turn` 给 ch0，切 `STEER_ARCADE` 后自动回中；差速车型不写转向舵机。
 
 ### 6.3 Line（循迹）
 

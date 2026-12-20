@@ -7,7 +7,7 @@ import (
 
 // handleAngle 处理 1B 角度（0..180°）类 PERM_TUNE 舵机命令。
 func (b *Batch) handleAngle(f *protocol.Frame, st *control.State, supported bool, kind ActionKind) {
-	if !b.requireTune(f, 1, supported, st) {
+	if !b.requireAction(f, 1, supported, st) {
 		return
 	}
 	angle := f.Payload[0]
@@ -21,7 +21,7 @@ func (b *Batch) handleAngle(f *protocol.Frame, st *control.State, supported bool
 
 // handlePulse 处理 2B 大端微秒脉宽类 PERM_TUNE 舵机命令，夹紧到 [minUS, maxUS] 后转 ns。
 func (b *Batch) handlePulse(f *protocol.Frame, st *control.State, supported bool, minUS, maxUS int32, kind ActionKind) {
-	if !b.requireTune(f, 2, supported, st) {
+	if !b.requireAction(f, 2, supported, st) {
 		return
 	}
 	pulse := int32(uint16(f.Payload[0])<<8 | uint16(f.Payload[1]))
@@ -34,21 +34,22 @@ func (b *Batch) handlePulse(f *protocol.Frame, st *control.State, supported bool
 	b.reply(f, protocol.RESULT_OK)
 }
 
-// steering 处理 DEV_STEERING 命令（前轮转向与二维云台）。
+// steering 处理 DEV_STEERING 命令（前轮转向与二维云台，协议兼容 CAP_STEER_SERVO|CAP_GIMBAL）。
 func (h *Handler) steering(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config) {
+	hasSteer := cfg.Caps&(control.CAP_STEER_SERVO|control.CAP_GIMBAL) != 0
 	switch f.Cmd {
 	case protocol.CMD_STEERING_ANGLE:
-		b.handleAngle(f, st, cfg.HasSteeringServo, ACTION_STEERING_ANGLE)
+		b.handleAngle(f, st, hasSteer, ACTION_STEERING_ANGLE)
 	case protocol.CMD_STEERING_PULSE:
-		b.handlePulse(f, st, cfg.HasSteeringServo, cfg.Servo.MinPulseNs/1000, cfg.Servo.MaxPulseNs/1000, ACTION_STEERING_PULSE)
+		b.handlePulse(f, st, hasSteer, cfg.Servo.MinPulseNs/1000, cfg.Servo.MaxPulseNs/1000, ACTION_STEERING_PULSE)
 	case protocol.CMD_STEERING_CENTER:
-		if !b.requireTune(f, 0, cfg.HasSteeringServo, st) {
+		if !b.requireAction(f, 0, hasSteer, st) {
 			return
 		}
 		b.addAction(Action{Kind: ACTION_STEERING_CENTER})
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_STEERING_GIMBAL:
-		if !b.requireTune(f, 2, cfg.HasGimbal, st) {
+		if !b.requireAction(f, 2, cfg.Caps&control.CAP_GIMBAL != 0, st) {
 			return
 		}
 		pitch, yaw := f.Payload[0], f.Payload[1]
@@ -65,14 +66,15 @@ func (h *Handler) steering(b *Batch, f *protocol.Frame, st *control.State, cfg c
 
 // sonar 处理 DEV_SONAR 命令。
 func (h *Handler) sonar(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config) {
+	hasSonar := cfg.Caps&control.CAP_SONAR_SERVO != 0
 	switch f.Cmd {
 	case protocol.CMD_SONAR_READ:
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_SONAR_SET_SERVO:
-		b.handleAngle(f, st, cfg.HasSonarServo, ACTION_SONAR_ANGLE)
+		b.handleAngle(f, st, hasSonar, ACTION_SONAR_ANGLE)
 	case protocol.CMD_SONAR_SET_PULSE:
 		// 声呐扫描舵机走 0.5–2.5ms 全行程，不能套用转向舵机的 cfg.Servo 端点。
-		b.handlePulse(f, st, cfg.HasSonarServo, 500, 2500, ACTION_SONAR_PULSE)
+		b.handlePulse(f, st, hasSonar, 500, 2500, ACTION_SONAR_PULSE)
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}
@@ -84,7 +86,7 @@ func (h *Handler) imu(b *Batch, f *protocol.Frame, st *control.State, cfg contro
 	case protocol.CMD_IMU_READ_YAW:
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_IMU_RESET_YAW:
-		if !b.requireTune(f, 0, cfg.HasIMU, st) {
+		if !b.requireAction(f, 0, cfg.Caps&control.CAP_IMU != 0, st) {
 			return
 		}
 		b.addAction(Action{Kind: ACTION_RESET_YAW})

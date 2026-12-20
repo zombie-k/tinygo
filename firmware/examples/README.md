@@ -2,7 +2,7 @@
 
 本目录是**可直接 `tinygo flash` 到 Blue Pill 的单外设示例**，用于接线确认、
 方向/极性标定和驱动冒烟测试；它们不是生产入口，也不参与两车固件构建。
-所有示例使用 `firmware/driver/*` 与 `board.Akeman` 引脚（`board.Arcade` 与之同板、引脚完全一致，均 `Tracking5 = PC14`）。
+所有示例使用 `firmware/driver/*` 与 `board.PCB`（兼容别名 `board.Akeman`，`Tracking5 = PC14`）引脚。
 
 > **安全**：`motor`、`manual_ps2`、`manual_motor_sonar`、`motor_calib`、`speed_pid_tune`、`servo`、`servo_ps2` 会真实驱动执行器。
 > 首次运行必须架起车轮；`motor`/`manual_ps2`/`manual_motor_sonar` 须 START 解锁；`speed_pid_tune` 含满速开环与多次阶跃。
@@ -117,7 +117,7 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 - 手柄握手成功后：LX 控转向，RY 控声呐云台 ch15（0..180°）；○ / START 回中。
 - OLED 显示 `LX/us` 与 `RY/ang`；串口每约 0.4s 打一行。
-- 不驱动电机。Arcade 无 ch0 时只观察云台，或把 `pins` 改成 `board.Arcade`。
+- 不驱动电机。Arcade（`enc`/`tt`）无 ch0 时只观察声呐云台。
 
 ### encoder
 

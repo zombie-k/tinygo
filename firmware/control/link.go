@@ -16,7 +16,7 @@ const offboardObstacleHysteresisMM int32 = 30
 // 当 cfg.OffboardObstacleGate 启用时，在统一轮速域对净前进（Left+Right > 0）施加
 // 前向 IR 限速与带 30mm 滞回的超声急停（并置 FLAG_OBSTACLE + FLAG_BRAKE），
 // 消除 DriveSet 与 WheelSet 门控语义分裂；纯原地旋转（Left+Right == 0）与倒车放行以便脱困。
-func updateLink(st *State, in Inputs, cfg Config) DriveFrame {
+func updateLink(st *State, in Inputs, cfg Config, caps Caps) DriveFrame {
 	f := DriveFrame{SonarAngle: -1}
 	h := in.Host
 	switch {
@@ -27,8 +27,7 @@ func updateLink(st *State, in Inputs, cfg Config) DriveFrame {
 	case h.DriveSet:
 		f.Throttle = Clamp100(int32(h.Throttle))
 		f.Turn = Clamp100(int32(h.Turn))
-		f.Steering = f.Turn
-		f.Left, f.Right = mixWheels(cfg.Chassis, f.Throttle, f.Turn)
+		f.Left, f.Right, f.Steering = mixSteer(st.Steer, caps, f.Throttle, f.Turn)
 	}
 
 	if !cfg.OffboardObstacleGate {

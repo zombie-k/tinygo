@@ -12,7 +12,7 @@ if ! grep -q 'initTickTimer(&machine.TIM1)' "$TINYGOROOT/src/runtime/runtime_stm
 fi
 
 "${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/akeman.elf ./firmware/app/akeman
-"${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/arcade.elf ./firmware/app/arcade
-"${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/tt.elf ./firmware/app/tt
+"${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/arcade-enc.elf ./firmware/app/arcade/enc
+"${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/arcade-tt.elf ./firmware/app/arcade/tt
 "${CLEAN[@]}" tinygo build -target=./targets/bluepill-4k.json -size short -o /tmp/follow.elf ./firmware/app/follow
-echo "OK: /tmp/akeman.elf /tmp/arcade.elf /tmp/tt.elf /tmp/follow.elf"
+echo "OK: /tmp/akeman.elf /tmp/arcade-enc.elf /tmp/arcade-tt.elf /tmp/follow.elf"

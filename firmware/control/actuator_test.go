@@ -1,5 +1,5 @@
 // 本文件覆盖执行器数学：
-// Clamp100 限幅、Arcade/Ackermann/Tank 三种混控、TurnPulseNs 分段线性与端点夹紧。
+// Clamp100 限幅、Arcade/Ackermann 混控与正交 mixSteer、TurnPulseNs 分段线性与端点夹紧。
 // 测试名保持英文，断言值与生产常量一致。
 
 package control
@@ -58,13 +58,21 @@ func TestClamp100(t *testing.T) {
 	}
 }
 
-// 验证坦克转向左右轮反向：左转 left=-speed、右转 left=+speed。
-func TestTankMix(t *testing.T) {
-	if l, r := TankMix(50, true); l != -50 || r != 50 {
-		t.Fatalf("left got %d,%d", l, r)
+// 验证 STEER_ARCADE(t=0, ±s) 天然等价原地反向旋转且前轮回中（Steering=0）；
+// STEER_ACKERMANN 仅 CAP_STEER_SERVO 生效。
+func TestMixSteerOrthogonal(t *testing.T) {
+	if l, r, s := mixSteer(STEER_ARCADE, CAP_STEER_SERVO, 0, -50); l != -50 || r != 50 || s != 0 {
+		t.Fatalf("arcade left-in-place got %d,%d steer=%d", l, r, s)
 	}
-	if l, r := TankMix(50, false); l != 50 || r != -50 {
-		t.Fatalf("right got %d,%d", l, r)
+	if l, r, s := mixSteer(STEER_ARCADE, CAP_STEER_SERVO, 0, 50); l != 50 || r != -50 || s != 0 {
+		t.Fatalf("arcade right-in-place got %d,%d steer=%d", l, r, s)
+	}
+	if l, r, s := mixSteer(STEER_ACKERMANN, CAP_STEER_SERVO, 100, 50); l != 100 || r != 50 || s != 50 {
+		t.Fatalf("ackermann got %d,%d steer=%d", l, r, s)
+	}
+	// 无 CAP_STEER_SERVO 时强制退化为差速且前轮回中
+	if l, r, s := mixSteer(STEER_ACKERMANN, 0, 50, 50); l != 100 || r != 0 || s != 0 {
+		t.Fatalf("no-servo fallback got %d,%d steer=%d", l, r, s)
 	}
 }
 

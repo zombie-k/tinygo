@@ -173,7 +173,7 @@ class TabsBuilderMixin:
         preset.addStretch(1)
         gs_.addWidget(QtWidgets.QLabel("云台预设"), 4, 0)
         gs_.addLayout(preset, 4, 1, 1, 2)
-        gs_.addWidget(self._hint("Arcade 无转向舵机：舵机命令返回 UNSUPPORTED；follow 车的“舵机”为相机俯仰云台。"
+        gs_.addWidget(self._hint("Arcade（enc/tt）无转向舵机：舵机命令返回 UNSUPPORTED；follow 车的“舵机”为相机俯仰云台。"
                                  "脉宽会被固件夹到 cfg.Servo 标定端点。"), 5, 0, 1, 3)
         lay.addWidget(grp_s)
 

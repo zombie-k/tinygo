@@ -2,7 +2,7 @@
 
 > **本目录下的 canonical 文档（见下表）是当前固件与上位机的唯一权威文档。**
 > 2026-12-09 已同步全栈架构重构与安全加固：四套固件彻底收敛至 `apprun/{app.go,peripherals.go,oled_ui.go}`（`App`/`AppSpec`，各车仅留 `config.go` + `main.go`，删去 4 份 `io.go`/`ui.go`/`uart.go`）与统一 4KB 栈 `targets/bluepill-4k.json`；`DrainMailboxWithStop` + 5 槽回包杜绝并发急停覆写；`i2cbus.EnterControl/LeaveControl` 接入 STM32 硬件 STOP/BUSY 空闲等待与 `SWRST`+9-clock 运行期自愈；`control.{Arm,Disarm}` 消除 `FAILSAFE_STALL` 重武装误触发，`control/link.go` 统一 `OffboardObstacleGate`（30mm 滞回 + `FLAG_BRAKE`），`avoid.go`/`speed.go` 热路径消除 64 位软除法；`firmware/comm` 按域拆分为 `batch.go`/`system.go`/`chassis.go`/`actuators.go`；`pkg/relay/reassembler.go` 改为槽位复用平铺缓冲；`edge/agent` 切白名单仲裁、Fail-Closed 遥测看门狗与串口致命错误退出；`host/desktop` 拆分 `demo_sim.py` 与 `ui/` 并接入异步写队列与急停优先通道；`scripts/gen-protocol.py --generate/--check` 真正从 `schema.json` 生成 `commands_gen.go` 与 `protocol_gen.py` 并校验 `pkg/relay` 与 `AgentCmd/Rsp` 字段；`vision/sim/sim_core.py` 删除手写 Python `Tracker`，直接驱动 Go `vision/follow/cmd/simstep`。实车验证状态以 `verification.md` 为准。
-> 代码路径以 `firmware/app/{akeman,arcade,follow,tt}`、`firmware/{board,comm,control,driver,internal/apprun}`、
+> 代码路径以 `firmware/app/{akeman,arcade/enc,arcade/tt,follow}`、`firmware/{board,comm,control,driver,internal/apprun}`、
 > `firmware/examples/*`、`pkg/{protocol,relay,transport,textfmt}`、`edge/agent`、`host/*`、`vision/{capture,detect,follow,sim}` 为准。
 > `docs/superpowers/` 是设计与实施过程记录，只用于追溯，**不得作为修改代码的依据**；更早历史快照（原 `docs/stm32-project/`）已移入 Git 历史，仓库内仅保留 `legacy/` 历史代码归档。
 

@@ -1,3 +1,5 @@
+//go:build tinygo
+
 // 本文件是 AkeMan 的整车标定与 tick 分频常量：阿克曼混控、转向舵机行程、
 // 循迹 PID、避障阈值/超时以及 PS2/Link 安全参数。
 // 单位：速度/转向为百分比，舵机脉宽 ns，距离 mm，角度 0.01°，时间 ms；
@@ -18,15 +20,19 @@ import (
 // 声呐，因此开放 RC、AutoLine、AutoAvoid 与外部接管 Offboard 四种模式。
 // 单位：速度/转向为百分比（[0,100] 或 [-100,100]），舵机脉宽 ns，距离 mm，
 // 角度 0.01°，时间 ms；PID 增益 ×1000。
+const caps control.Caps = control.CAP_STEER_SERVO |
+	control.CAP_IMU |
+	control.CAP_ENCODERS |
+	control.CAP_LINE |
+	control.CAP_IR |
+	control.CAP_SONAR_SERVO |
+	control.CAP_AUTO_AVOID |
+	control.CAP_OFFBOARD
+
 var cfg = control.Config{
-	DefaultMode:      control.MODE_RC,           // 上电手动，操作员显式武装
-	Chassis:          control.CHASSIS_ACKERMANN, // 阿克曼：内轮按转向比例减速
-	AllowAuto:        true,                      // 有 IR/IMU，支持自动避障
-	AllowLink:        true,
-	HasSteeringServo: true,
-	HasIMU:           true,
-	HasEncoders:      true,
-	HasSonarServo:    true,
+	DefaultMode:  control.MODE_RC,         // 上电手动，操作员显式武装
+	Caps:         caps,                    // 编译期完整能力位掩码
+	DefaultSteer: control.STEER_ACKERMANN, // 默认阿克曼转向（RC 静止可按 R2 切差速）
 
 	MaxLevel:        90,  // 速度档上限 90%
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益 100%
@@ -40,19 +46,17 @@ var cfg = control.Config{
 	},
 	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
-	ObstacleDistThresholdMM:   350,                     // 声呐 <350mm 视为障碍；等于阈值仍可通行
-	SonarValidWindowMs:        200,                     // 回波超过 200ms（约 3×60ms）未更新即无效
-	ScanSettleMs:              250,                     // 扫描舵机到位后等待 250ms 再采样
-	AvoidCooldownMs:           300,                     // 转向结束后的冷却时间
-	AvoidPrefer45HysteresisMM: 100,                     // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
-	AvoidTurnMode:             control.AVOID_TURN_TANK, // 坦克转向，不依赖转向舵机
-	TankTurnSpeedPct:          50,                      // 坦克转向轮速 ±50%
-	ArcTurnThrottlePct:        60,                      // 仅 Arc 转向模式使用；Tank 下不生效
-	Turn45TimeoutMs:           2500,                    // 无 yaw 判据时的 45° 转向时间兜底
-	Turn90TimeoutMs:           3000,                    // 90° 转向时间兜底
-	Turn180TimeoutMs:          4000,                    // 180° 转向时间兜底
-	TurnToleranceCentiDeg:     500,                     // 到达容差 5°，滤除 yaw 噪声
-	YawSign:                   1,                       // yaw 与转向方向对齐；0 会关闭 yaw 判据
+	ObstacleDistThresholdMM:   350,  // 声呐 <350mm 视为障碍；等于阈值仍可通行
+	SonarValidWindowMs:        200,  // 回波超过 200ms（约 3×60ms）未更新即无效
+	ScanSettleMs:              250,  // 扫描舵机到位后等待 250ms 再采样
+	AvoidCooldownMs:           300,  // 转向结束后的冷却时间
+	AvoidPrefer45HysteresisMM: 100,  // 45° 落后不超过 100mm 时优先 45°，否则保持 90°
+	TankTurnSpeedPct:          50,   // 避障原地差速转向轮速 ±50%（前轮自动回正）
+	Turn45TimeoutMs:           2500, // 无 yaw 判据时的 45° 转向时间兜底
+	Turn90TimeoutMs:           3000, // 90° 转向时间兜底
+	Turn180TimeoutMs:          4000, // 180° 转向时间兜底
+	TurnToleranceCentiDeg:     500,  // 到达容差 5°，滤除 yaw 噪声
+	YawSign:                   1,    // yaw 与转向方向对齐；0 会关闭 yaw 判据
 
 	LineKp:          300,                                // ×1000 = 0.3
 	LineKi:          0,                                  // 循迹不使用积分
@@ -86,9 +90,8 @@ var cfg = control.Config{
 	LinkTimeoutMs:  500,  // Link 超过 500ms 无驾驶命令即判定失联
 }
 
-// pins 是 AkeMan 板级布局：Tracking5 在 PC14，与 Arcade 同一 PCB。
-// 详见 firmware/board。
-var pins = board.Akeman
+// pins 是自研 PCB 板级布局（Tracking5=PC14），详见 firmware/board。
+var pins = board.PCB
 
 const (
 	// STEERING_SERVO_CHANNEL 是 PCA9685 上前轮转向舵机的通道；SONAR_SERVO_CHANNEL

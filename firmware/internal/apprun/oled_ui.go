@@ -8,9 +8,18 @@ import (
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// DrawOLEDHeader 绘制四车共用的 OLED 前 3 行（0: 车型/模式/武装，1: 距离/IR/可选偏航，2: 油门/转向），
-// 复用调用方提供的 64B 缓冲，不引入额外分配。
-func DrawOLEDHeader(d *oled.Device, buf *[64]byte, st *control.State, spec *AppSpec, p *Peripherals) {
+// DrawOLED 根据编译期能力掩码 caps 分发绘制 8 行 OLED 调试界面：
+//   - CAP_GIMBAL：渲染二维云台布局（Pit/Obs + 状态 3 行 + Yaw/Son）；
+//   - 其余底盘：渲染通用布局（Lv/T + E/Trk + 状态 3 行），并在 CAP_STEER_SERVO 车型展示 AK/AR 策略。
+func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals) {
+	if caps&control.CAP_GIMBAL != 0 {
+		drawGimbalOLED(caps, d, st, spec, p)
+		return
+	}
+	drawStandardOLED(caps, d, st, spec, p)
+}
+
+func drawOLEDHeader(caps control.Caps, d *oled.Device, buf *[64]byte, st *control.State, spec *AppSpec, p *Peripherals) {
 	in := p.LastInputs
 	frame := p.LastFrame
 
@@ -27,11 +36,11 @@ func DrawOLEDHeader(d *oled.Device, buf *[64]byte, st *control.State, spec *AppS
 	line = AppendDistance(line, in)
 	line = append(line, " IR:"...)
 	line = AppendBit(line, in.IRLeft)
-	if !spec.Config.HasIMU {
+	if caps&control.CAP_IMU == 0 {
 		line = append(line, '/')
 	}
 	line = AppendBit(line, in.IRRight)
-	if spec.Config.HasIMU {
+	if caps&control.CAP_IMU != 0 {
 		line = append(line, " Y:"...)
 		line = textfmt.AppendItoa(line, int(in.YawCentiDeg/100))
 	}
@@ -42,17 +51,22 @@ func DrawOLEDHeader(d *oled.Device, buf *[64]byte, st *control.State, spec *AppS
 	line = textfmt.AppendItoa(line, int(frame.Throttle))
 	line = append(line, " Trn:"...)
 	line = textfmt.AppendItoa(line, int(frame.Turn))
+	if caps&control.CAP_STEER_SERVO != 0 {
+		if st.Steer == control.STEER_ACKERMANN {
+			line = append(line, " AK"...)
+		} else {
+			line = append(line, " AR"...)
+		}
+	}
 	d.ShowLineBytes(2, line)
 }
 
-// DrawOLEDStatus 从 startRow 起绘制四车共用的 3 行状态区（编码器、链路/避障、版本/故障/闭环），
-// 复用调用方提供的 64B 缓冲，不引入额外分配。
-func DrawOLEDStatus(d *oled.Device, buf *[64]byte, startRow int, st *control.State, spec *AppSpec, p *Peripherals) {
+func drawOLEDStatus(caps control.Caps, d *oled.Device, buf *[64]byte, startRow int, st *control.State, spec *AppSpec, p *Peripherals) {
 	in := p.LastInputs
 
 	line := buf[:0]
 	line = append(line, "Enc L:"...)
-	if spec.Config.HasEncoders {
+	if caps&control.CAP_ENCODERS != 0 {
 		line = textfmt.AppendItoa(line, int(p.Enc.CPSL))
 		line = append(line, " R:"...)
 		line = textfmt.AppendItoa(line, int(p.Enc.CPSR))
@@ -62,7 +76,7 @@ func DrawOLEDStatus(d *oled.Device, buf *[64]byte, startRow int, st *control.Sta
 	d.ShowLineBytes(startRow, line)
 
 	line = buf[:0]
-	if spec.Config.AllowAuto {
+	if caps&control.CAP_AUTO_AVOID != 0 {
 		line = append(line, "Av:"...)
 		line = append(line, AvoidName(st.Avoid.Phase)...)
 		line = append(line, " P:"...)
@@ -90,15 +104,12 @@ func DrawOLEDStatus(d *oled.Device, buf *[64]byte, startRow int, st *control.Sta
 	d.ShowLineBytes(startRow+2, line)
 }
 
-// DrawStandardOLED 绘制通用 8 行调试界面（akeman / arcade / tt 共用）；
-// 按车型能力位自动适配 IMU 偏航、避障阶段与编码器行。
-//
 //go:noinline
-func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals) {
+func drawStandardOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals) {
 	d.Clear()
 	var buf [64]byte
 
-	DrawOLEDHeader(d, &buf, st, spec, p)
+	drawOLEDHeader(caps, d, &buf, st, spec, p)
 
 	line := buf[:0]
 	line = append(line, "Lv:"...)
@@ -108,7 +119,7 @@ func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Perip
 	d.ShowLineBytes(3, line)
 
 	line = buf[:0]
-	if spec.Config.AllowAuto {
+	if caps&control.CAP_AUTO_AVOID != 0 {
 		line = append(line, "E:"...)
 	} else {
 		line = append(line, "Trk:"...)
@@ -118,5 +129,34 @@ func DrawStandardOLED(d *oled.Device, st *control.State, spec *AppSpec, p *Perip
 	line = AppendBit(line, st.Line.Active)
 	d.ShowLineBytes(4, line)
 
-	DrawOLEDStatus(d, &buf, 5, st, spec, p)
+	drawOLEDStatus(caps, d, &buf, 5, st, spec, p)
+}
+
+//go:noinline
+func drawGimbalOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals) {
+	d.Clear()
+	var buf [64]byte
+
+	drawOLEDHeader(caps, d, &buf, st, spec, p)
+
+	line := buf[:0]
+	line = append(line, "Pit:"...)
+	if p.gimbalPitchPulse {
+		line = textfmt.AppendItoa(line, int(p.gimbalPitchPulseNs/1000))
+		line = append(line, "us"...)
+	} else {
+		line = textfmt.AppendItoa(line, st.Gimbal.CurPitch)
+	}
+	line = append(line, " Obs:"...)
+	line = AppendBit(line, p.LastFrame.Flags&control.FLAG_OBSTACLE != 0)
+	d.ShowLineBytes(3, line)
+
+	drawOLEDStatus(caps, d, &buf, 4, st, spec, p)
+
+	line = buf[:0]
+	line = append(line, "Yaw:"...)
+	line = textfmt.AppendItoa(line, st.Gimbal.CurYaw)
+	line = append(line, " Son:"...)
+	line = textfmt.AppendItoa(line, int(p.SonarSrv.LastAngle))
+	d.ShowLineBytes(7, line)
 }

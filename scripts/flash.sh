@@ -14,11 +14,12 @@ usage() {
   ./scripts/flash.sh --uart [串口设备] [--unlock] [固件路径]
 
 示例:
-  ./scripts/flash.sh                                    # SWD 烧录 akeman（默认）
-  ./scripts/flash.sh ./firmware/app/tt                  # SWD 烧录 tt
-  ./scripts/flash.sh ./firmware/examples/motor_lr       # SWD 烧录示例
-  ./scripts/flash.sh --uart ./firmware/app/tt           # 串口 /dev/ttyUSB0 烧录 tt（需 BOOT0=1 + RESET）
-  ./scripts/flash.sh --uart /dev/ttyUSB1 --unlock ./firmware/app/tt  # 先解除写保护再串口烧录
+  ./scripts/flash.sh                                         # SWD 烧录 akeman（默认）
+  ./scripts/flash.sh ./firmware/app/arcade/tt                # SWD 烧录 arcade/tt
+  ./scripts/flash.sh ./firmware/app/arcade/enc               # SWD 烧录 arcade/enc
+  ./scripts/flash.sh ./firmware/examples/motor_lr            # SWD 烧录示例
+  ./scripts/flash.sh --uart ./firmware/app/arcade/tt         # 串口 /dev/ttyUSB0 烧录 arcade/tt（需 BOOT0=1 + RESET）
+  ./scripts/flash.sh --uart /dev/ttyUSB1 --unlock ./firmware/app/arcade/tt  # 先解除写保护再串口烧录
 EOF
 }
 
@@ -67,7 +68,7 @@ TARGET="${TARGET:-./firmware/app/akeman}"
 TARGET="${TARGET%/}"
 TGT=bluepill
 case "$TARGET" in
-*firmware/app/akeman|*/akeman|*firmware/app/arcade|*/arcade|*firmware/app/tt|*/tt|*firmware/app/follow|*/follow)
+*firmware/app/*)
 	TGT=./targets/bluepill-4k.json
 	;;
 esac

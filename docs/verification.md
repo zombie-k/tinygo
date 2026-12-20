@@ -1,6 +1,6 @@
 # 验证记录（四套 STM32 固件与全栈主机）
 
-- 日期：2026-12-14（Wave 1–6 全栈瘦身与文档收口后电脑侧全量复测）
+- 日期：2026-12-20（STM32 固件统一底座 + 编译期 DCE 裁剪重构后全量复测）
 - 工具链：TinyGo 0.44.0 (LLVM 22.1.4) / Go 1.25.1 / Python 3（本机）
 - 目标：STM32F103C8T6（bluepill），PCB V2，统一 4KB 栈 `targets/bluepill-4k.json`
 - 依据：设计 §13.3 的 14 项实车清单 + 新能力 A1–A10；需求 [`requirements.md`](requirements.md)
@@ -23,8 +23,8 @@
 | Go | 1.25.1 |
 | 目标 | `-target=./targets/bluepill-4k.json`（四车统一 4KB 主栈） |
 | 模块 | `github.com/zombie-k/tinygo` |
-| 生产入口 | `./firmware/app/{akeman,arcade,tt,follow}` |
-| 基线版本 | 2026-12-14 `gemini/tinygo_refactor-cut-in-half-all`（合入 Wave 1–6 后实测） |
+| 生产入口 | `./firmware/app/{akeman,arcade/enc,arcade/tt,follow}` |
+| 基线版本 | 2026-12-20 `gemini/tinygo_refactor-unify-firmware`（单底座 + `control.Caps` 编译期 DCE 裁剪后实测） |
 | 实车 | 未连接/未验证 |
 
 ## 2. 构建与测试命令
@@ -35,7 +35,7 @@
 ./scripts/build.sh
 ```
 
-预期：exit 0，编译 `/tmp/{akeman,arcade,tt,follow}.elf` 并打印 `code/data/bss/flash/ram` 表。当前实测见 §3。
+预期：exit 0，编译 `/tmp/{akeman,arcade-enc,arcade-tt,follow}.elf` 并打印 `code/data/bss/flash/ram` 表。当前实测见 §3。
 
 ### 2.2 全量主机测试（Go + `-race` + 协议 schema + Python）
 
@@ -60,28 +60,28 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 ./scripts/build-examples.sh           # 外设示例构建
 ./scripts/test.sh                     # 全量 gofmt + Go/-race + schema + Python 校验
 ./scripts/flash.sh ./firmware/app/akeman
-./scripts/flash.sh ./firmware/app/arcade
-./scripts/flash.sh ./firmware/app/tt
+./scripts/flash.sh ./firmware/app/arcade/enc
+./scripts/flash.sh ./firmware/app/arcade/tt
 ./scripts/flash.sh ./firmware/app/follow
 ```
 
 烧录前确认 SWD 可用、目标车已断电/复位；一次只接一辆车，避免串口混淆。
 
-## 3. 资源记录（2026-12-14 实测）
+## 3. 资源记录（2026-12-20 实测）
 
 预算：Flash ≤ 63,000B；RAM ≤ 12,288B（静态 data+bss + 约 2.1KB OLED 堆 + 4KB 主栈，总计 ≤ 20KB 芯片 SRAM）。
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | 静态 RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|--------------:|------|
-| AkeMan | 47,396 | 2,152 | 3,984 | **49,548** | **6,136** | 13,452 | 6,152 | ✅ 通过 |
-| Arcade | 47,396 | 2,152 | 3,984 | **49,548** | **6,136** | 13,452 | 6,152 | ✅ 通过 |
-| TT | 47,380 | 2,152 | 3,984 | **49,532** | **6,136** | 13,468 | 6,152 | ✅ 通过 |
-| Follow | 48,620 | 2,232 | 3,992 | **50,852** | **6,224** | 12,148 | 6,064 | ✅ 通过 |
+| `akeman` | 49,492 | 1,812 | 4,048 | **51,304** | **5,860** | 11,696 | 6,428 | ✅ 通过（DCE 剔除云台） |
+| `arcade/enc` | 38,724 | 1,812 | 4,048 | **40,536** | **5,860** | 22,464 | 6,428 | ✅ 通过（DCE 剔除 IMU/避障/转向/云台） |
+| `arcade/tt` | 47,748 | 1,812 | 4,048 | **49,560** | **5,860** | 13,440 | 6,428 | ✅ 通过（DCE 剔除编码器/转向/云台） |
+| `follow` | 40,244 | 1,812 | 4,048 | **42,056** | **5,860** | 20,944 | 6,428 | ✅ 通过（DCE 剔除 IMU/循迹/转向/避障） |
 
 说明：
 
-- 以上为 2026-12-14 执行 `./scripts/build.sh`（`targets/bluepill-4k.json`、统一 `apprun.App.Run`、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈与统一 Offboard 门控、Wave 1–5 瘦身后）的本机 TinyGo 实测产物；不是实车运行内存。
-- `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 8.2–8.3KB，加上 4KB 主栈合计约 12.2–12.3KB，远低于 20KB SRAM 上限。
+- 以上为 2026-12-20 执行 `./scripts/build-cars.sh`（`targets/bluepill-4k.json`、统一 `apprun.App.Run(caps, &spec)` 编译期 `control.Caps` DCE 裁剪、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈与统一 Offboard 门控）的本机 TinyGo 实测产物；经 `arm-none-eabi-nm` 核验各裁剪车型未链入未装配外设与云台代码。
+- `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 7.9–8.0KB，加上 4KB 主栈（`App.Run` 主栈帧 976B）合计约 12.0KB，远低于 20KB SRAM 上限。
 - 四车全部使用固定 `time.Sleep` 网格（`apprun.TickGrid`），不引入 `time.Ticker` 的 zoneinfo/格式化运行时；未在实车测量栈深度/中断嵌套最坏情况。
 
 ### 3.1 外设示例（仅编译，未实机）
@@ -108,10 +108,9 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 
 | 包 / 套件 | 用例数 | 结果 | 主要覆盖 |
 |----|---------------:|------|----------|
-| `firmware/control` | 106 | ok | 混控/钳位/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Offboard 门控；安全门/PS2 失联/Stop/SetMode；速度环与堵转锁存 |
-| `firmware/comm` | 51 | ok | 权限矩阵、Stop-wins、防本地武装劫持、SetMode/SetReady、Drive/Wheel、PID/Level/速度环/HeadingPI、云台、能力检查、无分配 |
+| `firmware/control` | 全绿 | ok | 混控/正交转向（AK/AR）/舵机脉宽；PID 符号/积分/Reset；循迹/避障/Offboard 门控；安全门/PS2 统一键位/Stop/SetMode；速度环与堵转锁存；二维云台状态机；热路径 `AllocsPerRun == 0` |
+| `firmware/comm` | 全绿 | ok | 权限矩阵、Stop-wins、防本地武装劫持、SetMode/SetReady 跳变拍 Action 拒绝、实时 `st.IMUOK` 状态位、Drive/Wheel、PID/Level/速度环/HeadingPI、云台、能力检查、无分配 |
 | `firmware/internal/apprun` | 3 | ok | 三点超声中值滤波 `SonarFilter`、舵机运动静音窗 `SonarMuteMs` |
-| `firmware/app/follow` | 3 | ok | 二维云台限位、斜坡平滑、倒装映射、PS2 十字键手控与回中 |
 | `pkg/protocol` | 33 | ok | golden 帧、CRC8、编解码往返、坏帧重同步、24B/16B 遥测、mailbox FIFO/带外急停/并发（含 `-race`） |
 | `pkg/relay` | 4 | ok | UDP 14B 分片重组、多通道复用、`MEDIA_FRAME` 与中枢信令（含 `-race`） |
 | `pkg/transport` | 12 | ok | 端点解析、串口/UDP 请求匹配与并发（含 `-race`） |
@@ -158,9 +157,9 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 | 3 | Manual 前进/后退/左转/右转；level 逐级；低速转向是否有效；IR 限速 | 每档 level 测试；低速打满方向；遮挡左/右 IR 看是否限到 30 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 4 | Line 直行/左弯/右弯/丢线（搜索/停车）；PID 不振荡 | 直线/弯道/移走线；观察 `E:`（AkeMan）/`Trk:`（Arcade）、停车/搜索；确认不左右摆 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（先确认 `LineOrder`） | 待填 |
 | 5 | 超声波距离与实际对比；4m/无效回波 | 卷尺对比 0.2/0.5/1/2/4m；遮挡/无回波看 `--`/`0xFFFF` | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
-| 6 | 避障：左/右/双侧 IR、正前 35cm、四向扫描、45/90/180 转向、Tank vs Arc 对比、冷却 | 逐项放置障碍；计时扫描（约 1.1–1.2s）；记录转向角度/超时；对比 Tank/Arc | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（先标定 `YawSign`） | 待填 |
+| 6 | 避障：左/右/双侧 IR、正前 35cm、四向扫描、45/90/180 原地差速转向、冷却 | 逐项放置障碍；计时扫描（约 1.1–1.2s）；记录转向角度/超时（全车统一 `STEER_ARCADE` 原地转，AkeMan 前轮回正） | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（先标定 `YawSign`） | 待填 |
 | 7 | MPU 偏航标定：右转符号、90° 误差、无 IMU 时间兜底 | 手动右转看 yaw 增减；转 90° 对比实际；拔 MPU 只靠超时 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（记录 `YawSign`） | 待填 |
-| 8 | Link：上位机驱动、锁存、500ms 超时、PS2 退出 | `ioctl mode link` + `arm 1` + 一次 `drive` 后停止发送：车应保持最后速度到 500ms 超时；再验证 `stop` 立即停车；按 L1/L2/Square/SELECT | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（最后驱动锁存到 500ms/Stop/模式切换） | 待填 |
+| 8 | Link：上位机驱动、锁存、500ms 超时、PS2 退出 | `ioctl mode link` + `arm 1` + 一次 `drive` 后停止发送：车应保持最后速度到 500ms 超时；再验证 `stop` 立即停车；按 L1/L2/R1/SELECT | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填（最后驱动锁存到 500ms/Stop/模式切换） | 待填 |
 | 9 | 遥测与 OLED 一致；协议错误帧不影响控制 | 对比遥测 mode/flags/距离/line/enc 与 OLED；注入坏 CRC/噪声帧 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 10 | 连续运行 10 分钟：无复位、无 I2C 挂死、无 PS2 掉线不恢复 | 10 分钟循环行驶/避障；观察串口/OLED/LED；记录复位/卡死 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
 | 11 | 两车分别烧录，互不影响 | 先烧 AkeMan 测，再烧 Arcade 测；确认串口/行为不串 | ☐ 通过 ☐ 失败 ☐ 未执行 | 待填 | 待填 |
@@ -219,7 +218,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Flash 余量 | 四车 49.5K–50.9K（余量 12.1K–13.5K），仍每次 `-size short` 对照 63KB 预算 | 见 §3 |
+| Flash 余量 | 四车 40.5K–51.3K（≤63KB，余量 11.7K–22.5K），仍每次 `-size short` 对照 63KB 预算 | 见 §3 |
 | OLED DMA 与共享 I2C | DMA 在途时 PCA/MPU 事务可能冲突；DMA 异常可能拉死总线 | `Busy()` 超时 abort + 阻塞回退；所有 I2C 访问先查 `hw.i2cBusy()`；待实车 A1/A10 |
 | 编码器闭环未标定 | `MaxPulses/PID` 默认值可能振荡或误判堵转 | 首次 `closedloop 0`；实测 maxpulses；锁存 `FailsafeStall` 必须重新 arm |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |

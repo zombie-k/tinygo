@@ -7,8 +7,7 @@ import "testing"
 func speedLinkConfig() Config {
 	return Config{
 		DefaultMode:   MODE_OFFBOARD,
-		Chassis:       CHASSIS_ARCADE,
-		AllowLink:     true,
+		Caps:          CAP_OFFBOARD | CAP_ENCODERS,
 		MaxLevel:      100,
 		Speed:         speedTestConfig(),
 		LinkTimeoutMs: 500,

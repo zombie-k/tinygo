@@ -130,7 +130,7 @@ func TestLineTurnClampsToLevelRange(t *testing.T) {
 // 当超拍（dt=50ms，为标称 10ms 的 5 倍）时，微分项按 10/dt 缩小，避免误放大。
 func TestUpdateLineUsesRealDtMs(t *testing.T) {
 	cfg := Config{
-		Chassis:         CHASSIS_ARCADE,
+		Caps:            CAP_LINE,
 		MaxLevel:        90,
 		LineKp:          0,
 		LineKi:          0,

@@ -1,7 +1,7 @@
 // 混控与舵机脉宽换算（纯函数）。
 package control
 
-// 本文件负责执行器数学：限幅、三种混控和转向舵机脉宽映射。
+// 本文件负责执行器数学：限幅、正交差速/阿克曼混控和转向舵机脉宽映射。
 // 输入/输出油门与轮速均为 [-100,100]；舵机脉宽统一为 ns。
 // 中间量用 int32/int64，避免增益相乘在 16 位上溢出。
 
@@ -65,14 +65,17 @@ func AckermannMix(throttle, turn int16) (left, right int16) {
 	return Clamp100(l), Clamp100(r)
 }
 
-// TankMix 返回原地旋转的反向轮速：turnLeft 时 left=-speed、right=+speed，
-// 否则相反。使用期间转向舵机应保持中位。
-func TankMix(speed int16, turnLeft bool) (left, right int16) {
-	s := int32(Clamp100(int32(speed)))
-	if turnLeft {
-		return Clamp100(-s), Clamp100(s)
+// mixSteer 按正交转向策略与物理能力位计算左右轮目标与前轮舵机转向指令：
+//   - STEER_ACKERMANN（且具备 CAP_STEER_SERVO）：AckermannMix + 前轮打角；
+//   - STEER_ARCADE（或无前轮转向舵机）：ArcadeMix + 前轮回中（Steering=0），
+//     当 throttle==0 时天然退化为原地坦克旋转。
+func mixSteer(strategy SteerStrategy, caps Caps, throttle, turn int16) (left, right, steering int16) {
+	if caps&CAP_STEER_SERVO != 0 && strategy == STEER_ACKERMANN {
+		left, right = AckermannMix(throttle, turn)
+		return left, right, Clamp100(int32(turn))
 	}
-	return Clamp100(s), Clamp100(-s)
+	left, right = ArcadeMix(throttle, turn)
+	return left, right, 0
 }
 
 // TurnPulseNs 把转向量 turn [-100,100] 映射为舵机脉宽（ns）。

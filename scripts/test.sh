@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 上位机/纯逻辑验证流水线：gofmt + 可主机测试的 Go 包 + host 构建 +
-# Python 协议/工具测试（desktop/bluetooth/gui）。不烧录、不跑实车；两车固件构建见 scripts/build-cars.sh。
+# Python 协议/工具测试（desktop/bluetooth/gui）。不烧录、不跑实车；四车生产固件构建见 scripts/build-cars.sh。
 set -euo pipefail
 
 # 统一切到仓库根目录，后续相对路径与 go 包路径才成立。
@@ -23,7 +23,6 @@ go test -count=1 \
   ./pkg/relay \
   ./pkg/textfmt \
   ./firmware/internal/apprun \
-  ./firmware/app/follow \
   ./edge/agent \
   ./host/ioctl \
   ./vision/capture \
@@ -67,5 +66,5 @@ python3 -m unittest discover -s host/desktop -p 'test_*.py'
 python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s vision/sim -p 'test_*.py'
 
-# 6) 示例不参与两车生产构建；单独用 scripts/build-examples.sh 验证。
+# 6) 示例不参与四车生产构建；单独用 scripts/build-examples.sh 验证。
 echo "== OK =="

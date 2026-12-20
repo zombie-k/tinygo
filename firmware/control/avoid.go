@@ -45,7 +45,8 @@ type AvoidInput struct {
 	YawCentiDeg    int32
 	IMUOK          bool
 	Armed          bool
-	CruiseThrottle int16 // Idle 巡航油门（来自操作员速度档）
+	CruiseThrottle int16         // Idle 巡航油门（来自操作员速度档）
+	Steer          SteerStrategy // 当前转向策略（仅 Idle 航向保持纠偏使用；避障转向固定 STEER_ARCADE 原地转）
 	Config         Config
 }
 
@@ -122,12 +123,11 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 		turn := avoidCruiseHeadingTurn(st, in, cfg, cruise)
 		out.Throttle = cruise
 		out.Turn = turn
-		out.Steering = turn
 		if turn == 0 {
 			out.Left = cruise
 			out.Right = cruise
 		} else {
-			out.Left, out.Right = mixWheels(cfg.Chassis, cruise, turn)
+			out.Left, out.Right, out.Steering = mixSteer(in.Steer, cfg.Caps, cruise, turn)
 		}
 
 	case AVOID_STOPPING:
@@ -346,26 +346,17 @@ func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 	return in.NowMs-st.PhaseStartMs >= st.TurnTimeoutMs
 }
 
-// avoidDriveTurn 填充当前转向的轮速/舵机命令。坦克模式原地反向旋转、舵机
-// 保持中位；弧线模式打前轮并按阿克曼混控前进。
+// avoidDriveTurn 填充避障转向命令：全车统一走 STEER_ARCADE 原地旋转（throttle=0, turn=±TankTurnSpeedPct），
+// 前轮舵机保持回正 90°（Steering=0）。
 func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
-	if cfg.AvoidTurnMode == AVOID_TURN_ARC {
-		turn := int16(100)
-		if st.TurnLeft {
-			turn = -100
-		}
-		out.Throttle = Clamp100(int32(cfg.ArcTurnThrottlePct))
-		out.Turn = turn
-		out.Steering = turn
-		out.Left, out.Right = mixWheels(cfg.Chassis, cfg.ArcTurnThrottlePct, turn)
-		return
+	turn := cfg.TankTurnSpeedPct
+	if st.TurnLeft {
+		turn = -turn
 	}
-
-	// 坦克转向（默认）：前轮保持中位，左右轮反向等速。
 	out.Throttle = 0
 	out.Turn = 0
 	out.Steering = 0
-	out.Left, out.Right = TankMix(cfg.TankTurnSpeedPct, st.TurnLeft)
+	out.Left, out.Right = ArcadeMix(0, turn)
 }
 
 // avoidCruiseHeadingTurn 在 Auto Idle 巡航阶段利用 IMU 偏航角实现 PI 航向保持：

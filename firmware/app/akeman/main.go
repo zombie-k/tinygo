@@ -18,9 +18,6 @@ var (
 		Config:            cfg,
 		MotorCalib:        motorCalib,
 		MotorHasSTBY:      MOTOR_HAS_STBY,
-		HasLine:           true,
-		HasIR:             true,
-		HasSonarServoPWM:  true,
 		SonarServoChan:    SONAR_SERVO_CHANNEL,
 		SonarServoTrimNs:  SONAR_SERVO_TRIM_NS,
 		PauseOLEDOnAvoid:  true,
@@ -35,5 +32,5 @@ func init() {
 }
 
 func main() {
-	app.Run(&spec)
+	app.Run(caps, &spec)
 }

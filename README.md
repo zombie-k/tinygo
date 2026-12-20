@@ -1,23 +1,23 @@
 # TinyGo STM32 车队（`gemini/tinygo_refactor_v1`）
 
-自研 PCB + STM32F103C8T6。扁平共享驱动 + 共享运行时（`firmware/internal/apprun`）+ 薄车入口；PS2 / OLED（DMA）/ DWT 等已板测路径保留在 `firmware/driver/*`。`board.Akeman` 与 `board.Arcade` 引脚相同（`Tracking5 = PC14`）。
+自研 PCB + STM32F103C8T6。扁平共享驱动 + 编译期 `control.Caps` 裁剪单底座（`firmware/internal/apprun`）+ 薄车入口；PS2 / OLED（DMA）/ DWT 等已板测路径保留在 `firmware/driver/*`。全车共用 `board.PCB`（`Tracking5 = PC14`）。
 
 ## 正式入口
 
 | 入口 | 说明 |
 |------|------|
-| `firmware/app/akeman` | Manual/Line/Auto/Link；Ackermann+转向舵机；MPU；IR；编码器；统一 `apprun.RunLoop` + IWDG 2.5s |
-| `firmware/app/arcade` | Manual/Line/Link；差速；无 MPU/转向舵机；统一 `apprun.RunLoop` + IWDG 2.5s |
-| `firmware/app/tt` | Manual/Line/Auto/Link；差速 TT；开环；MPU（航向保持 PI）；IR；无编码器/转向舵机；统一 `apprun.RunLoop` + IWDG 2.5s |
-| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch3 / Yaw ch2）+ 声呐舵机（ch1）；`control/link.go` 统一 350mm 超声（30mm 滞回 + `FLAG_BRAKE`）+ IR 门控；IWDG 2.5s |
+| `firmware/app/akeman` | RC/AutoLine/AutoAvoid/Offboard；阿克曼 + 前轮舵机（RC 静止可按 `R2` 切差速 `STEER_ARCADE`）；MPU；IR；编码器；IWDG 2.5s |
+| `firmware/app/arcade/enc` | RC/AutoLine/Offboard；差速 + 编码器闭环；无 MPU/IR/转向舵机（DCE 裁剪）；统一上电 `MODE_RC`；IWDG 2.5s |
+| `firmware/app/arcade/tt` | RC/AutoLine/AutoAvoid/Offboard；差速 TT 开环（10ms 斜坡）；MPU（航向保持 PID）；IR；无编码器/转向舵机（DCE 裁剪）；IWDG 2.5s |
+| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch3 / Yaw ch2，收口于 `control/gimbal.go`）+ 声呐舵机（ch1）；`control/link.go` 统一 350mm 超声（30mm 滞回 + `FLAG_BRAKE`）+ IR 门控；IWDG 2.5s |
 
 ## 目录
 
 ```text
-firmware/app/{akeman,arcade,follow,tt}  声明式薄车入口（仅 config.go + main.go；follow 另挂 gimbal.go，全由 apprun.App 统一驱动）
-firmware/internal/apprun     四车共享运行时：app.go(App/AppSpec/IWDG 2.5s)、peripherals.go、oled_ui.go、32B 有界 UART RX、DrainMailboxWithStop(5槽零覆写)、PS2 指数退避恢复、SonarServo、I2C1 SWRST 自愈
-firmware/board               引脚 + DisableJTAG + STM32 IWDG 硬件看门狗
-firmware/control             混控/PID/速度环/安全(Arm/Disarm/Stop)/模式/避障(32位硬件SDIV)/统一 Offboard 防撞门控（纯包，可 go test）
+firmware/app/{akeman,arcade/{enc,tt},follow}  声明式薄车入口（仅 config.go + main.go，编译期常量 caps 传给 apprun.App.Run）
+firmware/internal/apprun     四车共享运行时单底座：app.go(App/AppSpec/IWDG 2.5s)、peripherals.go、oled_ui.go、32B 有界 UART RX、DrainMailboxWithStop(5槽零覆写)、PS2 指数退避恢复、SonarServo、I2C1 SWRST 自愈
+firmware/board               唯一引脚表 board.PCB + DisableJTAG + STM32 IWDG 硬件看门狗
+firmware/control             正交转向策略/PID/速度环/二维云台/安全(Arm/Disarm/Stop)/模式/避障(32位硬件SDIV)/统一 Offboard 防撞门控（纯包，可 go test）
 firmware/comm                按域拆分（batch.go/system.go/chassis.go/actuators.go），防武装劫持与 Stop-wins 批隔离
 firmware/driver/*            motor ps2 oled dwt servo sonar line encoder mpu6050 i2cbus(EnterControl 硬件空闲等待与自愈)
 firmware/examples/*          单外设实机冒烟（含 watchdog_dma / motor_calib / speed_pid_tune）
@@ -34,8 +34,8 @@ legacy/                      旧 app/pkg/sensor 快照
 ```bash
 ./scripts/build.sh
 ./scripts/flash.sh ./firmware/app/akeman
-./scripts/flash.sh ./firmware/app/arcade
-./scripts/flash.sh ./firmware/app/tt
+./scripts/flash.sh ./firmware/app/arcade/enc
+./scripts/flash.sh ./firmware/app/arcade/tt
 ./scripts/flash.sh ./firmware/app/follow
 
 # 冒烟示例（目录路径，不要指到 main.go）

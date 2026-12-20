@@ -1,4 +1,4 @@
-// Command car-agent 是树莓派上的唯一车端中枢进程（服务 akeman / arcade / tt / follow 全部固件）。
+// Command car-agent 是树莓派上的唯一车端中枢进程（服务 akeman / arcade/enc / arcade/tt / follow 全部固件）。
 //
 // 两种典型运行形态：
 //   - 模式 C（树莓派直连 STM32 独立运行，无 PC）：
@@ -54,7 +54,7 @@ func run() error {
 	baud := flag.Int("baud", 115200, "STM32 串口波特率")
 	listen := flag.String("listen", ":9000", "面向 PC 的 UDP 监听地址（留空 \"\" 即纯模式 C，不开网络端口）")
 
-	vision := flag.Bool("vision", false, "挂载视觉跟随插件（需用 `-tags ort` 编译；关闭时为纯中继，服务 akeman/arcade/tt）")
+	vision := flag.Bool("vision", false, "挂载视觉跟随插件（需用 `-tags ort` 编译；关闭时为纯中继，服务 akeman/arcade-enc/arcade-tt）")
 	camera := flag.String("camera", "0", "摄像头设备号或 GStreamer 管道（-vision 时使用）")
 	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270")
 	detectorKind := flag.String("detector", "auto", "检测器：auto / yolo / ultraface")

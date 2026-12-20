@@ -5,7 +5,7 @@
 // 传感器低有效：压黑线时原始电平为 0；示例同时打印 raw（引脚电平）与
 // line（取反后的逻辑值，1=压线），便于核对极性和线序。
 //
-// 构建/烧录（Arcade 请把 pins 换成 board.Arcade）：
+// 构建/烧录：
 //
 //	tinygo build -target=bluepill -size short -o /tmp/line_example.elf ./firmware/examples/line
 //	tinygo flash -target=bluepill ./firmware/examples/line
@@ -20,7 +20,7 @@ import (
 )
 
 func main() {
-	pins := board.Akeman // Arcade 用 board.Arcade（仅 T5 不同）
+	pins := board.Akeman // 全车共用 board.PCB（Tracking5=PC14）
 	board.DisableJTAG()
 	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	pins.LED.High()

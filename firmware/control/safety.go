@@ -133,16 +133,20 @@ func Stop(st *State, nowMs int64) {
 
 // SetMode 切换运行模式，并执行所有切换共有的安全复位：disarm、清空循迹
 // PID 历史、复位循迹/避障记忆。越界模式号（>MODE_OFFBOARD）回退 RC 并锁存
-// FAILSAFE_MODE_CHANGE；合法但该车不支持的模式（AllowAuto/AllowLink=false）
+// FAILSAFE_MODE_CHANGE；合法但该车不支持的模式（缺少对应 CAP_* 能力位）
 // 只回退 RC，不额外锁存。进入 Offboard 只清除 PS2Lost 并开始链路宽限窗口，
 // Disarmed/LinkLost/Protocol 等锁存保留；进入 Offboard 仍保持 disarm，直到
 // 上位机发送 SetReady(true)。离开 Link 总是保持 disarm 并清 HostOK。
 func SetMode(st *State, cfg Config, mode Mode, nowMs int64) {
+	setModeCaps(st, cfg.Caps, mode, nowMs)
+}
+
+func setModeCaps(st *State, caps Caps, mode Mode, nowMs int64) {
 	invalid := mode > MODE_OFFBOARD
 	if invalid ||
-		(mode == MODE_AUTO_LINE && cfg.DisallowLine) ||
-		(mode == MODE_AUTO_AVOID && !cfg.AllowAuto) ||
-		(mode == MODE_OFFBOARD && !cfg.AllowLink) {
+		(mode == MODE_AUTO_LINE && caps&CAP_LINE == 0) ||
+		(mode == MODE_AUTO_AVOID && caps&CAP_AUTO_AVOID == 0) ||
+		(mode == MODE_OFFBOARD && caps&CAP_OFFBOARD == 0) {
 		mode = MODE_RC
 	}
 

@@ -1,7 +1,7 @@
 # UART 协议（pkg/protocol v1）
 
 - 日期：2026-12-09（全栈架构重构与安全加固后同步）
-- 适用：`firmware/app/{akeman,arcade,tt,follow}`、`edge/agent`、`host/ioctl`、`host/gamepad`、`host/desktop/{protocol.py,relay.py}`
+- 适用：`firmware/app/{akeman,arcade/enc,arcade/tt,follow}`、`edge/agent`、`host/ioctl`、`host/gamepad`、`host/desktop/{protocol.py,relay.py}`
 - 实现：`pkg/protocol`（Go，单一真相源 `schema.json`）、`host/desktop/protocol.py`（Python 镜像，由 `scripts/gen-protocol.py --check` 交叉校验）
 - 物理层：UART1，115200 8N1，TTL；默认端口蓝牙 `/dev/rfcomm0`、树莓派 `/dev/serial0`（或经 `pkg/relay` UDP 透明中继）
 - 状态：代码与 host/Python/schema 校验一致；**未实车抓包验证**
@@ -323,8 +323,7 @@ ioctl mode manual        -> OK；退出 Link + disarm
   退回 Manual、复位 PID/Line/Avoid。
 - 进入 Link 只清 `PS2Lost`；`SetReady(true)` 清全部锁存并 arm；
   `SetReady(false)` 只清 `Armed`。
-- PS2 模式键（L1/L2/Square）退出 Link 并 disarm；PS2 SELECT 急停并退回
-  Manual；Link 中 PS2 START 被忽略。
+- PS2 模式键（`L1`/`L2`/`R1`，受 `CAP_LINE`/`CAP_AUTO_AVOID` 约束）退出 Link 并 disarm；PS2 `SELECT` 急停并退回 `RC`；Link 中 PS2 `START` 被忽略。
 - 退出 Link 一律 `Armed=false`；Link 不写入 Flash。
 
 ### 6.3 错误/坏帧
@@ -360,14 +359,9 @@ ioctl mode manual        -> OK；退出 Link + disarm
 
 补充：
 
-- Arcade 的 `AllowAuto=false`：任何状态的 `SetMode(Auto)` 都返回
-  `UNSUPPORTED`，且**不退出 Link**；PS2 Square 在非 Link 被忽略，在 Link
-  由 `control.SetMode` 回退 Manual。
-- `SetMode(Link)` 的 `AllowLink` 默认两车都为 true。
-- 车型能力检查先于权限/武装（长度合法时）：Arcade（`HasSteeringServo=false`）
-  的 `Steering.SetAngle`/`SetPulse`/`Center` 返回 `UNSUPPORTED`；
-  Arcade（`HasIMU=false`）的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不再回
-  `OK` 假成功。
+- `arcade/enc` 与 `follow` 未置 `CAP_AUTO_AVOID`：任何状态的 `SetMode(Auto)` 都返回 `UNSUPPORTED`，且**不退出 Offboard**；PS2 `R1` 在非 Offboard 与 Offboard 下均安全忽略。
+- `SetMode(Offboard)` 需 `CAP_OFFBOARD`（四车默认均置位）。
+- 车型能力检查先于权限/武装（长度合法时）：无 `CAP_STEER_SERVO`/`CAP_GIMBAL` 的车型（`arcade/enc`、`arcade/tt`）对 `Steering.SetAngle`/`SetPulse`/`Center` 返回 `UNSUPPORTED`；无 `CAP_IMU` 的车型（`arcade/enc`、`follow`）对 `IMU.ResetYaw` 返回 `UNSUPPORTED`。
 - `SetPID`/`SetSpeedPID` 每个增益必须在 `0..10000`（×1000），越界
   `BAD_PARAM` 且不改状态；`SetMaxPulses` 任一侧为 0 返回 `BAD_PARAM`；
   `SetPulse` 线上 µs 在 `comm` 夹到标定范围后才转 ns。

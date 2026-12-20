@@ -1,6 +1,6 @@
 //go:build tinygo
 
-// Command tt 是两轮 TT 马达固件入口：仅声明硬件规格并委托 apprun.App 运行。
+// Command tt 是 Arcade 两轮 TT 马达开环版固件入口：仅声明硬件规格并委托 apprun.App 运行。
 package main
 
 import (
@@ -13,14 +13,11 @@ var (
 	spec = apprun.AppSpec{
 		Name:             "TT",
 		Version:          FIRMWARE_VERSION,
-		BootBanner:       "\r\n[STM32] TT firmware booting\r\n",
+		BootBanner:       "\r\n[STM32] Arcade(tt) firmware booting\r\n",
 		Pins:             pins,
 		Config:           cfg,
 		MotorCalib:       motorCalib,
 		MotorHasSTBY:     MOTOR_HAS_STBY,
-		HasLine:          true,
-		HasIR:            true,
-		HasSonarServoPWM: true,
 		SonarServoChan:   SONAR_SERVO_CHANNEL,
 		SonarServoTrimNs: SONAR_SERVO_TRIM_NS,
 		PauseOLEDOnAvoid: true,
@@ -35,5 +32,5 @@ func init() {
 }
 
 func main() {
-	app.Run(&spec)
+	app.Run(caps, &spec)
 }

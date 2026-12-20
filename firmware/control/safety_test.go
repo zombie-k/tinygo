@@ -136,7 +136,7 @@ func TestPS2TwoFailuresThenSuccessDoesNotLatch(t *testing.T) {
 
 // 验证 Offboard 模式完全忽略 PS2：掉线不锁存、不 disarm、不累计失败次数。
 func TestLinkIgnoresPS2(t *testing.T) {
-	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
+	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90, StopOnLinkLoss: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	st.PS2EverConnected = true
 	SetMode(&st, cfg, MODE_OFFBOARD, 0)
@@ -156,7 +156,7 @@ func TestLinkIgnoresPS2(t *testing.T) {
 
 // 验证 Offboard 链路超时：disarm、锁存 LinkLost、退回 RC，并清空循迹/避障/PID。
 func TestLinkTimeoutStopsAndExits(t *testing.T) {
-	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
+	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90, StopOnLinkLoss: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	st.PID = NewPID(1000, 1000, 0, 100000)
 	SetMode(&st, cfg, MODE_OFFBOARD, 1000)
@@ -185,7 +185,7 @@ func TestLinkTimeoutStopsAndExits(t *testing.T) {
 
 // 验证超时基准取 max(最近驾驶命令, 进入 Offboard 时刻)，心跳可延长窗口。
 func TestLinkTimeoutUsesHostOrLinkStart(t *testing.T) {
-	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
+	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90, StopOnLinkLoss: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	SetMode(&st, cfg, MODE_OFFBOARD, 0)
 	st.Armed = true
@@ -204,7 +204,7 @@ func TestLinkTimeoutUsesHostOrLinkStart(t *testing.T) {
 
 // 验证 Stop 锁存 Disarmed 且不改模式；Offboard 下重启链路宽限窗口。
 func TestStop(t *testing.T) {
-	cfg := Config{MaxLevel: 90, AllowLink: true, LinkTimeoutMs: 500}
+	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
@@ -257,7 +257,7 @@ func TestSetModeResetsAndFallsBack(t *testing.T) {
 		t.Fatalf("PID not reset: %d", got)
 	}
 
-	cfg.AllowAuto = true
+	cfg.Caps |= CAP_AUTO_AVOID
 	SetMode(&st, cfg, MODE_AUTO_AVOID, 100)
 	if st.Mode != MODE_AUTO_AVOID {
 		t.Fatalf("allowed auto mode=%d", st.Mode)
@@ -282,7 +282,7 @@ func TestSetModeResetsAndFallsBack(t *testing.T) {
 
 // 验证进入 Offboard 清 PS2Lost 并记录 LinkStartMs、但保持 disarm；离开 Link 保持 disarm。
 func TestSetModeLinkEntryAndExit(t *testing.T) {
-	cfg := Config{MaxLevel: 90, AllowLink: true}
+	cfg := Config{Caps: CAP_LINE | CAP_OFFBOARD, MaxLevel: 90}
 	st := NewState(cfg)
 	st.PS2EverConnected = true
 	st.Failsafe = true
@@ -381,7 +381,7 @@ func TestApplySafety(t *testing.T) {
 
 // 验证 LinkTimeoutMs<=0 时使用默认 500ms 超时，而不是关闭超时判定。
 func TestLinkTimeoutZeroUsesDefault(t *testing.T) {
-	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true} // LinkTimeoutMs=0
+	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90, StopOnLinkLoss: true} // LinkTimeoutMs=0
 	st := NewState(cfg)
 	SetMode(&st, cfg, MODE_OFFBOARD, 1000)
 	st.Armed = true
@@ -401,7 +401,7 @@ func TestLinkTimeoutZeroUsesDefault(t *testing.T) {
 // 验证进入 Offboard 只清除 PS2Lost；Disarmed/LinkLost/Protocol 等锁存必须保留，
 // 且进入 Offboard 仍保持 disarm（武装只能由 SetReady(true) 完成）。
 func TestSetModeLinkEntryKeepsOtherFailsafes(t *testing.T) {
-	cfg := Config{MaxLevel: 90, AllowLink: true}
+	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90}
 	for _, reason := range []FailsafeReason{FAILSAFE_DISARMED, FAILSAFE_LINK_LOST, FAILSAFE_PROTOCOL} {
 		st := NewState(cfg)
 		st.Failsafe = true
@@ -461,7 +461,7 @@ func TestSetModeInvalidModeLatchesFailsafe(t *testing.T) {
 // 验证 Offboard 模式只用 PS2 在线位刷新 PS2OK（状态/遥测活性），PS2 丢失
 // 不触发 failsafe、不累计失败次数、也不影响武装。
 func TestLinkTracksPS2WithoutFailsafe(t *testing.T) {
-	cfg := Config{MaxLevel: 90, StopOnLinkLoss: true, AllowLink: true, LinkTimeoutMs: 500}
+	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90, StopOnLinkLoss: true, LinkTimeoutMs: 500}
 	st := NewState(cfg)
 	st.PS2EverConnected = true
 	SetMode(&st, cfg, MODE_OFFBOARD, 0)

@@ -8,7 +8,7 @@ import "testing"
 func TestStallRearmWithNonZeroTargetDoesNotRetrip(t *testing.T) {
 	c := Config{
 		DefaultMode: MODE_RC,
-		Chassis:     CHASSIS_ARCADE,
+		Caps:        CAP_ENCODERS,
 		MaxLevel:    90,
 		Speed: SpeedConfig{
 			Enabled:     true,
@@ -60,8 +60,7 @@ func TestStallRearmWithNonZeroTargetDoesNotRetrip(t *testing.T) {
 func TestOffboardObstacleGateConsistencyAndHysteresis(t *testing.T) {
 	c := Config{
 		DefaultMode:             MODE_OFFBOARD,
-		Chassis:                 CHASSIS_ARCADE,
-		AllowLink:               true,
+		Caps:                    CAP_OFFBOARD | CAP_IR,
 		OffboardObstacleGate:    true,
 		ObstacleDistThresholdMM: 350,
 		IRThrottleLimit:         0,

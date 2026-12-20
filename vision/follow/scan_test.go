@@ -32,35 +32,35 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 		t.Fatalf("t0 mismatch: cmd=%+v dec=%+v", cmd, dec)
 	}
 
-	// 29.9s 时仍应在中位静置待机
-	tBefore := t0.Add(29900 * time.Millisecond)
+	// 9.9s 时仍应在中位静置待机
+	tBefore := t0.Add(9900 * time.Millisecond)
 	cmd, dec = tr.UpdateDebug(tBefore, nil)
 	if dec.State != "IDLE" || cmd.Yaw != 90 {
-		t.Fatalf("expected IDLE before 30s, got state=%s yaw=%d", dec.State, cmd.Yaw)
+		t.Fatalf("expected IDLE before 10s, got state=%s yaw=%d", dec.State, cmd.Yaw)
 	}
 
-	// 满 30s 启动第一轮扫描（默认左 30° -> 右 150° -> 回中 90°）
-	now := t0.Add(30 * time.Second)
+	// 满 10s 启动第一轮扫描（默认左 10° -> 右 170° -> 回中 90°）
+	now := t0.Add(10 * time.Second)
 	cmd, dec = tr.UpdateDebug(now, nil)
 	if dec.State != "SCAN" || cmd.Seen || cmd.Throttle != 0 || cmd.Turn != 0 {
-		t.Fatalf("expected SCAN at 30s, got cmd=%+v dec=%+v", cmd, dec)
+		t.Fatalf("expected SCAN at 10s, got cmd=%+v dec=%+v", cmd, dec)
 	}
 	if cmd.Yaw >= 90 {
 		t.Fatalf("default first scan should move left (<90), got yaw=%d", cmd.Yaw)
 	}
 
-	// 追踪整轮轨迹：必须先到左端点 30°（并停顿 ScanDwell），再到右端点 150°（并停顿 ScanDwell），最后回中 90° 并退出 SCAN
+	// 追踪整轮轨迹：必须先到左端点 10°（并停顿 ScanDwell），再到右端点 170°（并停顿 ScanDwell），最后回中 90° 并退出 SCAN
 	hitLeft, hitRight := false, false
 	hitLeftBeforeRight := false
 	leftDwellFrames, rightDwellFrames := 0, 0
 	scanEnded := false
-	for i := 0; i < 140; i++ {
+	for i := 0; i < 160; i++ {
 		now = now.Add(100 * time.Millisecond)
 		cmd, dec = tr.UpdateDebug(now, nil)
 		if cmd.Throttle != 0 || cmd.Turn != 0 || cmd.Seen {
 			t.Fatalf("chassis must stay stopped during scan/idle: cmd=%+v dec=%+v", cmd, dec)
 		}
-		if cmd.Yaw == 30 {
+		if cmd.Yaw == 10 {
 			if hitLeft && !dec.YawMoved {
 				leftDwellFrames++
 			}
@@ -69,7 +69,7 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 				hitLeftBeforeRight = true
 			}
 		}
-		if cmd.Yaw == 150 {
+		if cmd.Yaw == 170 {
 			if hitRight && !dec.YawMoved {
 				rightDwellFrames++
 			}
@@ -96,15 +96,15 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 			leftDwellFrames, rightDwellFrames)
 	}
 
-	// 扫完回中后继续静置 29s 不应再次扫描，满 30s 触发第二轮扫描
-	waitEnd := now.Add(29 * time.Second)
+	// 扫完回中后继续静置 9s 不应再次扫描，满 10s 触发第二轮扫描
+	waitEnd := now.Add(9 * time.Second)
 	cmd, dec = tr.UpdateDebug(waitEnd, nil)
 	if dec.State != "IDLE" || cmd.Yaw != 90 {
 		t.Fatalf("expected IDLE during second standby window, got state=%s yaw=%d", dec.State, cmd.Yaw)
 	}
-	cmd, dec = tr.UpdateDebug(now.Add(30*time.Second), nil)
+	cmd, dec = tr.UpdateDebug(now.Add(10*time.Second), nil)
 	if dec.State != "SCAN" {
-		t.Fatalf("expected second SCAN after next 30s standby, got state=%s yaw=%d", dec.State, cmd.Yaw)
+		t.Fatalf("expected second SCAN after next 10s standby, got state=%s yaw=%d", dec.State, cmd.Yaw)
 	}
 }
 
@@ -119,23 +119,23 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 		{
 			name:         "last_seen_right",
 			yawSign:      1,
-			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=+1 对应 150°
-			wantFirstEnd: 150,
-			wantSecEnd:   30,
+			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=+1 对应 170°
+			wantFirstEnd: 170,
+			wantSecEnd:   10,
 		},
 		{
 			name:         "last_seen_left",
 			yawSign:      1,
-			boxX:         60, // 画面左侧 -> 逻辑左 -> YawSign=+1 对应 30°
-			wantFirstEnd: 30,
-			wantSecEnd:   150,
+			boxX:         60, // 画面左侧 -> 逻辑左 -> YawSign=+1 对应 10°
+			wantFirstEnd: 10,
+			wantSecEnd:   170,
 		},
 		{
 			name:         "inverted_yaw_sign_right",
 			yawSign:      -1,
-			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=-1 对应 30°
-			wantFirstEnd: 30,
-			wantSecEnd:   150,
+			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=-1 对应 10°
+			wantFirstEnd: 10,
+			wantSecEnd:   170,
 		},
 	}
 
@@ -163,17 +163,17 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 				t.Fatalf("gimbal failed to return to center")
 			}
 
-			// 回中后 29.5s 仍停在 RETURN 中位
-			cmd, dec := tr.UpdateDebug(centeredAt.Add(29500*time.Millisecond), nil)
+			// 回中后 9.5s 仍停在 RETURN 中位
+			cmd, dec := tr.UpdateDebug(centeredAt.Add(9500*time.Millisecond), nil)
 			if dec.State != "RETURN" || cmd.Yaw != 90 {
-				t.Fatalf("expected RETURN standby before 30s, got state=%s yaw=%d", dec.State, cmd.Yaw)
+				t.Fatalf("expected RETURN standby before 10s, got state=%s yaw=%d", dec.State, cmd.Yaw)
 			}
 
-			// 满 30s 启动首次扫描，应优先朝目标最后消失侧端点运动
-			now = centeredAt.Add(30 * time.Second)
+			// 满 10s 启动首次扫描，应优先朝目标最后消失侧端点运动
+			now = centeredAt.Add(10 * time.Second)
 			cmd, dec = tr.UpdateDebug(now, nil)
 			if dec.State != "SCAN" {
-				t.Fatalf("expected SCAN at centeredAt+30s, got state=%s", dec.State)
+				t.Fatalf("expected SCAN at centeredAt+10s, got state=%s", dec.State)
 			}
 			if (tc.wantFirstEnd > 90 && cmd.Yaw <= 90) || (tc.wantFirstEnd < 90 && cmd.Yaw >= 90) {
 				t.Fatalf("first scan step went wrong direction: yaw=%d wantFirstEnd=%d", cmd.Yaw, tc.wantFirstEnd)
@@ -182,7 +182,7 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 			hitFirst, hitSecond := false, false
 			firstBeforeSecond := false
 			returnedToStandby := false
-			for i := 0; i < 120; i++ {
+			for i := 0; i < 160; i++ {
 				now = now.Add(100 * time.Millisecond)
 				cmd, dec = tr.UpdateDebug(now, nil)
 				if cmd.Yaw == tc.wantFirstEnd {
@@ -210,10 +210,10 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 					hitFirst, hitSecond, firstBeforeSecond, returnedToStandby)
 			}
 
-			// 第二轮扫描（再隔 30s）应恢复默认左优先（逻辑左：YawSign=+1 时 30°，YawSign=-1 时 150°）
-			cmd, dec = tr.UpdateDebug(now.Add(30*time.Second), nil)
+			// 第二轮扫描（再隔 10s）应恢复默认左优先（逻辑左：YawSign=+1 时 10°，YawSign=-1 时 170°）
+			cmd, dec = tr.UpdateDebug(now.Add(10*time.Second), nil)
 			if dec.State != "SCAN" {
-				t.Fatalf("expected second SCAN after 30s, got state=%s", dec.State)
+				t.Fatalf("expected second SCAN after 10s, got state=%s", dec.State)
 			}
 			wantSecondRoundLeft := tc.yawSign > 0
 			if wantSecondRoundLeft && cmd.Yaw >= 90 {
@@ -235,7 +235,7 @@ func TestPeriodicScanAbortsImmediatelyOnTargetFound(t *testing.T) {
 	tr.Update(t0, nil)
 
 	// 推进到扫描中途（约 45° 左右）
-	now := t0.Add(30 * time.Second)
+	now := t0.Add(10 * time.Second)
 	var cmd Command
 	var dec Decision
 	for i := 0; i < 16; i++ {
@@ -273,16 +273,16 @@ func TestPeriodicScanSuppressedWhenPausedOrSingleAxisOrDisabled(t *testing.T) {
 			t.Fatalf("paused must suppress scan: cmd=%+v dec=%+v", cmd, dec)
 		}
 
-		// 解除暂停后重新开始 30s 待机计时
+		// 解除暂停后重新开始 10s 待机计时
 		tr.SetPaused(false)
 		tResume := t0.Add(46 * time.Second)
 		cmd, dec = tr.UpdateDebug(tResume, nil)
 		if dec.State != "IDLE" || cmd.Yaw != 90 {
 			t.Fatalf("expected IDLE right after unpause, got state=%s yaw=%d", dec.State, cmd.Yaw)
 		}
-		cmd, dec = tr.UpdateDebug(tResume.Add(30*time.Second), nil)
+		cmd, dec = tr.UpdateDebug(tResume.Add(10*time.Second), nil)
 		if dec.State != "SCAN" {
-			t.Fatalf("expected SCAN 30s after unpause, got state=%s yaw=%d", dec.State, cmd.Yaw)
+			t.Fatalf("expected SCAN 10s after unpause, got state=%s yaw=%d", dec.State, cmd.Yaw)
 		}
 	})
 
@@ -408,10 +408,10 @@ func TestPeriodicScanRespectsMechanicalLimitsAndFrameRate(t *testing.T) {
 		if dec.State != "IDLE" || cmd.Yaw != 90 {
 			t.Fatalf("clock jump backward should stay IDLE: state=%s yaw=%d", dec.State, cmd.Yaw)
 		}
-		// 从回跳后的新锚点起满 30s 正常触发扫描
-		cmd, dec = tr.UpdateDebug(t0.Add(20*time.Second), nil)
+		// 从回跳后的新锚点（t0-10s）起满 10s（即 t0）正常触发扫描
+		cmd, dec = tr.UpdateDebug(t0, nil)
 		if dec.State != "SCAN" {
-			t.Fatalf("expected SCAN 30s after clock reset anchor, got state=%s", dec.State)
+			t.Fatalf("expected SCAN 10s after clock reset anchor, got state=%s", dec.State)
 		}
 	})
 }

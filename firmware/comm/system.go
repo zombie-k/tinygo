@@ -13,7 +13,7 @@ func (h *Handler) system(b *Batch, f *protocol.Frame, st *control.State, cfg con
 	case protocol.CMD_SYSTEM_PING:
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_SYSTEM_STATUS:
-		b.status(f, st, cfg)
+		b.status(f, st)
 	case protocol.CMD_SYSTEM_SET_MODE:
 		h.setMode(b, f, st, cfg, nowMs)
 	case protocol.CMD_SYSTEM_SET_READY:
@@ -54,15 +54,15 @@ func (h *Handler) setMode(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return
 	}
-	if mode == control.MODE_AUTO_LINE && cfg.DisallowLine {
+	if mode == control.MODE_AUTO_LINE && cfg.Caps&control.CAP_LINE == 0 {
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return
 	}
-	if mode == control.MODE_AUTO_AVOID && !cfg.AllowAuto {
+	if mode == control.MODE_AUTO_AVOID && cfg.Caps&control.CAP_AUTO_AVOID == 0 {
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return
 	}
-	if mode == control.MODE_OFFBOARD && !cfg.AllowLink {
+	if mode == control.MODE_OFFBOARD && cfg.Caps&control.CAP_OFFBOARD == 0 {
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return
 	}
@@ -75,6 +75,7 @@ func (h *Handler) setMode(b *Batch, f *protocol.Frame, st *control.State, cfg co
 	if mode == control.MODE_OFFBOARD {
 		h.lastDriveMs = nowMs
 	}
+	b.stateChanged = true
 	h.clearBatchState(b)
 	b.reply(f, protocol.RESULT_OK)
 }
@@ -97,6 +98,7 @@ func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs
 		control.Arm(st)
 		st.HostOK = true
 		h.lastDriveMs = nowMs
+		b.stateChanged = true
 		h.clearBatchState(b)
 		b.reply(f, protocol.RESULT_OK)
 	case 0:
@@ -104,6 +106,7 @@ func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs
 		if st.Mode == control.MODE_OFFBOARD {
 			h.lastDriveMs = nowMs
 		}
+		b.stateChanged = true
 		h.clearBatchState(b)
 		b.reply(f, protocol.RESULT_OK)
 	default:
@@ -111,7 +114,7 @@ func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs
 	}
 }
 
-func (b *Batch) status(req *protocol.Frame, st *control.State, cfg control.Config) {
+func (b *Batch) status(req *protocol.Frame, st *control.State) {
 	var p [5]byte
 	p[0] = protocol.RESULT_OK
 	p[1] = byte(st.Mode)
@@ -119,11 +122,11 @@ func (b *Batch) status(req *protocol.Frame, st *control.State, cfg control.Confi
 		p[2] = 1
 	}
 	p[3] = byte(st.Level)
-	p[4] = statusFlags(st, cfg)
+	p[4] = statusFlags(st)
 	b.addReply(protocol.NewFrame(protocol.TYPE_RSP, req.Dev, req.Cmd, req.Seq, p[:]))
 }
 
-func statusFlags(st *control.State, cfg control.Config) uint8 {
+func statusFlags(st *control.State) uint8 {
 	var flags uint8
 	if st.Armed {
 		flags |= protocol.FLAG_ARMED
@@ -134,7 +137,7 @@ func statusFlags(st *control.State, cfg control.Config) uint8 {
 	if st.Avoid.Phase != control.AVOID_IDLE {
 		flags |= protocol.FLAG_AVOIDING
 	}
-	if cfg.HasIMU {
+	if st.IMUOK {
 		flags |= protocol.FLAG_IMU_OK
 	}
 	if st.Line.Active {

@@ -11,7 +11,6 @@
 package mpu6050
 
 import (
-	"math"
 	"time"
 
 	"tinygo.org/x/drivers"
@@ -297,14 +296,17 @@ func (d *Dev) Update() (yawDeg, ax, ay, az, gx, gy, gz int32) {
 }
 
 // clampInt32 把 int64 夹到 int32 范围。直接窄化转换会按补码回绕成反号，
-// 这里改成饱和截断，长时间积分超界后输出保持在 math.MinInt32..MaxInt32
-// 边界值而不是跳变。
+// 这里改成饱和截断，长时间积分超界后输出保持在 int32 边界值而不是跳变。
 func clampInt32(v int64) int32 {
-	if v > math.MaxInt32 {
-		return math.MaxInt32
+	const (
+		maxInt32 = 1<<31 - 1
+		minInt32 = -1 << 31
+	)
+	if v > maxInt32 {
+		return maxInt32
 	}
-	if v < math.MinInt32 {
-		return math.MinInt32
+	if v < minInt32 {
+		return minInt32
 	}
 	return int32(v)
 }

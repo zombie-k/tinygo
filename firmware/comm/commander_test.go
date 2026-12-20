@@ -11,9 +11,11 @@ import (
 // 转向舵机（行程 500..2500µs）与 IMU，使执行器命令能通过能力检查。
 func cfg() control.Config {
 	return control.Config{
-		MaxLevel: 90, AllowLink: true,
-		HasSteeringServo: true, HasGimbal: true, HasIMU: true,
-		HasEncoders: true, HasSonarServo: true,
+		MaxLevel: 90,
+		Caps: control.CAP_OFFBOARD | control.CAP_LINE |
+			control.CAP_STEER_SERVO | control.CAP_GIMBAL |
+			control.CAP_IMU | control.CAP_ENCODERS | control.CAP_SONAR_SERVO,
+		DefaultSteer: control.STEER_ACKERMANN,
 		Servo: control.ServoConfig{
 			MinPulseNs: 500_000,
 			MidPulseNs: 1_500_000,
@@ -25,9 +27,8 @@ func cfg() control.Config {
 // bareCfg 是 Arcade 形态配置：没有转向舵机与 IMU，用于能力检查测试。
 func bareCfg() control.Config {
 	c := cfg()
-	c.HasSteeringServo = false
-	c.HasGimbal = false
-	c.HasIMU = false
+	c.Caps &^= control.CAP_STEER_SERVO | control.CAP_GIMBAL | control.CAP_IMU
+	c.DefaultSteer = control.STEER_ARCADE
 	c.Servo = control.ServoConfig{}
 	return c
 }
@@ -384,7 +385,7 @@ func TestTuningAllowedInLinkWhileArmed(t *testing.T) {
 func TestSetModeExitsLinkAndDisarms(t *testing.T) {
 	for _, mode := range []control.Mode{control.MODE_RC, control.MODE_AUTO_LINE, control.MODE_AUTO_AVOID} {
 		c := cfg()
-		c.AllowAuto = true
+		c.Caps |= control.CAP_AUTO_AVOID
 		st := control.NewState(c)
 		h := NewHandler()
 		h.HandleBatch([]protocol.Frame{
@@ -420,10 +421,10 @@ func TestSetModeRequiresDisarmOutsideLink(t *testing.T) {
 	}
 }
 
-// 验证 cfg.AllowLink=false 时 SetMode(MODE_OFFBOARD) 返回 Unsupported 且模式不变。
+// 验证缺少 CAP_OFFBOARD 时 SetMode(MODE_OFFBOARD) 返回 Unsupported 且模式不变。
 func TestSetModeUnsupportedByConfig(t *testing.T) {
 	c := cfg()
-	c.AllowLink = false
+	c.Caps &^= control.CAP_OFFBOARD
 	st := control.NewState(c)
 	b := NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
@@ -528,6 +529,7 @@ func TestBadPayloadLengthsAndValues(t *testing.T) {
 // Link+已武装时期望 flags = bit0(armed)|bit4(IMU 能力)|bit6(Link)，bit3 为 0。
 func TestStatusReply(t *testing.T) {
 	st := control.NewState(cfg())
+	st.IMUOK = true
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
@@ -896,9 +898,7 @@ func TestStopClearsEarlierDriveInSameBatch(t *testing.T) {
 // TestCapabilityGuardsRejectUnsupported 验证无编码器/无 IMU/无超声舵机车型返回 RESULT_UNSUPPORTED。
 func TestCapabilityGuardsRejectUnsupported(t *testing.T) {
 	c := cfg()
-	c.HasEncoders = false
-	c.HasIMU = false
-	c.HasSonarServo = false
+	c.Caps &^= control.CAP_ENCODERS | control.CAP_IMU | control.CAP_SONAR_SERVO
 	st := control.NewState(c)
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
@@ -1177,7 +1177,7 @@ func TestSteeringPulseClampsToServoRange(t *testing.T) {
 // 验证 Sonar.SetPulse 夹到扫描舵机 500–2500µs，且不套用转向舵机 cfg.Servo 端点。
 func TestSonarPulseClampsToScanServoRange(t *testing.T) {
 	c := bareCfg()
-	c.HasSonarServo = true
+	c.Caps |= control.CAP_SONAR_SERVO
 	st := control.NewState(c)
 	b := NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 1, 0x05, 0xDC), // 1500µs
@@ -1237,29 +1237,53 @@ func TestBatchStopFlag(t *testing.T) {
 	}
 }
 
-// 验证 Status flags 的 bit4 反映 cfg.HasIMU 能力、bit3 保持 0。
+// 验证 Status flags 的 bit4 反映实时 st.IMUOK 运行态（而非静态能力位）、bit3 保持 0。
 func TestStatusIMUBit(t *testing.T) {
 	withIMU := cfg()
 	st := control.NewState(withIMU)
+	// 未同步 IMUOK（默认 false，例如 MPU 未插或掉线）时 bit4 必须为 0
 	b := NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 1),
 	}, &st, withIMU, 0)
 	f := wantResult(t, b, 0, protocol.RESULT_OK)
-	if f.Payload[4]&(1<<4) == 0 {
-		t.Fatalf("HasIMU config must set bit4: %08b", f.Payload[4])
+	if f.Payload[4]&(1<<4) != 0 {
+		t.Fatalf("unhealthy IMU must keep bit4 0: %08b", f.Payload[4])
 	}
 	if f.Payload[4]&(1<<3) != 0 {
 		t.Fatalf("bit3 must stay 0: %08b", f.Payload[4])
 	}
 
-	noIMU := bareCfg()
-	st = control.NewState(noIMU)
+	// 运行态 IMUOK=true 时 bit4 置 1
+	st.IMUOK = true
 	b = NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 2),
-	}, &st, noIMU, 0)
+	}, &st, withIMU, 0)
 	f = wantResult(t, b, 0, protocol.RESULT_OK)
-	if f.Payload[4]&(1<<4) != 0 {
-		t.Fatalf("no-IMU config must keep bit4 0: %08b", f.Payload[4])
+	if f.Payload[4]&(1<<4) == 0 {
+		t.Fatalf("live st.IMUOK=true must set bit4: %08b", f.Payload[4])
+	}
+}
+
+// 验证 P0-5 修复：同批发生 SetMode/SetReady 状态跳变后，后续延迟 Action 回 RESULT_BUSY 且不入队，
+// 保证上位机收到 RESULT_OK 的延迟动作一定被应用层执行。
+func TestStateChangeRejectsSubsequentActionsInSameBatch(t *testing.T) {
+	c := cfg()
+	st := control.NewState(c)
+	h := NewHandler()
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
+	}, &st, c, 0)
+
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 3, 45),
+		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 4, 90),
+	}, &st, c, 10)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_BUSY)
+	wantResult(t, b, 2, protocol.RESULT_BUSY)
+	if b.ActionN != 0 {
+		t.Fatalf("actions after SetReady in same batch must be 0, got %d", b.ActionN)
 	}
 }
 
@@ -1432,17 +1456,16 @@ func TestSteeringGimbalCommand(t *testing.T) {
 
 	// 无云台车型（即使有前轮转向舵机，如 AkeMan）报 Unsupported
 	noGimbal := cfg()
-	noGimbal.HasGimbal = false
+	noGimbal.Caps &^= control.CAP_GIMBAL
 	st2 := control.NewState(noGimbal)
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 5, 90, 90),
 	}, &st2, noGimbal, 0)
 	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
 
-	// 无编码器车型禁止 SetSpeedPID / SetMaxPulses；DisallowLine 车型禁止 MODE_AUTO_LINE
+	// 无编码器车型禁止 SetSpeedPID / SetMaxPulses；无 CAP_LINE 车型禁止 MODE_AUTO_LINE
 	noEnc := cfg()
-	noEnc.HasEncoders = false
-	noEnc.DisallowLine = true
+	noEnc.Caps &^= control.CAP_ENCODERS | control.CAP_LINE
 	st3 := control.NewState(noEnc)
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 6, 0, 100, 0, 50, 0, 0),
