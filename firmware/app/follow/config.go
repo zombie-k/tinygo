@@ -91,10 +91,10 @@ const (
 	YAW_INVERT     bool = true // 本车水平舵机倒装：硬件输出层取反，使 PS2/上位机统一保持“>90° 向右、<90° 向左”
 	YAW_CENTER_DEG int  = 90   // 水平逻辑居中角（度，上电初始位与回中目标角）
 
-	// 云台平滑与手动调试参数：10ms 主循环下每拍最多步进 1°（100°/s），防止失联回中猛甩；
-	// RC 模式下按住 PS2 十字键每 20ms 步进 1°（50°/s），Circle / R3 一键回中。
-	GIMBAL_SLEW_DEG_PER_TICK int   = 1
-	GIMBAL_MANUAL_STEP_TICKS uint8 = 5
+	// 云台平滑与手动调试参数：10ms 主循环下每拍最多步进 2°（200°/s），防止失联回中猛甩；
+	// RC 模式下按住 PS2 十字键每 10ms 步进 1°（100°/s），Circle / R3 一键回中。
+	GIMBAL_SLEW_DEG_PER_TICK int   = 2
+	GIMBAL_MANUAL_STEP_TICKS uint8 = 1
 
 	MOTOR_HAS_STBY = false
 

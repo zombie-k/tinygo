@@ -10,7 +10,7 @@ import "github.com/zombie-k/tinygo/firmware/control"
 //   - 视觉侧（vision/follow）负责计算目标角；
 //   - 本文件运行在 STM32 10ms 主循环中，作为“安全执行器”负责四件事：
 //     1. 机械软限位：把目标角夹紧在 [PitchMin, PitchMax] / [YawMin, YawMax]；
-//     2. 10ms 斜坡平滑（Slew Rate）：每拍最多推进 SlewDegPerTick（默认 1° = 100°/s），
+//     2. 10ms 斜坡平滑（Slew Rate）：每拍最多推进 SlewDegPerTick（Follow 默认 2° = 200°/s），
 //        防止失联/急停回 90° 时舵机猛甩撞限位或扯断排线；
 //     3. 机械中位微调（Trim）：写入 PCA9685 前叠加 PitchTrim / YawTrim 修正舵盘安装偏差；
 //     4. 手动模式（MODE_RC）PS2 十字键手控 + Circle/R3 一键回中，方便脱离树莓派标定行程。
@@ -32,8 +32,8 @@ type GimbalConfig struct {
 	YawCenter       int   // 水平偏航逻辑居中角（度，<=0 时默认 90°）
 	YawTrim         int   // 水平偏航机械中位微调偏置（度），修正舵盘安装偏差
 	YawInvert       bool  // true 时输出到舵机的物理角为 180 - (CurYaw + YawTrim)，屏蔽倒装方向
-	SlewDegPerTick  int   // 每 10ms 拍最大变化度数（默认 1° => 100°/s；<=0 表示不限速直达）
-	ManualStepTicks uint8 // 手柄按住十字键时每隔多少拍（×10ms）步进 1°（默认 2 => 50°/s）
+	SlewDegPerTick  int   // 每 10ms 拍最大变化度数（Follow 默认 2° => 200°/s；<=0 表示不限速直达）
+	ManualStepTicks uint8 // 手柄按住十字键时每隔多少拍（×10ms）步进 1°（Follow 默认 1 => 100°/s）
 }
 
 func (cfg GimbalConfig) pitchCenter() int {

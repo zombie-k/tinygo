@@ -62,7 +62,7 @@ type Params struct {
 	MinYaw                int     // 水平云台机械软限位下限（度），默认 30（与固件 YAW_MIN_DEG 双端防护）
 	MaxYaw                int     // 水平云台机械软限位上限（度），默认 150（与固件 YAW_MAX_DEG 双端防护）
 	YawStep               int     // 退化单拍最大步长（度，首帧或 dt<5ms 合成单测回退），默认 3
-	YawMaxDegPerSec       float64 // 水平云台最大角速度（°/s），默认 80°/s（快于底盘以实现带宽分离，低于固件 100°/s 上限）
+	YawMaxDegPerSec       float64 // 水平云台最大角速度（°/s），默认 80°/s（快于底盘以实现带宽分离，低于固件 200°/s 上限）
 	YawGain               float64 // 水平误差 [-1, 1] 到水平角速度的连续时间比例增益（°/s），默认 65
 	YawKd                 float64 // 水平误差变化率的连续时间微分阻尼（°），提前减速消除延迟过冲，默认 14.0
 	GimbalDeadzone        float64 // 云台双轴死区外门槛（[-1, 1]），默认 0.08（大于 1° 舵机量化步长，防中心微抖）
@@ -147,8 +147,8 @@ func DefaultParams(frameW, frameH float64) Params {
 		ThrottleMaxAccelPerSec: 35.0,
 		ThrottleMaxDecelPerSec: 120.0,
 
-		ScanInterval:     30 * time.Second,
-		ScanHalfRangeDeg: 60,
+		ScanInterval:     10 * time.Second,
+		ScanHalfRangeDeg: 80,
 		ScanDegPerSec:    30.0,
 		ScanDwell:        400 * time.Millisecond,
 	}

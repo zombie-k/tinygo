@@ -231,6 +231,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                          ("imu", "IMU"), ("cl", "闭环"), ("drv", "UART 驾驶")):
             lb = QtWidgets.QLabel(txt)
             lb.setStyleSheet(PILL_OFF)
+            if key == "tel":
+                lb.setMinimumWidth(280)
             pills.addWidget(lb)
             self.pill[key] = lb
         pills.addStretch(1)
@@ -541,7 +543,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         if not snap["connected"]:
             tel_pill = ("未连接", PILL_OFF)
         elif age is not None and age < 1.0:
-            tel_pill = (f"{conn_tag} · 遥测 {age * 1000:.0f}ms", PILL_OK)
+            tel_pill = (f"{conn_tag} · 遥测正常", PILL_OK)
         elif age is not None:
             tel_pill = (f"{conn_tag} · 遥测中断 {age:.1f}s", PILL_BAD)
         else:
