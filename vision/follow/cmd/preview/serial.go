@@ -53,13 +53,12 @@ func runSerialLink(ctx context.Context, conn *transport.Conn, latest *capture.Sl
 		}
 		if sendGimbal {
 			pitch, yaw, dual := cmd.GimbalAngles()
-			var f protocol.Frame
-			if dual {
-				f = protocol.GimbalFrame(conn.NextSeq(), pitch, yaw)
-			} else {
-				f = protocol.PitchFrame(conn.NextSeq(), pitch)
+			if !dual {
+				// 单轴模式仍走 CMD_STEERING_GIMBAL 并保持水平 90° 居中，
+				// 避免直连新固件时误触 akeman ch0 转向或在 arcade 上被拒。
+				yaw = 90
 			}
-			if err := conn.Send(f); err != nil {
+			if err := conn.Send(protocol.GimbalFrame(conn.NextSeq(), pitch, yaw)); err != nil {
 				_ = sendOffboardStop(conn)
 				return err
 			}

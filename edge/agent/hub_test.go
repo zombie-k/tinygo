@@ -14,6 +14,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 	"github.com/zombie-k/tinygo/pkg/relay"
 	"github.com/zombie-k/tinygo/pkg/transport"
+	"github.com/zombie-k/tinygo/vision/follow"
 )
 
 type fakeCarPort struct {
@@ -447,4 +448,41 @@ func TestHubExitsOnPersistentSerialError(t *testing.T) {
 	if err := hub.Run(ctx); err == nil {
 		t.Fatal("expected Hub.Run to return error on persistent serial failure")
 	}
+}
+
+func TestHubSingleAxisPitchUsesGimbalFrame(t *testing.T) {
+	car := newFakeCarPort()
+	hub, err := NewHub(car, "", &fakeVisionHooks{})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	hub.SubmitVisionCommand(follow.Command{PitchSet: true, Pitch: 72})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		for _, f := range car.sentSnapshot() {
+			if f.Dev == protocol.DEV_STEERING && f.Cmd == protocol.CMD_STEERING_ANGLE {
+				t.Fatalf("unexpected legacy CMD_STEERING_ANGLE frame: %+v", f)
+			}
+			if f.Dev == protocol.DEV_STEERING && f.Cmd == protocol.CMD_STEERING_GIMBAL {
+				if f.Len != 2 || f.Payload[0] != 72 || f.Payload[1] != 90 {
+					t.Fatalf("CMD_STEERING_GIMBAL payload = %v (len=%d), want [72 90]", f.Payload[:f.Len], f.Len)
+				}
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for CMD_STEERING_GIMBAL, sent=%+v", car.sentSnapshot())
 }

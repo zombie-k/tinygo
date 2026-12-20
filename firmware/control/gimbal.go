@@ -78,14 +78,6 @@ func (g *GimbalState) SetTargetYaw(angle int, cfg GimbalConfig) {
 	g.TargetYaw = clampInt(angle, cfg.YawMin, cfg.YawMax)
 }
 
-// SyncPitch 将俯仰目标角与当前角同步到指定逻辑角（经软限位夹紧），
-// 供 CMD_STEERING_PULSE 直测脉宽后同步状态，避免切回角度模式时无斜坡猛甩回旧角度。
-func (g *GimbalState) SyncPitch(angle int, cfg GimbalConfig) {
-	clamped := clampInt(angle, cfg.PitchMin, cfg.PitchMax)
-	g.TargetPitch = clamped
-	g.CurPitch = clamped
-}
-
 // Center 将俯仰与水平目标角设为配置的居中角（当前角在后续 10ms 拍中经 Step 平滑回中）。
 func (g *GimbalState) Center(cfg GimbalConfig) {
 	g.TargetPitch = cfg.pitchCenter()
