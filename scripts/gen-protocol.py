@@ -228,6 +228,19 @@ def check_all(schema: dict) -> list[str]:
         if go_relay_str.get(gk) != want or py_relay_str.get(pk) != want:
             errors.append(f"Relay owner {gk}/{pk}: Go={go_relay_str.get(gk)} Py={py_relay_str.get(pk)} want={want}")
 
+    vision_mode_pairs = (
+        ("VisionOff", "VISION_OFF"),
+        ("VisionStream", "VISION_STREAM"),
+        ("VisionDetect", "VISION_DETECT"),
+        ("VisionTrack", "VISION_TRACK"),
+    )
+    for gk, pk in vision_mode_pairs:
+        want = relay_schema.get("vision_modes", {}).get(pk)
+        if go_relay_str.get(gk) != want or py_relay_str.get(pk) != want:
+            errors.append(
+                f"Relay vision_mode {gk}/{pk}: Go={go_relay_str.get(gk)} Py={py_relay_str.get(pk)} want={want}"
+            )
+
     op_pairs = (
         ("OpSubscribe", "OP_SUBSCRIBE"),
         ("OpUnsubscribe", "OP_UNSUBSCRIBE"),

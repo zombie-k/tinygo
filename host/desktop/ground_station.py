@@ -223,8 +223,11 @@ class GroundStation:
         yaw_kd: Optional[float] = None,
         pitch_kp: Optional[float] = None,
         pitch_kd: Optional[float] = None,
+        vision_mode: str = "",
     ) -> None:
         payload: Dict = {"op": "set_vision"}
+        if vision_mode:
+            payload["vision_mode"] = vision_mode
         if track_mode:
             payload["track_mode"] = track_mode
         if yaw_kp is not None:
@@ -686,7 +689,8 @@ class GroundStation:
             if ev.direction == "err":
                 with self._lock:
                     self._append_log("ERR", str(ev.packet.get("error", "serial error")))
-                    self.uart_drive = False
+                    if not ev.packet.get("agent_rsp"):
+                        self.uart_drive = False
                 continue
             if ev.direction == "raw":
                 with self._lock:

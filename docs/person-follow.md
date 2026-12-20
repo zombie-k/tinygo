@@ -3,7 +3,7 @@
 - **定位**：行人 / 人脸视觉跟随的**唯一实操部署文档**（架构、五种可插拔检测器、关键点估距与举手暂停、三层滤波与二维云台串级原理见 [`vision-design.md`](vision-design.md)）。
 - **状态**：纯 Go 单测与 `-race` 已通过，差速固件编过 `targets/bluepill-4k.json`；**实车整车验证（架空/上地）待回填**。
 - **核心入口**：
-  - 树莓派生产车端中枢：`edge/agent`（`-tags ort -vision`，模式 C 独跑 / 模式 B UDP 中继 + 控制权仲裁 + Fail-Closed 遥测看门狗，详见 [`host-architecture.md`](host-architecture.md)）
+  - 树莓派生产车端中枢：`edge/agent`（`-tags ort -vision-mode stream|detect|track`，旧参数 `-vision` 等价于 `track`；支持无模型纯图传、仅检测不控车、模式 C 独跑 / 模式 B UDP 中继与三态热切、有序退权及 Fail-Closed 遥测看门狗，详见 [`host-architecture.md`](host-architecture.md)）
   - STM32 固件：**直接刷入 `firmware/app/arcade` 或 `firmware/app/akeman` 即可运行视觉跟随**（两套固件均默认启用 `CAP_GIMBAL` 与 `MODE_OFFBOARD` 防撞门控，共用 `apprun.App.Run`、2.5s IWDG、`targets/bluepill-4k.json`，不再维护独立 `firmware/app/follow`）
   - PC 可视化调试：`vision/follow/cmd/preview`（无串口预览 / `-port` 直连 / `-udp` 远程 / `-ws :8765` 3D 桥接 / 5 点与 17 点骨架叠加）
   - 纯 Go 步进器 & 3D 仿真：`vision/follow/cmd/simstep`、`vision/sim/{sim3d.py,sim3d.html}`
@@ -22,9 +22,9 @@
 
 ### 串口会话协议约定
 
-- 进 Offboard 顺序：`SetMode(Offboard)` → `SetReady(1)` → `Drive(0,0)`（均 `Request` 等 `OK`，超时 500ms）；先启串口循环再加载模型/相机。
-- 稳态 `Send`：每 100ms 或油门/转向变化立刻发驾驶帧；`PING` 每 200ms 一次（不刷新 500ms 驾驶看门狗）；退出依次发 `Drive(0,0)` → `Stop` → `Disarm` → `Mode(RC)`。
-- 遥测 `mode != Offboard`、未武装或 `FAILSAFE`（bit7）置位时，树莓派停止下发非零油门。
+- 进 Offboard 顺序：`SetMode(Offboard)` → `SetReady(1)` → `Drive(0,0)`（均 `Request` 等 `OK`，超时 500ms）；仅 `vision_mode=track` 时启动握手，`stream` / `detect` 保持 `OwnerPC` 对 STM32 零发包。
+- 稳态 `Send`：每 100ms 或油门/转向变化立刻发驾驶帧；`PING` 每 200ms 一次（不刷新 500ms 驾驶看门狗）；从 `track` 主动切回 `stream` / `detect` 时发有序退权三帧 `Drive(0,0)` → `Arm(false)` → `Mode(RC)`（不锁存 `FAILSAFE`，PS2 云台立即可用）；进程退出仅在 `OwnerVision` 时发 `OffboardStopFrames`（`Drive(0,0)` → `Stop` → `Disarm` → `Mode(RC)`）。
+- 遥测 `mode != Offboard`、未武装或 `FAILSAFE`（bit7）置位时，树莓派立即降级到 `detect` 并释放控制权（被动打断严禁下发 `Mode(RC)` 以免覆盖 PS2 切入的避障/循迹模式）。
 
 ---
 
@@ -104,16 +104,22 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 ./scripts/build.sh
 ./scripts/flash.sh ./firmware/app/arcade   # 或 ./scripts/flash.sh ./firmware/app/akeman
 
-# 2) 架空车轮，先用纯二维云台（-track-mode gimbal）标定 YawSign
-#    目标右移时镜头应右追；若反向则加 -yaw-sign -1（实车固件默认 YAW_INVERT=true）
+# 2) 纯图传 / 仅检测观察（不抢占 Offboard，可随时在 PC Qt 视觉页热切到 TRACK）
+#    -vision-mode stream 下未传 -model 且默认模型不存在时自动降级为纯图传（has_detector=false）
 go run -tags ort ./edge/agent -port /dev/serial0 -baud 115200 -listen :9000 \
-  -vision -camera 0 -track-mode gimbal \
+  -vision-mode detect -camera 0 -track-mode gimbal \
   -model vision/models/yunet/face_detection_yunet_2026may.onnx
 
-# 3) 开启二维云台 + 底盘串级跟随（模式 B 带 UDP 中继；模式 C 独立运行加 -listen ""）
+# 3) 架空车轮，先用纯二维云台（-vision-mode track -track-mode gimbal）标定 YawSign
+#    目标右移时镜头应右追；若反向则加 -yaw-sign -1（实车固件默认 YAW_INVERT=true）
+go run -tags ort ./edge/agent -port /dev/serial0 -baud 115200 -listen :9000 \
+  -vision-mode track -camera 0 -track-mode gimbal \
+  -model vision/models/yunet/face_detection_yunet_2026may.onnx
+
+# 4) 开启二维云台 + 底盘串级跟随（模式 B 带 UDP 中继；模式 C 独立运行加 -listen ""）
 #    使用 yolo26n-pose 时支持“单手举过头顶保持 0.5s”切换底盘暂停/恢复（暂停时云台仍追踪操作员）
 go run -tags ort ./edge/agent -port /dev/serial0 -baud 115200 -listen :9000 \
-  -vision -camera 0 -track-mode cascade \
+  -vision-mode track -camera 0 -track-mode cascade \
   -model vision/models/yolo26/yolo26n-pose-320.onnx
 ```
 

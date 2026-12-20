@@ -43,6 +43,11 @@ CHAN_MEDIA_FRAME = 0x05
 OWNER_PC = "pc"
 OWNER_VISION = "vision"
 
+VISION_OFF = "off"
+VISION_STREAM = "stream"
+VISION_DETECT = "detect"
+VISION_TRACK = "track"
+
 OP_SUBSCRIBE = "subscribe"
 OP_UNSUBSCRIBE = "unsubscribe"
 OP_SET_OWNER = "set_owner"

@@ -141,5 +141,26 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(self.gs.cmd_wheel_l, 0)
         self.assertEqual(self.gs.cmd_wheel_r, 0)
 
+    def test_set_agent_vision_payload_and_agent_error_event(self):
+        from client import FrameEvent
+
+        sent = []
+        self.gs.client.send_agent_cmd = lambda cmd: sent.append(cmd)
+        self.gs.set_agent_vision(vision_mode="detect")
+        self.gs.set_agent_vision(vision_mode="track", track_mode="cascade", yaw_kp=72.5)
+        self.assertEqual(sent[0], {"op": "set_vision", "vision_mode": "detect"})
+        self.assertEqual(
+            sent[1],
+            {"op": "set_vision", "vision_mode": "track", "track_mode": "cascade", "yaw_kp": 72.5},
+        )
+
+        # AgentRsp{ok:false} 推送的错误事件应记入 ERR 日志，但不得误关已开启的 uart_drive
+        self.gs.enter_link_and_arm()
+        self.gs.client.events.put(FrameEvent("err", {"error": "Agent: detector not loaded", "agent_rsp": True}, time.time()))
+        self.gs._drain_serial()
+        snap = self.gs.snapshot()
+        self.assertTrue(snap["uart_drive"])
+        self.assertTrue(any(x["tag"] == "ERR" and "detector not loaded" in x["msg"] for x in snap["logs"]))
+
 if __name__ == "__main__":
     unittest.main()

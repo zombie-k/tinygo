@@ -90,7 +90,7 @@ func TestMediaFrameRoundtrip(t *testing.T) {
 				PWML:   22, PWMR: 20, PitchDeg: 88, YawDeg: 104, SonarDeg: 90,
 			},
 			Vision: &VisionMeta{
-				Detector: "ultraface", TrackMode: "gimbal", State: "TRACK",
+				VisionMode: string(VisionTrack), Detector: "ultraface", TrackMode: "gimbal", State: "TRACK",
 				FrameW: 640, FrameH: 480, FPS: 29.5,
 				TargetPitch: 88, TargetYawSet: true, TargetYaw: 104,
 				YawKp: 65, YawKd: 14,
@@ -108,7 +108,7 @@ func TestMediaFrameRoundtrip(t *testing.T) {
 	}
 	if out.Meta.Owner != OwnerVision || out.Meta.Telemetry == nil ||
 		out.Meta.Telemetry.DistanceMM != 650 || out.Meta.Telemetry.YawDeg != 104 ||
-		out.Meta.Vision == nil || out.Meta.Vision.TargetYaw != 104 || out.Meta.Vision.Detector != "ultraface" {
+		out.Meta.Vision == nil || out.Meta.Vision.TargetYaw != 104 || out.Meta.Vision.Detector != "ultraface" || out.Meta.Vision.VisionMode != string(VisionTrack) {
 		t.Fatalf("meta mismatch: %+v", out.Meta)
 	}
 	if !bytes.Equal(out.JPEG, jpeg) {
@@ -125,6 +125,7 @@ func TestJSONWireContract(t *testing.T) {
 		WantVideo:   &wantVideo,
 		JPEGQuality: 75,
 		Owner:       OwnerVision,
+		VisionMode:  VisionDetect,
 		TrackMode:   "gimbal",
 		YawKp:       &kp,
 		YawKd:       &kd,
@@ -138,14 +139,14 @@ func TestJSONWireContract(t *testing.T) {
 	if err := json.Unmarshal(cmdRaw, &cmdMap); err != nil {
 		t.Fatalf("unmarshal AgentCmd: %v", err)
 	}
-	for _, k := range []string{"op", "want_video", "jpeg_quality", "owner", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} {
+	for _, k := range []string{"op", "want_video", "jpeg_quality", "owner", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} {
 		if _, ok := cmdMap[k]; !ok {
 			t.Fatalf("AgentCmd missing json key %q in %s", k, string(cmdRaw))
 		}
 	}
 
 	rspRaw, err := json.Marshal(AgentRsp{
-		OK: true, Error: "none", Owner: OwnerPC, HasVision: true,
+		OK: true, Error: "none", Owner: OwnerPC, HasVision: true, HasDetector: true, VisionMode: VisionDetect,
 		TrackMode: "gimbal", YawKp: 65, YawKd: 14, PitchKp: 50, PitchKd: 10,
 	})
 	if err != nil {
@@ -155,7 +156,7 @@ func TestJSONWireContract(t *testing.T) {
 	if err := json.Unmarshal(rspRaw, &rspMap); err != nil {
 		t.Fatalf("unmarshal AgentRsp: %v", err)
 	}
-	for _, k := range []string{"ok", "error", "owner", "has_vision", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} {
+	for _, k := range []string{"ok", "error", "owner", "has_vision", "has_detector", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} {
 		if _, ok := rspMap[k]; !ok {
 			t.Fatalf("AgentRsp missing json key %q in %s", k, string(rspRaw))
 		}

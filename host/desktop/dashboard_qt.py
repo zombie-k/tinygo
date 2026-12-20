@@ -78,6 +78,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._last_log_filter = ""                         # 上次生效的日志标签过滤器（切换时触发全量重绘）
         self._last_media_seq = 0                           # 已送入 VisionCanvas 的最新同步媒体帧序号
         self._agent_synced_once = False                    # UDP 连接后是否已完成首次树莓派视觉参数下拉回填
+        self._last_vision_ui_key = None                    # 上次刷新三态按钮高亮/置灰状态的缓存键
         self._last_mode_id = -1                            # 上次高亮显示的固件模式号（避免重复改按钮样式）
         self._last_level_synced: Optional[int] = None      # 上次从 24B 遥测反向同步到 UI 滑条的速度档值
         self._scope_paused = False                         # 实时示波器暂停刷新开关
@@ -197,7 +198,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
         btn_ref = self._make_btn("刷新", lambda: self._refresh_ports(self.cmb_port.currentText()))
         self.btn_conn = self._make_btn("连接", self._on_connect_serial, "btnPrimary")
-        btn_demo = self._make_btn("Demo 仿真", lambda: self._safe(self.gs.connect_demo))
+        btn_demo = self._make_btn("Demo 仿真", self._on_connect_demo)
         btn_disc = self._make_btn("断开", self._on_disconnect)
 
         btn_link = self._make_btn(
@@ -443,6 +444,12 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 name="qt-connect",
             ).start()
 
+    def _on_connect_demo(self) -> None:
+        self._last_media_seq = 0
+        self._agent_synced_once = False
+        self.vision_canvas.clear_media()
+        self._safe(self.gs.connect_demo)
+
     def _on_disconnect(self) -> None:
         self._reset_drive_ui()
         self._last_media_seq = 0
@@ -642,16 +649,36 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.sc_tune.set_series([("Step", "#14b8a6", at["curve_y"])], ref_y=at["curve_sp"])
 
         # ---- 视觉流与树莓派中枢状态刷新
-        if snap.get("is_udp"):
-            ag = snap.get("agent") or {}
-            owner = ag.get("owner", "--")
-            has_vis = ag.get("has_vision", False)
-            tmode = ag.get("track_mode", "--")
-            self.lbl_agent.setStyleSheet(BANNER_STYLES["ok"] if owner == "vision" else BANNER_STYLES["warn"])
-            self.lbl_agent.setText(
-                f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉插件: {'启用 (' + tmode + ')' if has_vis else '纯中继'}"
-            )
-            if ag and not self._agent_synced_once:
+        is_udp = bool(snap.get("is_udp"))
+        ag = (snap.get("agent") or {}) if is_udp else {}
+        has_vis = bool(ag.get("has_vision", False))
+        has_det = bool(ag.get("has_detector", False))
+        owner = str(ag.get("owner") or "--")
+        tmode = str(ag.get("track_mode") or "--")
+        vmode = str(ag.get("vision_mode") or "").lower()
+        if is_udp and has_vis and not vmode:
+            vmode = "track" if owner == "vision" else ("detect" if has_det else "stream")
+
+        if is_udp:
+            if not has_vis:
+                self._set_label(
+                    self.lbl_agent,
+                    f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉插件: 纯中继（未启用摄像头）",
+                    BANNER_STYLES["off"],
+                )
+            elif not has_det:
+                self._set_label(
+                    self.lbl_agent,
+                    f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉形态: {vmode.upper()}（纯图传，未加载 ONNX 模型）",
+                    BANNER_STYLES["warn"],
+                )
+            else:
+                self._set_label(
+                    self.lbl_agent,
+                    f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉形态: {vmode.upper()} · 跟踪: {tmode}",
+                    BANNER_STYLES["ok"] if vmode == "track" else BANNER_STYLES["warn"],
+                )
+            if ag and has_det and not self._agent_synced_once:
                 self._agent_synced_once = True
                 if tmode in ("gimbal", "cascade", "chassis"):
                     self.cmb_tmode.setCurrentText(tmode)
@@ -666,8 +693,34 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 self._last_media_seq = mseq
                 self.vision_canvas.update_media(mmeta, mjpeg)
         else:
-            self.lbl_agent.setStyleSheet(BANNER_STYLES["off"])
-            self.lbl_agent.setText("未通过 udp:// 连接树莓派 car-agent（直连串口时可在本页下方直测二维云台）")
+            self._set_label(
+                self.lbl_agent,
+                "未通过 udp:// 连接树莓派 car-agent（直连串口或 Demo 模式下可在本页下方直测二维云台）",
+                BANNER_STYLES["off"],
+            )
+
+        # 三态按钮权威高亮与置灰矩阵（持续跟随服务端快照，不被 _agent_synced_once 挡住）
+        vis_ui_key = (is_udp, has_vis, has_det, vmode)
+        if vis_ui_key != self._last_vision_ui_key:
+            self._last_vision_ui_key = vis_ui_key
+            can_stream = is_udp and has_vis
+            can_detect = is_udp and has_vis and has_det
+            no_udp_tip = "仅通过 udp:// 连接树莓派 car-agent 且启用视觉插件时可用"
+            no_det_tip = "未加载 ONNX 模型（需使用 -model 启动 car-agent）"
+            mode_colors = {"stream": "#0284c7", "detect": "#d97706", "track": "#16a34a"}
+            for mk, btn in self._vision_mode_btns.items():
+                enabled = can_stream if mk == "stream" else can_detect
+                btn.setEnabled(enabled)
+                btn.setToolTip("" if enabled else (no_det_tip if can_stream else no_udp_tip))
+                btn.setStyleSheet(
+                    f"background-color: {mode_colors[mk]}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;"
+                    if (can_stream and mk == vmode) else ""
+                )
+            det_tip = "" if can_detect else (no_det_tip if can_stream else no_udp_tip)
+            self.btn_rst_tr.setEnabled(can_detect)
+            self.btn_rst_tr.setToolTip(det_tip)
+            self.btn_apply_vis.setEnabled(can_detect)
+            self.btn_apply_vis.setToolTip(det_tip)
 
         # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
         flt = self.cmb_log.currentText()

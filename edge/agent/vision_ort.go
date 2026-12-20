@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +52,10 @@ func (v *visionPlugin) Close() error {
 	return err
 }
 
+func (v *visionPlugin) HasDetector() bool {
+	return v.det != nil
+}
+
 func (v *visionPlugin) Status() (string, float64, float64, float64, float64) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -69,6 +75,9 @@ func validateGain(name string, p *float64) error {
 }
 
 func (v *visionPlugin) ApplyTuning(cmd relay.AgentCmd) error {
+	if v.det == nil {
+		return errors.New("detector not loaded (start agent with -model)")
+	}
 	if err := validateGain("yaw_kp", cmd.YawKp); err != nil {
 		return err
 	}
@@ -116,14 +125,10 @@ func (v *visionPlugin) ResetTracker() {
 }
 
 func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
-	if !cfg.Enabled {
+	if cfg.VisionMode == "" || cfg.VisionMode == relay.VisionOff {
 		return nil, nil
 	}
 	rot, err := capture.NormalizeRotateDeg(cfg.RotateDeg)
-	if err != nil {
-		return nil, err
-	}
-	kind, err := detect.NormalizeKind(cfg.DetectorKind)
 	if err != nil {
 		return nil, err
 	}
@@ -131,15 +136,42 @@ func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
 	if err != nil {
 		return nil, err
 	}
-	det, err := detect.Open(kind, cfg.ModelPath, cfg.ORTLib)
-	if err != nil {
-		return nil, fmt.Errorf("agent: open detector: %w", err)
+
+	modelPath := strings.TrimSpace(cfg.ModelPath)
+	loadDetector := true
+	if modelPath == "" {
+		if cfg.VisionMode == relay.VisionStream {
+			loadDetector = false
+		} else {
+			return nil, fmt.Errorf("agent: -model is required for -vision-mode %s", cfg.VisionMode)
+		}
+	} else if cfg.VisionMode == relay.VisionStream && !cfg.ModelExplicit {
+		if _, statErr := os.Stat(modelPath); errors.Is(statErr, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "car-agent: default model %q not found; running in stream-only mode (has_detector=false)\n", modelPath)
+			loadDetector = false
+		}
 	}
 
-	initParams := follow.DefaultParamsForTarget(det.Target(), 640, 480)
-	initParams.ApplyTrackMode(mode)
-	initParams.YawSign = cfg.YawSign
-	initParams.PitchSign = cfg.PitchSign
+	var det detect.Detector
+	var initParams follow.Params
+	var detName string
+	var target detect.TargetProfile
+	if loadDetector {
+		kind, err := detect.NormalizeKind(cfg.DetectorKind)
+		if err != nil {
+			return nil, err
+		}
+		det, err = detect.Open(kind, modelPath, cfg.ORTLib)
+		if err != nil {
+			return nil, fmt.Errorf("agent: open detector: %w", err)
+		}
+		initParams = follow.DefaultParamsForTarget(det.Target(), 640, 480)
+		initParams.ApplyTrackMode(mode)
+		initParams.YawSign = cfg.YawSign
+		initParams.PitchSign = cfg.PitchSign
+		detName = det.Name()
+		target = det.Target()
+	}
 
 	return &visionPlugin{
 		params:       initParams,
@@ -147,8 +179,8 @@ func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
 		det:          det,
 		camera:       cfg.Camera,
 		rot:          rot,
-		detectorName: det.Name(),
-		target:       det.Target(),
+		detectorName: detName,
+		target:       target,
 		yawSign:      cfg.YawSign,
 		pitchSign:    cfg.PitchSign,
 	}, nil
@@ -203,17 +235,18 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 
 		raw, seq, ok := frames.Acquire(lastSeq)
 		if !ok {
-			now := time.Now()
-			v.mu.Lock()
-			tr := v.tr
-			v.mu.Unlock()
-			if tr != nil && !lastFrameAt.IsZero() && now.Sub(lastFrameAt) >= 300*time.Millisecond &&
-				(lastStale.IsZero() || now.Sub(lastStale) >= 100*time.Millisecond) {
-				lastStale = now
+			if hub.VisionMode() == relay.VisionTrack {
+				now := time.Now()
 				v.mu.Lock()
-				cmd := v.tr.Update(now, nil)
-				v.mu.Unlock()
-				hub.SubmitVisionCommand(cmd)
+				if v.tr != nil && !lastFrameAt.IsZero() && now.Sub(lastFrameAt) >= 300*time.Millisecond &&
+					(lastStale.IsZero() || now.Sub(lastStale) >= 100*time.Millisecond) {
+					lastStale = now
+					cmd := v.tr.Update(now, nil)
+					v.mu.Unlock()
+					hub.SubmitVisionCommand(cmd)
+				} else {
+					v.mu.Unlock()
+				}
 			}
 			time.Sleep(5 * time.Millisecond)
 			continue
@@ -223,6 +256,51 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		lastFrameAt = now
 		lastStale = time.Time{}
 
+		vmode := hub.VisionMode()
+		wantVideo, quality := hub.HasVideoSubscribers()
+		// 无 PC 订阅者时：STREAM 跳过 JPEG 编码，DETECT 同时跳过 ONNX 推理与 JPEG 编码；
+		// 仅 TRACK 在无订阅时继续闭环追踪（保住模式 C 树莓派独跑零 UDP 开销）。
+		if vmode == relay.VisionOff || (vmode != relay.VisionTrack && !wantVideo) {
+			continue
+		}
+
+		dt := now.Sub(lastTick).Seconds()
+		lastTick = now
+		if dt > 0 && dt < 2.0 {
+			inst := 1.0 / dt
+			if fps == 0 {
+				fps = inst
+			} else {
+				fps = 0.85*fps + 0.15*inst
+			}
+		}
+
+		if vmode == relay.VisionStream {
+			jpegBytes := encodeRawFrameJPEG(raw, quality)
+			if hub.VisionMode() != relay.VisionStream {
+				continue
+			}
+			hub.PublishMedia(relay.MediaFrame{
+				Meta: relay.FrameMeta{
+					TimestampMs: now.UnixMilli(),
+					Owner:       hub.Owner(),
+					Telemetry:   hub.TelemetrySnapshot(),
+					Vision: &relay.VisionMeta{
+						VisionMode: string(relay.VisionStream),
+						State:      "STREAM",
+						FrameW:     raw.W,
+						FrameH:     raw.H,
+						FPS:        fps,
+					},
+				},
+				JPEG: jpegBytes,
+			})
+			continue
+		}
+
+		if det == nil {
+			continue
+		}
 		t0 := time.Now()
 		boxes, err := det.DetectBGR(raw)
 		inferMs := float64(time.Since(t0).Microseconds()) / 1000.0
@@ -230,15 +308,42 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 			return err
 		}
 
-		dt := now.Sub(lastTick).Seconds()
-		lastTick = now
-		if dt > 0 {
-			inst := 1.0 / dt
-			if fps == 0 {
-				fps = inst
-			} else {
-				fps = 0.85*fps + 0.15*inst
+		if vmode == relay.VisionDetect {
+			if hub.VisionMode() != relay.VisionDetect {
+				continue
 			}
+			outBoxes := make([]relay.VisionBox, len(boxes))
+			for i, b := range boxes {
+				outBoxes[i] = relay.VisionBox{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
+			}
+			jpegBytes := encodeRawFrameJPEG(raw, quality)
+			if hub.VisionMode() != relay.VisionDetect {
+				continue
+			}
+			hub.PublishMedia(relay.MediaFrame{
+				Meta: relay.FrameMeta{
+					TimestampMs: now.UnixMilli(),
+					Owner:       hub.Owner(),
+					Telemetry:   hub.TelemetrySnapshot(),
+					Vision: &relay.VisionMeta{
+						VisionMode: string(relay.VisionDetect),
+						Detector:   v.detectorName,
+						State:      "DETECT",
+						FrameW:     raw.W,
+						FrameH:     raw.H,
+						FPS:        fps,
+						InferMs:    inferMs,
+						Boxes:      outBoxes,
+					},
+				},
+				JPEG: jpegBytes,
+			})
+			continue
+		}
+
+		// VisionTrack：推理中途若已切离 TRACK，丢弃迟到帧避免误提交指令或闪出旧 HUD。
+		if hub.VisionMode() != relay.VisionTrack {
+			continue
 		}
 
 		v.mu.Lock()
@@ -261,6 +366,9 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		// 仅当有 PC 订阅视频流时才编码 JPEG（模式 C 树莓派独跑零额外 CPU 开销）
 		if wantVideo, quality := hub.HasVideoSubscribers(); wantVideo {
 			jpegBytes := encodeRawFrameJPEG(raw, quality)
+			if hub.VisionMode() != relay.VisionTrack {
+				continue
+			}
 			outBoxes := make([]relay.VisionBox, len(boxes))
 			for i, b := range boxes {
 				outBoxes[i] = relay.VisionBox{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
@@ -272,6 +380,7 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 					Owner:       hub.Owner(),
 					Telemetry:   hub.TelemetrySnapshot(),
 					Vision: &relay.VisionMeta{
+						VisionMode:    string(relay.VisionTrack),
 						Detector:      v.detectorName,
 						TrackMode:     string(curMode),
 						State:         dec.State,

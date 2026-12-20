@@ -19,6 +19,7 @@ type VisionBox struct {
 
 // VisionMeta 是视觉插件本帧的检测结果与算法期望输出（Setpoint；非视觉固件时 FrameMeta.Vision 为 nil）。
 type VisionMeta struct {
+	VisionMode     string      `json:"vision_mode,omitempty"`
 	Detector       string      `json:"detector"`
 	TrackMode      string      `json:"track_mode"`
 	State          string      `json:"state"`

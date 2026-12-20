@@ -25,6 +25,7 @@ type stm32Port interface {
 
 // visionHooks 是可选视觉插件向 Hub 暴露的在线调参/复位钩子（非视觉模式下为 nil）。
 type visionHooks interface {
+	HasDetector() bool
 	Status() (trackMode string, yawKp, yawKd, pitchKp, pitchKd float64)
 	ApplyTuning(cmd relay.AgentCmd) error
 	ResetTracker()
@@ -67,10 +68,11 @@ type Hub struct {
 	subMu   sync.RWMutex           // 保护 subs 订阅者表
 	subs    map[string]*subscriber // 活跃 UDP 对端表（key 为 addr.String()，上限 maxUDPPeers）
 
-	ownerMu         sync.RWMutex // 保护 owner / ownerGen / visionLinkReady 控制权状态
-	owner           relay.Owner  // 当前 STM32 运动控制权归属（OwnerPC 或 OwnerVision）
-	ownerGen        uint64       // 控制权切换代次，防止视觉发包协程在切权竞态中把旧控制帧误写到串口
-	visionLinkReady bool         // 视觉主导下是否已完成对 STM32 的 Offboard + Arm 握手
+	ownerMu         sync.RWMutex     // 保护 owner / ownerGen / visionMode / visionLinkReady 控制权与视觉形态状态
+	owner           relay.Owner      // 当前 STM32 运动控制权归属（OwnerPC 或 OwnerVision）
+	ownerGen        uint64           // 控制权切换代次，防止视觉发包协程在切权竞态中把旧控制帧误写到串口
+	visionMode      relay.VisionMode // 视觉形态（off / stream / detect / track），不变量：VisionTrack ⟺ OwnerVision
+	visionLinkReady bool             // 视觉主导下是否已完成对 STM32 的 Offboard + Arm 握手
 
 	stm32Mu     sync.RWMutex       // 保护最近一帧 STM32 遥测快照
 	stm32Tel    protocol.Telemetry // 最近一次从 STM32 解码的 24B 遥测数据
@@ -82,10 +84,35 @@ type Hub struct {
 	mediaNotify   chan struct{}                  // 容量 1 的非阻塞信号量，唤醒 UDP 媒体广播协程
 }
 
-// NewHub 创建车端中枢。hasVision 为真时默认由树莓派视觉闭环主导（OwnerVision），否则为 PC 中继（OwnerPC）。
+// NewHub 创建车端中枢。保持既有契约：vision 非空且具备检测器时默认 VisionTrack（OwnerVision），
+// 无检测器时默认 VisionStream（OwnerPC），无视觉插件时为 VisionOff（OwnerPC）。
 func NewHub(car stm32Port, listenAddr string, vision visionHooks) (*Hub, error) {
-	owner := relay.OwnerPC
+	initMode := relay.VisionOff
 	if vision != nil {
+		if vision.HasDetector() {
+			initMode = relay.VisionTrack
+		} else {
+			initMode = relay.VisionStream
+		}
+	}
+	return newHubWithMode(car, listenAddr, vision, initMode)
+}
+
+// newHubWithMode 按显式初始视觉形态创建 Hub：仅 VisionTrack 初始持有 OwnerVision，
+// VisionOff / VisionStream / VisionDetect 均保持 OwnerPC 且启动阶段不发 Offboard 握手帧。
+func newHubWithMode(car stm32Port, listenAddr string, vision visionHooks, initMode relay.VisionMode) (*Hub, error) {
+	if vision == nil {
+		if initMode != "" && initMode != relay.VisionOff {
+			return nil, fmt.Errorf("agent: vision_mode %q requires vision plugin", initMode)
+		}
+		initMode = relay.VisionOff
+	} else {
+		if err := validateVisionMode(initMode, vision.HasDetector()); err != nil {
+			return nil, fmt.Errorf("agent: %w", err)
+		}
+	}
+	owner := relay.OwnerPC
+	if initMode == relay.VisionTrack {
 		owner = relay.OwnerVision
 	}
 	h := &Hub{
@@ -93,6 +120,7 @@ func NewHub(car stm32Port, listenAddr string, vision visionHooks) (*Hub, error) 
 		vision:      vision,
 		subs:        make(map[string]*subscriber),
 		owner:       owner,
+		visionMode:  initMode,
 		mediaNotify: make(chan struct{}, 1),
 	}
 	if listenAddr != "" {
@@ -110,6 +138,20 @@ func NewHub(car stm32Port, listenAddr string, vision visionHooks) (*Hub, error) 
 	return h, nil
 }
 
+func validateVisionMode(mode relay.VisionMode, hasDetector bool) error {
+	switch mode {
+	case relay.VisionStream:
+		return nil
+	case relay.VisionDetect, relay.VisionTrack:
+		if !hasDetector {
+			return fmt.Errorf("detector not loaded (start agent with -model)")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported vision_mode %q (want stream, detect or track)", mode)
+	}
+}
+
 // LocalUDPAddr 返回实际绑定的 UDP 地址（测试用 ":0" 时很有用；模式 C 无 UDP 时返回 ""）。
 func (h *Hub) LocalUDPAddr() string {
 	if h.udpConn == nil {
@@ -125,35 +167,111 @@ func (h *Hub) Owner() relay.Owner {
 	return h.owner
 }
 
-// SetOwner 切换控制权。从 OwnerVision 切到 OwnerPC 时先发安全零油门，避免视觉残余油门保持。
+// VisionMode 返回当前视觉形态（off / stream / detect / track）。
+func (h *Hub) VisionMode() relay.VisionMode {
+	h.ownerMu.RLock()
+	defer h.ownerMu.RUnlock()
+	return h.visionMode
+}
+
+// downgradeVisionModeLocked 计算从 TRACK 降级后的默认视觉形态（有模型降到 DETECT，无模型降到 STREAM）。
+func (h *Hub) downgradeVisionModeLocked() relay.VisionMode {
+	if h.vision == nil {
+		return relay.VisionOff
+	}
+	if h.vision.HasDetector() {
+		return relay.VisionDetect
+	}
+	return relay.VisionStream
+}
+
+// releaseOffboardToRC 主动退出视觉控车时下发有序退权三帧：Drive(0,0) → Arm(false) → Mode(RC)。
+// 不使用 StopFrame（避免锁存 Failsafe 导致红灯与锁死 PS2 十字键云台）。
+func (h *Hub) releaseOffboardToRC() {
+	frames := []protocol.Frame{
+		protocol.DriveFrame(h.nextCarSeq(), 0, 0),
+		protocol.ArmFrame(h.nextCarSeq(), false),
+		protocol.ModeFrame(h.nextCarSeq(), protocol.MODE_RC),
+	}
+	for i, f := range frames {
+		_ = h.sendCarFrame(f)
+		if i+1 < len(frames) {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+}
+
+// SetVisionMode 原子切换视觉形态并维持不变量（VisionTrack ⟺ OwnerVision）。
+// 主动从 TRACK 切回 STREAM/DETECT 时同步执行有序退权三帧。
+func (h *Hub) SetVisionMode(next relay.VisionMode) error {
+	if h.vision == nil {
+		return fmt.Errorf("vision plugin is not enabled on this agent")
+	}
+	if err := validateVisionMode(next, h.vision.HasDetector()); err != nil {
+		return err
+	}
+	nextOwner := relay.OwnerPC
+	if next == relay.VisionTrack {
+		nextOwner = relay.OwnerVision
+	}
+
+	h.ownerMu.Lock()
+	prevOwner := h.owner
+	prevMode := h.visionMode
+	h.owner = nextOwner
+	h.visionMode = next
+	if nextOwner != prevOwner {
+		h.ownerGen++
+		h.visionLinkReady = false
+	}
+	changed := nextOwner != prevOwner || next != prevMode
+	h.ownerMu.Unlock()
+
+	if nextOwner == relay.OwnerVision && prevOwner != relay.OwnerVision {
+		h.visionCmdSlot.Store(stampedVisionCmd{})
+		h.vision.ResetTracker()
+	}
+	if prevOwner == relay.OwnerVision && nextOwner == relay.OwnerPC {
+		h.releaseOffboardToRC()
+	}
+	if changed {
+		h.broadcastAgentRsp()
+	}
+	return nil
+}
+
+// SetOwner 切换控制权（兼容 autotune.py 与 preview -udp）：
+//   - OwnerVision：等价于切换至 VisionTrack；
+//   - OwnerPC：若当前在 TRACK，降级至 DETECT（无模型则 STREAM）并发送有序退权三帧。
 func (h *Hub) SetOwner(next relay.Owner) error {
 	if next != relay.OwnerPC && next != relay.OwnerVision {
 		return fmt.Errorf("unsupported owner %q (want pc or vision)", next)
 	}
-	if next == relay.OwnerVision && h.vision == nil {
-		return fmt.Errorf("vision plugin is not enabled on this agent")
+	if next == relay.OwnerVision {
+		if h.vision == nil {
+			return fmt.Errorf("vision plugin is not enabled on this agent")
+		}
+		return h.SetVisionMode(relay.VisionTrack)
 	}
+
 	h.ownerMu.Lock()
-	prev := h.owner
-	h.owner = next
-	if next != prev {
-		h.ownerGen++
-	}
-	if next == relay.OwnerVision && prev != relay.OwnerVision {
+	prevOwner := h.owner
+	prevMode := h.visionMode
+	if prevOwner == relay.OwnerVision || prevMode == relay.VisionTrack {
+		h.owner = relay.OwnerPC
+		if prevOwner != relay.OwnerPC {
+			h.ownerGen++
+		}
 		h.visionLinkReady = false
+		h.visionMode = h.downgradeVisionModeLocked()
 	}
+	changed := h.owner != prevOwner || h.visionMode != prevMode
 	h.ownerMu.Unlock()
 
-	if next == relay.OwnerVision && prev != relay.OwnerVision {
-		h.visionCmdSlot.Store(stampedVisionCmd{})
-		if h.vision != nil {
-			h.vision.ResetTracker()
-		}
+	if prevOwner == relay.OwnerVision {
+		h.releaseOffboardToRC()
 	}
-	if prev == relay.OwnerVision && next == relay.OwnerPC {
-		_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
-	}
-	if next != prev {
+	if changed {
 		h.broadcastAgentRsp()
 	}
 	return nil
@@ -264,8 +382,9 @@ func (h *Hub) Run(ctx context.Context) error {
 		_ = h.udpConn.Close()
 	}
 	wg.Wait()
-	// 退出前确保安全停车：帧间留 15ms 间隔，避免 Stop 与 Mode(RC) 落入 STM32 同一 10ms 批处理被拒（RESULT_BUSY）。
-	if h.car != nil && fatalErr == nil {
+	// 退出前确保安全停车：仅当前持有视觉控车权（OwnerVision）时下发 OffboardStopFrames；
+	// STREAM/DETECT/纯中继（OwnerPC）下静默退出，绝不打断正在手操或避障/循迹的小车。
+	if h.car != nil && fatalErr == nil && h.Owner() == relay.OwnerVision {
 		frames := protocol.OffboardStopFrames(h.nextCarSeq)
 		for i, f := range frames {
 			_ = h.sendCarFrame(f)
@@ -329,7 +448,7 @@ func (h *Hub) serialRxLoop(ctx context.Context) error {
 				h.ownerMu.RLock()
 				gen := h.ownerGen
 				h.ownerMu.RUnlock()
-				h.dropVisionToPC(gen)
+				h.dropVisionToPC(gen, false)
 				return fmt.Errorf("agent: stm32 serial failed %d consecutive times: %w", consecErr, err)
 			}
 			select {
@@ -424,8 +543,11 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 			telAt := h.stm32TelAt
 			h.stm32Mu.RUnlock()
 			// 严格 Fail-Closed：宽限期后若从未收到遥测、遥测超时或 STM32 离开 Offboard+Armed，均交还控制权给 PC。
-			if !hasTel || now.Sub(telAt) > telemetryStaleTTL || !tel.OffboardHealthy() {
-				h.dropVisionToPC(gen)
+			// 仅在遥测失联时补发 Drive(0,0)；若遥测新鲜且 STM32 已自行离开 Offboard（如 PS2 切入 AUTO_AVOID/AUTO_LINE），
+			// 严禁下发 Mode(RC) 或 Drive(0,0) 干扰操作员当前模式。
+			telStale := !hasTel || now.Sub(telAt) > telemetryStaleTTL
+			if telStale || !tel.OffboardHealthy() {
+				h.dropVisionToPC(gen, telStale)
 				continue
 			}
 		}
@@ -463,17 +585,22 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 	}
 }
 
-func (h *Hub) dropVisionToPC(gen uint64) {
+// dropVisionToPC 被动打断退权：原子切回 OwnerPC 并降级至 DETECT（无模型则 STREAM），
+// 严禁下发 Mode(RC)，避免覆盖操作员通过 PS2 刚切入的 AUTO_AVOID / AUTO_LINE。
+func (h *Hub) dropVisionToPC(gen uint64, sendDriveZero bool) {
 	h.ownerMu.Lock()
 	changed := h.owner == relay.OwnerVision && h.ownerGen == gen
 	if changed {
 		h.owner = relay.OwnerPC
 		h.ownerGen++
 		h.visionLinkReady = false
+		h.visionMode = h.downgradeVisionModeLocked()
 	}
 	h.ownerMu.Unlock()
 	if changed {
-		_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
+		if sendDriveZero {
+			_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
+		}
 		h.broadcastAgentRsp()
 	}
 }
@@ -555,12 +682,17 @@ func (h *Hub) handleProtoTx(raw []byte, raddr *net.UDPAddr) {
 				(fr.Dev == protocol.DEV_CHASSIS && fr.Cmd == protocol.CMD_CHASSIS_STOP)) {
 			h.ownerMu.Lock()
 			prevOwner := h.owner
+			prevMode := h.visionMode
 			h.owner = relay.OwnerPC
 			h.ownerGen++
 			h.visionLinkReady = false
+			if h.visionMode == relay.VisionTrack {
+				h.visionMode = h.downgradeVisionModeLocked()
+			}
+			changed := prevOwner != relay.OwnerPC || h.visionMode != prevMode
 			h.ownerMu.Unlock()
 			_ = h.sendCarFrame(fr)
-			if prevOwner != relay.OwnerPC {
+			if changed {
 				h.broadcastAgentRsp()
 			}
 			continue
@@ -611,10 +743,14 @@ func (h *Hub) replyProtoBusy(req protocol.Frame, raddr *net.UDPAddr) {
 	}
 }
 
+func hasTuningFields(cmd relay.AgentCmd) bool {
+	return cmd.TrackMode != "" || cmd.YawKp != nil || cmd.YawKd != nil || cmd.PitchKp != nil || cmd.PitchKd != nil
+}
+
 func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 	var cmd relay.AgentCmd
 	if err := json.Unmarshal(raw, &cmd); err != nil {
-		h.sendAgentRsp(raddr, relay.AgentRsp{OK: false, Error: err.Error(), Owner: h.Owner(), HasVision: h.vision != nil})
+		h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
 		return
 	}
 	switch cmd.Op {
@@ -651,9 +787,27 @@ func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 			h.sendAgentRsp(raddr, h.buildAgentRsp(false, "vision plugin not enabled"))
 			return
 		}
-		if err := h.vision.ApplyTuning(cmd); err != nil {
-			h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
-			return
+		if cmd.VisionMode != "" {
+			if err := validateVisionMode(cmd.VisionMode, h.vision.HasDetector()); err != nil {
+				h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
+				return
+			}
+		}
+		if hasTuningFields(cmd) {
+			if !h.vision.HasDetector() {
+				h.sendAgentRsp(raddr, h.buildAgentRsp(false, "detector not loaded (start agent with -model)"))
+				return
+			}
+			if err := h.vision.ApplyTuning(cmd); err != nil {
+				h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
+				return
+			}
+		}
+		if cmd.VisionMode != "" {
+			if err := h.SetVisionMode(cmd.VisionMode); err != nil {
+				h.sendAgentRsp(raddr, h.buildAgentRsp(false, err.Error()))
+				return
+			}
 		}
 		h.sendAgentRsp(raddr, h.buildAgentRsp(true, ""))
 
@@ -674,14 +828,22 @@ func (h *Hub) handleAgentCmd(raw []byte, raddr *net.UDPAddr) {
 }
 
 func (h *Hub) buildAgentRsp(ok bool, errMsg string) relay.AgentRsp {
+	h.ownerMu.RLock()
+	owner := h.owner
+	vmode := h.visionMode
+	h.ownerMu.RUnlock()
 	rsp := relay.AgentRsp{
-		OK:        ok,
-		Error:     errMsg,
-		Owner:     h.Owner(),
-		HasVision: h.vision != nil,
+		OK:         ok,
+		Error:      errMsg,
+		Owner:      owner,
+		HasVision:  h.vision != nil,
+		VisionMode: vmode,
 	}
 	if h.vision != nil {
-		rsp.TrackMode, rsp.YawKp, rsp.YawKd, rsp.PitchKp, rsp.PitchKd = h.vision.Status()
+		rsp.HasDetector = h.vision.HasDetector()
+		if rsp.HasDetector {
+			rsp.TrackMode, rsp.YawKp, rsp.YawKd, rsp.PitchKp, rsp.PitchKd = h.vision.Status()
+		}
 	}
 	return rsp
 }

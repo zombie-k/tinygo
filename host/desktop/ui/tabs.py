@@ -208,16 +208,26 @@ class TabsBuilderMixin:
         self.vision_canvas = VisionCanvas()
         lay.addWidget(self.vision_canvas, 1)
 
-        grp_ctrl = QtWidgets.QGroupBox("树莓派控制权仲裁与在线调参（仅 udp:// 连 car-agent 时生效）")
+        grp_ctrl = QtWidgets.QGroupBox("树莓派视觉形态切换与在线调参（仅 udp:// 连 car-agent 时生效）")
         gl = QtWidgets.QGridLayout(grp_ctrl)
         gl.setSpacing(6)
 
-        self.btn_own_vis = QtWidgets.QPushButton("树莓派视觉主导 (vision)")
-        self.btn_own_vis.clicked.connect(lambda: self._safe(lambda: self.gs.set_agent_owner("vision")))
-        self.btn_own_pc = QtWidgets.QPushButton("PC 远程接管 (pc)")
-        self.btn_own_pc.clicked.connect(lambda: self._safe(lambda: self.gs.set_agent_owner("pc")))
-        btn_rst_tr = QtWidgets.QPushButton("复位跟踪器 (回90°)")
-        btn_rst_tr.clicked.connect(lambda: self._safe(self.gs.reset_agent_tracker))
+        row0 = QtWidgets.QHBoxLayout()
+        row0.setSpacing(6)
+        self._vision_mode_btns = {}
+        for mode_key, label in (
+            ("stream", "纯图传 STREAM"),
+            ("detect", "图传+检测 DETECT"),
+            ("track", "视觉追踪 TRACK"),
+        ):
+            btn = QtWidgets.QPushButton(label)
+            btn.clicked.connect(lambda _=False, m=mode_key: self._safe(lambda: self.gs.set_agent_vision(vision_mode=m)))
+            self._vision_mode_btns[mode_key] = btn
+            row0.addWidget(btn, 1)
+        self.btn_rst_tr = QtWidgets.QPushButton("复位跟踪器 (回90°)")
+        self.btn_rst_tr.clicked.connect(lambda: self._safe(self.gs.reset_agent_tracker))
+        row0.addWidget(self.btn_rst_tr)
+        gl.addLayout(row0, 0, 0, 1, 6)
 
         self.cmb_tmode = QtWidgets.QComboBox()
         self.cmb_tmode.addItems(["gimbal", "cascade", "chassis"])
@@ -225,9 +235,9 @@ class TabsBuilderMixin:
         self.sp_ykd = self._make_dspin(0, 100, 14.0)
         self.sp_pkp = self._make_dspin(0, 200, 50.0)
         self.sp_pkd = self._make_dspin(0, 100, 10.0)
-        btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
-        btn_apply_vis.setObjectName("btnPrimary")
-        btn_apply_vis.clicked.connect(
+        self.btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
+        self.btn_apply_vis.setObjectName("btnPrimary")
+        self.btn_apply_vis.clicked.connect(
             lambda: self._safe(
                 lambda: self.gs.set_agent_vision(
                     track_mode=self.cmb_tmode.currentText(),
@@ -239,16 +249,12 @@ class TabsBuilderMixin:
             )
         )
 
-        gl.addWidget(self.btn_own_vis, 0, 0, 1, 2)
-        gl.addWidget(self.btn_own_pc, 0, 2, 1, 2)
-        gl.addWidget(btn_rst_tr, 0, 4, 1, 2)
-
         gl.addWidget(QtWidgets.QLabel("模式"), 1, 0)
         gl.addWidget(self.cmb_tmode, 1, 1)
         gl.addWidget(QtWidgets.QLabel("Yaw Kp/Kd"), 1, 2)
         gl.addWidget(self.sp_ykp, 1, 3)
         gl.addWidget(self.sp_ykd, 1, 4)
-        gl.addWidget(btn_apply_vis, 1, 5)
+        gl.addWidget(self.btn_apply_vis, 1, 5)
 
         gl.addWidget(QtWidgets.QLabel("Pitch Kp/Kd"), 2, 2)
         gl.addWidget(self.sp_pkp, 2, 3)

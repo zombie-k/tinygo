@@ -81,6 +81,10 @@ class TestRelayCodec(unittest.TestCase):
 
         self.assertEqual(relay.OWNER_PC, go_str(ctl_go, "OwnerPC"))
         self.assertEqual(relay.OWNER_VISION, go_str(ctl_go, "OwnerVision"))
+        self.assertEqual(relay.VISION_OFF, go_str(ctl_go, "VisionOff"))
+        self.assertEqual(relay.VISION_STREAM, go_str(ctl_go, "VisionStream"))
+        self.assertEqual(relay.VISION_DETECT, go_str(ctl_go, "VisionDetect"))
+        self.assertEqual(relay.VISION_TRACK, go_str(ctl_go, "VisionTrack"))
         self.assertEqual(relay.OP_SUBSCRIBE, go_str(ctl_go, "OpSubscribe"))
         self.assertEqual(relay.OP_UNSUBSCRIBE, go_str(ctl_go, "OpUnsubscribe"))
         self.assertEqual(relay.OP_SET_OWNER, go_str(ctl_go, "OpSetOwner"))
@@ -93,10 +97,10 @@ class TestRelayCodec(unittest.TestCase):
         meta_keys = go_struct_json_keys(med_go, "FrameMeta")
         vis_keys = go_struct_json_keys(med_go, "VisionMeta")
 
-        self.assertTrue({"op", "want_video", "jpeg_quality", "owner", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= cmd_keys)
-        self.assertTrue({"ok", "error", "owner", "has_vision", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= rsp_keys)
+        self.assertTrue({"op", "want_video", "jpeg_quality", "owner", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= cmd_keys)
+        self.assertTrue({"ok", "error", "owner", "has_vision", "has_detector", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= rsp_keys)
         self.assertEqual(meta_keys, {"ts_ms", "owner", "telemetry", "vision"})
-        self.assertTrue({"detector", "track_mode", "state", "frame_w", "frame_h", "fps", "infer_ms", "boxes", "target_throttle", "target_turn", "target_pitch", "target_yaw"} <= vis_keys)
+        self.assertTrue({"vision_mode", "detector", "track_mode", "state", "frame_w", "frame_h", "fps", "infer_ms", "boxes", "target_throttle", "target_turn", "target_pitch", "target_yaw"} <= vis_keys)
 
     def test_parse_endpoint(self) -> None:
         self.assertEqual(parse_endpoint("/dev/ttyUSB0"), ("serial", "/dev/ttyUSB0"))
@@ -174,6 +178,66 @@ class TestUDPClientLoopback(unittest.TestCase):
             st = cli.latest_agent_state()
             self.assertIsNotNone(st)
             self.assertTrue(st["ok"])
+        finally:
+            cli.disconnect()
+            stop.set()
+            th.join(timeout=1.0)
+            srv.close()
+
+    def test_udp_agent_rsp_error_reported_as_event(self) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.settimeout(0.1)
+        port = srv.getsockname()[1]
+        stop = threading.Event()
+
+        def err_server() -> None:
+            fid = 1
+            while not stop.is_set():
+                try:
+                    data, raddr = srv.recvfrom(2048)
+                except socket.timeout:
+                    continue
+                pkt = relay.decode_chunk(data)
+                if pkt is None or pkt.channel != relay.CHAN_AGENT_CMD:
+                    continue
+                cmd = json.loads(pkt.payload.decode("utf-8"))
+                if cmd.get("op") == relay.OP_SET_VISION:
+                    rsp = {
+                        "ok": False,
+                        "error": "detector not loaded (start agent with -model)",
+                        "owner": relay.OWNER_PC,
+                        "has_vision": True,
+                        "has_detector": False,
+                        "vision_mode": relay.VISION_STREAM,
+                    }
+                else:
+                    rsp = {
+                        "ok": True,
+                        "owner": relay.OWNER_PC,
+                        "has_vision": True,
+                        "has_detector": False,
+                        "vision_mode": relay.VISION_STREAM,
+                    }
+                fid += 1
+                raw = json.dumps(rsp).encode("utf-8")
+                for c in relay.split_chunks(relay.CHAN_AGENT_RSP, fid, raw):
+                    srv.sendto(c, raddr)
+
+        th = threading.Thread(target=err_server, daemon=True)
+        th.start()
+        cli = CarClient()
+        try:
+            cli.connect(f"udp://127.0.0.1:{port}")
+            cli.send_agent_cmd({"op": relay.OP_SET_VISION, "vision_mode": relay.VISION_DETECT})
+            got_err = ""
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and not got_err:
+                for ev in cli.drain():
+                    if ev.direction == "err":
+                        got_err = str(ev.packet.get("error", ""))
+                time.sleep(0.02)
+            self.assertIn("detector not loaded", got_err)
         finally:
             cli.disconnect()
             stop.set()

@@ -10,6 +10,16 @@ const (
 	OwnerVision Owner = "vision"
 )
 
+// VisionMode 标识视觉子系统的运行形态：关闭 / 纯图传 / 仅检测 / 视觉追踪控车。
+type VisionMode string
+
+const (
+	VisionOff    VisionMode = "off"
+	VisionStream VisionMode = "stream"
+	VisionDetect VisionMode = "detect"
+	VisionTrack  VisionMode = "track"
+)
+
 // AgentOp 是 ChanAgentCmd 控制面信令的操作码常量。
 const (
 	OpSubscribe    = "subscribe"
@@ -22,26 +32,29 @@ const (
 
 // AgentCmd 是 PC -> 树莓派 car-agent 的控制信令（走 ChanAgentCmd）。
 type AgentCmd struct {
-	Op          string   `json:"op"` // 取值见 Op* 常量
-	WantVideo   *bool    `json:"want_video,omitempty"`
-	JPEGQuality int      `json:"jpeg_quality,omitempty"`
-	Owner       Owner    `json:"owner,omitempty"`
-	TrackMode   string   `json:"track_mode,omitempty"`
-	YawKp       *float64 `json:"yaw_kp,omitempty"`
-	YawKd       *float64 `json:"yaw_kd,omitempty"`
-	PitchKp     *float64 `json:"pitch_kp,omitempty"`
-	PitchKd     *float64 `json:"pitch_kd,omitempty"`
+	Op          string     `json:"op"` // 取值见 Op* 常量
+	WantVideo   *bool      `json:"want_video,omitempty"`
+	JPEGQuality int        `json:"jpeg_quality,omitempty"`
+	Owner       Owner      `json:"owner,omitempty"`
+	VisionMode  VisionMode `json:"vision_mode,omitempty"`
+	TrackMode   string     `json:"track_mode,omitempty"`
+	YawKp       *float64   `json:"yaw_kp,omitempty"`
+	YawKd       *float64   `json:"yaw_kd,omitempty"`
+	PitchKp     *float64   `json:"pitch_kp,omitempty"`
+	PitchKd     *float64   `json:"pitch_kd,omitempty"`
 }
 
 // AgentRsp 是 树莓派 car-agent -> PC 的状态回显（走 ChanAgentRsp）。
 type AgentRsp struct {
-	OK        bool    `json:"ok"`
-	Error     string  `json:"error,omitempty"`
-	Owner     Owner   `json:"owner"`
-	HasVision bool    `json:"has_vision"`
-	TrackMode string  `json:"track_mode,omitempty"`
-	YawKp     float64 `json:"yaw_kp,omitempty"`
-	YawKd     float64 `json:"yaw_kd,omitempty"`
-	PitchKp   float64 `json:"pitch_kp,omitempty"`
-	PitchKd   float64 `json:"pitch_kd,omitempty"`
+	OK          bool       `json:"ok"`
+	Error       string     `json:"error,omitempty"`
+	Owner       Owner      `json:"owner"`
+	HasVision   bool       `json:"has_vision"`
+	HasDetector bool       `json:"has_detector"`
+	VisionMode  VisionMode `json:"vision_mode,omitempty"`
+	TrackMode   string     `json:"track_mode,omitempty"`
+	YawKp       float64    `json:"yaw_kp,omitempty"`
+	YawKd       float64    `json:"yaw_kd,omitempty"`
+	PitchKp     float64    `json:"pitch_kp,omitempty"`
+	PitchKd     float64    `json:"pitch_kd,omitempty"`
 }

@@ -427,6 +427,10 @@ class SerialClient:
                     continue
                 with self._lock:
                     self._agent_state = rsp
+                if rsp.get("ok") is False and rsp.get("error"):
+                    self._put_event(
+                        FrameEvent("err", {"error": f"Agent: {rsp['error']}", "agent_rsp": True}, time.time())
+                    )
             elif pkt.channel == relay.CHAN_MEDIA_FRAME:
                 decoded = relay.decode_media_frame(payload)
                 if decoded is not None:

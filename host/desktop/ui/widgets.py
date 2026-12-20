@@ -465,32 +465,41 @@ class VisionCanvas(QtWidgets.QWidget):
         fw = max(1, int(vis.get("frame_w") or pw))
         fh = max(1, int(vis.get("frame_h") or ph))
         sx, sy = dw / fw, dh / fh
+        vmode = str(vis.get("vision_mode") or "").lower()
+        if not vmode:
+            st_upper = str(vis.get("state") or "").upper()
+            vmode = "stream" if st_upper == "STREAM" else ("detect" if st_upper == "DETECT" else "track")
 
-        # 1. 中心十字与云台死区框
+        # 1. 中心十字与云台死区框（仅 TRACK 态展示）
         cx, cy = ox + dw / 2.0, oy + dh / 2.0
-        dz_w = float(vis.get("deadzone") or 0.08) * dw / 2.0
-        dz_h = float(vis.get("vert_deadzone") or 0.08) * dh / 2.0
-        p.setPen(QtGui.QPen(QtGui.QColor("#eab308"), 1, DashLine))
-        p.setBrush(NoBrush)
-        p.drawRect(QtCore.QRectF(cx - dz_w, cy - dz_h, dz_w * 2, dz_h * 2))
-        p.setPen(QtGui.QPen(QtGui.QColor("#e2e8f0"), 1))
-        p.drawLine(QtCore.QPointF(cx - 12, cy), QtCore.QPointF(cx + 12, cy))
-        p.drawLine(QtCore.QPointF(cx, cy - 12), QtCore.QPointF(cx, cy + 12))
+        if vmode == "track":
+            dz_w = float(vis.get("deadzone") or 0.08) * dw / 2.0
+            dz_h = float(vis.get("vert_deadzone") or 0.08) * dh / 2.0
+            p.setPen(QtGui.QPen(QtGui.QColor("#eab308"), 1, DashLine))
+            p.setBrush(NoBrush)
+            p.drawRect(QtCore.QRectF(cx - dz_w, cy - dz_h, dz_w * 2, dz_h * 2))
+            p.setPen(QtGui.QPen(QtGui.QColor("#e2e8f0"), 1))
+            p.drawLine(QtCore.QPointF(cx - 12, cy), QtCore.QPointF(cx + 12, cy))
+            p.drawLine(QtCore.QPointF(cx, cy - 12), QtCore.QPointF(cx, cy + 12))
 
-        # 2. 候选框
-        sel_idx = int(vis.get("selected_index", -1))
-        for i, b in enumerate(vis.get("boxes") or []):
-            if vis.get("has_selected") and i == sel_idx:
-                continue
-            bx, by, bw, bh = float(b.get("x", 0.0)), float(b.get("y", 0.0)), float(b.get("w", 0.0)), float(b.get("h", 0.0))
-            if bw <= 0 or bh <= 0:
-                continue
-            r = QtCore.QRectF(ox + bx * sx, oy + by * sy, bw * sx, bh * sy)
-            p.setPen(QtGui.QPen(QtGui.QColor("#38bdf8"), 1))
-            p.drawRect(r)
+        # 2. 候选框（DETECT / TRACK 态展示；STREAM 态跳过）
+        boxes = vis.get("boxes") or []
+        if vmode in ("detect", "track"):
+            sel_idx = int(vis.get("selected_index", -1))
+            box_width = 1.5 if vmode == "detect" else 1.0
+            for i, b in enumerate(boxes):
+                if vmode == "track" and vis.get("has_selected") and i == sel_idx:
+                    continue
+                bx, by, bw, bh = float(b.get("x", 0.0)), float(b.get("y", 0.0)), float(b.get("w", 0.0)), float(b.get("h", 0.0))
+                if bw <= 0 or bh <= 0:
+                    continue
+                r = QtCore.QRectF(ox + bx * sx, oy + by * sy, bw * sx, bh * sy)
+                p.setPen(QtGui.QPen(QtGui.QColor("#38bdf8"), box_width))
+                p.setBrush(NoBrush)
+                p.drawRect(r)
 
-        # 3. 选中目标（原始框 + 滤波框 + 中心误差向量）
-        if vis.get("has_selected"):
+        # 3. 选中目标（原始框 + 滤波框 + 中心误差向量，仅 TRACK 态展示）
+        if vmode == "track" and vis.get("has_selected"):
             rb = vis.get("raw_box") or {}
             rx, ry, rw, rh = float(rb.get("x", 0.0)), float(rb.get("y", 0.0)), float(rb.get("w", 0.0)), float(rb.get("h", 0.0))
             if rw > 0 and rh > 0:
@@ -513,11 +522,22 @@ class VisionCanvas(QtWidgets.QWidget):
         hud_rect = QtCore.QRectF(ox, oy, dw, 24)
         p.fillRect(hud_rect, QtGui.QColor(15, 23, 42, 195))
         p.setPen(QtGui.QColor("#f8fafc"))
-        hud_text = (
-            f" Owner:{meta.get('owner', '--')} | {vis.get('detector', '--')}/{vis.get('track_mode', '--')} "
-            f"[{vis.get('state', '--')}] | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | "
-            f"P:{vis.get('target_pitch', 90)}° Y:{vis.get('target_yaw', 90)}° "
-            f"Thr:{vis.get('target_throttle', 0)} Trn:{vis.get('target_turn', 0)}"
-        )
+        if vmode == "stream":
+            hud_text = (
+                f" STREAM | Owner:{meta.get('owner', '--')} | {fw}x{fh} | "
+                f"FPS:{vis.get('fps', 0):.1f} | 纯图传（未控车）"
+            )
+        elif vmode == "detect":
+            hud_text = (
+                f" DETECT | Owner:{meta.get('owner', '--')} | {vis.get('detector', '--')} | "
+                f"Boxes:{len(boxes)} | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | 仅检测（未控车）"
+            )
+        else:
+            hud_text = (
+                f" Owner:{meta.get('owner', '--')} | {vis.get('detector', '--')}/{vis.get('track_mode', '--')} "
+                f"[{vis.get('state', '--')}] | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | "
+                f"P:{vis.get('target_pitch', 90)}° Y:{vis.get('target_yaw', 90)}° "
+                f"Thr:{vis.get('target_throttle', 0)} Trn:{vis.get('target_turn', 0)}"
+            )
         p.drawText(hud_rect, AlignLeft | AlignVCenter, hud_text)
 

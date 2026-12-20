@@ -84,13 +84,18 @@ func (f *fakeCarPort) lastSent() (protocol.Frame, bool) {
 }
 
 type fakeVisionHooks struct {
-	mu        sync.Mutex
-	trackMode string
-	yawKp     float64
-	yawKd     float64
-	pitchKp   float64
-	pitchKd   float64
-	resets    int
+	mu         sync.Mutex
+	noDetector bool
+	trackMode  string
+	yawKp      float64
+	yawKd      float64
+	pitchKp    float64
+	pitchKd    float64
+	resets     int
+}
+
+func (v *fakeVisionHooks) HasDetector() bool {
+	return !v.noDetector
 }
 
 func (v *fakeVisionHooks) Status() (string, float64, float64, float64, float64) {
@@ -485,4 +490,344 @@ func TestHubSingleAxisPitchUsesGimbalFrame(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for CMD_STEERING_GIMBAL, sent=%+v", car.sentSnapshot())
+}
+
+func TestHubStreamAndDetectStartupZeroSerialAndExitSilent(t *testing.T) {
+	for _, mode := range []relay.VisionMode{relay.VisionStream, relay.VisionDetect} {
+		t.Run(string(mode), func(t *testing.T) {
+			car := newFakeCarPort()
+			vh := &fakeVisionHooks{trackMode: "gimbal"}
+			hub, err := newHubWithMode(car, "127.0.0.1:0", vh, mode)
+			if err != nil {
+				t.Fatalf("newHubWithMode(%s): %v", mode, err)
+			}
+			if hub.Owner() != relay.OwnerPC || hub.VisionMode() != mode {
+				t.Fatalf("got owner=%s mode=%s, want owner=pc mode=%s", hub.Owner(), hub.VisionMode(), mode)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				_ = hub.Run(ctx)
+				close(done)
+			}()
+			time.Sleep(60 * time.Millisecond)
+			cancel()
+			<-done
+			if got := car.sentSnapshot(); len(got) != 0 {
+				t.Fatalf("%s startup/exit must send 0 serial frames, got %+v", mode, got)
+			}
+		})
+	}
+}
+
+func TestHubTrackToStreamOrderedReleaseNoFailsafe(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal", yawKp: 65, yawKd: 14, pitchKp: 50, pitchKd: 10}
+	hub, err := newHubWithMode(car, "127.0.0.1:0", vh, relay.VisionTrack)
+	if err != nil {
+		t.Fatalf("newHubWithMode: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+	if err != nil {
+		t.Fatalf("transport.Open: %v", err)
+	}
+	defer pc.Close()
+
+	rspCh := make(chan relay.AgentRsp, 4)
+	pc.SetAgentStatusHandler(func(ar relay.AgentRsp) {
+		select {
+		case rspCh <- ar:
+		default:
+		}
+	})
+
+	beforeLen := len(car.sentSnapshot())
+	if err := pc.SendAgentCmd(relay.AgentCmd{Op: relay.OpSetVision, VisionMode: relay.VisionStream}); err != nil {
+		t.Fatalf("SendAgentCmd: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	var gotRsp relay.AgentRsp
+	for time.Now().Before(deadline) {
+		_, _, _ = pc.Poll(20 * time.Millisecond)
+		select {
+		case ar := <-rspCh:
+			if ar.VisionMode == relay.VisionStream {
+				gotRsp = ar
+				goto matched
+			}
+		default:
+		}
+	}
+	t.Fatal("timed out waiting for AgentRsp vision_mode=stream")
+matched:
+	if !gotRsp.OK || gotRsp.Owner != relay.OwnerPC || !gotRsp.HasVision || !gotRsp.HasDetector {
+		t.Fatalf("unexpected AgentRsp: %+v", gotRsp)
+	}
+
+	tail := car.sentSnapshot()[beforeLen:]
+	// 校验有序退权三帧：Drive(0,0) → Arm(false) → Mode(RC)，且绝不含 CMD_SYSTEM_STOP
+	step := 0
+	for _, f := range tail {
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_STOP {
+			t.Fatalf("active release must not send CMD_SYSTEM_STOP (would latch failsafe): %+v", tail)
+		}
+		switch step {
+		case 0:
+			if f.Dev == protocol.DEV_CHASSIS && f.Cmd == protocol.CMD_CHASSIS_DRIVE && f.Len == 2 && f.Payload[0] == 0 && f.Payload[1] == 0 {
+				step = 1
+			}
+		case 1:
+			if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_READY && f.Len == 1 && f.Payload[0] == 0 {
+				step = 2
+			}
+		case 2:
+			if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_MODE && f.Len == 1 && f.Payload[0] == byte(protocol.MODE_RC) {
+				step = 3
+			}
+		}
+	}
+	if step != 3 {
+		t.Fatalf("ordered release sequence Drive(0,0)->Arm(false)->Mode(RC) incomplete (step=%d), tail=%+v", step, tail)
+	}
+}
+
+func TestHubPassiveInterruptDowngradesToDetectWithoutModeRC(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal"}
+	hub, err := newHubWithMode(car, "127.0.0.1:0", vh, relay.VisionTrack)
+	if err != nil {
+		t.Fatalf("newHubWithMode: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// 启动初期先持续喂健康的 Offboard+Armed 遥测，随后模拟操作员用 PS2 切入 AUTO_AVOID。
+	car.rxCh <- protocol.EncodeTelemetry(protocol.Telemetry{
+		Mode: protocol.MODE_OFFBOARD, Flags: protocol.FLAG_ARMED,
+	}, 1)
+	time.Sleep(visionStartupGrace + 50*time.Millisecond)
+	if hub.Owner() != relay.OwnerVision || hub.VisionMode() != relay.VisionTrack {
+		t.Fatalf("expected still tracking before PS2 switch, got owner=%s mode=%s", hub.Owner(), hub.VisionMode())
+	}
+
+	mark := len(car.sentSnapshot())
+	car.rxCh <- protocol.EncodeTelemetry(protocol.Telemetry{
+		Mode: protocol.MODE_AUTO_AVOID, Flags: protocol.FLAG_ARMED,
+	}, 2)
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if hub.Owner() == relay.OwnerPC && hub.VisionMode() == relay.VisionDetect {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hub.Owner() != relay.OwnerPC || hub.VisionMode() != relay.VisionDetect {
+		t.Fatalf("expected downgrade to owner=pc mode=detect, got owner=%s mode=%s", hub.Owner(), hub.VisionMode())
+	}
+	// 等待一段确认绝不复抢，且严禁发 Mode(RC) 覆盖操作员的 AUTO_AVOID
+	time.Sleep(80 * time.Millisecond)
+	if hub.Owner() != relay.OwnerPC || hub.VisionMode() != relay.VisionDetect {
+		t.Fatalf("vision unexpectedly reclaimed control: owner=%s mode=%s", hub.Owner(), hub.VisionMode())
+	}
+	for _, f := range car.sentSnapshot()[mark:] {
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_MODE && f.Len == 1 && f.Payload[0] == byte(protocol.MODE_RC) {
+			t.Fatalf("passive interrupt must NOT send Mode(RC), got %+v", f)
+		}
+	}
+}
+
+func TestHubNoDetectorRejectsDetectAndTrack(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{noDetector: true}
+	hub, err := newHubWithMode(car, "127.0.0.1:0", vh, relay.VisionStream)
+	if err != nil {
+		t.Fatalf("newHubWithMode stream without detector: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+	if err != nil {
+		t.Fatalf("transport.Open: %v", err)
+	}
+	defer pc.Close()
+
+	rspCh := make(chan relay.AgentRsp, 4)
+	pc.SetAgentStatusHandler(func(ar relay.AgentRsp) {
+		select {
+		case rspCh <- ar:
+		default:
+		}
+	})
+
+	waitRsp := func(cmd relay.AgentCmd) relay.AgentRsp {
+		t.Helper()
+		// drain stale subscribe responses first
+		for len(rspCh) > 0 {
+			<-rspCh
+		}
+		if err := pc.SendAgentCmd(cmd); err != nil {
+			t.Fatalf("SendAgentCmd: %v", err)
+		}
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			_, _, _ = pc.Poll(20 * time.Millisecond)
+			select {
+			case ar := <-rspCh:
+				return ar
+			default:
+			}
+		}
+		t.Fatalf("timed out waiting for AgentRsp to %+v", cmd)
+		return relay.AgentRsp{}
+	}
+
+	// 等首次订阅回包落袋
+	_, _, _ = pc.Poll(50 * time.Millisecond)
+
+	for _, target := range []relay.VisionMode{relay.VisionDetect, relay.VisionTrack} {
+		ar := waitRsp(relay.AgentCmd{Op: relay.OpSetVision, VisionMode: target})
+		if ar.OK || ar.Error == "" || ar.HasDetector || ar.VisionMode != relay.VisionStream || ar.Owner != relay.OwnerPC {
+			t.Fatalf("expected reject for %s without detector, got %+v", target, ar)
+		}
+	}
+	if ar := waitRsp(relay.AgentCmd{Op: relay.OpSetOwner, Owner: relay.OwnerVision}); ar.OK {
+		t.Fatalf("expected OpSetOwner(vision) rejected without detector, got %+v", ar)
+	}
+	if ar := waitRsp(relay.AgentCmd{Op: relay.OpSetVision, VisionMode: relay.VisionStream}); !ar.OK || ar.VisionMode != relay.VisionStream {
+		t.Fatalf("expected stream allowed without detector, got %+v", ar)
+	}
+
+	// 顺带校验 resolveVisionMode 边界
+	if m, err := resolveVisionMode(true, ""); err != nil || m != relay.VisionTrack {
+		t.Fatalf("legacy -vision got (%q, %v), want track", m, err)
+	}
+	if _, err := resolveVisionMode(true, "off"); err == nil {
+		t.Fatal("expected conflict error for -vision + -vision-mode off")
+	}
+	if m, err := resolveVisionMode(false, "stream"); err != nil || m != relay.VisionStream {
+		t.Fatalf("stream got (%q, %v)", m, err)
+	}
+}
+
+func TestHubOwnerPCNoSerialSideEffects(t *testing.T) {
+	runCase := func(name string, vh visionHooks, initMode relay.VisionMode, cmds []relay.AgentCmd, wantModes []relay.VisionMode) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			car := newFakeCarPort()
+			hub, err := newHubWithMode(car, "127.0.0.1:0", vh, initMode)
+			if err != nil {
+				t.Fatalf("newHubWithMode: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				_ = hub.Run(ctx)
+				close(done)
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+
+			pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+			if err != nil {
+				t.Fatalf("transport.Open: %v", err)
+			}
+			defer pc.Close()
+
+			rspCh := make(chan relay.AgentRsp, 4)
+			pc.SetAgentStatusHandler(func(ar relay.AgentRsp) {
+				select {
+				case rspCh <- ar:
+				default:
+				}
+			})
+			_, _, _ = pc.Poll(50 * time.Millisecond)
+
+			for i, cmd := range cmds {
+				for len(rspCh) > 0 {
+					<-rspCh
+				}
+				if err := pc.SendAgentCmd(cmd); err != nil {
+					t.Fatalf("SendAgentCmd[%d]: %v", i, err)
+				}
+				var got relay.AgentRsp
+				deadline := time.Now().Add(time.Second)
+				for time.Now().Before(deadline) {
+					_, _, _ = pc.Poll(20 * time.Millisecond)
+					select {
+					case ar := <-rspCh:
+						got = ar
+						goto received
+					default:
+					}
+				}
+				t.Fatalf("cmd[%d] %+v timed out waiting for AgentRsp", i, cmd)
+			received:
+				if !got.OK || got.Owner != relay.OwnerPC || got.VisionMode != wantModes[i] {
+					t.Fatalf("cmd[%d] %+v got %+v, want OK owner=pc mode=%s", i, cmd, got, wantModes[i])
+				}
+				if sent := car.sentSnapshot(); len(sent) != 0 {
+					t.Fatalf("cmd[%d] %+v must not emit any serial frame in OwnerPC, got %+v", i, cmd, sent)
+				}
+			}
+		})
+	}
+
+	// 1. 纯中继（vision==nil）：收到旧版 set_owner=pc 必须零串口副作用
+	runCase(
+		"pure_relay_set_owner_pc",
+		nil,
+		relay.VisionOff,
+		[]relay.AgentCmd{{Op: relay.OpSetOwner, Owner: relay.OwnerPC}},
+		[]relay.VisionMode{relay.VisionOff},
+	)
+
+	// 2. STREAM/DETECT 处于 OwnerPC：互切 stream/detect 或收到旧版 set_owner=pc 均不得误发 Drive/Arm/Mode(RC)
+	runCase(
+		"stream_detect_and_legacy_set_owner_pc",
+		&fakeVisionHooks{trackMode: "gimbal"},
+		relay.VisionStream,
+		[]relay.AgentCmd{
+			{Op: relay.OpSetOwner, Owner: relay.OwnerPC},
+			{Op: relay.OpSetVision, VisionMode: relay.VisionDetect},
+			{Op: relay.OpSetOwner, Owner: relay.OwnerPC},
+			{Op: relay.OpSetVision, VisionMode: relay.VisionStream},
+		},
+		[]relay.VisionMode{
+			relay.VisionStream,
+			relay.VisionDetect,
+			relay.VisionDetect,
+			relay.VisionStream,
+		},
+	)
 }
