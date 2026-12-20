@@ -179,3 +179,89 @@ func TestGimbalInUpdateRateAndSelectPriority(t *testing.T) {
 		t.Fatalf("SELECT must override D-Pad and center gimbal, got (%d,%d)", st.Gimbal.TargetPitch, st.Gimbal.TargetYaw)
 	}
 }
+
+// 验证 AkeMan 双能力共存（CAP_STEER_SERVO | CAP_GIMBAL | CAP_SONAR_SERVO | CAP_AUTO_AVOID）：
+//   - ch0 转向、ch1 声呐、ch2/ch3 云台在 RC 下各自独立；
+//   - ○ 键（FLAG_CENTER_PERIPH）与 SELECT 急停均能正确回中，无同拍竞态；
+//   - MODE_AUTO_AVOID 声呐扫描时前轮回中、云台保持居中且不干扰 ch1 扫描角。
+func TestSteerServoAndGimbalCoexistence(t *testing.T) {
+	cfg := Config{
+		DefaultMode:             MODE_RC,
+		DefaultSteer:            STEER_ACKERMANN,
+		Caps:                    CAP_STEER_SERVO | CAP_GIMBAL | CAP_SONAR_SERVO | CAP_AUTO_AVOID | CAP_IMU | CAP_IR | CAP_LINE | CAP_ENCODERS | CAP_OFFBOARD,
+		MaxLevel:                90,
+		SteeringGainPct:         100,
+		ObstacleDistThresholdMM: 350,
+		ScanSettleMs:            250,
+		Gimbal: GimbalConfig{
+			PitchMin:        15,
+			PitchMax:        175,
+			PitchCenter:     80,
+			YawMin:          10,
+			YawMax:          170,
+			YawCenter:       90,
+			SlewDegPerTick:  2,
+			ManualStepTicks: 1,
+		},
+	}
+	st := NewState(cfg)
+	Arm(&st)
+	st.Level = 50
+
+	// 1. RC 武装：LX 控 ch0 转向，RX 控 ch1 声呐，十字键控 ch2/ch3 云台，三者互不覆盖
+	f := Update(&st, Inputs{
+		PS2: PS2Input{
+			Present: true,
+			LX:      60,
+			LY:      50,
+			RX:      -100, // 左推 -> 180°
+			Buttons: BTN_PAD_DOWN | BTN_PAD_RIGHT,
+			Pressed: BTN_PAD_DOWN | BTN_PAD_RIGHT,
+		},
+	}, cfg, 10)
+	if f.Steering != 60 || f.SonarAngle != 180 || st.Gimbal.TargetPitch != 81 || st.Gimbal.TargetYaw != 91 {
+		t.Fatalf("independent channels broken: steer=%d sonar=%d gimbal=(%d,%d)",
+			f.Steering, f.SonarAngle, st.Gimbal.TargetPitch, st.Gimbal.TargetYaw)
+	}
+
+	// 2. ○ 键回中：置 FLAG_CENTER_PERIPH、声呐回 90°、云台回中 (80,90)
+	f = Update(&st, Inputs{
+		PS2: PS2Input{
+			Present: true,
+			RX:      100,
+			Buttons: BTN_CIRCLE | BTN_PAD_DOWN,
+			Pressed: BTN_CIRCLE,
+		},
+	}, cfg, 20)
+	if f.Flags&FLAG_CENTER_PERIPH == 0 || f.SonarAngle != SONAR_CENTER_DEG ||
+		st.Gimbal.TargetPitch != 80 || st.Gimbal.TargetYaw != 90 {
+		t.Fatalf("circle center broken: flags=%08b sonar=%d gimbal=(%d,%d)",
+			f.Flags, f.SonarAngle, st.Gimbal.TargetPitch, st.Gimbal.TargetYaw)
+	}
+
+	// 3. SELECT 急停：压过一切输入，前轮转向归零、声呐 90°、云台回中
+	st.Gimbal.SetTargetPitch(120, cfg.Gimbal)
+	st.Gimbal.SetTargetYaw(130, cfg.Gimbal)
+	f = Update(&st, Inputs{
+		PS2: PS2Input{Present: true, LX: 80, RX: -100, Buttons: BTN_SELECT | BTN_PAD_UP},
+	}, cfg, 30)
+	if f.Flags&FLAG_STOPPED == 0 || f.Steering != 0 || f.SonarAngle != SONAR_CENTER_DEG ||
+		st.Gimbal.TargetPitch != 80 || st.Gimbal.TargetYaw != 90 {
+		t.Fatalf("select stop broken: flags=%08b steer=%d sonar=%d gimbal=(%d,%d)",
+			f.Flags, f.Steering, f.SonarAngle, st.Gimbal.TargetPitch, st.Gimbal.TargetYaw)
+	}
+
+	// 4. MODE_AUTO_AVOID 声呐扫描：ch1 扫向 180°，ch0 前轮回中 (Steering=0)，ch2/ch3 云台保持居中
+	SetMode(&st, cfg, MODE_AUTO_AVOID, 40)
+	Arm(&st)
+	st.Level = 50
+	st.Gimbal.SetTargetPitch(120, cfg.Gimbal)
+	// 障碍触发 Stopping -> 100ms 后进 ScanSet(180°)
+	_ = Update(&st, Inputs{SonarMM: 200, SonarValid: true}, cfg, 50)
+	f = Update(&st, Inputs{SonarMM: 200, SonarValid: true}, cfg, 160)
+	if f.Flags&FLAG_AVOIDING == 0 || f.Steering != 0 || f.SonarAngle != 180 ||
+		st.Gimbal.TargetPitch != 80 || st.Gimbal.TargetYaw != 90 {
+		t.Fatalf("auto avoid coexistence broken: flags=%08b steer=%d sonar=%d gimbal=(%d,%d)",
+			f.Flags, f.Steering, f.SonarAngle, st.Gimbal.TargetPitch, st.Gimbal.TargetYaw)
+	}
+}

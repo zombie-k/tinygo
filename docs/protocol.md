@@ -108,16 +108,25 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x06` | SetClosedLoop | u8 `0/1` | 1=闭环（需 `HasEncoders`），0=开环斜坡；仅可调时接受 |
 | Chassis | `0x07` | SetMaxPulses | u16 left, u16 right | 左右满速 50ms 编码器脉冲数，必须 >0；仅可调时接受 |
 | Chassis | `0x08` | `SetHeadingPI` | 6B (`>hhh`: Kp, Ki, DeadbandCentiDeg) | Auto 直行 IMU 航向保持 PI 热调（需 `HasIMU`、`PERM_TUNE`） |
-| Steering | `0x01` | SetAngle | u8 angle `0..180` | 映射到标定转向范围；90=中位；Arcade 无转向舵机：`UNSUPPORTED` |
-| Steering | `0x02` | SetPulse | u16 pulse | **线单位 µs**；固件先把 µs 夹到 `MinPulseNs..MaxPulseNs` 再换算 ns；Arcade 无转向舵机：`UNSUPPORTED` |
-| Steering | `0x03` | Center | 无 | 回到 `MidPulseNs+TrimNs`（`follow` 固件同步回中 Pitch+Yaw）；Arcade 无转向舵机：`UNSUPPORTED` |
-| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | 二维云台双轴原子角度（`follow` 固件写入 PCA9685 ch3 俯仰 `[15°,175°]` 与 ch2 水平 `[10°,170°]`，`YAW_INVERT=true`）；需 `HasGimbal` 与 `PERM_TUNE` |
+| Steering | `0x01` | SetAngle | u8 angle `0..180` | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：映射到标定转向范围，90=中位；Arcade 返回 `UNSUPPORTED` |
+| Steering | `0x02` | SetPulse | u16 pulse | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：**线单位 µs**，夹到 `MinPulseNs..MaxPulseNs` 转 ns；Arcade 返回 `UNSUPPORTED` |
+| Steering | `0x03` | Center | 无 | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：回到 `MidPulseNs+TrimNs`，不影响 ch2/ch3 云台；Arcade 返回 `UNSUPPORTED` |
+| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | **仅 ch2/ch3 二维云台**（需 `CAP_GIMBAL` 与 `PERM_TUNE`）：两车共用，写入 PCA9685 ch3 俯仰 `[15°,175°]` 与 ch2 水平 `[10°,170°]`（`YAW_INVERT=true`），不影响 ch0 转向 |
 | Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
-| Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | 声呐舵机 ch1 |
-| Sonar | `0x03` | SetPulse | u16 pulse | **线单位 µs**；固件夹到 500–2500µs 再换算 ns；无扫描舵机：`UNSUPPORTED` |
+| Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | **仅 ch1 超声扫描舵机** |
+| Sonar | `0x03` | SetPulse | u16 pulse | **仅 ch1 超声扫描舵机**：**线单位 µs**，夹到 500–2500µs 再换算 ns |
 | Line | `0x01` | Read | 无 | 只回结果码 |
 | IMU | `0x01` | ReadYaw | 无 | 只回结果码 |
-| IMU | `0x02` | ResetYaw | 无 | 仅 AkeMan、MPU 可信时生效；Arcade 无 IMU：`UNSUPPORTED`；仅可调时接受 |
+| IMU | `0x02` | ResetYaw | 无 | 两车共用（需 `CAP_IMU` 且 MPU 已校准健康，仅 `PERM_TUNE` 接受） |
+
+**PCA9685 舵机通道映射表（单一真相源：`firmware/board/board.go` `board.PCB`）**：
+
+| PCA9685 通道 | `board.PCB` 字段 | 物理执行器 | 控制命令与权限 | 适用固件 |
+|---:|---|---|---|---|
+| `ch0` | `SteerServoChan` | 前轮转向舵机 | `DEV_STEERING` `0x01/0x02/0x03`（`PERM_TUNE`） | 仅 `akeman`（`CAP_STEER_SERVO`） |
+| `ch1` | `SonarServoChan` | 超声扫描舵机 | `DEV_SONAR` `0x02/0x03`（`PERM_TUNE`） | `akeman` + `arcade` |
+| `ch2` | `GimbalYawChan` | 云台水平轴 Yaw | `DEV_STEERING` `0x04` `SetGimbal`（`PERM_TUNE`） | `akeman` + `arcade` |
+| `ch3` | `GimbalPitchChan` | 云台俯仰轴 Pitch | `DEV_STEERING` `0x04` `SetGimbal`（`PERM_TUNE`） | `akeman` + `arcade` |
 
 **只读命令的数据返回限制**：`Sonar.Read`、`Line.Read`、`IMU.ReadYaw`
 当前应答载荷只有结果码 `OK`，不携带测量值；实时数据通过 `System.Telemetry`
@@ -157,7 +166,7 @@ Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
 - bit1 PS2 OK
 - bit2 avoiding（`Avoid.Phase != Idle`）
 - bit3 obstacle —— 状态层不填，恒 0（看遥测）
-- bit4 IMU 能力 —— `cfg.HasIMU`（AkeMan=1，Arcade=0），**不是** IMU 健康
+- bit4 实时 IMU 健康态 —— `st.IMUOK`（由 `control.Update` 每拍同步，与遥测 bit4 同口径）
 - bit5 line active
 - bit6 Link
 - bit7 failsafe
@@ -226,7 +235,7 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 | 2 | i8 | throttle | 最近驱动帧期望油门（-100..100） |
 | 3 | i8 | turn | 最近驱动帧期望转向（-100..100） |
 | 4–5 | u16 | distance mm | 无效/未就绪为 `0xFFFF` |
-| 6–7 | u16 | IR mask | bit0 左 IR、bit1 右 IR；Arcade 恒 0 |
+| 6–7 | u16 | IR mask | bit0 左 IR、bit1 右 IR（两车均采集） |
 | 8–9 | u16 | line mask | bit0–4 对应 Tracking1..5（逻辑有效） |
 | 10–11 | i16 | yaw | 0.01° 单位（`10000` = 100.00°） |
 | 12–13 | i16 | encL | 左轮 counts/s，饱和 |
@@ -248,7 +257,7 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 | 1 | PS2 OK |
 | 2 | avoiding（避障 FSM 非 Idle） |
 | 3 | obstacle（驱动帧 flag、IR 任一、或有效距离 <350mm） |
-| 4 | IMU 可信（AkeMan：存在 + 已校准 + Healthy；Arcade 恒 0） |
+| 4 | IMU 可信（两车共用：存在 + 已校准 + Healthy） |
 | 5 | line active（当前看到线） |
 | 6 | Offboard 模式（`FLAG_LINK`） |
 | 7 | failsafe（锁存原因非 None） |
@@ -359,16 +368,13 @@ ioctl mode manual        -> OK；退出 Link + disarm
 
 补充：
 
-- `arcade/enc` 与 `follow` 未置 `CAP_AUTO_AVOID`：任何状态的 `SetMode(Auto)` 都返回 `UNSUPPORTED`，且**不退出 Offboard**；PS2 `R1` 在非 Offboard 与 Offboard 下均安全忽略。
-- `SetMode(Offboard)` 需 `CAP_OFFBOARD`（四车默认均置位）。
-- 车型能力检查先于权限/武装（长度合法时）：无 `CAP_STEER_SERVO`/`CAP_GIMBAL` 的车型（`arcade/enc`、`arcade/tt`）对 `Steering.SetAngle`/`SetPulse`/`Center` 返回 `UNSUPPORTED`；无 `CAP_IMU` 的车型（`arcade/enc`、`follow`）对 `IMU.ResetYaw` 返回 `UNSUPPORTED`。
+- `akeman` 与 `arcade` 两套生产固件均默认置位 `CAP_LINE`、`CAP_AUTO_AVOID`、`CAP_OFFBOARD`、`CAP_IMU`、`CAP_ENCODERS`、`CAP_GIMBAL` 与 `CAP_SONAR_SERVO`；唯一能力差异是 `CAP_STEER_SERVO`（仅 `akeman` 置位）。
+- 车型能力检查先于权限/武装（长度合法时）：`arcade` 未置位 `CAP_STEER_SERVO`，因此 `Steering.SetAngle`/`SetPulse`/`Center`（ch0）返回 `UNSUPPORTED`，而 `Steering.SetGimbal`（ch2/ch3）在两车均正常返回 `OK`；`akeman` 双能力共存时，`0x01/0x02/0x03` 严格仅写 ch0，`0x04` 严格仅写 ch2/ch3，互不覆盖。
 - `SetPID`/`SetSpeedPID` 每个增益必须在 `0..10000`（×1000），越界
   `BAD_PARAM` 且不改状态；`SetMaxPulses` 任一侧为 0 返回 `BAD_PARAM`；
   `SetPulse` 线上 µs 在 `comm` 夹到标定范围后才转 ns。
-- `SetClosedLoop(1)` 会清空速度环历史/锁存并从静止 PWM 开始；关闭时同一
-  tick 退回目标直通。三条速度环命令可在 Link+armed 下调参（PermTune）。
-- `GetStatus` flags bit4=`HasIMU`（能力位；AkeMan=1/Arcade=0，host 显示
-  `imu_cap`），bit3 恒 0；遥测 bit4 才是 IMU 健康（`imu`）。
+- `SetClosedLoop(1)` 会清空速度环历史/锁存并从静止 PWM 开始；`SetClosedLoop(0)` 切换为开环斜坡（兼容无编码器底盘）。三条速度环命令可在 Link+armed 下调参（PermTune）。
+- `GetStatus` flags bit4 反映实时 `st.IMUOK`（与遥测 bit4 同口径），bit3 恒 0。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode`（PS2 按键/
   控制层兜底）会回退 Manual。
 - 非 Link armed 时 `SetPID/SetLevel/速度环/舵机` 返回 `BUSY`（不是“PS2

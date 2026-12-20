@@ -4,7 +4,7 @@
 //
 //	↑/↓  油门 → ArcadeMix 左右轮（左摇杆 LY 回落）
 //	←/→  转向 → 舵机 ch0 + ArcadeMix（左摇杆 LX 回落）
-//	RY   声呐云台 ch15（0..180°，中位 90°）
+//	RY   声呐云台 ch1（0..180°，中位 90°）
 //	START  解锁（armed）后才出扭矩；舵机始终可动
 //	○ / SELECT  上锁并 Stop；云台/转向回中
 //	×  按住 Brake
@@ -12,7 +12,7 @@
 // 接线（PCB V2 / AkeMan）：
 //
 //	电机: PWMA/PWMB=PB8/PB9（TIM4 20kHz），AIN1/2=PB15/14，BIN1/2=PB13/12
-//	舵机: PCA9685 I2C1 PB6/PB7 @ 0x40；ch0 转向、ch15 云台（同 servo_ps2）
+//	舵机: PCA9685 I2C1 PB6/PB7 @ 0x40；ch0 转向、ch1 声呐舵机（board.PCB 统一映射）
 //	PS2:  CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2（DAT 上拉）；需 DWT
 //	OLED: 同总线 0x3C
 //
@@ -55,11 +55,9 @@ var steerCfg = control.ServoConfig{
 }
 
 const (
-	STEERING_CHANNEL uint8 = 0
-	SONAR_CHANNEL    uint8 = 15 // 与 servo_ps2 一致
-	stickDeadzone    int16 = 8
-	levelPct         int16 = 60
-	flushIntervalMs  int64 = 50
+	stickDeadzone   int16 = 8
+	levelPct        int16 = 60
+	flushIntervalMs int64 = 50
 )
 
 func main() {
@@ -201,10 +199,10 @@ func main() {
 			p, a := pulse, sonarAngle
 			i2cbus.RunControl(func() {
 				if p != lastSteerPulse {
-					ctrl.SetPulse(STEERING_CHANNEL, p)
+					ctrl.SetPulse(pins.SteerServoChan, p)
 				}
 				if a != lastSonarAngle {
-					ctrl.SetAngle(SONAR_CHANNEL, int(a))
+					ctrl.SetAngle(pins.SonarServoChan, int(a))
 				}
 			})
 			lastSteerPulse = pulse
@@ -264,7 +262,7 @@ func main() {
 
 func centerServos(ctrl *servo.Controller) {
 	i2cbus.RunControl(func() {
-		ctrl.SetPulse(STEERING_CHANNEL, control.TurnPulseNs(0, steerCfg))
-		ctrl.SetAngle(SONAR_CHANNEL, int(control.SONAR_CENTER_DEG))
+		ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseNs(0, steerCfg))
+		ctrl.SetAngle(board.PCB.SonarServoChan, int(control.SONAR_CENTER_DEG))
 	})
 }

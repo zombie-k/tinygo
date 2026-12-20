@@ -48,7 +48,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// 极性标定：默认全 false 测原始接线；确认后复制到 akeman/arcade/tt 的 motorCalib。
+// 极性标定：默认全 false 测原始接线；确认后复制到 akeman/arcade 的 motorCalib。
 var calib = motor.Calib{
 	InvertLeft:  true,
 	InvertRight: false,

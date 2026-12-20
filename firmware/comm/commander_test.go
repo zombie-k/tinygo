@@ -1476,3 +1476,52 @@ func TestSteeringGimbalCommand(t *testing.T) {
 		wantResult(t, b, i, protocol.RESULT_UNSUPPORTED)
 	}
 }
+
+// 验证双能力共存（akeman: CAP_STEER_SERVO|CAP_GIMBAL）与纯差速云台（arcade: CAP_GIMBAL 无 CAP_STEER_SERVO）
+// 下 DEV_STEERING 四条命令的严格语义分离：0x01/0x02/0x03 仅控制 ch0，0x04 仅控制 ch2/ch3。
+func TestSteeringAndGimbalStrictSeparation(t *testing.T) {
+	// 1. AkeMan（双能力共存）：ch0 转向与 ch2/ch3 云台命令各自产出独立 Action
+	akCfg := cfg()
+	stAk := control.NewState(akCfg)
+	b := NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 1, 45),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 2, 75, 110),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_CENTER, 3),
+	}, &stAk, akCfg, 0)
+	for i := 0; i < 3; i++ {
+		wantResult(t, b, i, protocol.RESULT_OK)
+	}
+	want := []Action{
+		{Kind: ACTION_STEERING_ANGLE, A: 45},
+		{Kind: ACTION_GIMBAL_ANGLE, A: 75, B: 110},
+		{Kind: ACTION_STEERING_CENTER},
+	}
+	if b.ActionN != len(want) {
+		t.Fatalf("akeman ActionN = %d, want %d", b.ActionN, len(want))
+	}
+	for i := range want {
+		if b.Actions[i] != want[i] {
+			t.Fatalf("akeman action[%d] = %+v, want %+v", i, b.Actions[i], want[i])
+		}
+	}
+
+	// 2. Arcade（有 CAP_GIMBAL 无 CAP_STEER_SERVO）：0x01/0x02/0x03 必须报 UNSUPPORTED，0x04 正常放行
+	arCfg := cfg()
+	arCfg.Caps &^= control.CAP_STEER_SERVO
+	arCfg.DefaultSteer = control.STEER_ARCADE
+	arCfg.Servo = control.ServoConfig{}
+	stAr := control.NewState(arCfg)
+	b = NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 10, 45),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_PULSE, 11, 0x05, 0xDC),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_CENTER, 12),
+		req(protocol.DEV_STEERING, protocol.CMD_STEERING_GIMBAL, 13, 80, 120),
+	}, &stAr, arCfg, 10)
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
+	wantResult(t, b, 1, protocol.RESULT_UNSUPPORTED)
+	wantResult(t, b, 2, protocol.RESULT_UNSUPPORTED)
+	wantResult(t, b, 3, protocol.RESULT_OK)
+	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_GIMBAL_ANGLE, A: 80, B: 120}) {
+		t.Fatalf("arcade actions = %+v, want single ACTION_GIMBAL_ANGLE", b.Actions[:b.ActionN])
+	}
+}

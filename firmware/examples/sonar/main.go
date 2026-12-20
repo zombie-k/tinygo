@@ -8,7 +8,7 @@
 // 接线（PCB V2 / AkeMan）：
 //
 //	超声: Trig=PB10、Echo=PB11；需 DWT
-//	云台: PCA9685 I2C1 PB6/PB7 @ 0x40，ch15（与 servo_ps2 一致）
+//	云台: PCA9685 I2C1 PB6/PB7 @ 0x40，ch1（board.PCB.SonarServoChan）
 //	PS2:  CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2（DAT 上拉）
 //	OLED: 同总线 0x3C
 //
@@ -37,7 +37,6 @@ import (
 )
 
 const (
-	SONAR_CHANNEL   uint8 = 1 // 与 servo_ps2 一致（板级接线 ch15）
 	stickDeadzone   int16 = 8
 	flushIntervalMs int64 = 50
 	sonarIntervalMs int64 = 60 // 模块建议触发间隔 ≥60ms
@@ -207,7 +206,7 @@ func serviceSonar(lastSonarMs *int64, lastMm *int32, nowMs int64) {
 }
 
 func applySonar(ctrl *servo.Controller, angle int16) {
-	ctrl.SetAngle(SONAR_CHANNEL, int(angle))
+	ctrl.SetAngle(board.PCB.SonarServoChan, int(angle))
 }
 
 func distLine(mm int32) string {

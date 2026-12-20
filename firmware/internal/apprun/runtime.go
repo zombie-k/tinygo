@@ -22,7 +22,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// EarlyInit 执行四套固件共用的上电最早初始化：关闭 JTAG、拉低 TB6612 方向脚防微动、配置 UART1 与 LED。
+// EarlyInit 执行双车固件共用的上电最早初始化：关闭 JTAG、拉低 TB6612 方向脚防微动、配置 UART1 与 LED。
 func EarlyInit(pins board.Pins) {
 	board.DisableJTAG()
 	for _, p := range [...]machine.Pin{pins.AIN1, pins.AIN2, pins.BIN1, pins.BIN2} {
@@ -128,7 +128,7 @@ func WriteFrame(uart *machine.UART, f protocol.Frame) {
 	}
 }
 
-// PS2Reader 封装四套固件共用的 PS2 快读、边沿脉冲与 1s 限流慢恢复。
+// PS2Reader 封装双车固件共用的 PS2 快读、边沿脉冲与 1s 限流慢恢复。
 type PS2Reader struct {
 	Pad          *ps2.PlayStation // 底层 PS2 软件 SPI 驱动句柄
 	Present      bool             // 接收机已完成握手；连续 failLimit 次坏包才清除
@@ -389,9 +389,9 @@ func (r *DisplayRunner) recordFail() {
 // ServoSnapshot 描述各车型当前物理/逻辑舵机快照，供 24B 遥测扩展区上报；
 // 无对应轴时填 protocol.ANGLE_INVALID (0xFF)。
 type ServoSnapshot struct {
-	PitchDeg     uint8 // 俯仰云台角（follow）或前轮转向等效角（akeman），范围 0..180° 或 0xFF
-	YawDeg       uint8 // 二维云台水平偏航角（仅 follow），范围 0..180° 或 0xFF
-	SonarDeg     uint8 // 超声波扫描舵机当前角，范围 0..180° 或 0xFF
+	PitchDeg     uint8 // 俯仰云台角（ch3）或前轮转向等效角，范围 0..180° 或 0xFF
+	YawDeg       uint8 // 二维云台水平偏航角（ch2），范围 0..180° 或 0xFF
+	SonarDeg     uint8 // 超声波扫描舵机当前角（ch1），范围 0..180° 或 0xFF
 	HasGimbalYaw bool  // true 时在遥测 Flags2 置位 FLAG2_HAS_GIMBAL_YAW，指示上位机显示水平云台
 }
 
@@ -480,7 +480,7 @@ func BuildTelemetry(
 	return t
 }
 
-// CalibrateMPU 执行统一的 MPU6050 上电探测与静止零偏校准（akeman / tt 共用）。
+// CalibrateMPU 执行统一的 MPU6050 上电探测与静止零偏校准（akeman / arcade 共用）。
 func CalibrateMPU(uart *machine.UART, mpu *mpu6050.Dev, delayMs int64) bool {
 	if mpu == nil {
 		uart.Write([]byte("[STM32] MPU6050 absent; IMU off\r\n"))
@@ -543,7 +543,7 @@ func ObstacleDetected(f control.DriveFrame, in control.Inputs, thresholdMM int32
 	return in.SonarValid && in.SonarMM >= 0 && in.SonarMM < thresholdMM
 }
 
-// SonarServo 统一管理四套固件的声呐舵机写入、I2C1 控制优先仲裁、防抖死区、
+// SonarServo 统一管理双车固件的声呐舵机写入、I2C1 控制优先仲裁、防抖死区、
 // 累计 >=5° 跨角清空（防 2°–4° 连续微步绕过）及残留旧回波排空。
 type SonarServo struct {
 	Channel        uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）

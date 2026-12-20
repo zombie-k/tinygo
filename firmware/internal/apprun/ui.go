@@ -1,4 +1,4 @@
-// Package apprun 提供四套固件入口（akeman/arcade-enc/arcade-tt/follow）共享的薄运行时：
+// Package apprun 提供双车固件入口（akeman / arcade）共享的薄运行时：
 // 10ms 截止时间网格、UART 收发、PS2 快读/慢恢复、编码器采样、超声三点中值滤波、
 // OLED DMA 看门狗调度、24B 遥测编码及 OLED 零分配行格式化辅助函数。
 //

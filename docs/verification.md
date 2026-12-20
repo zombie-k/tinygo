@@ -1,6 +1,6 @@
-# 验证记录（四套 STM32 固件与全栈主机）
+# 验证记录（两套 STM32 固件与全栈主机）
 
-- 日期：2026-12-20（STM32 固件统一底座 + 编译期 DCE 裁剪重构后全量复测）
+- 日期：2026-12-20（终极收口为 `akeman` / `arcade` 两套全功能固件后全量复测）
 - 工具链：TinyGo 0.44.0 (LLVM 22.1.4) / Go 1.25.1 / Python 3（本机）
 - 目标：STM32F103C8T6（bluepill），PCB V2，统一 4KB 栈 `targets/bluepill-4k.json`
 - 依据：设计 §13.3 的 14 项实车清单 + 新能力 A1–A10；需求 [`requirements.md`](requirements.md)
@@ -21,21 +21,21 @@
 | 操作系统 | Linux（本机） |
 | TinyGo | 0.44.0（LLVM 22.1.4） |
 | Go | 1.25.1 |
-| 目标 | `-target=./targets/bluepill-4k.json`（四车统一 4KB 主栈） |
+| 目标 | `-target=./targets/bluepill-4k.json`（双车统一 4KB 主栈） |
 | 模块 | `github.com/zombie-k/tinygo` |
-| 生产入口 | `./firmware/app/{akeman,arcade/enc,arcade/tt,follow}` |
-| 基线版本 | 2026-12-20 `gemini/tinygo_refactor-unify-firmware`（单底座 + `control.Caps` 编译期 DCE 裁剪后实测） |
+| 生产入口 | `./firmware/app/{akeman,arcade}` |
+| 基线版本 | 2026-12-20 `gemini/tinygo_refactor-unify-firmware`（两车终极收口 + `board.PCB` ch0~ch3 单一真相源 + 双能力隔离后实测） |
 | 实车 | 未连接/未验证 |
 
 ## 2. 构建与测试命令
 
-### 2.1 四车构建 / 尺寸
+### 2.1 双车构建 / 尺寸
 
 ```bash
 ./scripts/build.sh
 ```
 
-预期：exit 0，编译 `/tmp/{akeman,arcade-enc,arcade-tt,follow}.elf` 并打印 `code/data/bss/flash/ram` 表。当前实测见 §3。
+预期：exit 0，编译 `/tmp/{akeman,arcade}.elf` 并打印 `code/data/bss/flash/ram` 表。当前实测见 §3。
 
 ### 2.2 全量主机测试（Go + `-race` + 协议 schema + Python）
 
@@ -56,13 +56,11 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 ### 2.3 一键脚本与烧录（需要实车）
 
 ```bash
-./scripts/build.sh                    # 四车构建（统一 targets/bluepill-4k.json）
+./scripts/build.sh                    # 双车构建（统一 targets/bluepill-4k.json）
 ./scripts/build-examples.sh           # 外设示例构建
 ./scripts/test.sh                     # 全量 gofmt + Go/-race + schema + Python 校验
 ./scripts/flash.sh ./firmware/app/akeman
-./scripts/flash.sh ./firmware/app/arcade/enc
-./scripts/flash.sh ./firmware/app/arcade/tt
-./scripts/flash.sh ./firmware/app/follow
+./scripts/flash.sh ./firmware/app/arcade
 ```
 
 烧录前确认 SWD 可用、目标车已断电/复位；一次只接一辆车，避免串口混淆。
@@ -73,16 +71,14 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 
 | 固件 | code | data | bss | Flash（code+data） | RAM（data+bss） | Flash 余量 | 静态 RAM 余量 | 结论 |
 |------|-----:|-----:|----:|-------------------:|----------------:|-----------:|--------------:|------|
-| `akeman` | 49,492 | 1,812 | 4,048 | **51,304** | **5,860** | 11,696 | 6,428 | ✅ 通过（DCE 剔除云台） |
-| `arcade/enc` | 38,724 | 1,812 | 4,048 | **40,536** | **5,860** | 22,464 | 6,428 | ✅ 通过（DCE 剔除 IMU/避障/转向/云台） |
-| `arcade/tt` | 47,748 | 1,812 | 4,048 | **49,560** | **5,860** | 13,440 | 6,428 | ✅ 通过（DCE 剔除编码器/转向/云台） |
-| `follow` | 40,244 | 1,812 | 4,048 | **42,056** | **5,860** | 20,944 | 6,428 | ✅ 通过（DCE 剔除 IMU/循迹/转向/避障） |
+| `akeman` | 51,524 | 1,812 | 4,040 | **53,336** | **5,852** | 9,664 | 6,436 | ✅ 通过（全外设：转向+云台+IMU+避障+循迹+编码器） |
+| `arcade` | 50,388 | 1,812 | 4,040 | **52,200** | **5,852** | 10,800 | 6,436 | ✅ 通过（DCE 剔除 `TurnPulseNs` 等 ch0 转向舵机代码） |
 
 说明：
 
-- 以上为 2026-12-20 执行 `./scripts/build-cars.sh`（`targets/bluepill-4k.json`、统一 `apprun.App.Run(caps, &spec)` 编译期 `control.Caps` DCE 裁剪、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈与统一 Offboard 门控）的本机 TinyGo 实测产物；经 `arm-none-eabi-nm` 核验各裁剪车型未链入未装配外设与云台代码。
-- `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 7.9–8.0KB，加上 4KB 主栈（`App.Run` 主栈帧 976B）合计约 12.0KB，远低于 20KB SRAM 上限。
-- 四车全部使用固定 `time.Sleep` 网格（`apprun.TickGrid`），不引入 `time.Ticker` 的 zoneinfo/格式化运行时；未在实车测量栈深度/中断嵌套最坏情况。
+- 以上为 2026-12-20 执行 `./scripts/build-cars.sh`（`targets/bluepill-4k.json`、统一 `apprun.App.Run(caps, &spec)` 编译期 `control.Caps` DCE 裁剪、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈、统一 8 行 OLED 与统一 Offboard 门控）的本机 TinyGo 实测产物；经 `arm-none-eabi-nm` 核验 `arcade` 未链入 `TurnPulseNs`，两车均包含 IMU / Avoid / Line / Gimbal 符号。
+- `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 7.9–8.0KB，加上 4KB 主栈合计约 12.0KB，远低于 20KB SRAM 上限。
+- 两车全部使用固定 `time.Sleep` 网格（`apprun.TickGrid`），不引入 `time.Ticker` 的 zoneinfo/格式化运行时；未在实车测量栈深度/中断嵌套最坏情况。
 
 ### 3.1 外设示例（仅编译，未实机）
 
@@ -131,17 +127,17 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 - 实车电源/堵转/连续 10 分钟稳定性；
 - `legacy/`（含旧 `pkg/*`、`sensor/*`）不在生产路径，不要求测试，也不保证可编译。
 
-## 5. 电脑侧结论（2026-12-14 复测）
+## 5. 电脑侧结论（2026-12-20 复测）
 
 | 检查 | 结果 | 证据/备注 |
 |------|------|-----------|
-| 四车 `tinygo build`（`./scripts/build.sh`） | ✅ 通过 | 统一 `targets/bluepill-4k.json`，尺寸见 §3 |
-| 全量主机测试（`./scripts/test.sh`） | ✅ 通过 | 15 纯包 + 7 驱动 + 10 并发包 `-race`（295 Go `Test*`）+ 38 Python 单测 |
+| 双车 `tinygo build`（`./scripts/build.sh`） | ✅ 通过 | 统一 `targets/bluepill-4k.json`，尺寸见 §3 |
+| 全量主机测试（`./scripts/test.sh`） | ✅ 通过 | 纯 Go 包 + 宿主机可测驱动 + 并发包 `-race` + Python 单测全部 ok |
 | 边缘与主机 CLI 构建 | ✅ 通过 | `edge/agent`、`host/ioctl`、`host/gamepad`、`vision/follow/cmd/simstep` |
 | 协议单一真相源校验 | ✅ 通过 | `python3 scripts/gen-protocol.py --check` |
 | 桌面/蓝牙自检 | ✅ 通过 | `desktop/main.py --self-test`、`btctl.py --self-test` |
 | 生产代码格式 | ✅ 通过 | `gofmt -l firmware pkg edge host vision` 无输出 |
-| 资源预算 | ✅ 通过 | 四车 Flash 49.5K–50.9K（≤63KB，余量 12.1K–13.5K）；静态 RAM 6.14K–6.22K（≤12KB） |
+| 资源预算 | ✅ 通过 | 双车 Flash 52.2K–53.3K（≤63KB，余量 9.7K–10.8K）；静态 RAM 5,852B（≤12KB） |
 | **实车功能/安全** | **❌ 未验证** | 见 §6；没有一项实车通过记录 |
 
 ## 6. 实车清单（设计 §13.3，14 项 + 新能力 10 项）
@@ -218,7 +214,7 @@ Host 测试：go test ... ?；Python：?
 | 风险 | 影响 | 当前缓解/待办 |
 |------|------|----------------|
 | 全部实车项未验证 | 方向/时序/参数可能不符 | 逐项执行 §6，结果回填；不声称已调好 |
-| Flash 余量 | 四车 40.5K–51.3K（≤63KB，余量 11.7K–22.5K），仍每次 `-size short` 对照 63KB 预算 | 见 §3 |
+| Flash 余量 | 双车 52.2K–53.3K（≤63KB，余量 9.7K–10.8K），每次 `-size short` 对照 63KB 预算 | 见 §3 |
 | OLED DMA 与共享 I2C | DMA 在途时 PCA/MPU 事务可能冲突；DMA 异常可能拉死总线 | `Busy()` 超时 abort + 阻塞回退；所有 I2C 访问先查 `hw.i2cBusy()`；待实车 A1/A10 |
 | 编码器闭环未标定 | `MaxPulses/PID` 默认值可能振荡或误判堵转 | 首次 `closedloop 0`；实测 maxpulses；锁存 `FailsafeStall` 必须重新 arm |
 | I2C 400kHz 线长/上拉 | OLED/PCA/MPU 异常、总线挂死 | 有界事务；显示 5 次失败关闭；必要时降到 100kHz |

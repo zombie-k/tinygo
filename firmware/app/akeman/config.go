@@ -1,9 +1,9 @@
 //go:build tinygo
 
-// 本文件是 AkeMan 的整车标定与 tick 分频常量：阿克曼混控、转向舵机行程、
-// 循迹 PID、避障阈值/超时以及 PS2/Link 安全参数。
-// 单位：速度/转向为百分比，舵机脉宽 ns，距离 mm，角度 0.01°，时间 ms；
-// PID 增益 ×1000。所有数值由 PCB V2 设计与实车标定固定。
+// 本文件是 AkeMan 的整车标定常量：阿克曼/差速混控、前轮转向舵机行程、二维云台限位、
+// 循迹 PID、避障阈值/超时、编码器闭环以及 PS2/Offboard 安全参数。
+// 单位：速度/转向为百分比，舵机脉宽 ns，距离 mm，角度 0.01°/°，时间 ms；
+// PID 增益 ×1000。所有引脚与 PCA9685 舵机通道由 board.PCB 统一定义。
 
 package main
 
@@ -13,14 +13,9 @@ import (
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 )
 
-// cfg 是 AkeMan 的整车标定。它是一个纯值：control 包不猜默认值，下列字段
-// 由 PCB V2 设计与实车标定固定。
-//
-// AkeMan 是完整底盘：阿克曼混控 + 转向舵机、MPU6050 yaw、前向 IR 与扫描
-// 声呐，因此开放 RC、AutoLine、AutoAvoid 与外部接管 Offboard 四种模式。
-// 单位：速度/转向为百分比（[0,100] 或 [-100,100]），舵机脉宽 ns，距离 mm，
-// 角度 0.01°，时间 ms；PID 增益 ×1000。
+// caps 是 AkeMan 的全外设编译期能力位掩码（含前轮转向舵机 ch0 与二维云台 ch2/ch3）。
 const caps control.Caps = control.CAP_STEER_SERVO |
+	control.CAP_GIMBAL |
 	control.CAP_IMU |
 	control.CAP_ENCODERS |
 	control.CAP_LINE |
@@ -32,17 +27,32 @@ const caps control.Caps = control.CAP_STEER_SERVO |
 var cfg = control.Config{
 	DefaultMode:  control.MODE_RC,         // 上电手动，操作员显式武装
 	Caps:         caps,                    // 编译期完整能力位掩码
-	DefaultSteer: control.STEER_ACKERMANN, // 默认阿克曼转向（RC 静止可按 R2 切差速）
+	DefaultSteer: control.STEER_ACKERMANN, // 默认阿克曼转向（RC 未武装或静止可按 R2 切差速）
 
 	MaxLevel:        90,  // 速度档上限 90%
 	SteeringGainPct: 100, // 手动 LX 到转向量的增益 100%
-	// 转向舵机机械行程标定：中位 1.5ms，两侧约 ±0.333ms；Trim +50µs 把
+	// ch0 前轮转向舵机机械行程标定：中位 1.5ms，两侧约 ±0.333ms；Trim +50µs 把
 	// 中位移到 1.55ms，不改变两端点。
 	Servo: control.ServoConfig{
 		MinPulseNs: 1_166_666,
 		MidPulseNs: 1_500_000,
 		MaxPulseNs: 1_833_333,
 		TrimNs:     50_000,
+	},
+	// ch2(Yaw)/ch3(Pitch) 二维相机云台机械软限位与 10ms 斜坡平滑参数（与前轮转向 ch0 严格独立）。
+	Gimbal: control.GimbalConfig{
+		PitchMin:        15,
+		PitchMax:        175,
+		PitchCenter:     80,
+		PitchTrim:       0,
+		PitchInvert:     false,
+		YawMin:          10,
+		YawMax:          170,
+		YawCenter:       90,
+		YawTrim:         0,
+		YawInvert:       true, // 本车水平舵机倒装：硬件输出取反，统一保持 >90° 向右、<90° 向左
+		SlewDegPerTick:  2,    // 2°/10ms = 200°/s，防失联/急停回中猛甩
+		ManualStepTicks: 2,    // RC 十字键 20ms/° = 50°/s
 	},
 	IRThrottleLimit: 30, // 前向 IR 触发时前进限速 30%，倒车不受限
 
@@ -66,10 +76,7 @@ var cfg = control.Config{
 	LostLinePolicy:  control.LOST_LINE_SEARCH_THEN_STOP, // 先沿最后方向搜索，超时停车
 	LineOrder:       control.LINE_TRACKING1_LEFTMOST,    // Tracking1 在最左
 
-	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲
-	// 增量。增量 PID 系数放大 1000；输出经 MinPWM 死区、SlewLimit 斜坡后
-	// 写 TB6612。MaxPulses 默认为 JBG520 估算值，必须实车标定后才能声称
-	// 速度稳定；首次烧录应架起车轮或先 closedloop 0。
+	// 编码器闭环速度环：目标为 -100..100 的轮速百分比，反馈为 50ms 脉冲增量。
 	Speed: control.SpeedConfig{
 		Enabled:         true,
 		MaxPulsesL:      422, // 实车标定（speed_pid_tune 50ms 满速脉冲）
@@ -77,7 +84,7 @@ var cfg = control.Config{
 		EncoderSignL:    1, // 前进时脉冲递增填 1，递减填 -1
 		EncoderSignR:    1,
 		MinPWM:          5,   // 电机死区补偿：非零目标至少给 5%
-		Kp:              180, // 增益 ×1000（实测 kp=100..200 最稳；>=500 环路增益 >2 会剧烈振荡）
+		Kp:              180, // 增益 ×1000（实测 kp=100..200 最稳）
 		Ki:              50,  // 条件积分项负责消除静差
 		Kd:              0,
 		SlewLimit:       25, // 每 50ms PWM 最多变化 25%
@@ -86,31 +93,26 @@ var cfg = control.Config{
 		ControlPeriodMs: 50, // 调度器 tick%5 = 50ms
 	},
 
-	StopOnLinkLoss: true, // PS2 连续失败锁存时同时 disarm；Offboard 链路超时总是 disarm
-	LinkTimeoutMs:  500,  // Link 超过 500ms 无驾驶命令即判定失联
+	StopOnLinkLoss:       true, // PS2 连续失败锁存时同时 disarm；Offboard 链路超时总是 disarm
+	LinkTimeoutMs:        500,  // Offboard 超过 500ms 无驾驶命令即判定失联
+	OffboardObstacleGate: true, // Offboard（含视觉跟随）统一前向 IR/350mm 超声防撞门控
 }
 
-// pins 是自研 PCB 板级布局（Tracking5=PC14），详见 firmware/board。
+// pins 是自研 PCB 唯一板级映射（含 PCA9685 ch0~ch3 通道），详见 firmware/board。
 var pins = board.PCB
 
 const (
-	// STEERING_SERVO_CHANNEL 是 PCA9685 上前轮转向舵机的通道；SONAR_SERVO_CHANNEL
-	// 是 HC-SR04 扫描舵机的通道。
-	STEERING_SERVO_CHANNEL uint8 = 0
-	SONAR_SERVO_CHANNEL    uint8 = 1
-	// SONAR_SERVO_TRIM_NS 是声呐扫描舵机机械中位微调（ns，当前 +50µs 使 90°=1550µs）。
+	// SONAR_SERVO_TRIM_NS 是 ch1 声呐扫描舵机机械中位微调（ns，+50µs 使 90°=1550µs）。
 	SONAR_SERVO_TRIM_NS int32 = 50_000
 
 	// FIRMWARE_VERSION 显示在 OLED 最后一行。
 	FIRMWARE_VERSION = "v2.0"
 
-	// MOTOR_HAS_STBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V；驱动不配置
-	// PB0。若模块把 STBY 改接 GPIO，把这里改为 true。
+	// MOTOR_HAS_STBY=false：PCB V2 把 TB6612 STBY 硬件上拉到 3.3V；驱动不配置 PB0。
 	MOTOR_HAS_STBY = false
 )
 
-// motorCalib 只改接线极性，不改控制层混控符号。实车步骤见
-// docs/motor-calibration.md。
+// motorCalib 只改接线极性，不改控制层混控符号。实车步骤见 docs/motor-calibration.md。
 var motorCalib = motor.Calib{
 	InvertLeft:  true,
 	InvertRight: false,

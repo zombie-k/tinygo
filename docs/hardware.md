@@ -1,8 +1,8 @@
-# 硬件说明（AkeMan / Arcade / Follow PCB V2）
+# 硬件说明（AkeMan / Arcade PCB V2）
 
-- 日期：2026-12-20（固件统一重构后同步）
+- 日期：2026-12-20（双车终极收口 + PCA9685 通道表收归 `board.PCB` 后同步）
 - MCU：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）
-- 引脚真相：`firmware/board/board.go`（唯一主表 `board.PCB`，兼容别名 `board.Akeman`）
+- 引脚与舵机通道真相：`firmware/board/board.go`（唯一主表 `board.PCB`，兼容别名 `board.Akeman`）
 - 本文状态：与当前代码核对；**实车接线/电气未逐项验证**
 
 > 旧副本 `legacy/pkg/board/pcbv2.go` 只是历史归档，**不是**生产路径；
@@ -10,23 +10,24 @@
 
 ---
 
-## 1. 四车配置差异总览
+## 1. 双车配置差异总览
 
-四套生产固件共用同一 PCB V2 家族、同一 MCU 与 `board.PCB` 引脚表，通过各入口编译期常量 `control.Caps` 静态裁剪外设，差异仅：
+全仓收口为两套全功能固件，共用同一 PCB V2 家族、同一 MCU 与 `board.PCB` 引脚/舵机通道表，通过编译期常量 `control.Caps` 静态裁剪；唯一核心差异为是否启用前轮转向舵机（`CAP_STEER_SERVO`）与默认转向策略：
 
-| 项目 | AkeMan (`akeman`) | Arcade 编码器版 (`arcade/enc`) | Arcade TT 版 (`arcade/tt`) | Follow (`follow`) |
-|------|-------------------|-------------------------------|----------------------------|-------------------|
-| Tracking5 | **PC14** | **PC14** | **PC14** | 不启用（`!CAP_LINE`） |
-| 前向 IR | 左 PC15 / 右 PB1，启用 | 不配置/不读取 | 启用 | 启用（限速 0 急停） |
-| MPU6050 | 0x68，启用 | 不安装/不链接（DCE） | 0x68，启用（航向保持 PID） | 不安装/不链接（DCE） |
-| 编码器 TIM2/3 | 启用（闭环） | 启用（闭环） | 不安装/不链接（开环斜坡） | 启用（闭环） |
-| 转向 / 云台舵机 | ch0 前轮转向（`CAP_STEER_SERVO`） | 不使用 ch0 | 不使用 ch0 | ch3 俯仰 + ch2 水平（`CAP_GIMBAL`） |
-| 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | PCA9685 ch1 | PCA9685 ch1 |
-| 默认模式 / 转向策略 | `MODE_RC` / `STEER_ACKERMANN`（可 `R2` 切 `AR`） | `MODE_RC` / `STEER_ARCADE` | `MODE_RC` / `STEER_ARCADE` | `MODE_RC` / `STEER_ARCADE` |
-| Auto 避障 | 支持（`CAP_AUTO_AVOID`） | 不支持（DCE） | 支持（`CAP_AUTO_AVOID`） | 不支持（DCE） |
-| 固件入口 | `firmware/app/akeman` | `firmware/app/arcade/enc` | `firmware/app/arcade/tt` | `firmware/app/follow` |
+| 项目 | AkeMan (`firmware/app/akeman`) | Arcade (`firmware/app/arcade`) |
+|------|-------------------------------|-------------------------------|
+| Tracking5 | **PC14**（启用 5 路循迹） | **PC14**（启用 5 路循迹） |
+| 前向 IR | 左 PC15 / 右 PB1，启用 | 左 PC15 / 右 PB1，启用 |
+| MPU6050 | I2C1 `0x68`，启用 | I2C1 `0x68`，启用（含巡航航向保持 PID） |
+| 编码器 TIM2/3 | 启用（默认闭环 `Enabled=true`） | 启用（默认闭环 `Enabled=true`；无编码器底盘可经 `CMD_CHASSIS_SET_CLOSED_LOOP(0)` 动态切开环） |
+| PCA9685 ch0 | **前轮转向舵机**（`CAP_STEER_SERVO`） | **不使用**（`TurnPulseNs` 等编译期 DCE 裁剪） |
+| PCA9685 ch1 | **超声扫描舵机**（`CAP_SONAR_SERVO`） | **超声扫描舵机**（`CAP_SONAR_SERVO`） |
+| PCA9685 ch2 | **二维云台水平轴 Yaw**（`CAP_GIMBAL`，`10–170°`，`YAW_INVERT=true`） | **二维云台水平轴 Yaw**（同左） |
+| PCA9685 ch3 | **二维云台俯仰轴 Pitch**（`CAP_GIMBAL`，`15–175°`，默认居中 `80°`） | **二维云台俯仰轴 Pitch**（同左） |
+| 默认模式 / 转向策略 | `MODE_RC` / `STEER_ACKERMANN`（RC 静止可按 `R2` 切 `STEER_ARCADE`） | `MODE_RC` / `STEER_ARCADE`（差速） |
+| Auto 避障 / 视觉跟随 | 均支持（`CAP_AUTO_AVOID` + `MODE_OFFBOARD + CAP_GIMBAL`） | 均支持（`CAP_AUTO_AVOID` + `MODE_OFFBOARD + CAP_GIMBAL`） |
 
-其余引脚、电机、超声、PS2、OLED、I2C、UART 相同。若某差速变体实物确实安装了 ch0 前轮转向舵机，只需在其 `config.go` 的 `caps` 中启用 `CAP_STEER_SERVO` 并补齐 `Servo` 标定与 `SteeringServoChan` 即可。
+其余引脚、电机、超声、PS2、OLED、I2C、UART 完全相同。视觉跟随已回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL` 组合能力，不再维护独立 `follow` 固件。
 
 ## 2. MCU、调试与启动指示
 
@@ -34,7 +35,7 @@
 |------|------|
 | MCU | STM32F103C8T6，Cortex-M3，统一 4KB 栈 `targets/bluepill-4k.json` |
 | 主频 | TinyGo bluepill 默认（通常 72MHz）；DWT 依赖 `machine.CPUFrequency()` |
-| Flash/RAM | 64KB / 20KB；四车最新 `-size short` 实测与余量见唯一真相源 [`verification.md`](verification.md)（另 OLED 堆约 2.1KB） |
+| Flash/RAM | 64KB / 20KB；双车最新 `-size short` 实测与余量见唯一真相源 [`verification.md`](verification.md)（另 OLED 堆约 2.1KB） |
 | SWD | PA13（SWDIO）/ PA14（SWCLK）保留；固件启动关闭 JTAG |
 | JTAG 释放 | `board.DisableJTAG()` 把 SWJ_CFG 设为 `010`（关 JTAG、留 SWD），释放 **PA15/PB3/PB4** 给 Tracking1/2/3 |
 | 板载 LED | `machine.LED` = PC13，输出；Blue Pill 板载 LED 通常低电平点亮。启动等待 1s 后翻转 6 次（约 600ms） |
@@ -77,18 +78,19 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 | I2C1 SCL | PB6 | 复用 AF，400kHz | OLED/PCA9685/MPU6050 共用 |
 | I2C1 SDA | PB7 | 复用 AF，400kHz | 需上拉、共地 |
 
-### 3.2 车特异
+### 3.2 车特异与 PCA9685 统一舵机通道表（`board.PCB` 单一真相源）
 
 | 功能 | AkeMan | Arcade | 说明 |
 |------|--------|--------|------|
 | 循迹 T5 | **PC14** | **PC14** | 低有效、上拉；两车同一自研 PCB，引脚一致 |
-| 前向 IR 左 | PC15 | 不使用 | 输入上拉、低有效；AkeMan 50ms 轮询 |
-| 前向 IR 右 | PB1 | 不使用 | 输入上拉、低有效 |
-| MPU6050 | I2C 0x68 | 不使用 | 仅 AkeMan；垂直/水平安装由 `SetYawAxis` 决定 |
-| 转向舵机 | PCA9685 ch0 | 不使用 | 仅 AkeMan；1.166–1.833ms + trim |
-| 声呐舵机 | PCA9685 ch1 | PCA9685 ch1 | 两车都用 |
+| 前向 IR 左 / 右 | PC15 / PB1 | PC15 / PB1 | 输入上拉、低有效；两车均 50ms 轮询（未接模块时因内部上拉恒读无障碍） |
+| MPU6050 | I2C1 `0x68` | I2C1 `0x68` | 两车均启用；未接模块时自动降级 `IMUOK=false` 退回时间兜底 |
+| PCA9685 **ch0** (`SteerServoChan`) | **前轮转向舵机** | 不使用（DCE 裁剪） | 仅 AkeMan（`CAP_STEER_SERVO`）；1.166–1.833ms + trim `+50µs` |
+| PCA9685 **ch1** (`SonarServoChan`) | **超声扫描舵机** | **超声扫描舵机** | 两车共用；`0..180°`，中位 `90°` + trim `+50µs` |
+| PCA9685 **ch2** (`GimbalYawChan`) | **云台水平轴 Yaw** | **云台水平轴 Yaw** | 两车共用（`CAP_GIMBAL`）；行程 `[10°, 170°]`，`YAW_INVERT=true`，居中 `90°` |
+| PCA9685 **ch3** (`GimbalPitchChan`) | **云台俯仰轴 Pitch** | **云台俯仰轴 Pitch** | 两车共用（`CAP_GIMBAL`）；行程 `[15°, 175°]`，居中 `80°` |
 
-注意：`board.PCB` 结构体包含全板引脚定义（含 `IRLeft/IRRight`），但 `firmware/internal/apprun/peripherals.go` 按各入口编译期常量 `caps` 裁剪：未置位 `CAP_IR` 的 `arcade/enc` 不会配置也不读取这两路引脚，遥测 IR 掩码恒 0。
+注意：四路舵机通道号统一定义在 `firmware/board/board.go` 的 `board.PCB` 中（旧示例残留的 ch14/ch15 已彻底清理）；四路执行器缓存与协议命令严格分离，互不覆盖。
 
 ## 4. I2C1 总线
 
@@ -96,7 +98,7 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 |------|----|
 | 引脚 | SCL=PB6，SDA=PB7 |
 | 频率 | 400kHz（`firmware/internal/apprun/i2c_stm32.go` `InitI2C1` 配置） |
-| 地址（7 位） | SSD1306 OLED `0x3C`；PCA9685 `0x40`；MPU6050 `0x68`（仅 AkeMan） |
+| 地址（7 位） | SSD1306 OLED `0x3C`；PCA9685 `0x40`；MPU6050 `0x68`（两车共用） |
 | 上拉 | 必须有上拉（板载或外置，常见 4.7kΩ 到 3.3V）；所有器件共地 |
 | 所有者 | 只有主循环访问；RX goroutine 不碰 I2C |
 | 事务上限 | OLED 整帧 `0x40+1024B`（DMA，约 23ms @400kHz）、PCA 写入 4B、MPU 突发读 14B |
@@ -119,15 +121,17 @@ Tracking3=PB4（NJTRST）复位后默认是 JTAG 功能；不关 JTAG 就读不�
 
 ### 4.2 PCA9685（0x40）
 
-- 输出 50Hz（周期 20ms）；12 位分辨率。
-- ch0：AkeMan 转向舵机；Arcade 不使用。
-- ch1：两车声呐舵机。
+- 输出 50Hz（周期 20ms）；12 位分辨率；通道映射单一真相源在 `board.PCB`：
+  - **ch0**：前轮转向舵机（仅 AkeMan `CAP_STEER_SERVO` 生效；Arcade 裁剪不使用）。
+  - **ch1**：超声扫描舵机（两车共用）。
+  - **ch2**：二维云台水平轴 Yaw（两车共用）。
+  - **ch3**：二维云台俯仰轴 Pitch（两车共用）。
 - 逻辑电源按模块要求（3.3V 或 5V），必须与 MCU 的 I2C 电平兼容；舵机
   电源 V+ 用 5V。**不要从 MCU 3.3V 直接给舵机供电**。
 - 脉宽→tick：`tick = (pulseNs/1000) * 4096 / 20000`，即 `µs*4096/20000`，
   最大 4095；`SetPulse` 先夹到 0.5–2.5ms。
 
-### 4.3 MPU6050（0x68，仅 AkeMan）
+### 4.3 MPU6050（0x68，两车共用）
 
 - 一次突发读 14B：加速度 X/Y/Z、温度、陀螺 X/Y/Z。
 - 驱动选择 yaw 轴与符号：当前 `SetYawAxis(YawAxisY, 1)`；`cfg.YawSign`
@@ -251,7 +255,7 @@ goroutine 只解析字节并入 mailbox。
   日志的 DWT 状态。DWT 解锁写 `DWT_LAR=0xE0001FB0`；Cortex-M3 通常未
   实现 LAR，写入被忽略属正常。
 
-## 10. 前向 IR（仅 AkeMan）
+## 10. 前向 IR（两车共用）
 
 | 项目 | 左 | 右 |
 |------|----|----|
@@ -260,10 +264,10 @@ goroutine 只解析字节并入 mailbox。
 | 有效电平 | 低有效（遮挡→低） | 低有效 |
 | 采样 | 50ms 轮询（`irReadTicks=5`） | 同左 |
 
-- 固件取反为逻辑有效：`IRLeft = !PC15`，`IRRight = !PB1`。
+- 固件取反为逻辑有效：`IRLeft = !PC15`，`IRRight = !PB1`；未接传感器时因内部上拉保持高电平（无误触发）。
 - Manual：任一 IR 且前进油门 >30 → 限到 30；倒车不受限。
 - Auto：IR 触发避障；左 IR 否决左 90/左 45 扇区，右 IR 否决右 45/右 90。
-- Arcade 不配置这两路；不要安装后误以为固件会读。
+- Offboard：受 `OffboardObstacleGate=true` 门控，净前进时受 `IRThrottleLimit` 限速并置 `FLAG_OBSTACLE`。
 
 ## 11. 五路循迹
 
@@ -273,7 +277,7 @@ goroutine 只解析字节并入 mailbox。
 | Tracking2 | PB3 | JTDO |
 | Tracking3 | PB4 | NJTRST |
 | Tracking4 | PB5 | |
-| Tracking5 | **PC14** | 四车同一自研 PCB，统一为 PC14 |
+| Tracking5 | **PC14** | 两车同一自研 PCB，统一为 PC14 |
 
 - 输入上拉，低有效：看到线 → 引脚低 → 逻辑 `true`。
 - 每 10ms 读一次；驱动只返回原始电平，应用层取反。
@@ -380,14 +384,15 @@ goroutine 只解析字节并入 mailbox。
 - 验证：[`verification.md`](verification.md)
 - 行人跟随：[`person-follow.md`](person-follow.md)
 
-## 17. 跟随车的云台
+## 17. 二维相机云台（两车共用）
 
-`firmware/app/follow` 用同一块 PCB 的电机、超声、红外和 PS2。PCA9685 通道配置以 `firmware/app/follow/config.go` 为准：
+`firmware/app/akeman` 与 `firmware/app/arcade` 均默认开启 `CAP_GIMBAL` 并共享 `board.PCB` 通道映射（不再需要独立的 `follow` 固件）：
 
-| 通道 | 接什么 | 跟随固件 |
-|------|--------|----------|
-| 3 | 云台俯仰舵机（Pitch） | `CMD_STEERING_ANGLE` / `CMD_STEERING_GIMBAL`，行程 `[15°, 175°]`（脉宽限位自动联动） |
-| 2 | 云台水平舵机（Yaw） | `CMD_STEERING_GIMBAL`（二维云台主动追踪），行程 `[10°, 170°]`，`YAW_INVERT=true` |
-| 1 | 超声扫描舵机 | RC 模式由 PS2 右摇杆 `RX` 水平扫角驱动（左推 180°..右推 0°），Offboard/未武装下支持 `CMD_SONAR_SET_SERVO` / `CMD_SONAR_SET_PULSE` |
+| 通道 | `board.PCB` 字段 | 接什么 | 协议与行程 |
+|------|------------------|--------|------------|
+| ch0 | `SteerServoChan` | 前轮转向舵机（仅 AkeMan） | `DEV_STEERING` `0x01/0x02/0x03`，`1.166–1.833ms` + trim `+50µs` |
+| ch1 | `SonarServoChan` | 超声扫描舵机（两车） | RC 右摇杆 `RX` 水平扫角（180°..0°），主机 `DEV_SONAR` `0x02/0x03` |
+| ch2 | `GimbalYawChan` | 云台水平舵机 Yaw（两车） | `CMD_STEERING_GIMBAL` (`0x04`)，行程 `[10°, 170°]`，`YAW_INVERT=true`，居中 `90°` |
+| ch3 | `GimbalPitchChan` | 云台俯仰舵机 Pitch（两车） | `CMD_STEERING_GIMBAL` (`0x04`)，行程 `[15°, 175°]`，居中 `80°` |
 
 舵机 5V 供电并与逻辑共地。树莓派摄像头单独 5V/3A，UART 仍是 3.3V 交叉加共地，见 [`person-follow.md`](person-follow.md) 与 [`vision-design.md`](vision-design.md)。

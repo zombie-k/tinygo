@@ -1,14 +1,14 @@
 // Command manual_motor_sonar：manual_ps2 + HC-SR04 + 正交编码 + 速度环。
 //
-// 电机和超声同时开着时主循环没有卡死。这一版只再加 follow 里多出来的两样：
-// TIM3/TIM2 四倍频正交解码，以及 follow 同一组 SpeedConfig。没有 follow 的
-// 门控、遥测任务和 10ms 状态机。速度环每 50ms 用编码器增量更新一次 PWM。
+// 电机和超声同时开着时主循环没有卡死。这一版再加 TIM2/TIM3 四倍频正交解码，
+// 以及 arcade 同一组 SpeedConfig。没有生产固件的门控、遥测任务和 10ms 状态机。
+// 速度环每 50ms 用编码器增量更新一次 PWM。
 //
 // 映射（与 manual_ps2 一致）：
 //
 //	↑/↓  油门 → ArcadeMix 左右轮（左摇杆 LY 回落）
 //	←/→  转向 → 舵机 ch0 + ArcadeMix（左摇杆 LX 回落）
-//	RY   声呐云台 ch15（0..180°，中位 90°）
+//	RY   声呐云台 ch1（0..180°，中位 90°）
 //	START  解锁（armed）后才出扭矩；舵机始终可动
 //	○ / SELECT  上锁并 Stop；云台/转向回中
 //	×  按住 Brake
@@ -18,7 +18,7 @@
 //	电机: PWMA/PWMB=PB8/PB9（TIM4 20kHz），AIN1/2=PB15/14，BIN1/2=PB13/12
 //	超声: Trig=PB10、Echo=PB11；Echo 双边沿中断，优先级 0
 //	编码: 左轮 TIM3 PA6/PA7，右轮 TIM2 PA1/PA0
-//	舵机: PCA9685 I2C1 PB6/PB7 @ 0x40；ch0 转向、ch15 云台
+//	舵机: PCA9685 I2C1 PB6/PB7 @ 0x40；ch0 转向、ch1 声呐舵机
 //	PS2:  CLK/SEL/CMD/DAT=PA5/PA4/PA3/PA2（DAT 上拉）；需 DWT
 //	OLED: 同总线 0x3C
 //
@@ -62,16 +62,14 @@ var steerCfg = control.ServoConfig{
 }
 
 const (
-	STEERING_CHANNEL uint8 = 0
-	SONAR_CHANNEL    uint8 = 15 // 与 servo_ps2 / manual_ps2 一致
-	stickDeadzone    int16 = 8
-	levelPct         int16 = 60
-	flushIntervalMs  int64 = 50
-	sonarIntervalMs  int64 = 60 // 与 examples/sonar 相同，模块建议 ≥60ms
-	encoderPeriodMs  int64 = 50 // 与 follow 速度环控制周期相同
+	stickDeadzone   int16 = 8
+	levelPct        int16 = 60
+	flushIntervalMs int64 = 50
+	sonarIntervalMs int64 = 60 // 与 examples/sonar 相同，模块建议 ≥60ms
+	encoderPeriodMs int64 = 50 // 与生产固件速度环控制周期相同
 )
 
-// speedCfg 与 firmware/app/follow/config.go 的 Speed 字段相同。
+// speedCfg 与 firmware/app/arcade/config.go 的 Speed 字段相同。
 var speedCfg = control.SpeedConfig{
 	Enabled:         true,
 	MaxPulsesL:      370,
@@ -247,10 +245,10 @@ func main() {
 			p, a := pulse, sonarAngle
 			i2cbus.RunControl(func() {
 				if p != lastSteerPulse {
-					ctrl.SetPulse(STEERING_CHANNEL, p)
+					ctrl.SetPulse(pins.SteerServoChan, p)
 				}
 				if a != lastSonarAngle {
-					ctrl.SetAngle(SONAR_CHANNEL, int(a))
+					ctrl.SetAngle(pins.SonarServoChan, int(a))
 				}
 			})
 			lastSteerPulse = pulse
@@ -369,8 +367,8 @@ func serviceSonar(lastSonarMs *int64, lastMm *int32, nowMs int64) {
 
 func centerServos(ctrl *servo.Controller) {
 	i2cbus.RunControl(func() {
-		ctrl.SetPulse(STEERING_CHANNEL, control.TurnPulseNs(0, steerCfg))
-		ctrl.SetAngle(SONAR_CHANNEL, int(control.SONAR_CENTER_DEG))
+		ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseNs(0, steerCfg))
+		ctrl.SetAngle(board.PCB.SonarServoChan, int(control.SONAR_CENTER_DEG))
 	})
 }
 

@@ -12,7 +12,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// 四套固件统一共享的 10ms 主循环分频、超时与声呐静音窗常量（全车零差异）。
+// 双车固件（akeman / arcade）统一共享的 10ms 主循环分频、超时与声呐静音窗常量。
 const (
 	ps2ReadTicks      uint32 = 5 // 50ms：PS2 快读
 	irReadTicks       uint32 = 5 // 50ms：前向 IR 开关 GPIO 轮询
@@ -35,29 +35,23 @@ const (
 // AppSpec 声明一辆车的完整硬件能力与标定参数；
 // 由各 firmware/app/*/main.go 静态实例提供，避免堆分配与跨车型行为漂移。
 type AppSpec struct {
-	Name       string // OLED 首行与日志显示的短车型名（如 "AkeMan" / "Follow"）
+	Name       string // OLED 首行与日志显示的短车型名（如 "AkeMan" / "Arcade"）
 	Version    string // OLED 末行显示的固件版本号（如 "v2.0"）
 	BootBanner string // 上电串口打印的启动横幅文本（含 \r\n）
-	BootOLED   string // 可选：上电初始化完成前在 OLED 第 0 行立即显示的引导提示；空串不额外刷屏
 
-	Pins         board.Pins     // 板级硬件引脚与外设映射（UART/I2C/电机/编码器/PS2/传感器）
+	Pins         board.Pins     // 板级硬件引脚与 PCA9685 舵机通道映射（board.PCB 单一真相源）
 	Config       control.Config // 纯控制层能力矩阵、安全阈值、PID、云台与速度环标定
 	MotorCalib   motor.Calib    // TB6612 左右轮极性、死区与最大占空比标定
 	MotorHasSTBY bool           // 硬件是否引出 TB6612 STBY 使能脚（false 表示 STBY 硬件常拉高）
 
-	SonarServoChan   uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）
 	SonarServoTrimNs int32 // 声呐扫描舵机机械中位微调（ns，线性平移脉宽并夹在 0.5–2.5ms；0 表示默认 90°=1.5ms）
 	PauseOLEDOnAvoid bool  // 避障扫描期间是否暂停启动新 OLED DMA 刷新，降低 I2C1 竞争（仍保持超时强断看门狗）
 
 	IMUYawAxis uint8 // MPU6050 竖直偏航积分轴（mpu6050.YAW_AXIS_X / Y / Z，取决于模块安装朝向）
 	IMUYawSign int32 // 偏航角方向符号（+1 或 -1，0 视为 +1），统一约定车体右转/左转正负
-
-	SteeringServoChan uint8 // 前轮转向舵机对应的 PCA9685 通道号（仅 CAP_STEER_SERVO 生效）
-	GimbalPitchChan   uint8 // 二维云台俯仰舵机对应的 PCA9685 通道号（仅 CAP_GIMBAL 生效）
-	GimbalYawChan     uint8 // 二维云台水平舵机对应的 PCA9685 通道号（仅 CAP_GIMBAL 生效）
 }
 
-// App 是四套 STM32 固件统一的静态运行时容器（声明为包级 var 置于 BSS，零堆分配）。
+// App 是双车 STM32 固件统一的静态运行时容器（声明为包级 var 置于 BSS，零堆分配）。
 type App struct {
 	State       control.State                  // 控制层状态机（模式、安全锁存、PID/避障/速度环/云台）
 	Mailbox     protocol.Mailbox               // UART RX goroutine -> 主循环的无锁 SPSC 帧邮箱
@@ -104,11 +98,12 @@ func (a *App) Run(caps control.Caps, spec *AppSpec) {
 		frame := control.UpdateWithCaps(&a.State, in, spec.Config, caps, nowMs)
 
 		stopped := a.Batch.Stop || frame.Flags&control.FLAG_STOPPED != 0
-		if stopped || frame.Flags&control.FLAG_CENTER_PERIPH != 0 {
+		centered := frame.Flags&control.FLAG_CENTER_PERIPH != 0
+		if stopped || centered {
 			a.Peripherals.ClearHostOverrides(caps, spec, &a.State)
 		}
 		a.Peripherals.ApplyDrive(caps, spec, &a.State, frame)
-		if !stopped && a.State.Armed == prevArmed && a.State.Mode == prevMode {
+		if !stopped && !centered && a.State.Armed == prevArmed && a.State.Mode == prevMode {
 			for i := 0; i < a.Batch.ActionN; i++ {
 				a.Peripherals.ApplyAction(caps, spec, &a.State, a.Batch.Actions[i])
 			}

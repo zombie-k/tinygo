@@ -1,30 +1,28 @@
 # STM32 固件代码流程图与执行逻辑指南
 
-- 适用代码：`firmware/app/{akeman,arcade/enc,arcade/tt,follow}`、`firmware/internal/apprun`、`firmware/board`、`firmware/control`、`firmware/comm`、`firmware/driver/*`
+- 适用代码：`firmware/app/{akeman,arcade}`、`firmware/internal/apprun`、`firmware/board`、`firmware/control`、`firmware/comm`、`firmware/driver/*`
 - 文档定位：本文是 [`implementation.md`](implementation.md) 的**可视化导读与流程图 Companion**——先看本文的流程图建立全局脉络，需要查具体公式或协议字节时再跳转到 [`algorithms-and-theory.md`](algorithms-and-theory.md)、[`protocol.md`](protocol.md) 与 [`hardware.md`](hardware.md)。
 
 ---
 
-## 1. 全景架构与四车入口关系
+## 1. 全景架构与双车入口关系
 
-所有 STM32 固件都遵守严格的单向依赖：**车入口 (`app/*`) 只做硬件装配与节拍编排，共享运行时 (`internal/apprun`) 管调度与通用外设，纯控制核心 (`control`/`comm`) 绝不碰硬件寄存器**。
+所有 STM32 固件都遵守严格的单向依赖：**车入口 (`app/*`) 只做声明式标定，共享运行时 (`internal/apprun`) 管调度与外设，纯控制核心 (`control`/`comm`) 绝不碰硬件寄存器**。全仓仅保留 `akeman` 与 `arcade` 两套全功能固件，视觉跟随回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL` 组合能力。
 
 ```mermaid
 flowchart TB
     subgraph Apps["生产固件入口 (package main, 统一 4KB 栈 targets/bluepill-4k.json)"]
-        AK["firmware/app/akeman<br/>阿克曼/差速双策略 + 转向舵机 + 编码器 + MPU/IR"]
-        AR["firmware/app/arcade/enc<br/>差速 + 编码器 (DCE 裁剪 MPU/转向/避障/云台)"]
-        TT["firmware/app/arcade/tt<br/>差速 TT 开环 + MPU/IR (DCE 裁剪编码器/转向/云台)"]
-        FL["firmware/app/follow<br/>行人跟随差速 + 二维云台 + Offboard防撞 (DCE 裁剪 MPU/循迹/避障)"]
+        AK["firmware/app/akeman<br/>全外设：阿克曼/差速双策略 + ch0前轮舵机 + 编码器 + MPU/IR + 循迹/避障 + ch2/ch3二维云台"]
+        AR["firmware/app/arcade<br/>除ch0转向舵机外的全外设：差速 + 编码器(可热切开环) + MPU/IR + 循迹/避障 + ch2/ch3二维云台"]
     end
 
     subgraph Runtime["共享运行时与板级层"]
-        RUN["firmware/internal/apprun<br/>EarlyInit / InitI2C1(SWRST自愈) / App.Run(caps, &spec) (IWDG 2.5s)<br/>编译期 Caps 裁剪 / 32B有界UART RX / PS2指数退避 / SonarServo / DisplayRunner / 24B遥测"]
-        BRD["firmware/board<br/>唯一引脚表 board.PCB / DisableJTAG / IWDG硬件看门狗"]
+        RUN["firmware/internal/apprun<br/>EarlyInit / InitI2C1(SWRST自愈) / App.Run(caps, &spec) (IWDG 2.5s)<br/>编译期 Caps 裁剪 / 32B有界UART RX / PS2指数退避 / SonarServo / 统一8行OLED / 24B遥测"]
+        BRD["firmware/board<br/>唯一引脚与PCA9685通道表 board.PCB (ch0~ch3) / DisableJTAG / IWDG硬件看门狗"]
     end
 
     subgraph Pure["纯逻辑层 (无 machine 依赖, 可笔记本 go test)"]
-        COMM["firmware/comm<br/>协议帧解码分发 → 防武装劫持 + Stop-wins + 跳变拍 Action 一致性"]
+        COMM["firmware/comm<br/>协议帧解码分发 → 防武装劫持 + Stop-wins + ch0转向/ch2-3云台严格分离"]
         CTRL["firmware/control<br/>安全门(Arm/Stop) / 正交转向(AK/AR) / 模式仲裁 / Manual / Line / Auto / Link / 速度环 / 二维云台"]
         PROTO["pkg/protocol<br/>AA 55 帧 / CRC-8 / 24B遥测(兼容16B) / SPSC带外急停邮箱"]
     end
@@ -33,11 +31,11 @@ flowchart TB
         DRV["motor(TB6612 TIM4) | encoder(TIM2/3) | ps2(软SPI+DWT)<br/>sonar(EXTI+DWT) | line(5路GPIO) | oled(I2C1 DMA)<br/>servo(PCA9685 I2C1) | mpu6050(I2C1零分配) | i2cbus(EnterControl)"]
     end
 
-    AK & AR & TT & FL --> RUN
-    AK & AR & TT & FL --> BRD
-    AK & AR & TT & FL --> COMM
-    AK & AR & TT & FL --> CTRL
-    AK & AR & TT & FL --> DRV
+    AK & AR --> RUN
+    AK & AR --> BRD
+    AK & AR --> COMM
+    AK & AR --> CTRL
+    AK & AR --> DRV
     COMM --> CTRL
     COMM --> PROTO
     RUN --> PROTO
@@ -49,11 +47,11 @@ flowchart TB
 | 资源 | 唯一所有者 | 关键注意事项 |
 |------|------------|--------------|
 | `TIM1` | TinyGo 系统节拍 (`time.Sleep` / `Now`) | 必须先执行 `scripts/patch-tinygo-f103-tick.sh` 迁出 `TIM4` |
-| `TIM2` / `TIM3` | 左编码器 (`PA0/PA1`) / 右编码器 (`PA6/PA7`) | `arcade/tt` 无编码器不占用（DCE 裁剪） |
+| `TIM2` / `TIM3` | 左编码器 (`PA0/PA1`) / 右编码器 (`PA6/PA7`) | 两车均启用；无编码器底盘可经 `CMD_CHASSIS_SET_CLOSED_LOOP(0)` 切开环 |
 | `TIM4` | TB6612 电机 PWM (`PB8/PB9`, 20kHz) | 切勿与未打补丁的 TinyGo 节拍冲突 |
-| `I2C1 (PB6/PB7)` | OLED (`0x3C` DMA) + PCA9685 (`0x40`) + MPU6050 (`0x68`) | 共享 400kHz 总线；控制事务经 `i2cbus.EnterControl/LeaveControl` 抢占 OLED 并等待物理 STOP/BUSY 空闲，卡死自动 `SWRST` + 9-clock 恢复 |
+| `I2C1 (PB6/PB7)` | OLED (`0x3C` DMA) + PCA9685 (`0x40`, ch0~ch3) + MPU6050 (`0x68`) | 共享 400kHz 总线；控制事务经 `i2cbus.EnterControl/LeaveControl` 抢占 OLED 并等待物理 STOP/BUSY 空闲，卡死自动 `SWRST` + 9-clock 恢复 |
 | `UART1 (PA9/PA10)` | 上位机 / HC-05 蓝牙 / 树莓派 (115200 8N1) | USB-to-TTL 与蓝牙不可同时插在 `PA9/PA10` |
-| `IWDG (0x40003000)` | 芯片内部独立看门狗 (LSI ~40kHz) | 零引脚占用；启动校准后由 `apprun.RunLoop` 开启 **2500ms**，主循环每 10ms 喂狗（PS2 `Reconfigure` 前亦主动喂狗） |
+| `IWDG (0x40003000)` | 芯片内部独立看门狗 (LSI ~40kHz) | 零引脚占用；启动校准后由 `apprun.App.Run` 开启 **2500ms**，主循环每 10ms 喂狗（PS2 `Reconfigure` 前亦主动喂狗） |
 
 ---
 
@@ -65,7 +63,7 @@ flowchart TD
     S1 --> S2["apprun.BootSequence()<br/>等 1s 电源稳定 → LED 闪 6 次<br/>打印开机 banner → 开启 DWT 周期计数"]
     S2 --> S3["setup() 硬件构造<br/>1. TB6612 PWM(20kHz) 并立即 Stop() + 再次 DisableJTAG<br/>2. 循迹/超声中断/红外/编码器/PS2<br/>3. apprun.InitI2C1 (9时钟解锁 + 400kHz + 注册 SWRST 运行期自愈)<br/>4. PCA9685回90° → MPU → OLED"]
     S3 --> S4["ps2Rdr.Configure()<br/>单次握手切红灯模拟模式<br/>(失败不致命，留给非 Offboard 指数退避慢恢复)"]
-    S4 --> S5{"本车是否带 MPU?<br/>(akeman / arcade/tt)"}
+    S4 --> S5{"本车是否启用 CAP_IMU?<br/>(akeman / arcade 均启用)"}
     S5 -- "是" --> S6["apprun.CalibrateMPU()<br/>探测健康 → 提示静止并阻塞 2s<br/>执行零偏校准 → 锁存 mpuCalibrated"]
     S5 -- "否" --> S7["跳过 MPU 校准"]
     S6 --> S7
@@ -131,7 +129,7 @@ flowchart LR
 | `R2` | 边沿 | **切换底盘转向策略**：`STEER_ACKERMANN`（`AK`）↔ `STEER_ARCADE`（`AR`，前轮回正 90° 可原地转） | `RC` 未武装或静止（`\|LY\|<5`）；仅 `CAP_STEER_SERVO`（`akeman`）生效，其余车型 no-op |
 | `△` / `×` / `□` | 边沿 | 速度档 `Level +10` / `-10`（`0..90`）/ **`□` 一键归零（`Level=0`）** | 非 Offboard；三枚档位键集中在右四键区 |
 | `○` | 边沿 | **外设舵机一键回中**：云台回 `(PitchCenter, YawCenter)` + 声呐回 `90°` + 清上位机舵机/云台持久覆盖 | `RC`（`!Failsafe`）；未装配的轴自动跳过 |
-| 十字键 `↑↓←→` | 电平+10ms 分频 | 二维云台 Pitch 抬头/低头、Yaw 左转/右转微调（默认 20ms/° = 50°/s） | `RC`（`!Failsafe` 且非 `SELECT` 拍）；仅 `CAP_GIMBAL`（`follow`）生效 |
+| 十字键 `↑↓←→` | 电平+10ms 分频 | 二维云台 Pitch 抬头/低头、Yaw 左转/右转微调（默认 20ms/° = 50°/s） | `RC`（`!Failsafe` 且非 `SELECT` 拍）；两车（`CAP_GIMBAL`）均生效 |
 | 右摇杆 `RX` | 模拟（右推正） | **声呐水平扫角 `180°(左)..90°(中)..0°(右)`**，公式 `(100-RX)×180/200` | `RC` + Armed；仅 `CAP_SONAR_SERVO` 生效 |
 | `RY` / `L3` / `R3` | — | **安全 no-op** | 实机无 `L3`/`R3`，`RY` 留空防串轴 |
 
@@ -181,7 +179,7 @@ flowchart TD
 
 ---
 
-## 7. Auto 自动避障状态机（AkeMan / TT）与 Follow 前进门控
+## 7. Auto 自动避障状态机与统一 Offboard 前进门控
 
 ### 7.1 Auto 避障 FSM 与直行 IMU 航向保持（`firmware/control/avoid.go`）
 
@@ -205,11 +203,11 @@ stateDiagram-v2
     Turn --> Idle: !Armed 或总耗时超 10s
 ```
 
-### 7.2 行人跟随统一 Offboard 前向防撞门控（`firmware/control/link.go`）
+### 7.2 统一 Offboard 前向防撞门控（`firmware/control/link.go`）
 
-在 `follow` 固件里（`cfg.OffboardObstacleGate = true`），`CMD_CHASSIS_DRIVE` 与 `CMD_CHASSIS_WHEEL` 经混控落入统一轮速域后，在 `control/link.go` 中施加一致门控：
+`akeman` 与 `arcade` 两套固件均默认启用 `cfg.OffboardObstacleGate = true`（支持任意车型直接跑视觉跟随）：`CMD_CHASSIS_DRIVE` 与 `CMD_CHASSIS_WHEEL` 经混控落入统一轮速域后，在 `control/link.go` 中施加一致门控：
 - **倒车（`Left + Right < 0`）与纯原地旋转（`Left + Right == 0`）**：直接放行以便脱困；
-- **净前进（`Left + Right > 0`）且前向 IR 触发**：若 `IRThrottleLimit <= 0`（`follow` 默认 `0`）直接归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`；否则钳位轮速到 `IRThrottleLimit` 并置 `FLAG_OBSTACLE`；
+- **净前进（`Left + Right > 0`）且前向 IR 触发**：若 `IRThrottleLimit <= 0` 直接归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`；否则钳位轮速到 `IRThrottleLimit`（默认 `30`）并置 `FLAG_OBSTACLE`；
 - **净前进且超声有效触发（`< 350mm`）**：锁存障碍标志、左右轮与转向全归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`（短路制动）；需目标退回 **`350mm + 30mm`（380mm）滞回阈值** 才解除锁存，防止边界抖动蹿车。
 
 ---

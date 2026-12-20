@@ -445,12 +445,12 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 		}
 		if sendGimbal {
 			pitch, yaw, dual := cmd.GimbalAngles()
-			var f protocol.Frame
-			if dual {
-				f = protocol.GimbalFrame(h.nextCarSeq(), pitch, yaw)
-			} else {
-				f = protocol.PitchFrame(h.nextCarSeq(), pitch)
+			if !dual {
+				// 单轴模式（TrackChassis）仍走双轴云台帧并保持水平 90° 居中，
+				// 避免 CMD_STEERING_ANGLE(0x01) 在 akeman 上误驱动 ch0 前轮转向或在 arcade 上报 UNSUPPORTED。
+				yaw = 90
 			}
+			f := protocol.GimbalFrame(h.nextCarSeq(), pitch, yaw)
 			if !h.sendVisionCarFrame(gen, f) {
 				continue
 			}

@@ -15,11 +15,10 @@ usage() {
 
 示例:
   ./scripts/flash.sh                                         # SWD 烧录 akeman（默认）
-  ./scripts/flash.sh ./firmware/app/arcade/tt                # SWD 烧录 arcade/tt
-  ./scripts/flash.sh ./firmware/app/arcade/enc               # SWD 烧录 arcade/enc
+  ./scripts/flash.sh ./firmware/app/arcade                   # SWD 烧录 arcade
   ./scripts/flash.sh ./firmware/examples/motor_lr            # SWD 烧录示例
-  ./scripts/flash.sh --uart ./firmware/app/arcade/tt         # 串口 /dev/ttyUSB0 烧录 arcade/tt（需 BOOT0=1 + RESET）
-  ./scripts/flash.sh --uart /dev/ttyUSB1 --unlock ./firmware/app/arcade/tt  # 先解除写保护再串口烧录
+  ./scripts/flash.sh --uart ./firmware/app/arcade            # 串口 /dev/ttyUSB0 烧录 arcade（需 BOOT0=1 + RESET）
+  ./scripts/flash.sh --uart /dev/ttyUSB1 --unlock ./firmware/app/arcade  # 先解除写保护再串口烧录
 EOF
 }
 
@@ -64,7 +63,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 TARGET="${TARGET:-./firmware/app/akeman}"
-# 剥离尾部斜杠（如 Shell Tab 补全产生的 firmware/app/follow/），防止静默回退 2KB 栈 target。
+# 剥离尾部斜杠（如 Shell Tab 补全产生的 firmware/app/arcade/），防止静默回退 2KB 栈 target。
 TARGET="${TARGET%/}"
 TGT=bluepill
 case "$TARGET" in

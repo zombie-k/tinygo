@@ -14,10 +14,10 @@ type ActionKind uint8
 
 const (
 	ACTION_NONE            ActionKind = iota // 无动作（零值）
-	ACTION_STEERING_ANGLE                    // 转向舵机角度，A=0..180 度
-	ACTION_STEERING_PULSE                    // 转向舵机脉宽，A=ns（线上 µs×1000）
-	ACTION_STEERING_CENTER                   // 转向舵机回中（二维云台固件同时回中俯仰+水平）
-	ACTION_GIMBAL_ANGLE                      // 二维云台双轴原子角，A=pitch(0..180), B=yaw(0..180)
+	ACTION_STEERING_ANGLE                    // ch0 前轮转向舵机角度，A=0..180 度
+	ACTION_STEERING_PULSE                    // ch0 前轮转向舵机脉宽，A=ns（线上 µs×1000）
+	ACTION_STEERING_CENTER                   // ch0 前轮转向舵机回中
+	ACTION_GIMBAL_ANGLE                      // ch2/ch3 二维云台双轴原子角，A=pitch(0..180), B=yaw(0..180)
 	ACTION_SONAR_ANGLE                       // 声呐扫描舵机角度，A=0..180 度
 	ACTION_SONAR_PULSE                       // 声呐扫描舵机脉宽，A=ns（线上 µs×1000）
 	ACTION_RESET_YAW                         // 清零 IMU yaw

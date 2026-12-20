@@ -1,4 +1,4 @@
-# 编译四套生产固件
+# 编译两套生产固件
 
 在仓库根目录执行统一构建脚本（自动清理 CGO 环境变量、校验 TinyGo F103 TIM1 补丁、并应用 4KB 栈 target）：
 
@@ -10,9 +10,7 @@
 
 ```bash
 ./scripts/flash.sh ./firmware/app/akeman
-./scripts/flash.sh ./firmware/app/arcade/enc
-./scripts/flash.sh ./firmware/app/arcade/tt
-./scripts/flash.sh ./firmware/app/follow
+./scripts/flash.sh ./firmware/app/arcade
 ```
 
 运行全仓主机测试与协议一致性检查：

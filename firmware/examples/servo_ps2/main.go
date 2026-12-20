@@ -3,13 +3,13 @@
 // 映射（与 manual_ps2 / motor / sonar 示例统一）：
 //
 //	LX → 转向 ch0（TurnPulseNs）
-//	RY → 声呐云台 ch15（角度 0..180，中位 90°）
+//	RY → 声呐云台 ch1（角度 0..180，中位 90°）
 //	○ / START → 两路回中
 //
 // 接线（PCB V2 / AkeMan）：
 //
 //	PS2: CLK=PA5 SEL=PA4 CMD=PA3 DAT=PA2（DAT 上拉）
-//	PCA9685: I2C1 PB6/PB7 @ 0x40，50Hz；ch0 转向、ch15 云台
+//	PCA9685: I2C1 PB6/PB7 @ 0x40，50Hz；ch0 转向、ch1 声呐舵机（board.PCB 统一映射）
 //	OLED（可选状态）: 同总线 0x3C
 //	UART1 115200，LED=PC13
 //
@@ -37,9 +37,7 @@ import (
 )
 
 const (
-	STEERING_CHANNEL uint8 = 0
-	SONAR_CHANNEL    uint8 = 15
-	stickDeadzone    int16 = 8 // 小于此绝对值视为 0，减少 I2C 抖动写
+	stickDeadzone int16 = 8 // 小于此绝对值视为 0，减少 I2C 抖动写
 )
 
 // 与 AkeMan config.Servo 一致的安全端点，避免 SetFromStick 全行程顶死。
@@ -148,11 +146,11 @@ func main() {
 		}
 
 		if pulse != lastSteerPulse {
-			ctrl.SetPulse(STEERING_CHANNEL, pulse)
+			ctrl.SetPulse(pins.SteerServoChan, pulse)
 			lastSteerPulse = pulse
 		}
 		if sonarAngle != lastSonarAngle {
-			ctrl.SetAngle(SONAR_CHANNEL, int(sonarAngle))
+			ctrl.SetAngle(pins.SonarServoChan, int(sonarAngle))
 			lastSonarAngle = sonarAngle
 		}
 
@@ -188,9 +186,9 @@ func main() {
 }
 
 func applySteer(ctrl *servo.Controller, turn int16) {
-	ctrl.SetPulse(STEERING_CHANNEL, control.TurnPulseNs(turn, steerCfg))
+	ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseNs(turn, steerCfg))
 }
 
 func applySonar(ctrl *servo.Controller, angle int16) {
-	ctrl.SetAngle(SONAR_CHANNEL, int(angle))
+	ctrl.SetAngle(board.PCB.SonarServoChan, int(angle))
 }

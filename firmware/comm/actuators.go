@@ -34,9 +34,11 @@ func (b *Batch) handlePulse(f *protocol.Frame, st *control.State, supported bool
 	b.reply(f, protocol.RESULT_OK)
 }
 
-// steering 处理 DEV_STEERING 命令（前轮转向与二维云台，协议兼容 CAP_STEER_SERVO|CAP_GIMBAL）。
+// steering 处理 DEV_STEERING 命令：
+//   - CMD_STEERING_ANGLE / CMD_STEERING_PULSE / CMD_STEERING_CENTER 严格对应 ch0 前轮转向舵机（仅 CAP_STEER_SERVO）；
+//   - CMD_STEERING_GIMBAL 严格对应 ch2/ch3 二维云台（仅 CAP_GIMBAL），确保双能力共存时语义严格分离。
 func (h *Handler) steering(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config) {
-	hasSteer := cfg.Caps&(control.CAP_STEER_SERVO|control.CAP_GIMBAL) != 0
+	hasSteer := cfg.Caps&control.CAP_STEER_SERVO != 0
 	switch f.Cmd {
 	case protocol.CMD_STEERING_ANGLE:
 		b.handleAngle(f, st, hasSteer, ACTION_STEERING_ANGLE)

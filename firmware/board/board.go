@@ -1,8 +1,8 @@
 //go:build tinygo
 
-// Package board 是 STM32F103C8T6 自研 PCB 引脚布局的唯一真相来源。
-// 数据流：firmware/app/{akeman,arcade/enc,arcade/tt,follow} 启动时选取 board.PCB，交给硬件驱动；
-// 驱动层不硬编码引脚号。全车共用同一块自研 PCB（Tracking5=PC14）。
+// Package board 是 STM32F103C8T6 自研 PCB 引脚与舵机通道布局的唯一真相来源。
+// 数据流：firmware/app/{akeman,arcade} 启动时选取 board.PCB，交给硬件驱动；
+// 驱动层不硬编码引脚号与 PCA9685 通道号。全车共用同一块自研 PCB（Tracking5=PC14）。
 //
 // 定时器所有权（F103C8 仅 TIM1–TIM4，各只能有一个主人）：
 //
@@ -58,6 +58,16 @@ type Pins struct {
 
 	// I2C1：SCL=PB6、SDA=PB7，400kHz；OLED、PCA9685、MPU6050 共享
 	I2CSCL, I2CSDA machine.Pin
+
+	// PCA9685 16 路 PWM 舵机通道（I2C1 0x40），全仓唯一真相源：
+	//   ch0：前轮转向舵机（仅 CAP_STEER_SERVO 生效）
+	//   ch1：超声扫描舵机
+	//   ch2：二维云台水平轴 Yaw
+	//   ch3：二维云台俯仰轴 Pitch
+	SteerServoChan  uint8
+	SonarServoChan  uint8
+	GimbalYawChan   uint8
+	GimbalPitchChan uint8
 }
 
 // PCB 是自研 PCB 唯一主引脚表（Tracking5=PC14）。
@@ -101,6 +111,11 @@ var PCB = Pins{
 
 	I2CSCL: machine.PB6,
 	I2CSDA: machine.PB7,
+
+	SteerServoChan:  0,
+	SonarServoChan:  1,
+	GimbalYawChan:   2,
+	GimbalPitchChan: 3,
 }
 
 // Akeman 是 PCB 的兼容别名，供 firmware/examples 复用。

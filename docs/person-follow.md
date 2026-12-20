@@ -4,7 +4,7 @@
 - **状态**：纯 Go 单测与 `-race` 已通过，差速固件编过 `targets/bluepill-4k.json`；**实车整车验证（架空/上地）待回填**。
 - **核心入口**：
   - 树莓派生产车端中枢：`edge/agent`（`-tags ort -vision`，模式 C 独跑 / 模式 B UDP 中继 + 控制权仲裁 + Fail-Closed 遥测看门狗，详见 [`host-architecture.md`](host-architecture.md)）
-  - STM32 固件：`firmware/app/follow`（共享 `apprun.App.Run`、2.5s IWDG、`targets/bluepill-4k.json`）
+  - STM32 固件：**直接刷入 `firmware/app/arcade` 或 `firmware/app/akeman` 即可运行视觉跟随**（两套固件均默认启用 `CAP_GIMBAL` 与 `MODE_OFFBOARD` 防撞门控，共用 `apprun.App.Run`、2.5s IWDG、`targets/bluepill-4k.json`，不再维护独立 `firmware/app/follow`）
   - PC 可视化调试：`vision/follow/cmd/preview`（无串口预览 / `-port` 直连 / `-udp` 远程 / `-ws :8765` 3D 桥接 / 5 点与 17 点骨架叠加）
   - 纯 Go 步进器 & 3D 仿真：`vision/follow/cmd/simstep`、`vision/sim/{sim3d.py,sim3d.html}`
 
@@ -12,12 +12,12 @@
 
 ## 1. 三块机器与安全边界
 
-- **树莓派 4B（标准 Go linux/arm64 + GoCV + ONNX Runtime 1.22.0）**：`vision/capture` 三缓冲 `FrameSlot` 取 BGR → `vision/detect`（支持 `yolo` / `ultraface` / `yunet` / `scrfd` / `yolo26pose` 五种模型，3 线程）→ `vision/follow` 纯 Go 控制律（含 5 点瞳距估距、17 点双肩估距与举手 0.5s 暂停/恢复手势）→ 每 100ms 发 `CMD_CHASSIS_DRIVE` + 按需发 `CMD_STEERING_ANGLE` / `CMD_STEERING_GIMBAL`；采图序号超 **300ms** 未刷新按 100ms 喂空框停机回中。
-- **STM32F103（TinyGo `firmware/app/follow`）**：10ms 主循环，`ArcadeMix` 差速，Offboard 超时 500ms，前向防撞门控统一收口在 `firmware/control/link.go`（`OffboardObstacleGate=true`）：
+- **树莓派 4B（标准 Go linux/arm64 + GoCV + ONNX Runtime 1.22.0）**：`vision/capture` 三缓冲 `FrameSlot` 取 BGR → `vision/detect`（支持 `yolo` / `ultraface` / `yunet` / `scrfd` / `yolo26pose` 五种模型，3 线程）→ `vision/follow` 纯 Go 控制律（含 5 点瞳距估距、17 点双肩估距与举手 0.5s 暂停/恢复手势）→ 每 100ms 发 `CMD_CHASSIS_DRIVE` + 按需发 `CMD_STEERING_GIMBAL`（`edge/agent` 统一走双轴云台帧，单轴模式保持 Yaw=90° 居中，绝不误触 `akeman` ch0 前轮转向）；采图序号超 **300ms** 未刷新按 100ms 喂空框停机回中。
+- **STM32F103（TinyGo `firmware/app/arcade` 或 `firmware/app/akeman`）**：10ms 主循环，Offboard 超时 500ms，前向防撞门控统一收口在 `firmware/control/link.go`（`OffboardObstacleGate=true`）：
   - 倒车（`Left+Right<0`）与纯原地旋转（`Left+Right==0`）放行脱困；
-  - 净前进且前向 IR 触发（`IRThrottleLimit=0`）或超声 `<350mm`（含 **30mm 滞回**，需 `≥380mm` 解除）：归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`。
-  - PCA9685 通道分配（`firmware/app/follow/config.go`）：**ch3 俯仰** `[15°, 175°]`、**ch2 水平** `[10°, 170°]`（`YAW_INVERT=true`）、**ch1 超声舵机**（RC 由 `RX` 水平扫角控，Offboard/未武装支持 `CMD_SONAR_SET_SERVO` / `CMD_SONAR_SET_PULSE`）。
-  - 速度环默认沿用 Arcade 初值（`Kp=150, Ki=50, Kd=0`，`MaxPulses 370/370`）；未标定前可先 `closedloop 0`，避免触发 `StallPWM=60`（1s 堵转锁存）。
+  - 净前进且前向 IR 触发（钳位 `IRThrottleLimit=30`）或超声 `<350mm`（含 **30mm 滞回**，需 `≥380mm` 解除）：超声触发归零并置 `FLAG_OBSTACLE | FLAG_BRAKE`。
+  - PCA9685 通道分配（单一真相源 `board.PCB`）：**ch0 前轮转向**（仅 `akeman`）、**ch1 超声扫描舵机**（RC 由 `RX` 水平扫角控，Offboard/未武装支持 `CMD_SONAR_SET_SERVO` / `CMD_SONAR_SET_PULSE`）、**ch2 云台水平 Yaw** `[10°, 170°]`（`YAW_INVERT=true`）、**ch3 云台俯仰 Pitch** `[15°, 175°]`。
+  - 速度环默认开启（`Enabled=true`）；无编码器底盘或未标定前可先发 `CMD_CHASSIS_SET_CLOSED_LOOP(0)` 切开环斜坡，避免触发 `StallPWM=60`（1s 堵转锁存）。
 - **笔记本 / Ubuntu PC**：跑 `go test`、`cmd/preview`、3D 仿真与 `host/desktop/main.py` 远程控制/调参。图像不进 STM32；不做 SLAM / 身份识别。
 
 ### 串口会话协议约定
@@ -67,7 +67,7 @@ mv yolo26n-pose.onnx vision/models/yolo26/yolo26n-pose-320.onnx
 
 ```bash
 # 1) 无 CGo 纯 Go 单测（覆盖全部 5 插件 + 关键点估距 + 举手暂停单测）
-go test -race ./vision/detect/... ./vision/follow/... ./firmware/app/follow/ -count=1
+go test -race ./vision/detect/... ./vision/follow/... ./firmware/control ./firmware/comm -count=1
 
 # 2) Ubuntu PC 摄像头/录像实时叠加预览（-detector auto 自动识别 5 种模型）
 go run -tags ort ./vision/follow/cmd/preview -camera 0 \
@@ -100,9 +100,9 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 推理库在仓库 `lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0`（从仓库根启动无需传 `-ort`），`CGO_ENABLED=1`；默认 `-camera 0`（V4L2），GStreamer 管道见下文 §5。
 
 ```bash
-# 1) 烧录 follow 固件
+# 1) 烧录 arcade 或 akeman 固件（两车均默认包含 CAP_GIMBAL 与 MODE_OFFBOARD）
 ./scripts/build.sh
-./scripts/flash.sh ./firmware/app/follow
+./scripts/flash.sh ./firmware/app/arcade   # 或 ./scripts/flash.sh ./firmware/app/akeman
 
 # 2) 架空车轮，先用纯二维云台（-track-mode gimbal）标定 YawSign
 #    目标右移时镜头应右追；若反向则加 -yaw-sign -1（实车固件默认 YAW_INVERT=true）

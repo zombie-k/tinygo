@@ -2,8 +2,8 @@
 
 工作树：`tinygo`（`/home/kekys/github/tinygo`），当前开发/生产分支 **`gemini/tinygo_refactor_v1`**。
 
-- 入口：`firmware/app/akeman`、`firmware/app/arcade/enc`、`firmware/app/arcade/tt`、`firmware/app/follow`
-- 共享运行时与看门狗：`firmware/internal/apprun`（编译期 `control.Caps` 裁剪单底座、统一有界 UART1 TX、三点超声中值滤波、OLED DMA 调度）、`firmware/board/iwdg`
+- 入口：`firmware/app/akeman`、`firmware/app/arcade`（全仓收口为两套全功能固件，视觉跟随回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL`）
+- 共享运行时与看门狗：`firmware/internal/apprun`（编译期 `control.Caps` 裁剪单底座、统一有界 UART1 TX、三点超声中值滤波、统一 8 行 OLED DMA 调度）、`firmware/board`（`board.PCB` 引脚与 PCA9685 `ch0` 转向/`ch1` 声呐/`ch2` 云台 Yaw/`ch3` 云台 Pitch 单一真相源 + IWDG）
 - 已测勿毁：`firmware/driver/{ps2,oled,dwt}`（时序/DMA 行为）
 - 包名：`driver`（单数）、`sonar`（非 ultrasonic）、`line`（非 tracking）；
   PS2 按键 API 为嵌入的 `ButtonState`：`Down` / `Pressed` / `Released`；摇杆 `LY/RY` 硬件层统一前推为正

@@ -21,50 +21,36 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-// cachedServo 封装单路云台舵机的 I2C1 抢占写入与模式感知缓存去重；
+// cachedServo 封装单路云台舵机的 I2C1 抢占写入与角度缓存去重；
 // OLED DMA 忙（EnterControl 返回 false）时直接跳过且不更新缓存，留待下一拍重试。
 type cachedServo struct {
-	ch      uint8
-	cached  bool
-	isPulse bool
-	last    int32
-}
-
-func (s *cachedServo) write(servos *servo.Controller, isPulse bool, val int32) {
-	if servos == nil {
-		return
-	}
-	if s.cached && s.isPulse == isPulse && val == s.last {
-		return
-	}
-	if !i2cbus.EnterControl() {
-		return
-	}
-	if isPulse {
-		servos.SetPulse(s.ch, val)
-	} else {
-		servos.SetAngle(s.ch, int(val))
-	}
-	i2cbus.LeaveControl()
-	s.last = val
-	s.isPulse = isPulse
-	s.cached = true
+	ch     uint8
+	cached bool
+	last   int
 }
 
 func (s *cachedServo) setAngle(servos *servo.Controller, angle int) {
+	if servos == nil {
+		return
+	}
 	if angle < 0 {
 		angle = 0
 	} else if angle > 180 {
 		angle = 180
 	}
-	s.write(servos, false, int32(angle))
+	if s.cached && angle == s.last {
+		return
+	}
+	if !i2cbus.EnterControl() {
+		return
+	}
+	servos.SetAngle(s.ch, angle)
+	i2cbus.LeaveControl()
+	s.last = angle
+	s.cached = true
 }
 
-func (s *cachedServo) setPulse(servos *servo.Controller, pulseNs int32) {
-	s.write(servos, true, pulseNs)
-}
-
-// Peripherals 聚合四套固件共用的外设句柄与运行态快照（静态嵌入 App，零堆分配）。
+// Peripherals 聚合双车固件共用的外设句柄与运行态快照（静态嵌入 App，零堆分配）。
 type Peripherals struct {
 	PS2      PS2Reader      // PS2 无线手柄快读器与指数退避恢复状态
 	SonarFlt SonarFilter    // 超声波 3 点中值滤波器与有效窗口管理
@@ -85,17 +71,15 @@ type Peripherals struct {
 	irRight     bool    // 最近一次采样的右前红外障碍标志（true=检测到障碍）
 	yawCentiDeg int32   // 最近一次从 IMU 读出的偏航角缓存（单位 0.01°）
 
-	// 阿克曼前轮转向舵机缓存（PCA9685 通道，仅 CAP_STEER_SERVO 生效）
-	lastSteerPulse   int32 // 最近一次实际写入 PCA9685 的转向脉宽（ns），用于去重避免无意义 I2C 写入
+	// 阿克曼前轮转向舵机缓存（PCA9685 ch0，仅 CAP_STEER_SERVO 生效）
+	lastSteerPulse   int32 // 最近一次实际写入 PCA9685 ch0 的转向脉宽（ns），用于去重避免无意义 I2C 写入
 	steerPulseSet    bool  // lastSteerPulse 是否已初始化
 	hostSteerPulseNs int32 // 上位机 PERM_TUNE 下发的持久转向脉宽覆盖值（ns）
 	hostSteerActive  bool  // 是否处于上位机转向舵机覆盖态（安全边沿或回中时自动清除）
 
-	// 二维相机云台缓存（PCA9685 双通道，仅 CAP_GIMBAL 生效）
-	gimbalPitchPulse   bool        // true 表示当前处于上位机 CMD_STEERING_PULSE 脉宽直测模式
-	gimbalPitchPulseNs int32       // 脉宽直测模式下要写入俯仰通道的目标脉宽（ns）
-	pitchServo         cachedServo // 云台俯仰轴写缓存
-	yawServo           cachedServo // 云台水平轴写缓存
+	// 二维相机云台缓存（PCA9685 ch2 Yaw / ch3 Pitch，仅 CAP_GIMBAL 生效）
+	pitchServo cachedServo // 云台俯仰轴写缓存（ch3）
+	yawServo   cachedServo // 云台水平轴写缓存（ch2）
 
 	hostSonarPulseNs int32 // 上位机 PERM_TUNE 下发的持久声呐脉宽覆盖值（ns）
 	hostSonarActive  bool  // 是否处于上位机声呐舵机覆盖态（角度/脉宽统一转脉宽）
@@ -116,7 +100,7 @@ func (p *Peripherals) Setup(caps control.Caps, spec *AppSpec, st *control.State)
 	}
 	p.setupSonarPS2PCA(caps&control.CAP_SONAR_SERVO != 0, caps&control.CAP_IR != 0, spec)
 	if caps&control.CAP_STEER_SERVO != 0 {
-		p.setSteering(spec.SteeringServoChan, control.TurnPulseNs(0, spec.Config.Servo))
+		p.setSteering(spec.Pins.SteerServoChan, control.TurnPulseNs(0, spec.Config.Servo))
 	}
 	if caps&control.CAP_SONAR_SERVO != 0 {
 		p.SonarSrv.Set(p.Servos, &p.SonarFlt, control.SONAR_CENTER_DEG, 0)
@@ -172,7 +156,7 @@ func (p *Peripherals) setupEncoders(spec *AppSpec) {
 func (p *Peripherals) setupSonarPS2PCA(hasSonarPWM, hasIR bool, spec *AppSpec) {
 	pins := spec.Pins
 	p.SonarFlt.MaxGapMs = spec.Config.SonarValidWindowMs
-	p.SonarSrv.Init(spec.SonarServoChan, hasSonarPWM, spec.SonarServoTrimNs)
+	p.SonarSrv.Init(pins.SonarServoChan, hasSonarPWM, spec.SonarServoTrimNs)
 
 	sonar.Register(pins.Trig, pins.Echo)
 	sonar.EnableIRQ()
@@ -206,8 +190,8 @@ func (p *Peripherals) setupIMU(spec *AppSpec) {
 
 //go:noinline
 func (p *Peripherals) setupGimbal(spec *AppSpec, st *control.State) {
-	p.pitchServo = cachedServo{ch: spec.GimbalPitchChan}
-	p.yawServo = cachedServo{ch: spec.GimbalYawChan}
+	p.pitchServo = cachedServo{ch: spec.Pins.GimbalPitchChan}
+	p.yawServo = cachedServo{ch: spec.Pins.GimbalYawChan}
 	pOut, yOut := st.Gimbal.Step(spec.Config.Gimbal)
 	p.pitchServo.setAngle(p.Servos, pOut)
 	p.yawServo.setAngle(p.Servos, yOut)
@@ -217,10 +201,6 @@ func (p *Peripherals) setupGimbal(spec *AppSpec, st *control.State) {
 func (p *Peripherals) setupOLED(spec *AppSpec) {
 	d := oled.New(machine.I2C1, 0x3C)
 	d.Init()
-	if spec.BootOLED != "" {
-		d.ShowLineBytes(0, []byte(spec.BootOLED))
-		d.Flush()
-	}
 	p.Disp.Init(d, drawIntervalMs, flushIntervalMs)
 }
 
@@ -256,7 +236,7 @@ func (p *Peripherals) ReadInputs(caps control.Caps, spec *AppSpec, tick uint32, 
 	if caps&control.CAP_ENCODERS != 0 {
 		p.readEncoders(tick, &in)
 	} else {
-		// 无编码器开环车型（如 arcade/tt）：每 10ms 推进开环斜坡，降低航向保持纠偏滞后。
+		// 无编码器开环变体：每 10ms 推进开环斜坡，降低航向保持纠偏滞后。
 		in.EncValid = true
 	}
 
@@ -302,17 +282,16 @@ func (p *Peripherals) readEncoders(tick uint32, in *control.Inputs) {
 	in.EncRight = int32(p.Enc.CPSR)
 }
 
-// ClearHostOverrides 清除上位机持久舵机/云台覆盖。
+// ClearHostOverrides 清除上位机持久舵机/云台覆盖并回中云台。
 func (p *Peripherals) ClearHostOverrides(caps control.Caps, spec *AppSpec, st *control.State) {
 	p.hostSteerActive = false
 	p.hostSonarActive = false
 	if caps&control.CAP_GIMBAL != 0 {
-		p.gimbalPitchPulse = false
 		st.Gimbal.Center(spec.Config.Gimbal)
 	}
 }
 
-// ApplyDrive 唯一电机写入点，同时更新标准转向/声呐舵机及可选二维云台。
+// ApplyDrive 唯一电机写入点，同时更新 ch0 转向、ch1 声呐与 ch2/ch3 二维云台（四通道严格独立）。
 func (p *Peripherals) ApplyDrive(caps control.Caps, spec *AppSpec, st *control.State, f control.DriveFrame) {
 	p.LastFrame = f
 	ApplyMotor(p.Drive, st, f)
@@ -334,7 +313,7 @@ func (p *Peripherals) ApplyDrive(caps control.Caps, spec *AppSpec, st *control.S
 		}
 	}
 	if caps&control.CAP_GIMBAL != 0 {
-		p.applyGimbal(st, f, hostTune)
+		p.applyGimbal(f)
 	}
 }
 
@@ -344,17 +323,12 @@ func (p *Peripherals) applySteer(spec *AppSpec, f control.DriveFrame, hostTune b
 	if hostTune && p.hostSteerActive {
 		steer = p.hostSteerPulseNs
 	}
-	p.setSteering(spec.SteeringServoChan, steer)
+	p.setSteering(spec.Pins.SteerServoChan, steer)
 }
 
 //go:noinline
-func (p *Peripherals) applyGimbal(st *control.State, f control.DriveFrame, hostTune bool) {
-	if st.Mode == control.MODE_RC && !st.Failsafe && p.LastInputs.PS2.Present && p.LastInputs.PS2.Buttons&control.BTN_DPAD_MASK != 0 {
-		p.gimbalPitchPulse = false
-	}
-	if p.gimbalPitchPulse && hostTune {
-		p.pitchServo.setPulse(p.Servos, p.gimbalPitchPulseNs)
-	} else if f.GimbalPitch >= 0 {
+func (p *Peripherals) applyGimbal(f control.DriveFrame) {
+	if f.GimbalPitch >= 0 {
 		p.pitchServo.setAngle(p.Servos, int(f.GimbalPitch))
 	}
 	if f.GimbalYaw >= 0 {
@@ -362,40 +336,31 @@ func (p *Peripherals) applyGimbal(st *control.State, f control.DriveFrame, hostT
 	}
 }
 
-// ApplyAction 执行上位机延迟硬件动作。
+// ApplyAction 执行上位机延迟硬件动作：ch0 转向、ch1 声呐、ch2/ch3 云台严格分离，互不覆盖。
 func (p *Peripherals) ApplyAction(caps control.Caps, spec *AppSpec, st *control.State, a comm.Action) {
 	switch a.Kind {
 	case comm.ACTION_STEERING_ANGLE:
-		if caps&control.CAP_GIMBAL != 0 {
-			p.gimbalPitchPulse = false
-			st.Gimbal.SetTargetPitch(int(a.A), spec.Config.Gimbal)
-		} else if caps&control.CAP_STEER_SERVO != 0 {
+		if caps&control.CAP_STEER_SERVO != 0 {
 			turn := control.Clamp100((a.A - 90) * 100 / 90)
 			pulse := control.TurnPulseNs(turn, spec.Config.Servo)
 			p.hostSteerPulseNs = pulse
 			p.hostSteerActive = true
-			p.setSteering(spec.SteeringServoChan, pulse)
+			p.setSteering(spec.Pins.SteerServoChan, pulse)
 		}
 	case comm.ACTION_STEERING_PULSE:
-		if caps&control.CAP_GIMBAL != 0 {
-			p.applyGimbalPulseAction(spec, st, a.A)
-		} else if caps&control.CAP_STEER_SERVO != 0 {
+		if caps&control.CAP_STEER_SERVO != 0 {
 			pulse := clampInt32(a.A, spec.Config.Servo.MinPulseNs, spec.Config.Servo.MaxPulseNs)
 			p.hostSteerPulseNs = pulse
 			p.hostSteerActive = true
-			p.setSteering(spec.SteeringServoChan, pulse)
+			p.setSteering(spec.Pins.SteerServoChan, pulse)
 		}
 	case comm.ACTION_STEERING_CENTER:
-		if caps&control.CAP_GIMBAL != 0 {
-			p.gimbalPitchPulse = false
-			st.Gimbal.Center(spec.Config.Gimbal)
-		} else if caps&control.CAP_STEER_SERVO != 0 {
+		if caps&control.CAP_STEER_SERVO != 0 {
 			p.hostSteerActive = false
-			p.setSteering(spec.SteeringServoChan, control.TurnPulseNs(0, spec.Config.Servo))
+			p.setSteering(spec.Pins.SteerServoChan, control.TurnPulseNs(0, spec.Config.Servo))
 		}
 	case comm.ACTION_GIMBAL_ANGLE:
 		if caps&control.CAP_GIMBAL != 0 {
-			p.gimbalPitchPulse = false
 			st.Gimbal.SetTargetPitch(int(a.A), spec.Config.Gimbal)
 			st.Gimbal.SetTargetYaw(int(a.B), spec.Config.Gimbal)
 		}
@@ -420,18 +385,6 @@ func (p *Peripherals) ApplyAction(caps control.Caps, spec *AppSpec, st *control.
 			}
 		}
 	}
-}
-
-//go:noinline
-func (p *Peripherals) applyGimbalPulseAction(spec *AppSpec, st *control.State, pulseNs int32) {
-	p.gimbalPitchPulse = true
-	p.gimbalPitchPulseNs = clampInt32(pulseNs, spec.Config.Servo.MinPulseNs, spec.Config.Servo.MaxPulseNs)
-	deg := int((p.gimbalPitchPulseNs - 500_000) * 180 / 2_000_000)
-	if spec.Config.Gimbal.PitchInvert {
-		deg = 180 - deg
-	}
-	st.Gimbal.SyncPitch(deg-spec.Config.Gimbal.PitchTrim, spec.Config.Gimbal)
-	p.pitchServo.setPulse(p.Servos, p.gimbalPitchPulseNs)
 }
 
 // setSteering 通过高优先级 I2C1 仲裁向转向舵机写入脉宽（ns）；相同脉宽自动去重跳过。

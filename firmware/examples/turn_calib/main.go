@@ -46,7 +46,7 @@ import (
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-// ==================== 车型参数区（默认对齐 firmware/app/arcade/tt） ====================
+// ==================== 车型参数区（默认对齐 firmware/app/arcade） ====================
 
 // 电机极性标定：对齐 tt/config.go。
 var motorCalib = motor.Calib{

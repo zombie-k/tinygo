@@ -4,19 +4,19 @@
 
 ## 正式入口
 
+全仓收口为两套全功能固件（同一块 `board.PCB`，同一套 `apprun` 底座，唯一核心差异为是否启用前轮转向舵机 `CAP_STEER_SERVO`）；视觉跟随回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL` 组合能力，不再维护独立 `follow` 固件：
+
 | 入口 | 说明 |
 |------|------|
-| `firmware/app/akeman` | RC/AutoLine/AutoAvoid/Offboard；阿克曼 + 前轮舵机（RC 静止可按 `R2` 切差速 `STEER_ARCADE`）；MPU；IR；编码器；IWDG 2.5s |
-| `firmware/app/arcade/enc` | RC/AutoLine/Offboard；差速 + 编码器闭环；无 MPU/IR/转向舵机（DCE 裁剪）；统一上电 `MODE_RC`；IWDG 2.5s |
-| `firmware/app/arcade/tt` | RC/AutoLine/AutoAvoid/Offboard；差速 TT 开环（10ms 斜坡）；MPU（航向保持 PID）；IR；无编码器/转向舵机（DCE 裁剪）；IWDG 2.5s |
-| `firmware/app/follow` | 行人跟随差速；二维云台（Pitch ch3 / Yaw ch2，收口于 `control/gimbal.go`）+ 声呐舵机（ch1）；`control/link.go` 统一 350mm 超声（30mm 滞回 + `FLAG_BRAKE`）+ IR 门控；IWDG 2.5s |
+| `firmware/app/akeman` | 全外设能力：阿克曼 + 前轮转向舵机 ch0（RC 静止可按 `R2` 切差速 `STEER_ARCADE`）+ 编码器闭环 + MPU6050 IMU + 五路循迹 + 自动避障 + 二维云台（ch2 Yaw / ch3 Pitch）+ 超声扫描舵机（ch1）+ Offboard 防撞门控；上电 `MODE_RC`；IWDG 2.5s |
+| `firmware/app/arcade` | 除前轮转向舵机（`CAP_STEER_SERVO` 编译期 DCE 裁剪）外的全部外设能力：差速混控 + 编码器闭环（默认 `Enabled=true`，可经 `CMD_CHASSIS_SET_CLOSED_LOOP(0)` 动态切开环兼容无编码器底盘）+ MPU6050 IMU（含航向保持）+ 五路循迹 + 自动避障 + 二维云台（ch2/ch3）+ 超声扫描舵机（ch1）+ Offboard 防撞门控；上电 `MODE_RC`；IWDG 2.5s |
 
 ## 目录
 
 ```text
-firmware/app/{akeman,arcade/{enc,tt},follow}  声明式薄车入口（仅 config.go + main.go，编译期常量 caps 传给 apprun.App.Run）
-firmware/internal/apprun     四车共享运行时单底座：app.go(App/AppSpec/IWDG 2.5s)、peripherals.go、oled_ui.go、32B 有界 UART RX、DrainMailboxWithStop(5槽零覆写)、PS2 指数退避恢复、SonarServo、I2C1 SWRST 自愈
-firmware/board               唯一引脚表 board.PCB + DisableJTAG + STM32 IWDG 硬件看门狗
+firmware/app/{akeman,arcade} 声明式薄车入口（仅 config.go + main.go，编译期常量 caps 传给 apprun.App.Run）
+firmware/internal/apprun     双车共享运行时单底座：app.go(App/AppSpec/IWDG 2.5s)、peripherals.go、oled_ui.go(统一8行排版)、32B 有界 UART RX、DrainMailboxWithStop(5槽零覆写)、PS2 指数退避恢复、SonarServo、I2C1 SWRST 自愈
+firmware/board               唯一引脚与 PCA9685 舵机通道表 board.PCB（ch0转向/ch1声呐/ch2云台Yaw/ch3云台Pitch）+ DisableJTAG + STM32 IWDG 硬件看门狗
 firmware/control             正交转向策略/PID/速度环/二维云台/安全(Arm/Disarm/Stop)/模式/避障(32位硬件SDIV)/统一 Offboard 防撞门控（纯包，可 go test）
 firmware/comm                按域拆分（batch.go/system.go/chassis.go/actuators.go），防武装劫持与 Stop-wins 批隔离
 firmware/driver/*            motor ps2 oled dwt servo sonar line encoder mpu6050 i2cbus(EnterControl 硬件空闲等待与自愈)
@@ -34,9 +34,7 @@ legacy/                      旧 app/pkg/sensor 快照
 ```bash
 ./scripts/build.sh
 ./scripts/flash.sh ./firmware/app/akeman
-./scripts/flash.sh ./firmware/app/arcade/enc
-./scripts/flash.sh ./firmware/app/arcade/tt
-./scripts/flash.sh ./firmware/app/follow
+./scripts/flash.sh ./firmware/app/arcade
 
 # 冒烟示例（目录路径，不要指到 main.go）
 ./scripts/build-examples.sh
@@ -78,5 +76,5 @@ xdg-open vision/sim/sim3d.html
 | `driver/dwt` + `driver/sonar` DWT 测距 | — |
 | AkeMan 避障状态机思路 | **未**照搬旧 `firmware/examples/*` 为生产入口 |
 
-电机统一 **TB6612FNG**（默认 **20kHz** PWM，STBY 硬件上拉；需先执行 `scripts/patch-tinygo-f103-tick.sh` 将 TinyGo 系统节拍从 TIM4 迁至 TIM1）。四套固件统一使用 4KB 主栈 target（`targets/bluepill-4k.json`）。
+电机统一 **TB6612FNG**（默认 **20kHz** PWM，STBY 硬件上拉；需先执行 `scripts/patch-tinygo-f103-tick.sh` 将 TinyGo 系统节拍从 TIM4 迁至 TIM1）。两套固件统一使用 4KB 主栈 target（`targets/bluepill-4k.json`）。
 OLED 仅 DMA 路径（`driver/oled`，带 100ms 墙钟卡死 abort 回退）；控制事务统一经 `i2cbus.EnterControl/LeaveControl` 抢占 OLED 并等待物理 STOP/BUSY 空闲，卡死自动触发 `I2C1.SWRST` + 9-clock 恢复。

@@ -167,9 +167,9 @@ flowchart LR
 
 ## 6. `CMD_STEERING_GIMBAL` 协议与 STM32 固件映射
 
-`pkg/protocol/schema.json` 在 `DEV_STEERING (0x02)` 下定义原子双轴命令 `CMD_STEERING_GIMBAL = 0x04`：载荷 2 字节 `[pitch_u8, yaw_u8]`（`0..180°`），权限 `PERM_TUNE` + `cfg.HasGimbal`（无云台车型返回 `RESULT_UNSUPPORTED`）。`chassis` 模式仍发 1 字节 `CMD_STEERING_ANGLE`，向后兼容。
+`pkg/protocol/schema.json` 在 `DEV_STEERING (0x02)` 下定义原子双轴命令 `CMD_STEERING_GIMBAL = 0x04`：载荷 2 字节 `[pitch_u8, yaw_u8]`（`0..180°`），权限 `PERM_TUNE` + `CAP_GIMBAL`（与 ch0 前轮转向 `0x01/0x02/0x03` 严格隔离）。`edge/agent` 在 `chassis` 模式下同样发 `CMD_STEERING_GIMBAL(pitch, 90)` 避免误触 `akeman` ch0。
 
-STM32 执行器位于 [`firmware/app/follow/main.go`](../firmware/app/follow/main.go) 与 [`firmware/app/follow/gimbal.go`](../firmware/app/follow/gimbal.go)：
+STM32 执行器统一收口在 [`firmware/control/gimbal.go`](../firmware/control/gimbal.go) 与 [`firmware/internal/apprun/peripherals.go`](../firmware/internal/apprun/peripherals.go)，`firmware/app/arcade` 与 `firmware/app/akeman` 两套固件均默认启用：
 
-- **通道与限位**（[`firmware/app/follow/config.go`](../firmware/app/follow/config.go)）：俯仰 **PCA9685 ch3** `[15°, 175°]`，水平 **PCA9685 ch2** `[10°, 170°]`（`YAW_INVERT=true`，硬件输出层取反，保持逻辑角 `>90°` 向右），声呐 **ch1**。
-- **安全平滑与回中**：10ms 主循环以 `SlewDegPerTick=2°`（200°/s）斜坡平滑推进，防止失联/急停回中 90° 时猛甩排线；RC 模式支持 PS2 十字键手控（每 10ms 步进 1°，100°/s）及 `Circle`/`R3` 一键回中；I2C1 写入通过 `i2cbus.EnterControl` 抢占 OLED DMA。
+- **通道与限位**（[`firmware/board/board.go`](../firmware/board/board.go) `board.PCB` 与 [`firmware/app/arcade/config.go`](../firmware/app/arcade/config.go)）：俯仰 **PCA9685 ch3** `[15°, 175°]`（居中 `80°`），水平 **PCA9685 ch2** `[10°, 170°]`（`YAW_INVERT=true`，硬件输出层取反，保持逻辑角 `>90°` 向右，居中 `90°`），声呐 **ch1**，前轮转向 **ch0**（仅 `akeman`）。
+- **安全平滑与回中**：10ms 主循环以 `SlewDegPerTick=2°`（200°/s）斜坡平滑推进，防止失联/急停回中时猛甩排线；RC 模式支持 PS2 十字键手控（20ms/° = 50°/s）及 `○` 一键回中；I2C1 写入通过 `i2cbus.EnterControl` 抢占 OLED DMA。

@@ -1,6 +1,6 @@
 # host — 上位机工具目录
 
-本目录包含 PC 端上位机工具，服务仓库内全部 4 套 STM32 固件（`akeman` / `arcade/enc` / `arcade/tt` / `follow`）。所有工具通过统一端点字符串透明支持直连串口（`serial://`）与经树莓派 [`edge/agent`](../edge/agent) 中继（`udp://<pi-ip>:9000`）。
+本目录包含 PC 端上位机工具，服务仓库内全部 2 套 STM32 固件（`akeman` / `arcade`）。所有工具通过统一端点字符串透明支持直连串口（`serial://`）与经树莓派 [`edge/agent`](../edge/agent) 中继（`udp://<pi-ip>:9000`）。
 
 | 子目录 | 语言 | 职责 | 详细文档 |
 | :--- | :--- | :--- | :--- |
