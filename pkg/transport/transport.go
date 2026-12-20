@@ -1,4 +1,4 @@
-// Package transport 是 edge/agent、host/{ioctl,gamepad} 与 vision/follow/cmd/preview 共用的
+// Package transport 是 edge/agent 与 host/{ioctl,gamepad} 共用的
 // Go 统一传输层，透明屏蔽底层物理介质：
 //   - serial://（/dev/ttyUSB0、/dev/rfcomm0 等本地串口，自动处理蓝牙 RFCOMM 建链等待）；
 //   - udp://（经树莓派 edge/agent + pkg/relay 的单端口双工中继隧道）。

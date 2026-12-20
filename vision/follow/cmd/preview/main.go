@@ -1,14 +1,14 @@
 //go:build ort
 
-// Command preview 是视觉跟踪实时可视化调试工具。
+// Command preview 是纯本地离线视觉跟踪可视化调试工具。
 // 组装检测插件（vision/detect）、旋转工具（vision/capture）、纯控制律（vision/follow）、
-// 可选 3D 桥接服务（vision/follow/bridge），以及可选 STM32 串口链路（-port，经 pkg/transport）。
-// 默认不打开串口（纯预览）；传入 -port /dev/ttyUSB0 后可在实时预览的同时驱动真车云台与底盘。
+// 决策/关键点叠加层（overlay.go）与可选 3D 仿真桥接服务（-ws / -sim-html，vision/follow/bridge）。
+// 实车闭环控车与远程实时图传统一由 edge/agent + host/desktop（Qt 地面站）承担。
 //
 // 快捷键：
 //
-//	q / ESC  退出（连接串口时自动停车回中）
-//	Space/p  暂停 / 继续（暂停时底盘速度置零、云台保持当前角）
+//	q / ESC  退出
+//	Space/p  暂停 / 继续
 //	r        重置 Tracker 状态（俯仰/水平回 90°、清目标锁存与滤波器）
 //	s        保存当前带决策叠加层的截图（PNG）
 package main
@@ -24,7 +24,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zombie-k/tinygo/pkg/transport"
 	"github.com/zombie-k/tinygo/vision/capture"
 	"github.com/zombie-k/tinygo/vision/detect"
 	_ "github.com/zombie-k/tinygo/vision/detect/scrfd"
@@ -51,9 +50,6 @@ func main() {
 	yawKd := flag.Float64("yaw-kd", -1, "覆盖水平云台微分阻尼 Kd（°）；<0 用默认值")
 	pitchKp := flag.Float64("pitch-kp", -1, "覆盖俯仰云台角速度 P 增益（°/s）；<0 用默认值")
 	pitchKd := flag.Float64("pitch-kd", -1, "覆盖俯仰云台微分阻尼 Kd（°）；<0 用默认值")
-	port := flag.String("port", "", "可选 STM32 串口或中继（如 /dev/ttyUSB0 或 udp://<pi>:9000）；留空则纯预览不发控制")
-	udpStream := flag.String("udp", "", "远程拉流模式（如 udp://<pi-ip>:9000）：不打开本机相机与模型，直接渲染树莓派 car-agent 推送的 Meta+JPEG")
-	baud := flag.Int("baud", 115200, "STM32 串口波特率（配合 -port 使用）")
 	saveDir := flag.String("save-dir", ".", "按 s 保存决策截图的输出目录")
 	headless := flag.Bool("headless", false, "无窗口模式：只向终端打印逐帧决策日志")
 	wsAddr := flag.String("ws", "", "实时桥接监听地址（如 :8765），同时提供 /ws (WebSocket)、/events (SSE)、/state 与 3D 仿真页面")
@@ -94,14 +90,6 @@ func main() {
 		}
 		defer bridgeSrv.Close()
 		fmt.Printf("preview: 3D bridge listening on http://%s (WS: /ws, SSE: /events, JSON: /state)\n", actualAddr)
-	}
-
-	if *udpStream != "" {
-		if err := runRemoteUDP(*udpStream, *headless, *saveDir, bridgeSrv); err != nil {
-			fmt.Fprintf(os.Stderr, "preview: %v\n", err)
-			os.Exit(1)
-		}
-		return
 	}
 
 	det, err := detect.Open(kind, *modelPath, *ortLib)
@@ -148,11 +136,7 @@ func main() {
 
 	var win *gocv.Window
 	if !*headless {
-		title := "Follow Vision Preview (No Serial)"
-		if *port != "" {
-			title = fmt.Sprintf("Follow Vision Preview (%s)", *port)
-		}
-		win = gocv.NewWindow(title)
+		win = gocv.NewWindow("Follow Vision Preview")
 		defer win.Close()
 		win.ResizeWindow(1080, 768)
 	}
@@ -170,60 +154,18 @@ func main() {
 	}()
 	displayFrame := videoFrame
 
-	var latest capture.Slot[follow.Command]
-	var linkErr chan error
-	if *port != "" {
-		conn, err := transport.Open(*port, *baud, 500*time.Millisecond)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "preview: open serial %s: %v\n", *port, err)
-			os.Exit(1)
-		}
-		linkErr = make(chan error, 1)
-		go func() {
-			err := runSerialLink(ctx, conn, &latest)
-			if errors.Is(err, context.Canceled) {
-				err = nil
-			}
-			linkErr <- err
-		}()
-		defer func() {
-			stop()
-			if linkErr != nil {
-				if err := <-linkErr; err != nil {
-					fmt.Fprintf(os.Stderr, "preview: serial link stopped: %v\n", err)
-				}
-			}
-			_ = conn.Close()
-		}()
-		fmt.Printf("preview: serial link enabled on %s @ %d\n", *port, *baud)
-	}
-
 	var tr *follow.Tracker
 	var params follow.Params
 	var frameW, frameH int
 	var raw detect.RawFrame
 	var lastSeq uint64
-	var lastCmd follow.Command
 	paused := false
 	snapCount := 0
 	lastTick := time.Now()
-	lastFrameAt := time.Time{}
-	lastStaleUpdate := time.Time{}
 	videoBase := time.Now()
 	fps := 0.0
 
 	for ctx.Err() == nil {
-		if linkErr != nil {
-			select {
-			case err := <-linkErr:
-				linkErr = nil
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "preview: serial link error: %v\n", err)
-				}
-				return
-			default:
-			}
-		}
 		if camErr != nil {
 			select {
 			case err := <-camErr:
@@ -259,14 +201,6 @@ func main() {
 					lastSeq = seq
 					raw = f
 					gotFrame = true
-				} else {
-					now := time.Now()
-					if linkErr != nil && tr != nil && !lastFrameAt.IsZero() && now.Sub(lastFrameAt) >= 300*time.Millisecond &&
-						(lastStaleUpdate.IsZero() || now.Sub(lastStaleUpdate) >= 100*time.Millisecond) {
-						lastStaleUpdate = now
-						lastCmd = tr.Update(now, nil)
-						latest.Store(lastCmd)
-					}
 				}
 			}
 		}
@@ -302,8 +236,6 @@ func main() {
 			}
 
 			wallNow := time.Now()
-			lastFrameAt = wallNow
-			lastStaleUpdate = time.Time{}
 			dt := wallNow.Sub(lastTick).Seconds()
 			lastTick = wallNow
 			if dt > 0 {
@@ -323,10 +255,6 @@ func main() {
 			}
 
 			cmd, dec := tr.UpdateDebug(trackNow, boxes)
-			lastCmd = cmd
-			if linkErr != nil {
-				latest.Store(cmd)
-			}
 			if bridgeSrv != nil {
 				bridgeSrv.Publish(bridge.MakeFrame(trackNow, params, boxes, cmd, dec, fps, inferMs))
 			}
@@ -365,28 +293,9 @@ func main() {
 				return
 			case ' ', 'p', 'P':
 				paused = !paused
-				if paused && linkErr != nil {
-					holdCmd := lastCmd
-					holdCmd.Throttle = 0
-					holdCmd.Turn = 0
-					latest.Store(holdCmd)
-				}
 			case 'r', 'R':
 				if frameW > 0 && frameH > 0 {
 					tr = follow.NewTracker(params)
-					fwdYaw := params.ForwardYaw
-					if fwdYaw == 0 {
-						fwdYaw = 90
-					}
-					lastCmd = follow.Command{
-						Pitch:    params.ForwardPitch,
-						PitchSet: true,
-						Yaw:      fwdYaw,
-						YawSet:   params.YawEnabled,
-					}
-					if linkErr != nil {
-						latest.Store(lastCmd)
-					}
 					fmt.Println("preview: tracker reset")
 				}
 			case 's', 'S':

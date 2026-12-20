@@ -16,7 +16,7 @@
 | `tracker.go` | 无 | `Tracker` 状态机（`Update`/`UpdateDebug`）、连续时间 PD 转向、二维云台快内环与底盘串级慢外环 |
 | `sched.go` | 无 | 100ms 驾驶/云台节拍与 200ms PING 探活判定 |
 | `bridge/` | 无 | 零依赖 WebSocket/SSE/JSON 3D 仿真桥接服务（`/ws`、`/events`、`/state`） |
-| [`cmd/preview/`](cmd/preview/README.md) | `ort` | PC 可视化调试入口（录像/相机/可选 `-port`/`-udp`/`-ws`） |
+| [`cmd/preview/`](cmd/preview/README.md) | `ort` | 纯本地离线 PC 可视化调试入口（录像/相机/5点与17点骨架叠加/可选 `-ws` 3D 桥接；实车控车与远程拉流统一走 `edge/agent` + `host/desktop`） |
 | `cmd/simstep/` | 无 | 纯 Go NDJSON 单一真相源仿真步进 CLI |
 
 ## 测试与运行
@@ -25,9 +25,9 @@
 # 纯 Go 单测与竞态检查（无需 OpenCV / ORT）
 go test -race -count=1 ./vision/detect/... ./vision/follow/...
 
-# PC 可视化预览（全量参数、串口直连、UDP 远程拉流、3D 桥接与 HUD 图例见 cmd/preview/README.md）
+# PC 本地离线可视化预览（全量参数、3D 桥接与 HUD 图例见 cmd/preview/README.md）
 go run -tags ort ./vision/follow/cmd/preview -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx -track-mode cascade
 ```
 
-> 完整 `cmd/preview` 权威手册（20 个启动参数、四种运行模式、快捷键与排障表）：[`cmd/preview/README.md`](cmd/preview/README.md)。检测器插件在 `vision/detect/`，采图与三缓冲在 `vision/capture/`，ONNX 权重在 `vision/models/`。
+> 完整 `cmd/preview` 权威手册（17 个启动参数、纯本地预览与 3D 桥接、快捷键与排障表）：[`cmd/preview/README.md`](cmd/preview/README.md)。检测器插件在 `vision/detect/`，采图与三缓冲在 `vision/capture/`，ONNX 权重在 `vision/models/`。

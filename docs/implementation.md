@@ -26,7 +26,7 @@
 | `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 四车共享运行时：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED framebuffer 渲染与 10ms 主循环 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本包，各车不再各自维护重复的 `io.go`/`ui.go`/`uart.go` |
 | `edge/agent` | 树莓派车端中枢（模式 C 独立运行 / 模式 B UDP 中继 + 可选 `-tags ort` 视觉插件） | 白名单控制权仲裁 + Fail-Closed 遥测看门狗 + 串口连错退出 |
 | `vision/follow` | 跟随库 `package follow`：连续时间 PD、三层防抖滤波、二维云台串级、NaN/时间回跳防护 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
-| `vision/follow/cmd/preview` | Ubuntu PC 可视化调试入口 | 支持无串口预览、`-port` 直连、`-udp` 远程预览与 `-ws :8765` 实时桥接 |
+| `vision/follow/cmd/preview` | Ubuntu PC 纯本地离线可视化调试入口 | 仅支持本地相机/录像离线预览与 `-ws :8765` 3D 实时桥接（实车统一走 `edge/agent` + `host/desktop`） |
 | `vision/follow/cmd/simstep` | 纯 Go NDJSON 步进 CLI | 向 Python/HTML 仿真器暴露 `Tracker.UpdateDebug` 单一真相源 |
 | `vision/sim/{sim3d.py,sim3d.html}` | Python 版 + 浏览器版 3D 闭环仿真器 | 默认参数与 `vision/follow/params.go` 对齐（`VFOV=33.1°`），支持桥接反投影 |
 | `firmware/internal/apprun` | 四车共享运行时 | `EarlyInit`/`InitI2C1`(SWRST+9-clock)/`CalibrateMPU`/`RunLoop`(IWDG 2500ms)/32B 有界 UART RX/PS2 指数退避恢复/`SonarServo`/`ApplyMotor`/`OverrideGuard`/OLED DMA 调度/24B 遥测 |
@@ -46,7 +46,7 @@
 | `pkg/protocol` | 帧编解码、CRC-8、命令常量、24B 遥测（兼容 16B v1）、带外急停保留 `Dev/Seq` 的 SPSC mailbox、`schema.json` 单一真相源 | 固件与上位机唯一共享协议（`scripts/gen-protocol.py --check` 覆盖遥测与 `pkg/relay`） |
 | `pkg/textfmt` | `Itoa`（支持负数）、`HexString`、`Clamp16` | 避免 `strconv`/`fmt` 进固件 Flash |
 | `host/ioctl` | 单条命令 CLI | 支持 `serial://` 与 `udp://` |
-| `pkg/transport` | Go 侧统一传输层（`serial://` 与 `udp://`） | `edge/agent`、`host/{ioctl,gamepad}`、`preview` 共用 |
+| `pkg/transport` | Go 侧统一传输层（`serial://` 与 `udp://`） | `edge/agent`、`host/{ioctl,gamepad}` 共用 |
 | `host/desktop` | 唯一原生 Qt 桌面上位机（`dashboard_qt.py`）+ `autotune.py` | 拆分 `_tx_lock` + `_conn_gen`；异步建链/断连；UDP 整定自动抢占 `pc` 控制权 |
 | `host/bluetooth` | `btctl.py`：扫描/配置/rfcomm/`link-test` | 配置默认 dry-run，`--apply` 才写 |
 | `firmware/examples` | 单外设实机示例（含 `watchdog_dma`/`oled`/`oled_demo`/`bluetooth`/`servo_ps2` 等） | 不是生产入口；`scripts/build-examples.sh` |
@@ -814,7 +814,7 @@ Arcade 行 0/1/2/3/5/6（0 起）对应简化内容；行 4（0 起，物理第 
 | `firmware/internal/apprun/peripherals.go` `ApplyAction` | 主机舵机/云台/MPU 动作 | 动作在驱动帧后生效，定位覆盖安全中位 |
 | `firmware/internal/apprun/oled_ui.go` `Draw` & `apprun/runtime.go` `DisplayRunner` | 250ms 重绘/50ms DMA 启动/100ms 强断/5 次失败关闭 | 显示让位控制；缺失面板不拖垮主环 |
 | `firmware/comm/actuators.go` `steering`/`imu` | 车型能力检查（`HasSteeringServo`/`HasGimbal`/`HasIMU`） | 无对应外设先返回 `UNSUPPORTED`；`SetPID` 增益 `0..10000`；`SetPulse` µs 夹到标定范围 |
-| `pkg/transport` | 统一串口/UDP 传输层与请求匹配（供 `edge/agent`、`host/{ioctl,gamepad}`、`preview` 共用） | 透明支持 `serial://` 与 `udp://` 端点 |
+| `pkg/transport` | 统一串口/UDP 传输层与请求匹配（供 `edge/agent`、`host/{ioctl,gamepad}` 共用） | 透明支持 `serial://` 与 `udp://` 端点 |
 | `driver/motor/logic.go` `Direction/Duty` | TB6612 真值表/占空比 | `-1` 合法 1% 反转；越界 clamp；纯逻辑 host 测试 |
 | `driver/ps2/playstation.go` `ReadGamepadFast`/`ReadGamepad` | 单次 0x42 / 最多 5 次重试+重配 | 50ms 快路径不拖垮 10ms 环；示例/自检用稳健路径 |
 | `driver/sonar/hcsr04.go` `TryRead` | 单次消费回波 | 未就绪返回 false，不覆盖历史有效值 |

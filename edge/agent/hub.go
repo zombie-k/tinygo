@@ -240,7 +240,7 @@ func (h *Hub) SetVisionMode(next relay.VisionMode) error {
 	return nil
 }
 
-// SetOwner 切换控制权（兼容 autotune.py 与 preview -udp）：
+// SetOwner 切换控制权（兼容 autotune.py）：
 //   - OwnerVision：等价于切换至 VisionTrack；
 //   - OwnerPC：若当前在 TRACK，降级至 DETECT（无模型则 STREAM）并发送有序退权三帧。
 func (h *Hub) SetOwner(next relay.Owner) error {

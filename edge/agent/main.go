@@ -6,7 +6,7 @@
 //     （即使保持默认 -listen :9000，在无 PC 订阅时也自动保持零 JPEG 编码、零 UDP 发包）
 //   - 模式 B（树莓派中枢 + PC 远程控制/视觉渲染）：
 //     car-agent -port /dev/ttyUSB0 -listen :9000 [-vision ...]
-//     PC 上位机（dashboard_qt.py / ioctl / gamepad / preview）直接连 udp://<树莓派IP>:9000。
+//     PC 上位机（dashboard_qt.py / ioctl / gamepad）直接连 udp://<树莓派IP>:9000。
 package main
 
 import (
@@ -86,7 +86,7 @@ func run() error {
 	vision := flag.Bool("vision", false, "兼容开关：等价于 -vision-mode track（需 `-tags ort`）")
 	camera := flag.String("camera", "0", "摄像头设备号或 GStreamer 管道（开启视觉时使用）")
 	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270")
-	detectorKind := flag.String("detector", "auto", "检测器：auto / yolo / ultraface")
+	detectorKind := flag.String("detector", "auto", "检测器：auto / yolo / ultraface / yunet / scrfd / yolo26pose")
 	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径（stream 模式可留空 \"\" 仅图传）")
 	ortLib := flag.String("ort", detect.DefaultORTLib(), "libonnxruntime 路径")
 	trackMode := flag.String("track-mode", "gimbal", "视觉跟踪模式：chassis / gimbal / cascade")

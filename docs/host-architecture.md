@@ -19,7 +19,7 @@ flowchart LR
   end
 
   subgraph ModeB["模式 B：树莓派车端中枢 + PC 远程控制与渲染"]
-    PC_B["PC 上位机\ndashboard_qt / ioctl / preview"] <-- "udp://<pi-ip>:9000\npkg/relay 单端口双工" --> PI_B["树莓派 edge/agent\n串口独占 + 控制权仲裁 + 可选视觉插件"]
+    PC_B["PC 上位机\ndashboard_qt / ioctl / gamepad"] <-- "udp://<pi-ip>:9000\npkg/relay 单端口双工" --> PI_B["树莓派 edge/agent\n串口独占 + 控制权仲裁 + 可选视觉插件"]
     PI_B -- "serial:///dev/ttyUSB0" --> STM32_B["STM32\nakeman/arcade/tt/follow"]
   end
 ```
@@ -79,7 +79,7 @@ Offset  Size  Field         说明
 
 ### 2.4 动态订阅机制（免写死 PC IP）
 - PC 连接 `udp://<树莓派IP>:9000` 后，客户端自动每 `1s` 发一次 `AGENT_CMD({"op":"subscribe","want_video":true/false})`；
-- `ioctl`/`gamepad` 默认 `want_video=false`（只收轻量 `PROTO_RX`，零视频带宽）；`dashboard_qt.py` / `preview -udp` 自动设 `want_video=true`；
+- `ioctl`/`gamepad` 默认 `want_video=false`（只收轻量 `PROTO_RX`，零视频带宽）；`dashboard_qt.py` 自动设 `want_video=true`（含 5 点/17 点关键点叠加渲染）；
 - 树莓派记录来包地址，若 `3.5s` 未收到心跳自动过期删除；所有视频订阅者退出后：`STREAM` 跳过 JPEG 编码、`DETECT` 同时跳过 ONNX 推理与 JPEG 编码、`TRACK` 保持本地闭环控车并跳过 JPEG 编码（模式 C 零视频开销）。
 
 ---
@@ -128,7 +128,7 @@ stateDiagram-v2
 | :--- | :--- | :--- | :--- |
 | **`pkg/protocol/`** | Go | STM32 底层串口帧、命令、枚举、24B 遥测与全部请求帧构造单一真相源（`schema.json`） | — |
 | **`pkg/relay/`** | Go | 跨固件中继模式 UDP 14B 分片重组、多通道复用、`MEDIA_FRAME` 与中枢信令 | `udp://` |
-| **`pkg/transport/`** | Go | Go 侧纯统一传输层（含 `ParseEndpoint`，供 `edge/agent`、`host/{ioctl,gamepad}`、`vision/follow/cmd/preview` 共用） | `serial://` / `udp://` |
+| **`pkg/transport/`** | Go | Go 侧纯统一传输层（含 `ParseEndpoint`，供 `edge/agent`、`host/{ioctl,gamepad}` 共用） | `serial://` / `udp://` |
 | **`edge/agent/`** | Go | 树莓派边缘车端中枢（模式 C 独立运行 & 模式 B 中继+视觉插件） | 串口 → STM32；UDP → PC |
 | **`host/ioctl/`** | Go | 单命令 CLI 调试工具 | `serial://` / `udp://` |
 | **`host/gamepad/`** | Go | Switch/Xbox 手柄 20Hz 驾驶工具 | `serial://` / `udp://` |
@@ -191,13 +191,10 @@ go run -tags ort ./edge/agent \
 
 **PC 侧（任选以下工具，流程与直连串口完全一致）**：
 ```bash
-# 1) 原生 Qt 地面站（同时看实时渲染画面、切控制权、调 Kp/Kd、控底盘与示波器）
+# 1) 原生 Qt 地面站（实时渲染画面 + 5/17 关键点骨架、切三态/控制权、调 Kp/Kd、控底盘与示波器）
 python3 host/desktop/main.py --port udp://<树莓派IP>:9000
 
-# 2) 轻量 OpenCV 远程预览窗口（+ 可选 3D 仿真桥接）
-go run -tags ort ./vision/follow/cmd/preview -udp udp://<树莓派IP>:9000
-
-# 3) 命令行单条指令 / 手柄（自动走 UDP 透传）
+# 2) 命令行单条指令 / 手柄（自动走 UDP 透传）
 go run ./host/ioctl -port udp://<树莓派IP>:9000 status
 go run ./host/gamepad -port udp://<树莓派IP>:9000
 ```

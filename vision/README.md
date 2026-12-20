@@ -14,7 +14,7 @@
 | `capture/`                                                   | 无 / `ort` | 通用 `Slot[T]` / 三缓冲 `FrameSlot`、旋转与 OpenCV 采图（`camera_cv.go`） |
 | [`follow/`](follow/README.md)                                | 无         | 纯 Go 控制核心（零 OpenCV/串口）：三模式（`chassis`/`gimbal`/`cascade`）、三层防抖、5点瞳距/17点双肩估距与举手暂停、节拍器 |
 | `follow/bridge/`                                             | 无         | PC 调试用 WebSocket/SSE/JSON 3D 桥接服务                     |
-| [`follow/cmd/preview/`](follow/cmd/preview/README.md)        | `ort`      | Ubuntu PC 可视化调试入口（录像/相机/5点与17点骨架叠加/可选 `-port`/`-udp`/`-ws`） |
+| [`follow/cmd/preview/`](follow/cmd/preview/README.md)        | `ort`      | Ubuntu PC 纯本地离线可视化调试入口（录像/相机/5点与17点骨架叠加/可选 `-ws` 3D 桥接） |
 | `follow/cmd/simstep/`                                        | 无         | 纯 Go NDJSON 单一真相源仿真步进 CLI                          |
 | [`sim/`](sim/README.md)                                      | —          | Python（`sim_core.py`/`sim3d.py`）与浏览器（`sim3d.html`）3D 闭环仿真器 |
 

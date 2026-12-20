@@ -312,10 +312,7 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 			if hub.VisionMode() != relay.VisionDetect {
 				continue
 			}
-			outBoxes := make([]relay.VisionBox, len(boxes))
-			for i, b := range boxes {
-				outBoxes[i] = relay.VisionBox{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
-			}
+			outBoxes := toVisionBoxes(boxes)
 			jpegBytes := encodeRawFrameJPEG(raw, quality)
 			if hub.VisionMode() != relay.VisionDetect {
 				continue
@@ -369,10 +366,7 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 			if hub.VisionMode() != relay.VisionTrack {
 				continue
 			}
-			outBoxes := make([]relay.VisionBox, len(boxes))
-			for i, b := range boxes {
-				outBoxes[i] = relay.VisionBox{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: b.Score}
-			}
+			outBoxes := toVisionBoxes(boxes)
 			hDZ, vDZ := curParams.EffectiveDeadzone()
 			hub.PublishMedia(relay.MediaFrame{
 				Meta: relay.FrameMeta{
@@ -380,25 +374,19 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 					Owner:       hub.Owner(),
 					Telemetry:   hub.TelemetrySnapshot(),
 					Vision: &relay.VisionMeta{
-						VisionMode:    string(relay.VisionTrack),
-						Detector:      v.detectorName,
-						TrackMode:     string(curMode),
-						State:         dec.State,
-						FrameW:        raw.W,
-						FrameH:        raw.H,
-						FPS:           fps,
-						InferMs:       inferMs,
-						Boxes:         outBoxes,
-						HasSelected:   dec.HasSelected,
-						SelectedIndex: dec.SelectedIndex,
-						RawBox: relay.VisionBox{
-							X: dec.RawSelected.X, Y: dec.RawSelected.Y,
-							W: dec.RawSelected.W, H: dec.RawSelected.H, Score: dec.RawSelected.Score,
-						},
-						SelectedBox: relay.VisionBox{
-							X: dec.Selected.X, Y: dec.Selected.Y,
-							W: dec.Selected.W, H: dec.Selected.H, Score: dec.Selected.Score,
-						},
+						VisionMode:     string(relay.VisionTrack),
+						Detector:       v.detectorName,
+						TrackMode:      string(curMode),
+						State:          dec.State,
+						FrameW:         raw.W,
+						FrameH:         raw.H,
+						FPS:            fps,
+						InferMs:        inferMs,
+						Boxes:          outBoxes,
+						HasSelected:    dec.HasSelected,
+						SelectedIndex:  dec.SelectedIndex,
+						RawBox:         toVisionBoxPlain(dec.RawSelected),
+						SelectedBox:    toVisionBoxPlain(dec.Selected),
 						TrackLocked:    dec.TrackLocked,
 						HorizErr:       dec.HorizErr,
 						VertErr:        dec.VertErr,
@@ -423,6 +411,55 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		}
 	}
 	return nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func finiteOrZero(v float64) float64 {
+	if isFinite(v) {
+		return v
+	}
+	return 0
+}
+
+func toVisionBoxPlain(b detect.Box) relay.VisionBox {
+	return relay.VisionBox{
+		X:     finiteOrZero(b.X),
+		Y:     finiteOrZero(b.Y),
+		W:     finiteOrZero(b.W),
+		H:     finiteOrZero(b.H),
+		Score: finiteOrZero(b.Score),
+	}
+}
+
+// toVisionBoxes 将检测框与可选关键点转换为线缆格式，并原地清洗非有限值为 [0, 0, 0]，
+// 既保 5/17 点索引不偏移，又避免 encoding/json 因 NaN/Inf 报错导致整帧静默丢弃。
+func toVisionBoxes(boxes []detect.Box) []relay.VisionBox {
+	if len(boxes) == 0 {
+		return nil
+	}
+	out := make([]relay.VisionBox, len(boxes))
+	for i, b := range boxes {
+		vb := toVisionBoxPlain(b)
+		if len(b.Keypoints) > 0 {
+			kps := make([][3]float64, len(b.Keypoints))
+			for j, kp := range b.Keypoints {
+				if isFinite(kp.X) && isFinite(kp.Y) && isFinite(kp.Conf) {
+					rx := math.Round(kp.X*10) / 10
+					ry := math.Round(kp.Y*10) / 10
+					rc := math.Round(kp.Conf*1000) / 1000
+					if isFinite(rx) && isFinite(ry) && isFinite(rc) {
+						kps[j] = [3]float64{rx, ry, rc}
+					}
+				}
+			}
+			vb.Keypoints = kps
+		}
+		out[i] = vb
+	}
+	return out
 }
 
 func encodeRawFrameJPEG(raw detect.RawFrame, quality int) []byte {

@@ -56,7 +56,7 @@
 | `firmware/driver/dwt` | Cortex-M DWT 周期计数 | `device/arm`、`machine` |
 | `pkg/protocol` | 帧编解码、CRC-8、命令常量、16 字节遥测、SPSC mailbox | 纯包 |
 | `pkg/textfmt` |`Itoa` / `AppendItoa` 与零分配 | 纯标准库 |
-| `pkg/transport` | 统一传输层（`serial://` 与 `udp://`），供 `edge/agent`、`host/{ioctl,gamepad}`、`vision/follow/cmd/preview` 共用 | `pkg/protocol`、`pkg/relay`、串口库 |
+| `pkg/transport` | 统一传输层（`serial://` 与 `udp://`），供 `edge/agent`、`host/{ioctl,gamepad}` 共用 | `pkg/protocol`、`pkg/relay`、串口库 |
 | `edge/agent` | 树莓派边缘车端中枢（模式 C 独跑 / 模式 B UDP 中继 + 可选 `-tags ort` 视觉插件） | `pkg/{protocol,relay,transport}`、`vision/*` |
 
 依赖方向（简化）：

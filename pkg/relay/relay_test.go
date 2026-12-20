@@ -161,4 +161,100 @@ func TestJSONWireContract(t *testing.T) {
 			t.Fatalf("AgentRsp missing json key %q in %s", k, string(rspRaw))
 		}
 	}
+
+	boxNoKP, err := json.Marshal(VisionBox{X: 10, Y: 20, W: 30, H: 40, Score: 0.9})
+	if err != nil {
+		t.Fatalf("marshal VisionBox without keypoints: %v", err)
+	}
+	if bytes.Contains(boxNoKP, []byte(`"keypoints"`)) {
+		t.Fatalf("VisionBox with nil keypoints must omit json key, got %s", string(boxNoKP))
+	}
+
+	boxWithKP, err := json.Marshal(VisionBox{
+		X: 10, Y: 20, W: 30, H: 40, Score: 0.9,
+		Keypoints: [][3]float64{{15.5, 25.2, 0.951}},
+	})
+	if err != nil {
+		t.Fatalf("marshal VisionBox with keypoints: %v", err)
+	}
+	var boxMap map[string]any
+	if err := json.Unmarshal(boxWithKP, &boxMap); err != nil {
+		t.Fatalf("unmarshal VisionBox: %v", err)
+	}
+	for _, k := range []string{"x", "y", "w", "h", "score", "keypoints"} {
+		if _, ok := boxMap[k]; !ok {
+			t.Fatalf("VisionBox missing json key %q in %s", k, string(boxWithKP))
+		}
+	}
+}
+
+func TestMediaFrameKeypointsRoundtripAndOmitEmpty(t *testing.T) {
+	face5 := [][3]float64{
+		{100.5, 80.2, 0.951},
+		{140.5, 80.4, 0.951},
+		{120.1, 102.3, 0.951},
+		{105.0, 125.6, 0.951},
+		{136.2, 125.8, 0.951},
+	}
+	pose17 := make([][3]float64, 17)
+	for i := range pose17 {
+		pose17[i] = [3]float64{float64(200 + i*5), float64(100 + i*8), 0.85}
+	}
+
+	in := MediaFrame{
+		Meta: FrameMeta{
+			TimestampMs: 1733480000456,
+			Owner:       OwnerPC,
+			Vision: &VisionMeta{
+				VisionMode: string(VisionDetect), Detector: "yolo26pose", State: "DETECT",
+				FrameW: 640, FrameH: 480,
+				Boxes: []VisionBox{
+					{X: 80, Y: 60, W: 80, H: 90, Score: 0.95, Keypoints: face5},
+					{X: 190, Y: 90, W: 120, H: 260, Score: 0.88, Keypoints: pose17},
+					{X: 10, Y: 10, W: 40, H: 40, Score: 0.72},
+				},
+			},
+		},
+		JPEG: []byte{0xFF, 0xD8, 0xFF, 0xD9},
+	}
+	raw, err := EncodeMediaFrame(in)
+	if err != nil {
+		t.Fatalf("EncodeMediaFrame: %v", err)
+	}
+	out, err := DecodeMediaFrame(raw)
+	if err != nil {
+		t.Fatalf("DecodeMediaFrame: %v", err)
+	}
+	if out.Meta.Vision == nil || len(out.Meta.Vision.Boxes) != 3 {
+		t.Fatalf("unexpected boxes: %+v", out.Meta.Vision)
+	}
+	if len(out.Meta.Vision.Boxes[0].Keypoints) != 5 || out.Meta.Vision.Boxes[0].Keypoints[2] != face5[2] {
+		t.Fatalf("face5 keypoints mismatch: %+v", out.Meta.Vision.Boxes[0].Keypoints)
+	}
+	if len(out.Meta.Vision.Boxes[1].Keypoints) != 17 || out.Meta.Vision.Boxes[1].Keypoints[16] != pose17[16] {
+		t.Fatalf("pose17 keypoints mismatch: %+v", out.Meta.Vision.Boxes[1].Keypoints)
+	}
+	if out.Meta.Vision.Boxes[2].Keypoints != nil {
+		t.Fatalf("expected nil keypoints on box 2, got %+v", out.Meta.Vision.Boxes[2].Keypoints)
+	}
+
+	// 无关键点帧的线缆 JSON 不得包含 "keypoints" 键（零增量开销）
+	plain := MediaFrame{
+		Meta: FrameMeta{
+			TimestampMs: 1733480000789,
+			Owner:       OwnerPC,
+			Vision: &VisionMeta{
+				VisionMode: string(VisionDetect), Detector: "yolo", State: "DETECT",
+				FrameW: 640, FrameH: 480,
+				Boxes: []VisionBox{{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}},
+			},
+		},
+	}
+	plainRaw, err := EncodeMediaFrame(plain)
+	if err != nil {
+		t.Fatalf("EncodeMediaFrame plain: %v", err)
+	}
+	if bytes.Contains(plainRaw[4:], []byte(`"keypoints"`)) {
+		t.Fatalf("plain frame must omit keypoints key, got %s", string(plainRaw[4:]))
+	}
 }

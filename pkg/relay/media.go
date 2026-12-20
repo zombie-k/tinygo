@@ -8,13 +8,15 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// VisionBox 是检测框（像素坐标）。
+// VisionBox 是检测框（像素坐标）；Keypoints 可选，每项为 [x, y, conf]（原图像素坐标与单点置信度）。
+// 无关键点模型保持 nil + omitempty，零额外线缆开销。
 type VisionBox struct {
-	X     float64 `json:"x"`
-	Y     float64 `json:"y"`
-	W     float64 `json:"w"`
-	H     float64 `json:"h"`
-	Score float64 `json:"score"`
+	X         float64      `json:"x"`
+	Y         float64      `json:"y"`
+	W         float64      `json:"w"`
+	H         float64      `json:"h"`
+	Score     float64      `json:"score"`
+	Keypoints [][3]float64 `json:"keypoints,omitempty"`
 }
 
 // VisionMeta 是视觉插件本帧的检测结果与算法期望输出（Setpoint；非视觉固件时 FrameMeta.Vision 为 nil）。
