@@ -5,7 +5,7 @@
 - **核心入口**：
   - 树莓派生产车端中枢：`edge/agent`（`-tags ort -vision-mode stream|detect|track`，旧参数 `-vision` 等价于 `track`；支持无模型纯图传、仅检测不控车、模式 C 独跑 / 模式 B UDP 中继与三态热切、有序退权及 Fail-Closed 遥测看门狗，详见 [`host-architecture.md`](host-architecture.md)）
   - STM32 固件：**直接刷入 `firmware/app/arcade` 或 `firmware/app/akeman` 即可运行视觉跟随**（两套固件均默认启用 `CAP_GIMBAL` 与 `MODE_OFFBOARD` 防撞门控，共用 `apprun.App.Run`、2.5s IWDG、`targets/bluepill-4k.json`，不再维护独立 `firmware/app/follow`）
-  - PC 可视化调试：`vision/follow/cmd/preview`（无串口预览 / `-port` 直连 / `-udp` 远程 / `-ws :8765` 3D 桥接 / 5 点与 17 点骨架叠加）
+  - PC 可视化调试：[`vision/follow/cmd/preview`](../vision/follow/cmd/preview/README.md)（无串口预览 / `-port` 直连 / `-udp` 远程拉流 / `-ws :8765` 3D 桥接 / 5 点与 17 点骨架叠加；全部参数、联调步骤与 HUD 图例见该手册）
   - 纯 Go 步进器 & 3D 仿真：`vision/follow/cmd/simstep`、`vision/sim/{sim3d.py,sim3d.html}`
 
 ---
@@ -63,7 +63,9 @@ mv yolo26n-pose.onnx vision/models/yolo26/yolo26n-pose-320.onnx
 
 ### 3.1 `UpdateDebug` 桥接协议与 `cmd/preview`
 
-`vision/follow/bridge/server.go`（纯 Go 零依赖，上限 32 订阅者）随 `cmd/preview -ws :8765` 提供 `/ws`（WebSocket，供 `sim3d.html`）、`/events`（2s 保活 SSE，供 `sim3d.py`）与 `/state`（JSON 快照），同步广播 `cmd`（`throttle`/`turn`/`pitch`/`yaw`）、`decision`（`IDLE`/`TRACK`/`PAUSED`/`VETO`/`HOLD`/`RETURN`、IoU 锁、双路估距、上下沿裁切标志）与 `boxes`/`params`，慢消费者自动丢旧帧不阻塞推理。`overlay.go` 会自动绘制 5 点人脸关键点、COCO-17 骨架连线及举手暂停后的 `[PAUSED]` 状态高亮。
+`vision/follow/bridge/server.go`（纯 Go 零依赖，上限 32 订阅者）随 `cmd/preview -ws :8765` 提供 `/ws`（WebSocket，供 `sim3d.html`）、`/events`（2s 保活 SSE，供 `sim3d.py`）与 `/state`（JSON 快照），同步广播 `cmd`（`throttle`/`turn`/`pitch`/`yaw`）、`decision`（`IDLE`/`TRACK`/`PAUSED`/`VETO`/`HOLD`/`RETURN`/`SCAN`、IoU 锁、双路估距、上下沿裁切标志）与 `boxes`/`params`，慢消费者自动丢旧帧不阻塞推理。`overlay.go` 会自动绘制 5 点人脸关键点、COCO-17 骨架连线及举手暂停后的 `[PAUSED]` 状态高亮。
+
+> `cmd/preview` 的全量启动参数、串口直连、UDP 远程拉流（与 `edge/agent` 三态联动）、快捷键、HUD 颜色/状态图例与排障速查统一维护在 [`vision/follow/cmd/preview/README.md`](../vision/follow/cmd/preview/README.md)，此处仅列常用命令速览。
 
 ```bash
 # 1) 无 CGo 纯 Go 单测（覆盖全部 5 插件 + 关键点估距 + 举手暂停单测）
@@ -141,9 +143,9 @@ OV5647 在 Bookworm 下无需改 Go 代码，用以下任一方式启动 `edge/a
 
 ```bash
 # 方式 1：libcamera 兼容包装
-libcamerify go run -tags ort ./edge/agent -port /dev/serial0 -vision -camera 0 -model vision/models/yunet/face_detection_yunet_2026may.onnx
+libcamerify go run -tags ort ./edge/agent -port /dev/serial0 -vision-mode track -camera 0 -model vision/models/yunet/face_detection_yunet_2026may.onnx
 # 方式 2：GStreamer libcamerasrc 管道（需 OpenCV 带 GStreamer）
-go run -tags ort ./edge/agent -port /dev/serial0 -vision \
+go run -tags ort ./edge/agent -port /dev/serial0 -vision-mode track \
   -camera "libcamerasrc ! video/x-raw,width=640,height=480,framerate=15/1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1" \
   -model vision/models/yolo26/yolo26n-pose-320.onnx
 ```

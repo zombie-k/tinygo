@@ -25,9 +25,9 @@
 # 纯 Go 单测与竞态检查（无需 OpenCV / ORT）
 go test -race -count=1 ./vision/detect/... ./vision/follow/...
 
-# PC 可视化预览
+# PC 可视化预览（全量参数、串口直连、UDP 远程拉流、3D 桥接与 HUD 图例见 cmd/preview/README.md）
 go run -tags ort ./vision/follow/cmd/preview -camera 0 \
   -model vision/models/yolo/yolov8n-320.onnx -track-mode cascade
 ```
 
-> 检测器插件在 `vision/detect/`，采图与三缓冲在 `vision/capture/`，ONNX 权重在 `vision/models/`。
+> 完整 `cmd/preview` 权威手册（20 个启动参数、四种运行模式、快捷键与排障表）：[`cmd/preview/README.md`](cmd/preview/README.md)。检测器插件在 `vision/detect/`，采图与三缓冲在 `vision/capture/`，ONNX 权重在 `vision/models/`。
