@@ -423,21 +423,21 @@ class TestDesktopUIHelpers(unittest.TestCase):
         lvl, _, drive_ok, tune_ok = permission_state(make_snap())
         self.assertEqual((lvl, drive_ok, tune_ok), ("ok", True, True))
 
-        # 3. UDP OwnerVision / TRACK -> 锁定 PC 驾驶，drive_ok=False
+        # 3. UDP OwnerVision / TRACK -> 锁定 PC 驾驶与调参写命令，与 Hub isReadOnlyFrame 白名单一致
         lvl, txt, drive_ok, tune_ok = permission_state(make_snap(
             is_udp=True,
             agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
         ))
-        self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, True))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, False))
         self.assertIn("VISION", txt)
 
-        # 4. Failsafe 优先级高于 OwnerVision
+        # 4. Failsafe 优先级高于 OwnerVision；视觉接管期间调参写命令仍拒绝
         lvl, txt, drive_ok, tune_ok = permission_state(make_snap(
             is_udp=True,
             agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
             telemetry={"armed": False, "failsafe": True},
         ))
-        self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, True))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, False))
         self.assertIn("FAILSAFE", txt)
 
         # 5. UDP PC 接管（DETECT）恢复正常 PERM_DRIVE

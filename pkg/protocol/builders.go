@@ -145,8 +145,8 @@ func ResetYawFrame(seq uint8) Frame {
 	return NewFrame(TYPE_REQ, DEV_IMU, CMD_IMU_RESET_YAW, seq, nil)
 }
 
-// ServoAngleFrame 构造舵机角度请求：ch0 = Steering.SetAngle（转向/云台俯仰），
-// ch1 = Sonar.SetServoAngle（声呐扫描舵机）；角度 0..180。
+// ServoAngleFrame 构造舵机角度请求：ch0 = Steering.SetAngle（仅 ch0 转向舵机），
+// ch1 = Sonar.SetServoAngle（声呐扫描舵机）；角度 0..180。二维云台统一走 GimbalFrame（0x04）。
 func ServoAngleFrame(seq, ch, angle uint8) (Frame, error) {
 	if angle > 180 {
 		return Frame{}, ErrAngleOutOfRange
@@ -161,12 +161,8 @@ func ServoAngleFrame(seq, ch, angle uint8) (Frame, error) {
 	}
 }
 
-// PitchFrame 将俯仰角饱和夹紧到 0..180° 后构造单轴俯仰帧（DEV_STEERING / CMD_STEERING_ANGLE）。
-func PitchFrame(seq uint8, pitch int) Frame {
-	return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_ANGLE, seq, []byte{clampAngleDeg(pitch)})
-}
-
-// GimbalFrame 将俯仰与水平角饱和夹紧到 0..180° 后构造双轴云台原子帧（CMD_STEERING_GIMBAL）。
+// GimbalFrame 将俯仰与水平角饱和夹紧到 0..180° 后构造双轴云台原子帧（CMD_STEERING_GIMBAL / 0x04）。
+// CMD_STEERING_ANGLE（0x01）仅用于 ch0 转向舵机，不得用于云台俯仰。
 func GimbalFrame(seq uint8, pitch, yaw int) Frame {
 	return NewFrame(TYPE_REQ, DEV_STEERING, CMD_STEERING_GIMBAL, seq, []byte{clampAngleDeg(pitch), clampAngleDeg(yaw)})
 }

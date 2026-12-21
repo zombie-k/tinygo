@@ -20,7 +20,8 @@ import (
 //       - 快内环（云台 Yaw，默认 80°/s）：直接追图像水平误差 horizErr，目标高速横穿不丢视野；
 //       - 慢外环（底盘 Turn）：不直接追 horizErr（防双执行器打架/画龙），而是追踪云台相对
 //         车头的偏航角 yawOffsetDeg = (yawF - ForwardYaw) * YawSign，把车头平稳拉回正对目标；
-//       - 安全联动：云台偏角超过 ChassisTurnOnlyYawDeg（默认 35°）时油门归零先原地转正，
+//       - 安全联动：云台偏角超过 ChassisTurnOnlyYawDeg（默认 35°）时油门归零先转正
+//         （akeman 在 MODE_OFFBOARD 下零油门纯转向由固件自动切后轮差速原地转），
 //         中等偏角按 cos(yawOffsetDeg) 衰减油门，保护前向固定超声/IR 始终对准行进方向。
 //
 // 关键点增强（仅当检测框附带 Keypoints 时自动生效，无关键点模型零开销）：
@@ -810,8 +811,9 @@ func (tr *Tracker) cascadeChassisTurn(yawOffsetDeg, seenDt float64) (turn int8, 
 }
 
 // scaleThrottleForYaw 在串级模式下按云台偏角对前进油门做安全衰减：
-//   - ChassisTurnOnlyYawDeg > 0 且 |yawOffsetDeg| >= ChassisTurnOnlyYawDeg（默认 35°）：油门置 0，先原地转正车头（仅差速车适用）；
-//   - ChassisTurnOnlyYawDeg <= 0（阿克曼/akeman 车型推荐）：禁用零油门原地转，避免零油门打方向死锁，仅做余弦衰减；
+//   - ChassisTurnOnlyYawDeg > 0 且 |yawOffsetDeg| >= ChassisTurnOnlyYawDeg（默认 35°）：油门置 0，先转正车头；
+//     akeman 在 MODE_OFFBOARD 下零油门纯转向已由固件自动切后轮差速原地转；
+//   - ChassisTurnOnlyYawDeg <= 0：禁用零油门转正，仅做余弦衰减；
 //   - ChassisYawDeadzoneDeg < |yawOffsetDeg| < 35°：按 cos(yawOffsetDeg) 平滑衰减。
 func scaleThrottleForYaw(p Params, th int8, yawOffsetDeg float64) int8 {
 	if th <= 0 {

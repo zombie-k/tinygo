@@ -157,10 +157,39 @@ class DashboardQtOffscreenTest(unittest.TestCase):
         self.win._refresh()
         self.assertFalse(self.win.drive_controls.isEnabled())
         self.assertFalse(self.win.gimbal_controls.isEnabled())
+        self.assertFalse(self.win.steer_controls.isEnabled())
+        self.assertFalse(self.win.sonar_controls.isEnabled())
+        self.assertFalse(self.win.sl_lvl.isEnabled())
+        self.assertFalse(self.win.sp_lvl.isEnabled())
+        self.assertFalse(self.win.btn_pid_heading.isEnabled())
+        self.assertFalse(self.win.btn_pid_line.isEnabled())
+        self.assertFalse(self.win.btn_pid_speed.isEnabled())
+        self.assertFalse(self.win.grp_enc.isEnabled())
         self.assertFalse(self.win.btn_link.isEnabled())
         self.assertFalse(self.win.btn_arm.isEnabled())
         self.assertTrue(all(not b.isEnabled() for b in self.win._mode_btns.values()))
         self.assertIn("视觉追踪接管", self.win.gimbal_controls.toolTip())
+
+    def test_chassis_track_mode_disables_yaw_pd_knobs(self) -> None:
+        self.assertTrue(self.win.sp_ykp.isEnabled())
+        self.assertTrue(self.win.sp_ykd.isEnabled())
+        self.win.cmb_tmode.setCurrentText("chassis")
+        self._app.processEvents()
+        self.assertFalse(self.win.sp_ykp.isEnabled())
+        self.assertFalse(self.win.sp_ykd.isEnabled())
+        self.assertIn("TurnGain", self.win.sp_ykp.toolTip())
+        self.assertIn("gimbal/cascade", self.win.sp_ykp.toolTip())
+        self.win.cmb_tmode.setCurrentText("cascade")
+        self._app.processEvents()
+        self.assertTrue(self.win.sp_ykp.isEnabled())
+        self.assertTrue(self.win.sp_ykd.isEnabled())
+
+    def test_steer_and_tune_mirror_labels(self) -> None:
+        self.win._refresh()
+        self.assertIn("最近下发命令", self.win.steer_controls.toolTip())
+        self.assertIn("24B 遥测无独立 ch0 回读", self.win.steer_controls.toolTip())
+        self.assertIn("上位机本机镜像", self.win.lbl_tune_mirror.text())
+        self.assertIn("未从车端回读", self.win.lbl_tune_mirror.text())
 
 
 if __name__ == "__main__":

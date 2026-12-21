@@ -453,6 +453,8 @@ class TabsBuilderMixin:
         # ---- 子页 A：固件 PID 与 Auto-Tune
         pg_fw, flay = self._make_page((0, 2, 0, 0), spacing=6)
         grp = QtWidgets.QGroupBox("三套固件 PID（整数定点，RAM 生效，断电恢复 config.go 默认值）")
+        self.lbl_tune_mirror = self._hint("PID / MaxPulses / Heading 为上位机本机镜像（未从车端回读）")
+        flay.addWidget(self.lbl_tune_mirror)
         pg = QtWidgets.QGridLayout(grp)
         pg.setVerticalSpacing(8)
         for c, t in enumerate(("控制环", "Kp", "Ki", "Kd / 死区(0.01°)", "")):
@@ -539,6 +541,7 @@ class TabsBuilderMixin:
         self.cmb_tmode.addItems(["gimbal", "cascade", "chassis"])
         self.sp_ykp = self._make_dspin(0, 200, 65.0)
         self.sp_ykd = self._make_dspin(0, 100, 14.0)
+        self.cmb_tmode.currentTextChanged.connect(self._sync_yaw_pd_knobs)
         self.sp_pkp = self._make_dspin(0, 200, 50.0)
         self.sp_pkd = self._make_dspin(0, 100, 10.0)
         self.btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
@@ -581,7 +584,18 @@ class TabsBuilderMixin:
         vlay.addWidget(grp_v)
         vlay.addStretch(1)
         self.stack_tune.addWidget(pg_vis)
+        self._sync_yaw_pd_knobs()
         return page
+
+    def _sync_yaw_pd_knobs(self, _text: str = "") -> None:
+        chassis = self.cmb_tmode.currentText() == "chassis"
+        tip = (
+            "chassis 转向使用 TurnGain/TurnKd，当前旋钮仅在 gimbal/cascade 下生效"
+            if chassis else ""
+        )
+        for w in (self.sp_ykp, self.sp_ykd):
+            w.setEnabled(not chassis)
+            w.setToolTip(tip)
 
     # ------------------------------------------------------------------ Tab 4：协议日志
     def _build_tab_log(self) -> QtWidgets.QWidget:

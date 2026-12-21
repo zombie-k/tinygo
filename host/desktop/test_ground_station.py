@@ -105,6 +105,14 @@ class GroundStationTest(unittest.TestCase):
         self.assertIn("HeadingHoldKi:               35,", snip)
         self.assertIn("LineKp:                      280,", snip)
         self.assertIn("LineKd:                      650,", snip)
+        # Demo fw_caps=0x01FF 含 CAP_STEER_SERVO → akeman 冷字段
+        self.assertIn("HeadingHoldMaxTurn:          25,", snip)
+        self.assertIn("SlewLimit:       25,", snip)
+
+        self.gs.fw_caps = 0x01FE  # arcade：无 CAP_STEER_SERVO
+        snip_ar = self.gs.build_go_config_snippet()
+        self.assertIn("HeadingHoldMaxTurn:          15,", snip_ar)
+        self.assertIn("SlewLimit:       30,", snip_ar)
 
     def test_steering_pulse_center_and_monotonic_log_seq(self):
         self.gs.set_steering_pulse(1850)
@@ -179,6 +187,7 @@ class GroundStationTest(unittest.TestCase):
         snap = self.gs.snapshot()
         self.assertEqual(snap["steer_angle"], 95)
         self.assertEqual(snap["sonar_angle"], 85)
+        self.assertEqual(snap["telemetry"]["gimbal_yaw_deg"], 108)
         self.assertTrue(snap["telemetry"]["has_gimbal_yaw"])
         self.assertTrue(snap["telemetry"]["steer_ackermann"])
 
@@ -363,7 +372,7 @@ class GroundStationTest(unittest.TestCase):
             is_udp=True,
             agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
         ))
-        self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, True))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, False))
         self.assertIn("切回 PC", txt)
 
         # 3. OwnerVision + RC + Armed：tune_ok 必须为 False（遵循 !armed || offboard）

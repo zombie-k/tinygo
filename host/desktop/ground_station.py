@@ -99,7 +99,7 @@ class TelemetrySnapshot:
             ir_mask=tel["ir"],
             line_mask=tel["line"],
             yaw_deg=tel["yaw"] / 100.0,
-            gimbal_yaw_deg=tel["yaw_deg"],
+            gimbal_yaw_deg=tel["gimbal_yaw"],
             **{k: tel[k] for k in _PROTO_SAME_KEYS},
         )
 
@@ -687,6 +687,18 @@ class GroundStation:
         self.set_closed_loop(True)
         return True
 
+    def _export_cold_fields(self) -> Tuple[int, int]:
+        """按 fw_caps 选择导出用的车型冷字段：(HeadingHoldMaxTurn, SlewLimit)。
+
+        含 CAP_STEER_SERVO 视为 akeman（25/25）；否则视为 arcade（15/30）。
+        fw_caps 未知时按全外设兼容，走 akeman 默认。
+        """
+        caps = self.fw_caps
+        steer = True if caps is None else bool(int(caps) & proto.CAP_STEER_SERVO)
+        if steer:
+            return 25, 25
+        return 15, 30
+
     def build_go_config_snippet(self) -> str:
         with self._lock:
             hkp, hki, hdb = self.heading_pi
@@ -695,16 +707,23 @@ class GroundStation:
             ml, mr = self.max_pulses
             cl_enabled = self.closed_loop
             auto_snip = self.autotune_result.get("go_snippet") if self.autotune_result else None
+            max_turn, slew = self._export_cold_fields()
         header = (
             f"HeadingHoldKp:               {hkp},\n"
             f"HeadingHoldKi:               {hki},\n"
             f"HeadingHoldDeadbandCentiDeg: {hdb},\n"
-            "HeadingHoldMaxTurn:          25,\n\n"
+            f"HeadingHoldMaxTurn:          {max_turn},\n\n"
             f"LineKp:                      {lkp},\n"
             f"LineKi:                      {lki},\n"
             f"LineKd:                      {lkd},\n\n"
         )
-        return header + (auto_snip or autotune.format_speed_config(ml, mr, kp, ki, kd, enabled=cl_enabled))
+        speed = auto_snip or autotune.format_speed_config(
+            ml, mr, kp, ki, kd, enabled=cl_enabled, slew_limit=slew
+        )
+        if auto_snip:
+            speed = speed.replace("SlewLimit:       30,", f"SlewLimit:       {slew},")
+            speed = speed.replace("SlewLimit:       25,", f"SlewLimit:       {slew},")
+        return header + speed
 
     def export_csv(self, out_path: str) -> int:
         with self._lock:

@@ -199,11 +199,11 @@ def decode_telemetry(payload: bytes):
         "pwm_l": 0,
         "pwm_r": 0,
         "pitch_deg": ANGLE_INVALID,
-        "yaw_deg": ANGLE_INVALID,
+        "gimbal_yaw": ANGLE_INVALID,
         "sonar_deg": ANGLE_INVALID,
     }
     if len(payload) == TELEMETRY_LEN:
-        fs_reason, level, flags2, pwm_l, pwm_r, pitch_deg, yaw_deg, sonar_deg = struct.unpack_from(
+        fs_reason, level, flags2, pwm_l, pwm_r, pitch_deg, gimbal_yaw, sonar_deg = struct.unpack_from(
             ">BBBbbBBB", payload, TELEMETRY_V1_LEN
         )
         out.update(
@@ -215,7 +215,7 @@ def decode_telemetry(payload: bytes):
                 "pwm_l": pwm_l,
                 "pwm_r": pwm_r,
                 "pitch_deg": pitch_deg,
-                "yaw_deg": yaw_deg,
+                "gimbal_yaw": gimbal_yaw,
                 "sonar_deg": sonar_deg,
             }
         )

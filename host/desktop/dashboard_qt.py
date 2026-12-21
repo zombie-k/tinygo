@@ -774,7 +774,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.lbl_stats.setText(f"TX:{st['tx']}  RX:{st['rx']}  TEL:{tel_cnt}  ERR:{st['err']}")
 
         # ---- 单点权威权限横幅 + OwnerVision 边沿锁态
-        level, text, drive_ok, _ = permission_state(snap)
+        level, text, drive_ok, tune_ok = permission_state(snap)
         self._set_label(self.banner_perm, text, BANNER_STYLES[level])
         if vision_owned != self._vision_owned:
             self._vision_owned = vision_owned
@@ -790,7 +790,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.pad.update()
 
         # ---- 固件能力微徽章、AK/AR 远程切换与防呆置灰矩阵
-        caps_ui_key = (caps["known"], caps["mask"], caps["steer_strategy"], caps["can_switch_steer"], vision_owned)
+        caps_ui_key = (caps["known"], caps["mask"], caps["steer_strategy"], caps["can_switch_steer"], vision_owned, tune_ok)
         if caps_ui_key != self._last_caps_ui_key:
             self._last_caps_ui_key = caps_ui_key
             self.lbl_caps_unknown.setVisible(not caps["known"])
@@ -813,23 +813,36 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 btn.setToolTip(sw_tip)
                 btn.setStyleSheet(active_qss if (caps["steer_servo"] and caps["steer_strategy"] is is_ak) else "")
 
-            self.steer_controls.setEnabled(caps["steer_servo"])
-            self.steer_controls.setToolTip("" if caps["steer_servo"] else "固件未装配 ch0 前轮舵机 (CAP_STEER_SERVO=0)")
+            write_ok = not vision_owned
+            steer_cmd_tip = "最近下发命令（24B 遥测无独立 ch0 回读）"
+            self.steer_controls.setEnabled(caps["steer_servo"] and write_ok)
+            if not caps["steer_servo"]:
+                self.steer_controls.setToolTip("固件未装配 ch0 前轮舵机 (CAP_STEER_SERVO=0)")
+            elif vision_owned:
+                self.steer_controls.setToolTip("视觉追踪接管中，转向舵机写命令已锁定。" + steer_cmd_tip)
+            else:
+                self.steer_controls.setToolTip(steer_cmd_tip)
             self.gimbal_controls.setEnabled(caps["gimbal"] and not vision_owned)
             self.gimbal_controls.setToolTip(
                 "固件未装配二维云台 (CAP_GIMBAL=0)" if not caps["gimbal"]
                 else ("视觉追踪接管中，二维云台直控已锁定" if vision_owned else "")
             )
-            self.sonar_controls.setEnabled(caps["sonar_servo"])
-            self.sonar_controls.setToolTip("" if caps["sonar_servo"] else "固件未装配声呐扫描舵机 (CAP_SONAR_SERVO=0)")
-            self.btn_yaw.setEnabled(caps["imu"])
+            self.sonar_controls.setEnabled(caps["sonar_servo"] and write_ok)
+            self.sonar_controls.setToolTip(
+                "固件未装配声呐扫描舵机 (CAP_SONAR_SERVO=0)" if not caps["sonar_servo"]
+                else ("视觉追踪接管中，声呐扫描写命令已锁定" if vision_owned else "")
+            )
+            for w in (self.sl_lvl, self.sp_lvl):
+                w.setEnabled(write_ok)
+            self.btn_yaw.setEnabled(caps["imu"] and write_ok)
+            self.chk_cl.setEnabled(caps["encoders"] and write_ok)
+            self.chk_tel.setEnabled(write_ok)
             for w in (self.sp_hkp, self.sp_hki, self.sp_hdb, self.btn_pid_heading):
-                w.setEnabled(caps["imu"])
+                w.setEnabled(caps["imu"] and write_ok)
             for w in (self.sp_lkp, self.sp_lki, self.sp_lkd, self.btn_pid_line):
-                w.setEnabled(caps["line"])
-            self.chk_cl.setEnabled(caps["encoders"])
+                w.setEnabled(caps["line"] and write_ok)
             for w in (self.sp_skp, self.sp_ski, self.sp_skd, self.btn_pid_speed, self.grp_enc, self.btn_ap_at):
-                w.setEnabled(caps["encoders"])
+                w.setEnabled(caps["encoders"] and write_ok)
             for mid, btn in self._mode_btns.items():
                 btn.setEnabled(caps["mode_enabled"][mid] and not vision_owned)
             self.btn_link.setEnabled(caps["offboard"] and not vision_owned)
@@ -930,7 +943,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
         # ---- Auto-Tune
         self.lbl_tune.setText(at["status"])
-        self.btn_at.setEnabled(caps["encoders"] and not at["running"])
+        self.btn_at.setEnabled(caps["encoders"] and not at["running"] and not vision_owned)
         if at["curve_y"] and self.sc_tune.isVisible():
             self.sc_tune.set_series([("Step", "#14b8a6", at["curve_y"])], ref_y=at["curve_sp"])
 

@@ -70,7 +70,7 @@ type Params struct {
 	ChassisYawDeadzoneDeg float64 // 串级外环底盘偏角死区外门槛（度），默认 8°（小幅转头不惊动底盘）
 	ChassisYawGain        float64 // 串级外环：每度云台偏角对应的底盘转向比例增益，默认 1.4
 	ChassisYawKd          float64 // 串级外环：云台偏角变化率的连续时间微分阻尼（转向刻度·秒/度），默认 0.20
-	ChassisTurnOnlyYawDeg float64 // 安全保护：|云台偏角| >= 此值（度，默认 35°）时油门归零原地转正；设为 <=0 禁用（akeman 等阿克曼车型防死锁）
+	ChassisTurnOnlyYawDeg float64 // 安全保护：|云台偏角| >= 此值（度，默认 35°）时油门归零先转正；akeman 在 MODE_OFFBOARD 下零油门纯转向由固件自动切后轮差速原地转
 
 	// ---- 三层连续时间防抖滤波 ----
 	BoxFilterMinCutoff     float64 // One-Euro 静止最小截止频率（Hz），默认 1.2；<=0 关闭框滤波

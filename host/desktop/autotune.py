@@ -627,10 +627,11 @@ def run_autotune(
 
 
 def format_speed_config(
-    max_l: int, max_r: int, kp: int, ki: int, kd: int, enabled: bool = True
+    max_l: int, max_r: int, kp: int, ki: int, kd: int, enabled: bool = True, slew_limit: int = 30
 ) -> str:
     """生成固件 firmware/control.SpeedConfig Go 结构体片段（供 autotune 与地面站共用）。"""
     en = "true" if enabled else "false"
+    slew = int(slew_limit)
     return (
         "Speed: control.SpeedConfig{\n"
         f"\tEnabled:         {en},\n"
@@ -642,7 +643,7 @@ def format_speed_config(
         f"\tKp:              {kp},\n"
         f"\tKi:              {ki},\n"
         f"\tKd:              {kd},\n"
-        "\tSlewLimit:       30,\n"
+        f"\tSlewLimit:       {slew},\n"
         "\tStallPWM:        60,\n"
         "\tStallCycles:     20,\n"
         "\tControlPeriodMs: 50,\n"

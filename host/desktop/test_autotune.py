@@ -43,6 +43,10 @@ class AutotuneTest(unittest.TestCase):
         self.assertLess(best["overshoot_pct"], 20.0)
         self.assertIn("MaxPulsesL:", res["go_snippet"])
         self.assertIn("Kp:", res["go_snippet"])
+        ak = autotune.format_speed_config(422, 418, 180, 50, 0, enabled=True, slew_limit=25)
+        self.assertIn("SlewLimit:       25,", ak)
+        ar = autotune.format_speed_config(370, 370, 150, 50, 0, enabled=True, slew_limit=30)
+        self.assertIn("SlewLimit:       30,", ar)
 
     def test_hardware_target_aborts_on_operator_failsafe_without_rearm(self):
         sent = []

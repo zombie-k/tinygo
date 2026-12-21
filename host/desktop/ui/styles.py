@@ -202,15 +202,16 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
 
     返回 (level, text, drive_ok, tune_ok)：
       PERM_DRIVE：mode==Offboard 且 armed 且非 OwnerVision 且无 failsafe
-      PERM_TUNE ：!armed 或 mode==Offboard（否则调参/舵机/Level 返回 BUSY）
+      PERM_TUNE ：(!armed 或 mode==Offboard) 且非 OwnerVision
+                  （OwnerVision 时 Hub 仅放行 isReadOnlyFrame 白名单，写命令回 BUSY）
     """
     if not snap.get("connected"):
         return "off", "未连接：控件仅本地预览，不会下发任何帧。", False, False
     tel = snap["telemetry"]
     offboard = tel["mode"] == 3
     armed = tel["armed"]
-    tune_ok = (not armed) or offboard
     vision_owned = vision_ui_state(snap)["vision_owned"]
+    tune_ok = ((not armed) or offboard) and not vision_owned
     raw_caps = snap.get("fw_caps")
     can_offboard = True if raw_caps is None else bool(int(raw_caps) & _pgen.CAP_OFFBOARD)
 
@@ -231,7 +232,7 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     if vision_owned:
         return (
             "info",
-            "视觉追踪接管中 (Owner: VISION · TRACK)：PC 底盘与云台直控已锁定，Space 急停随时有效。",
+            "视觉追踪接管中 (Owner: VISION · TRACK)：PC 底盘、云台与调参/舵机写命令已锁定，Space 急停随时有效。",
             False,
             tune_ok,
         )

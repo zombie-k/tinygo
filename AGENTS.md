@@ -1,15 +1,12 @@
 # AGENTS.md
 
-工作树：`tinygo`（`/home/kekys/github/tinygo`），当前开发/生产分支 **`gemini/tinygo_refactor`**。
+工作树：`tinygo`（`/home/kekys/github/tinygo`），主开发分支 **`gemini/tinygo_refactor`**。
 
-- 入口：`firmware/app/akeman`、`firmware/app/arcade`（全仓收口为两套全功能固件，视觉跟随回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL`）
-- 共享运行时与看门狗：`firmware/internal/apprun`（编译期 `control.Caps` 裁剪单底座、统一有界 UART1 TX、三点超声中值滤波、统一 8 行 OLED DMA 调度）、`firmware/board`（`board.PCB` 引脚与 PCA9685 `ch0` 转向/`ch1` 声呐/`ch2` 云台 Yaw/`ch3` 云台 Pitch 单一真相源 + IWDG）
-- 已测勿毁：`firmware/driver/{ps2,oled,dwt}`（时序/DMA 行为）
-- 包名：`driver`（单数）、`sonar`（非 ultrasonic）、`line`（非 tracking）；
-  PS2 按键 API 为嵌入的 `ButtonState`：`Down` / `Pressed` / `Released`；摇杆 `LY/RY` 硬件层统一前推为正
-- 协议：`pkg/protocol`（单一真相源 `pkg/protocol/schema.json`，`python3 scripts/gen-protocol.py --check` 校验）；电机 TB6612
-- 视觉与仿真：`vision/{capture,detect,follow}`（`FrameSlot` 三缓冲、动态分辨率 YOLOv8n/YOLO11n/UltraFace、连续时间 PD + 二维云台 + 恒速预测 IoU 锁）、`edge/agent`（车端中枢）、`vision/sim`（`sim_core.py`/`sim3d.py`/`sim3d.html`）
-- 上位机：`host/desktop/{ground_station.py,dashboard_qt.py,autotune.py,relay.py}`
-- 构建/烧录/测试：`./scripts/build.sh`（统一 4KB 栈 target：`targets/bluepill-4k.json`）、`./scripts/flash.sh <path>`、`./scripts/test.sh`
-- 文档真相：`docs/README.md`（canonical）；过程稿在 `docs/superpowers/`
-- 旧代码：`legacy/`，禁止当权威实现
+- **固件**：`firmware/app/{akeman,arcade}`（全功能双车）、`firmware/internal/apprun`（`control.Caps` 编译期裁剪底座）、`firmware/board`（`board.PCB`：`ch0` 转向 / `ch1` 声呐 / `ch2` 云台 Yaw / `ch3` 云台 Pitch + IWDG）
+- **协议与车端**：`pkg/protocol`（唯一真相源 `schema.json`，禁手改 `*_gen.*`，用 `python3 scripts/gen-protocol.py --check` 校验）、`pkg/{relay,transport}`、`edge/agent`（三态视觉与异步退权）
+- **视觉与仿真**：`vision/{capture,detect,follow}`（5 插件自注册 ONNX + 关键点/骨架；`cmd/preview` 纯离线无控车）、`vision/sim`
+- **上位机**：`host/desktop`（统一 Qt 驾驶舱，`ui/styles.py` 零 Qt 依赖）、`host/{ioctl,bluetooth,gamepad}`
+- **命名约定**：`driver`（单数）、`sonar`、`line`；PS2 `ButtonState`（`Down`/`Pressed`/`Released`），`LY/RY` 前推为正；电机 TB6612
+- **总验证入口**：`./scripts/test.sh`、`./scripts/build-cars.sh`（`targets/bluepill-4k.json`）、`./scripts/flash.sh <akeman|arcade>`；交付必须附真实命令输出，禁放宽断言
+- **绝对禁区**：严禁修改 `firmware/driver/ps2/playstation.go`；非明确要求不动 `firmware/driver/{oled,dwt}`；修改 `firmware/` 禁引标准库替代零分配工具（必要时 `/ponytail off`）
+- **文档与忽略**：权威文档见 `docs/README.md`；禁止全量读取 `legacy/`、`vision/models/`、`vision/sim/sim3d.html` 及 `.onnx`/`.elf`/`.bin` /`__pycache__/`

@@ -47,19 +47,22 @@ func TestOffboardStopFrames(t *testing.T) {
 	}
 }
 
-func TestPitchAndGimbalFrames(t *testing.T) {
-	pf := PitchFrame(4, 77)
-	if pf.Dev != DEV_STEERING || pf.Cmd != CMD_STEERING_ANGLE || pf.Len != 1 || pf.Payload[0] != 77 || pf.Seq != 4 {
-		t.Fatalf("pitch frame %+v", pf)
+func TestSteerAngleAndGimbalFrames(t *testing.T) {
+	sf, err := ServoAngleFrame(4, 0, 77)
+	if err != nil {
+		t.Fatal(err)
 	}
-	clamped := PitchFrame(1, 200)
-	if clamped.Payload[0] != 180 {
-		t.Fatalf("clamped pitch = %d, want 180", clamped.Payload[0])
+	if sf.Dev != DEV_STEERING || sf.Cmd != CMD_STEERING_ANGLE || sf.Len != 1 || sf.Payload[0] != 77 || sf.Seq != 4 {
+		t.Fatalf("ch0 steer frame %+v", sf)
 	}
 	gf := GimbalFrame(7, 82, 118)
 	if gf.Dev != DEV_STEERING || gf.Cmd != CMD_STEERING_GIMBAL || gf.Len != 2 ||
 		gf.Payload[0] != 82 || gf.Payload[1] != 118 || gf.Seq != 7 {
 		t.Fatalf("gimbal frame %+v", gf)
+	}
+	clamped := GimbalFrame(1, 200, -3)
+	if clamped.Payload[0] != 180 || clamped.Payload[1] != 0 {
+		t.Fatalf("clamped gimbal = %d,%d, want 180,0", clamped.Payload[0], clamped.Payload[1])
 	}
 }
 

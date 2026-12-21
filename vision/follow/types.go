@@ -36,8 +36,9 @@ const (
 
 // Command 是一拍要发给底盘与云台的控制结果。
 //   - Throttle / Turn 进 CMD_CHASSIS_DRIVE；
-//   - 当 YawSet 为真时，Pitch 与 Yaw 通过双轴原子帧 CMD_STEERING_GIMBAL 同步下发；
-//   - 当 YawSet 为假且 PitchSet 为真时，沿用单字节 CMD_STEERING_ANGLE 兼容旧固件。
+//   - 当 YawSet 为真时，Pitch 与 Yaw 通过双轴原子帧 CMD_STEERING_GIMBAL（0x04）同步下发；
+//   - 当 YawSet 为假且 PitchSet 为真时，Hub 仍走 0x04 并将水平角保持 90°；
+//     CMD_STEERING_ANGLE（0x01）仅用于 ch0 转向舵机，二维云台不得走 0x01。
 type Command struct {
 	Throttle int8 // 底盘期望前进/后退油门 [-100,100]（正为前进）
 	Turn     int8 // 底盘期望转向速度 [-100,100]（正为向右转）

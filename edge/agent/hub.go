@@ -637,7 +637,7 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 		if ok && stamped.gen == gen && !stamped.at.IsZero() && now.Sub(stamped.at) <= visionCmdStaleTTL {
 			cmd = stamped.cmd
 		}
-		// 推理卡顿/无新帧超过 300ms 或代次不匹配时强制归零底盘与云台指令，绝不喂陈旧速度。
+		// 推理卡顿/无新帧超过 300ms 或代次不匹配时强制归零底盘指令；云台保持当前朝向（PitchSet/YawSet 皆假则不发云台帧），绝不喂陈旧速度。
 		sendDrive, sendGimbal, sendPing := sched.Step(now, cmd)
 		if sendDrive {
 			if !h.sendVisionCarFrame(gen, protocol.DriveFrame(h.nextCarSeq(), cmd.Throttle, cmd.Turn)) {
