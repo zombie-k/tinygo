@@ -101,6 +101,27 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		}
 		st.Speed.SetMaxPulses(int32(left), int32(right))
 		b.reply(f, protocol.RESULT_OK)
+	case protocol.CMD_CHASSIS_SET_STEER:
+		if !b.requireTune(f, 1, cfg.Caps&control.CAP_STEER_SERVO != 0, st) {
+			return
+		}
+		var steer control.SteerStrategy
+		switch f.Payload[0] {
+		case 0:
+			steer = control.STEER_ARCADE
+		case 1:
+			steer = control.STEER_ACKERMANN
+		default:
+			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
+		// 武装行进中禁止切换转向策略（对齐 PS2 R2 静止门控，避免高速混控突变）。
+		if st.Armed && h.drive.set && (h.drive.throttle != 0 || h.drive.turn != 0 || h.drive.left != 0 || h.drive.right != 0) {
+			b.reply(f, protocol.RESULT_BUSY)
+			return
+		}
+		st.Steer = steer
+		b.reply(f, protocol.RESULT_OK)
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}

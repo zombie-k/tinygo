@@ -13,7 +13,7 @@ func (h *Handler) system(b *Batch, f *protocol.Frame, st *control.State, cfg con
 	case protocol.CMD_SYSTEM_PING:
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_SYSTEM_STATUS:
-		b.status(f, st)
+		b.status(f, st, cfg.Caps)
 	case protocol.CMD_SYSTEM_SET_MODE:
 		h.setMode(b, f, st, cfg, nowMs)
 	case protocol.CMD_SYSTEM_SET_READY:
@@ -114,8 +114,8 @@ func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs
 	}
 }
 
-func (b *Batch) status(req *protocol.Frame, st *control.State) {
-	var p [5]byte
+func (b *Batch) status(req *protocol.Frame, st *control.State, caps control.Caps) {
+	var p [7]byte
 	p[0] = protocol.RESULT_OK
 	p[1] = byte(st.Mode)
 	if st.Armed {
@@ -123,6 +123,8 @@ func (b *Batch) status(req *protocol.Frame, st *control.State) {
 	}
 	p[3] = byte(st.Level)
 	p[4] = statusFlags(st)
+	p[5] = byte(caps >> 8)
+	p[6] = byte(caps)
 	b.addReply(protocol.NewFrame(protocol.TYPE_RSP, req.Dev, req.Cmd, req.Seq, p[:]))
 }
 

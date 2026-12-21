@@ -29,6 +29,10 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(proto.CMD_CHASSIS_SET_SPEED_PID, 0x05)
         self.assertEqual(proto.CMD_CHASSIS_SET_CLOSED_LOOP, 0x06)
         self.assertEqual(proto.CMD_CHASSIS_SET_MAX_PULSES, 0x07)
+        self.assertEqual(proto.CMD_CHASSIS_SET_STEER, 0x09)
+        self.assertEqual(proto.FLAG2_STEER_ACKERMANN, 0x08)
+        self.assertEqual(proto.CAP_STEER_SERVO, 1)
+        self.assertEqual(proto.CAP_OFFBOARD, 256)
         self.assertEqual(proto.RESULT_UNSUPPORTED, 6)
 
     def test_steering_payload_has_no_channel_byte(self):
@@ -69,7 +73,8 @@ class ProtocolTest(unittest.TestCase):
     def test_telemetry_extended_24b_and_v1_compat(self):
         p24 = proto.encode_telemetry_payload(
             3, proto.FLAG_ARMED | proto.FLAG_LINK, 25, -10, 650, 1, 0x04, 1500, 120, 115,
-            failsafe_reason=2, level=60, flags2=proto.FLAG2_CLOSED_LOOP | proto.FLAG2_HAS_GIMBAL_YAW,
+            failsafe_reason=2, level=60,
+            flags2=proto.FLAG2_CLOSED_LOOP | proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN,
             pwm_l=32, pwm_r=-28, pitch_deg=85, yaw_deg=105, sonar_deg=90,
         )
         self.assertEqual(len(p24), 24)
@@ -78,7 +83,10 @@ class ProtocolTest(unittest.TestCase):
         self.assertTrue(t["has_ext"])
         self.assertEqual(t["failsafe_reason"], 2)
         self.assertEqual(t["level"], 60)
-        self.assertEqual(t["flags2"], proto.FLAG2_CLOSED_LOOP | proto.FLAG2_HAS_GIMBAL_YAW)
+        self.assertEqual(
+            t["flags2"],
+            proto.FLAG2_CLOSED_LOOP | proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN,
+        )
         self.assertEqual(t["pwm_l"], 32)
         self.assertEqual(t["pwm_r"], -28)
         self.assertEqual(t["pitch_deg"], 85)

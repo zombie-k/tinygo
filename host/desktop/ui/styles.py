@@ -5,6 +5,22 @@ from __future__ import annotations
 import math
 from typing import Iterable, List, Optional, Tuple
 
+try:
+    import protocol_gen as _pgen
+except ImportError:
+    from .. import protocol_gen as _pgen
+
+CAP_BADGES = (
+    ("steer_servo", _pgen.CAP_STEER_SERVO, "ch0舵机"),
+    ("gimbal", _pgen.CAP_GIMBAL, "云台"),
+    ("imu", _pgen.CAP_IMU, "IMU"),
+    ("encoders", _pgen.CAP_ENCODERS, "编码器"),
+    ("line", _pgen.CAP_LINE, "循迹"),
+    ("ir", _pgen.CAP_IR, "红外"),
+    ("sonar_servo", _pgen.CAP_SONAR_SERVO, "声呐"),
+    ("auto_avoid", _pgen.CAP_AUTO_AVOID, "避障"),
+)
+
 MODE_LABELS = {0: "RC 遥控", 1: "AutoLine 循迹", 2: "AutoAvoid 避障", 3: "Offboard 外部"}
 MODE_COLORS = {0: "#1d4ed8", 1: "#7c3aed", 2: "#b45309", 3: "#0f766e"}
 VISION_MODE_COLORS = {"stream": "#0284c7", "detect": "#d97706", "track": "#16a34a"}
@@ -32,11 +48,16 @@ QAbstractItemView { background-color: #0b1018; color: #e6edf3; selection-backgro
 QToolTip { background-color: #1e293b; color: #e6edf3; border: 1px solid #334155; padding: 4px; }
 QGroupBox {
     background-color: #141b26; border: 1px solid #243043; border-radius: 8px;
-    margin-top: 10px; padding: 10px 8px 8px 8px; font-weight: 600; color: #38bdf8;
+    margin-top: 14px; padding: 16px 8px 8px 8px; font-weight: 600; color: #93c5fd;
 }
 QGroupBox:disabled { color: #64748b; border-color: #1e293b; }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; }
-QTabWidget::pane { border: 1px solid #243043; border-radius: 8px; background-color: #111824; top: -1px; }
+QGroupBox::title {
+    subcontrol-origin: margin; subcontrol-position: top left;
+    left: 12px; top: 2px; padding: 1px 8px;
+    color: #93c5fd; background-color: #141b26; border-radius: 4px;
+}
+QGroupBox::title:disabled { color: #64748b; }
+QTabWidget::pane { border: 1px solid #243043; border-radius: 8px; background-color: #0d1117; top: -1px; }
 QTabBar::tab {
     background-color: #161f2e; color: #94a3b8; border: 1px solid #243043;
     border-bottom: none; border-top-left-radius: 7px; border-top-right-radius: 7px;
@@ -68,14 +89,29 @@ QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
     background-color: #0f172a; color: #475569; border-color: #1e293b;
 }
 QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border-color: #38bdf8; }
-QCheckBox { spacing: 6px; }
-QCheckBox:disabled { color: #475569; }
+QCheckBox { color: #e6edf3; spacing: 6px; background: transparent; }
+QCheckBox:disabled { color: #74869e; }
+QCheckBox::indicator {
+    width: 15px; height: 15px; border-radius: 3px;
+    border: 1.5px solid #64748b; background-color: #0b1018;
+}
+QCheckBox::indicator:hover { border-color: #38bdf8; }
+QCheckBox::indicator:checked {
+    background-color: #2563eb; border: 1.5px solid #60a5fa;
+}
+QCheckBox::indicator:disabled {
+    background-color: #131a24; border-color: #334155;
+}
+QCheckBox::indicator:checked:disabled {
+    background-color: #1e3a8a; border-color: #334155;
+}
 QSlider::groove:horizontal { height: 6px; background: #1e293b; border-radius: 3px; }
 QSlider::handle:horizontal { background: #38bdf8; width: 15px; margin: -5px 0; border-radius: 7px; }
 QSlider::handle:horizontal:disabled { background: #475569; }
 QSlider::sub-page:horizontal { background: #1d4ed8; border-radius: 3px; }
 QSlider::sub-page:horizontal:disabled { background: #334155; }
-QScrollArea { background: transparent; border: none; }
+QScrollArea { background-color: #0d1117; border: none; }
+QScrollArea > QWidget > QWidget, QWidget#qt_scrollarea_viewport, #scrollContent { background-color: #0d1117; }
 QScrollBar:vertical { background: #0b1018; width: 8px; margin: 0; border-radius: 4px; }
 QScrollBar::handle:vertical { background: #334155; min-height: 24px; border-radius: 4px; }
 QScrollBar::handle:vertical:hover { background: #475569; }
@@ -105,6 +141,17 @@ PILL_OK = pill_style("#065f46", "#d1fae5", "#10b981")
 PILL_WARN = pill_style("#78350f", "#fef3c7", "#f59e0b")
 PILL_BAD = pill_style("#b91c1c", "#ffffff", "#f87171")
 PILL_INFO = pill_style("#1e3a8a", "#dbeafe", "#3b82f6")
+PILL_AK = pill_style("#0e7490", "#ecfeff", "#22d3ee")
+PILL_AR = pill_style("#78350f", "#fef3c7", "#f59e0b")
+PILL_FIXED_AR = pill_style("#1e293b", "#cbd5e1", "#475569")
+CAP_BADGE_ON = (
+    "background-color: #0c4a6e; color: #bae6fd; border: 1px solid #0284c7; "
+    "border-radius: 4px; padding: 1px 5px; font-size: 11px; font-weight: 600;"
+)
+CAP_BADGE_OFF = (
+    "background-color: #0f172a; color: #475569; border: 1px solid #1e293b; "
+    "border-radius: 4px; padding: 1px 5px; font-size: 11px;"
+)
 CARD_VAL_STYLE = "font-size: 15px; font-weight: 700; font-family: monospace; background: transparent; "
 
 BANNER_STYLES = {
@@ -184,6 +231,75 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
                 "驾驶需切到 Offboard 并武装。", False, True)
     return ("bad", f"{tel['mode_name']} 已武装（PS2/板载控制中）：调参/舵机返回 BUSY，驾驶返回 UNSUPPORTED。"
             "先解除武装或切到 Offboard。", False, tune_ok)
+
+
+def caps_ui_state(snap: dict) -> dict:
+    """从快照中的 fw_caps 与 flags2 推导固件能力防呆矩阵与转向策略状态（零 Qt 依赖）。
+
+    降级铁律：fw_caps 为 None（未连接或旧 5B 固件）时全部外设视为支持，绝不误锁老固件。
+    """
+    raw_caps = snap.get("fw_caps")
+    known = raw_caps is not None
+    mask = int(raw_caps) if known else None
+
+    def _has(bit: int) -> bool:
+        return True if mask is None else bool(mask & bit)
+
+    steer_servo = _has(_pgen.CAP_STEER_SERVO)
+    gimbal = _has(_pgen.CAP_GIMBAL)
+    imu = _has(_pgen.CAP_IMU)
+    encoders = _has(_pgen.CAP_ENCODERS)
+    line = _has(_pgen.CAP_LINE)
+    ir = _has(_pgen.CAP_IR)
+    sonar_servo = _has(_pgen.CAP_SONAR_SERVO)
+    auto_avoid = _has(_pgen.CAP_AUTO_AVOID)
+    offboard = _has(_pgen.CAP_OFFBOARD)
+
+    connected = bool(snap.get("connected"))
+    tel = snap.get("telemetry") or {}
+    has_ext = bool(tel.get("has_ext"))
+    steer_ak = bool(int(tel.get("flags2", 0)) & _pgen.FLAG2_STEER_ACKERMANN)
+    _, _, _, tune_ok = permission_state(snap)
+    vision_owned = vision_ui_state(snap)["vision_owned"]
+
+    if known and not steer_servo:
+        steer_pill = ("AR 差速", PILL_FIXED_AR, "固件无 ch0 前轮舵机，固定差速")
+        steer_strategy: Optional[bool] = False
+    elif connected and has_ext:
+        if steer_ak:
+            steer_pill = ("转向 AK", PILL_AK, "当前底盘转向策略：阿克曼 (AK)")
+        else:
+            steer_pill = ("转向 AR", PILL_AR, "当前底盘转向策略：差速 (AR)")
+        steer_strategy = steer_ak
+    else:
+        steer_pill = ("转向 --", PILL_OFF, "未连接或旧 16B 固件（未上报转向策略）")
+        steer_strategy = None
+
+    if known:
+        parts = [f"{label}{'✓' if (mask & bit) else '✗'}" for _k, bit, label in CAP_BADGES]
+        parts.append(f"Offboard{'✓' if offboard else '✗'}")
+        summary_tip = f"固件能力 (0x{mask:04X}): " + " ".join(parts)
+    else:
+        summary_tip = "固件能力：未上报（兼容模式：所有控件开放）"
+
+    return {
+        "known": known,
+        "mask": mask,
+        "steer_servo": steer_servo,
+        "gimbal": gimbal,
+        "imu": imu,
+        "encoders": encoders,
+        "line": line,
+        "ir": ir,
+        "sonar_servo": sonar_servo,
+        "auto_avoid": auto_avoid,
+        "offboard": offboard,
+        "mode_enabled": {0: True, 1: line, 2: auto_avoid, 3: offboard},
+        "steer_pill": steer_pill,
+        "steer_strategy": steer_strategy,
+        "can_switch_steer": bool(steer_servo and tune_ok and not vision_owned),
+        "summary_tip": summary_tip,
+    }
 
 
 def build_port_options(

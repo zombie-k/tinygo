@@ -27,7 +27,12 @@ func updateLink(st *State, in Inputs, cfg Config, caps Caps) DriveFrame {
 	case h.DriveSet:
 		f.Throttle = Clamp100(int32(h.Throttle))
 		f.Turn = Clamp100(int32(h.Turn))
-		f.Left, f.Right, f.Steering = mixSteer(st.Steer, caps, f.Throttle, f.Turn)
+		steer := st.Steer
+		// Offboard 阿克曼零油门纯转向时 AckermannMix 轮速恒为 0；本拍自动切差速原地转并前轮回中。
+		if steer == STEER_ACKERMANN && f.Throttle == 0 && f.Turn != 0 {
+			steer = STEER_ARCADE
+		}
+		f.Left, f.Right, f.Steering = mixSteer(steer, caps, f.Throttle, f.Turn)
 	}
 
 	if !cfg.OffboardObstacleGate {

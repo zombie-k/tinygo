@@ -34,6 +34,7 @@ const (
 	CMD_CHASSIS_SET_CLOSED_LOOP uint8 = 0x06
 	CMD_CHASSIS_SET_MAX_PULSES  uint8 = 0x07
 	CMD_CHASSIS_SET_HEADING_PI  uint8 = 0x08
+	CMD_CHASSIS_SET_STEER       uint8 = 0x09
 )
 
 // steering 命令编号。

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Dict
 
 from ui.qt_compat import NoFocus, QtWidgets, Vertical
-from ui.styles import LOG_TAGS, MODE_LABELS, SONAR_STOP_MM
+from ui.styles import CAP_BADGES, CAP_BADGE_OFF, LOG_TAGS, MODE_LABELS, SONAR_STOP_MM
 from ui.widgets import ChassisCanvas, JoystickPad, ScopeCanvas, VisionCanvas
 
 
@@ -125,8 +125,10 @@ class TabsBuilderMixin:
         page, lay = self._make_page((10, 8, 10, 8), spacing=6)
 
         grp_m = QtWidgets.QGroupBox("固件模式（System.SetMode 0x10，PS2 切换实时高亮）")
-        hm = QtWidgets.QHBoxLayout(grp_m)
-        hm.setContentsMargins(6, 4, 6, 4)
+        vm = QtWidgets.QVBoxLayout(grp_m)
+        vm.setContentsMargins(6, 4, 6, 4)
+        vm.setSpacing(5)
+        hm = QtWidgets.QHBoxLayout()
         hm.setSpacing(6)
         self._mode_btns: Dict[int, QtWidgets.QPushButton] = {}
         for mid, label in MODE_LABELS.items():
@@ -136,6 +138,26 @@ class TabsBuilderMixin:
             b.clicked.connect(lambda _=False, m=mid: self._safe(lambda: self.gs.set_mode(m)))
             hm.addWidget(b)
             self._mode_btns[mid] = b
+        vm.addLayout(hm)
+
+        # 固件能力紧凑条（7B GetStatus 到达后展示 8 枚微徽章，老固件降级提示全开放）
+        cap_row = QtWidgets.QHBoxLayout()
+        cap_row.setSpacing(4)
+        lbl_cap_hdr = QtWidgets.QLabel("固件能力:")
+        lbl_cap_hdr.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        cap_row.addWidget(lbl_cap_hdr)
+        self.lbl_caps_unknown = QtWidgets.QLabel("未上报（兼容模式：控件全开放）")
+        self.lbl_caps_unknown.setStyleSheet("color: #94a3b8; font-size: 11px; background: transparent;")
+        cap_row.addWidget(self.lbl_caps_unknown)
+        self._cap_badges: Dict[str, QtWidgets.QLabel] = {}
+        for key, _bit, label in CAP_BADGES:
+            bdg = QtWidgets.QLabel(label)
+            bdg.setStyleSheet(CAP_BADGE_OFF)
+            bdg.setVisible(False)
+            cap_row.addWidget(bdg)
+            self._cap_badges[key] = bdg
+        cap_row.addStretch(1)
+        vm.addLayout(cap_row)
         lay.addWidget(grp_m)
 
         # 底盘驾驶区
@@ -182,6 +204,16 @@ class TabsBuilderMixin:
         grp_pg.addButton(self.btn_page_wheel)
         self.btn_page_drive.clicked.connect(lambda: self._set_drive_page(0))
         self.btn_page_wheel.clicked.connect(lambda: self._set_drive_page(1))
+        self.btn_steer_ak = self._make_btn(
+            "AK 阿克曼", lambda: self._safe(lambda: self.gs.set_steer_strategy(True)),
+            tip="切换底盘转向策略为阿克曼（CMD_CHASSIS_SET_STEER 0x09，需 CAP_STEER_SERVO + 静止）", no_focus=True,
+        )
+        self.btn_steer_ar = self._make_btn(
+            "AR 差速", lambda: self._safe(lambda: self.gs.set_steer_strategy(False)),
+            tip="切换底盘转向策略为差速（CMD_CHASSIS_SET_STEER 0x09，需 CAP_STEER_SERVO + 静止）", no_focus=True,
+        )
+        sw.addWidget(self.btn_steer_ak)
+        sw.addWidget(self.btn_steer_ar)
         vdc.addLayout(sw)
 
         self.stack_drive = QtWidgets.QStackedWidget()
@@ -280,38 +312,48 @@ class TabsBuilderMixin:
         self.sl_gm_y, self.sp_gm_y = self._make_slider_pair(0, 180, 90, queue_gm, spin_width=68)
         self.sl_gm_p, self.sp_gm_p = self._make_slider_pair(0, 180, 90, queue_gm, spin_width=68)
         btn_gm_mid = self._make_btn("双轴回中 90°", self._on_gimbal_center, no_focus=True)
-        lbl_gm_tag = self._hint("0x04")
+        self.lbl_gm_live = self._hint("Y:--° P:--°")
+        self.lbl_gm_live.setStyleSheet("color: #94a3b8; font-family: monospace; font-size: 12px;")
         self._add_slider_row(gg, 0, "视觉云台 Yaw (ch2)", self.sl_gm_y, self.sp_gm_y)
         gg.addWidget(btn_gm_mid, 0, 3)
         self._add_slider_row(gg, 1, "视觉云台 Pitch (ch3)", self.sl_gm_p, self.sp_gm_p)
-        gg.addWidget(lbl_gm_tag, 1, 3)
+        gg.addWidget(self.lbl_gm_live, 1, 3)
         va.addWidget(self.gimbal_controls)
 
-        # ch0 转向 + ch1 声呐扫描
-        gs_ = QtWidgets.QGridLayout()
-        gs_.setVerticalSpacing(5)
-        gs_.setHorizontalSpacing(6)
+        # ch0 转向子容器（无 CAP_STEER_SERVO 时整组置灰防呆）
+        self.steer_controls = QtWidgets.QWidget()
+        g_str = QtWidgets.QGridLayout(self.steer_controls)
+        g_str.setContentsMargins(0, 0, 0, 0)
+        g_str.setVerticalSpacing(5)
+        g_str.setHorizontalSpacing(6)
         self.sl_str, self.sp_str = self._make_slider_pair(
             0, 180, self.gs.steer_angle, lambda v: self._queue("steer", lambda: self.gs.set_steering_angle(v)), spin_width=68,
-        )
-        self.sl_son, self.sp_son = self._make_slider_pair(
-            0, 180, self.gs.sonar_angle, lambda v: self._queue("sonar", lambda: self.gs.set_sonar_angle(v)), spin_width=68,
         )
         self.sp_pulse = self._make_spin(500, 2500, self.gs.steer_pulse, 82)
         self.sp_pulse.setSuffix(" µs")
         self.sp_pulse.setSingleStep(10)
         btn_pulse = self._make_btn("下发脉宽 (0x02)", lambda: self._safe(lambda: self.gs.set_steering_pulse(self.sp_pulse.value())), no_focus=True)
         btn_center = self._make_btn("回中 (0x03)", self._on_center_steering, no_focus=True)
-
-        self._add_slider_row(gs_, 0, "转向舵机 (ch0·Akeman)", self.sl_str, self.sp_str)
+        self._add_slider_row(g_str, 0, "转向舵机 (ch0·Akeman)", self.sl_str, self.sp_str)
         pulse_row = QtWidgets.QHBoxLayout()
         pulse_row.setSpacing(6)
         for w in (self.sp_pulse, btn_pulse, btn_center):
             pulse_row.addWidget(w)
         pulse_row.addStretch(1)
-        gs_.addWidget(QtWidgets.QLabel("转向脉宽微调"), 1, 0)
-        gs_.addLayout(pulse_row, 1, 1, 1, 2)
-        self._add_slider_row(gs_, 2, "声呐扫描 (ch1)", self.sl_son, self.sp_son)
+        g_str.addWidget(QtWidgets.QLabel("转向脉宽微调"), 1, 0)
+        g_str.addLayout(pulse_row, 1, 1, 1, 2)
+        va.addWidget(self.steer_controls)
+
+        # ch1 声呐扫描子容器（无 CAP_SONAR_SERVO 时整组置灰防呆）
+        self.sonar_controls = QtWidgets.QWidget()
+        g_son = QtWidgets.QGridLayout(self.sonar_controls)
+        g_son.setContentsMargins(0, 0, 0, 0)
+        g_son.setVerticalSpacing(5)
+        g_son.setHorizontalSpacing(6)
+        self.sl_son, self.sp_son = self._make_slider_pair(
+            0, 180, self.gs.sonar_angle, lambda v: self._queue("sonar", lambda: self.gs.set_sonar_angle(v)), spin_width=68,
+        )
+        self._add_slider_row(g_son, 0, "声呐扫描 (ch1)", self.sl_son, self.sp_son)
         preset = QtWidgets.QHBoxLayout()
         preset.setSpacing(4)
         for ang in (0, 45, 90, 135, 180):
@@ -321,13 +363,11 @@ class TabsBuilderMixin:
             b.clicked.connect(lambda _=False, a=ang: self.sp_son.setValue(a))
             preset.addWidget(b)
         preset.addStretch(1)
-        gs_.addWidget(QtWidgets.QLabel("声呐预设"), 3, 0)
-        gs_.addLayout(preset, 3, 1, 1, 2)
-        gs_.addWidget(self._hint(
-            "双车架构（akeman / arcade）：ch0 转向仅 Akeman 生效（Arcade 返回 UNSUPPORTED）；ch1 声呐扫描与 ch2/ch3 二维视觉云台两车通用。"),
-            4, 0, 1, 3,
-        )
-        va.addLayout(gs_)
+        g_son.addWidget(QtWidgets.QLabel("声呐预设"), 1, 0)
+        g_son.addLayout(preset, 1, 1, 1, 2)
+        va.addWidget(self.sonar_controls)
+        va.addWidget(self._hint(
+            "双车架构（akeman / arcade）：ch0 转向仅 Akeman 生效（Arcade 自动置灰）；ch1 声呐扫描与 ch2/ch3 二维视觉云台两车通用。"))
         lay.addWidget(self.grp_actuators)
 
         # 底部快捷操作条（唯一 chk_cl / chk_tel）
@@ -339,16 +379,17 @@ class TabsBuilderMixin:
         self.chk_tel = QtWidgets.QCheckBox("10Hz 遥测 (0x12)")
         self.chk_tel.setChecked(self.gs.telemetry_enabled)
         self.chk_tel.toggled.connect(lambda on: self._safe(lambda: self.gs.set_telemetry(on)))
-        btn_yaw = self._make_btn("IMU 偏航清零", lambda: self._safe(self.gs.reset_yaw), no_focus=True)
+        self.btn_yaw = self._make_btn("IMU 偏航清零", lambda: self._safe(self.gs.reset_yaw), no_focus=True)
         btn_ping = self._make_btn("Ping + 同步", lambda: self._safe(lambda: (self.gs.ping(), self.gs.request_status())), no_focus=True)
         for w in (self.chk_cl, self.chk_tel):
             act.addWidget(w)
         act.addStretch(1)
-        for w in (btn_yaw, btn_ping):
+        for w in (self.btn_yaw, btn_ping):
             act.addWidget(w)
         lay.addLayout(act)
         lay.addStretch(1)
 
+        page.setObjectName("scrollContent")
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(page)
@@ -413,26 +454,27 @@ class TabsBuilderMixin:
             pg.addWidget(lb, 0, c)
         pid_specs = (
             ("Auto 航向保持 PI", self.gs.heading_pi, (5000, 5000, 2000),
-             ("sp_hkp", "sp_hki", "sp_hdb"), "下发航向 PI (0x08)", "btnTeal", self.gs.set_heading_pi),
+             ("sp_hkp", "sp_hki", "sp_hdb"), "btn_pid_heading", "下发航向 PI (0x08)", "btnTeal", self.gs.set_heading_pi),
             ("5 路循迹 Line PID", self.gs.line_pid, (10000, 10000, 10000),
-             ("sp_lkp", "sp_lki", "sp_lkd"), "下发循迹 PID (0x03)", "btnPrimary", self.gs.set_line_pid),
+             ("sp_lkp", "sp_lki", "sp_lkd"), "btn_pid_line", "下发循迹 PID (0x03)", "btnPrimary", self.gs.set_line_pid),
             ("编码器速度 Speed PID", self.gs.speed_pid, (10000, 10000, 10000),
-             ("sp_skp", "sp_ski", "sp_skd"), "下发速度 PID (0x05)", "btnPrimary", self.gs.set_speed_pid),
+             ("sp_skp", "sp_ski", "sp_skd"), "btn_pid_speed", "下发速度 PID (0x05)", "btnPrimary", self.gs.set_speed_pid),
         )
-        for r, (name, init, lims, attrs, btn_txt, obj_name, setter) in enumerate(pid_specs, start=1):
+        for r, (name, init, lims, attrs, btn_attr, btn_txt, obj_name, setter) in enumerate(pid_specs, start=1):
             spins = tuple(self._make_spin(0, hi, v, 76) for hi, v in zip(lims, init))
             for attr, sp in zip(attrs, spins):
                 setattr(self, attr, sp)
             btn = QtWidgets.QPushButton(btn_txt)
             btn.setObjectName(obj_name)
             btn.clicked.connect(lambda _=False, fn=setter, ss=spins: self._safe(lambda: fn(*(s.value() for s in ss))))
+            setattr(self, btn_attr, btn)
             pg.addWidget(QtWidgets.QLabel(name), r, 0)
             for c, w in enumerate((*spins, btn), start=1):
                 pg.addWidget(w, r, c)
         flay.addWidget(grp)
 
-        grp_e = QtWidgets.QGroupBox("编码器量程标定（SetMaxPulses 0x07：100% PWM 时每 50ms 脉冲数）")
-        he = QtWidgets.QHBoxLayout(grp_e)
+        self.grp_enc = QtWidgets.QGroupBox("编码器量程标定（SetMaxPulses 0x07：100% PWM 时每 50ms 脉冲数）")
+        he = QtWidgets.QHBoxLayout(self.grp_enc)
         self.sp_mpl = self._make_spin(1, 65535, self.gs.max_pulses[0], 84)
         self.sp_mpr = self._make_spin(1, 65535, self.gs.max_pulses[1], 84)
         btn_mp = QtWidgets.QPushButton("下发 MaxPulses")
@@ -441,7 +483,7 @@ class TabsBuilderMixin:
         for w in (QtWidgets.QLabel("左 L"), self.sp_mpl, QtWidgets.QLabel("右 R"), self.sp_mpr, btn_mp):
             he.addWidget(w)
         he.addStretch(1)
-        flay.addWidget(grp_e)
+        flay.addWidget(self.grp_enc)
 
         grp_at = QtWidgets.QGroupBox("速度环一键自动整定（FOPDT 辨识 + IMC 初值 + 闭环坐标下降）")
         vat = QtWidgets.QVBoxLayout(grp_at)
@@ -449,11 +491,11 @@ class TabsBuilderMixin:
         self.btn_at = QtWidgets.QPushButton("一键 Auto-Tune")
         self.btn_at.setObjectName("btnTeal")
         self.btn_at.clicked.connect(lambda: self._safe(self.gs.start_autotune))
-        btn_ap = QtWidgets.QPushButton("应用最优 PID + MaxPulses")
-        btn_ap.clicked.connect(self._on_apply_autotune)
+        self.btn_ap_at = QtWidgets.QPushButton("应用最优 PID + MaxPulses")
+        self.btn_ap_at.clicked.connect(self._on_apply_autotune)
         btn_go = QtWidgets.QPushButton("导出 config.go 片段")
         btn_go.clicked.connect(self._on_export_go)
-        for w in (self.btn_at, btn_ap, btn_go):
+        for w in (self.btn_at, self.btn_ap_at, btn_go):
             bar.addWidget(w)
         bar.addStretch(1)
         vat.addLayout(bar)

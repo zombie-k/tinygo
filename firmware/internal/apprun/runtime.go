@@ -471,6 +471,9 @@ func BuildTelemetry(
 	if servos.HasGimbalYaw {
 		flags2 |= protocol.FLAG2_HAS_GIMBAL_YAW
 	}
+	if st.Steer == control.STEER_ACKERMANN {
+		flags2 |= protocol.FLAG2_STEER_ACKERMANN
+	}
 	t.Flags2 = flags2
 	t.PWML = int8(frame.PWML)
 	t.PWMR = int8(frame.PWMR)

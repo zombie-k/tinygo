@@ -80,9 +80,32 @@ func TestTelemetryOffboardHealthy(t *testing.T) {
 }
 
 func TestDecodeStatus(t *testing.T) {
-	rsp := NewFrame(TYPE_RSP, DEV_SYSTEM, CMD_SYSTEM_STATUS, 3, []byte{RESULT_OK, byte(MODE_OFFBOARD), 1, 50, FLAG_ARMED})
-	st, ok := DecodeStatus(rsp)
-	if !ok || st.Mode != MODE_OFFBOARD || st.Armed != 1 || st.Level != 50 || st.Flags != FLAG_ARMED {
-		t.Fatalf("DecodeStatus = (%+v, %v)", st, ok)
+	// 旧 5 字节响应：HasCaps=false
+	rsp5 := NewFrame(TYPE_RSP, DEV_SYSTEM, CMD_SYSTEM_STATUS, 3, []byte{RESULT_OK, byte(MODE_OFFBOARD), 1, 50, FLAG_ARMED})
+	st5, ok := DecodeStatus(rsp5)
+	if !ok || st5.Mode != MODE_OFFBOARD || st5.Armed != 1 || st5.Level != 50 || st5.Flags != FLAG_ARMED || st5.HasCaps || st5.Caps != 0 {
+		t.Fatalf("DecodeStatus(5B) = (%+v, %v)", st5, ok)
+	}
+
+	// 新 7 字节响应：尾部大端 u16 能力掩码
+	wantCaps := CAP_STEER_SERVO | CAP_GIMBAL | CAP_IMU | CAP_OFFBOARD
+	rsp7 := NewFrame(TYPE_RSP, DEV_SYSTEM, CMD_SYSTEM_STATUS, 4, []byte{
+		RESULT_OK, byte(MODE_RC), 0, 30, FLAG_IMU_OK,
+		byte(wantCaps >> 8), byte(wantCaps & 0xFF),
+	})
+	st7, ok := DecodeStatus(rsp7)
+	if !ok || !st7.HasCaps || st7.Caps != wantCaps || st7.Flags != FLAG_IMU_OK {
+		t.Fatalf("DecodeStatus(7B) = (%+v, %v)", st7, ok)
+	}
+}
+
+func TestSteerStrategyFrame(t *testing.T) {
+	ak := SteerStrategyFrame(5, true)
+	if ak.Dev != DEV_CHASSIS || ak.Cmd != CMD_CHASSIS_SET_STEER || ak.Len != 1 || ak.Payload[0] != 1 || ak.Seq != 5 {
+		t.Fatalf("ak frame = %+v", ak)
+	}
+	ar := SteerStrategyFrame(6, false)
+	if ar.Dev != DEV_CHASSIS || ar.Cmd != CMD_CHASSIS_SET_STEER || ar.Len != 1 || ar.Payload[0] != 0 || ar.Seq != 6 {
+		t.Fatalf("ar frame = %+v", ar)
 	}
 }

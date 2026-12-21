@@ -149,8 +149,8 @@ def render_py_protocol_gen(schema: dict) -> str:
     for k, v in schema["results"].items():
         lines.append(f"{k} = {v}")
     lines.append("")
-    lines.append("# 模式 / 故障原因 / 遥测标志与布局")
-    for group in ("modes", "failsafe_reasons", "telemetry_flags", "telemetry_flags2", "telemetry_layout"):
+    lines.append("# 模式 / 故障原因 / 遥测标志与布局 / 固件能力掩码")
+    for group in ("modes", "failsafe_reasons", "telemetry_flags", "telemetry_flags2", "telemetry_layout", "caps"):
         for k, v in schema.get(group, {}).items():
             lines.append(f"{k} = 0x{v:02X}" if k == "ANGLE_INVALID" else f"{k} = {v}")
     lines.append("")
@@ -189,7 +189,7 @@ def check_all(schema: dict) -> list[str]:
             if go_frame.get(k) != want:
                 errors.append(f"Go {GO_FRAME.name}: {k}={go_frame.get(k)} != {want}")
 
-    for group in ("modes", "failsafe_reasons", "telemetry_flags", "telemetry_flags2"):
+    for group in ("modes", "failsafe_reasons", "telemetry_flags", "telemetry_flags2", "caps"):
         for k, want in schema.get(group, {}).items():
             if go_enums.get(k) != want:
                 errors.append(f"Go {GO_ENUMS.name}: {k}={go_enums.get(k)} != {want}")

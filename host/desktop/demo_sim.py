@@ -22,6 +22,9 @@ class DemoSimulator:
         self.sl: float = 0.0       # 左轮模拟转速（counts/s，一阶惯性滤波输出）
         self.sr: float = 0.0       # 右轮模拟转速（counts/s，一阶惯性滤波输出）
         self.last_drive: float = 0.0  # 最近一次收到驾驶/保活帧的 monotonic 时间戳（秒）
+        self.steer_ackermann: bool = True  # 模拟 AkeMan 默认阿克曼转向策略（支持远程切 AK/AR）
+        self.gimbal_pitch: int = 80        # 模拟二维云台俯仰角（ch3）
+        self.gimbal_yaw: int = 90          # 模拟二维云台水平角（ch2）
 
     def set_mode(self, mode: int) -> None:
         """切换仿真模式并按固件语义自动撤防、刷新 Offboard 宽限计时。"""
@@ -49,6 +52,15 @@ class DemoSimulator:
         """清零模拟 IMU 偏航角。"""
         self.yaw = 0.0
 
+    def set_steer_strategy(self, ackermann: bool) -> None:
+        """切换仿真底盘转向策略（True=AK 阿克曼，False=AR 差速）。"""
+        self.steer_ackermann = bool(ackermann)
+
+    def set_gimbal_angle(self, pitch: int, yaw: int) -> None:
+        """更新仿真二维云台实时角。"""
+        self.gimbal_pitch = max(0, min(180, int(pitch)))
+        self.gimbal_yaw = max(0, min(180, int(yaw)))
+
     def step(
         self,
         now: float,
@@ -62,6 +74,9 @@ class DemoSimulator:
         cmd_wheel_r: int,
         max_pulses_l: int,
         max_pulses_r: int,
+        level: int = 40,
+        closed_loop: bool = True,
+        sonar_angle: int = 90,
     ) -> Tuple[dict, bool]:
         """推进一步物理仿真；返回 (telemetry_kwargs, link_timed_out)。"""
         timed_out = False
@@ -114,6 +129,8 @@ class DemoSimulator:
         if self.failsafe:
             flags |= 0x80
 
+        flags2 = (0x01 if closed_loop else 0) | 0x04 | (0x08 if self.steer_ackermann else 0)
+
         return (
             {
                 "ts": t,
@@ -127,6 +144,15 @@ class DemoSimulator:
                 "yaw_deg": self.yaw,
                 "speed_l": int(round(self.sl)),
                 "speed_r": int(round(self.sr)),
+                "has_ext": True,
+                "failsafe_reason": 1 if self.failsafe else 0,
+                "level": level,
+                "flags2": flags2,
+                "pwm_l": int(round(tl)),
+                "pwm_r": int(round(tr)),
+                "pitch_deg": self.gimbal_pitch,
+                "gimbal_yaw_deg": self.gimbal_yaw,
+                "sonar_deg": sonar_angle,
             },
             timed_out,
         )

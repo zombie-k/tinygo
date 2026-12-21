@@ -342,6 +342,36 @@ func TestLinkDriveAndWheel(t *testing.T) {
 	}
 }
 
+// 验证 Offboard 阿克曼零油门纯转向自动用后轮差速原地转（前轮回中且不改写 st.Steer），
+// 有油门时保持正常阿克曼前轮打角。
+func TestLinkAckermannZeroThrottleInPlaceTurn(t *testing.T) {
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_OFFBOARD, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90}
+	st := NewState(cfg)
+	st.Mode = MODE_OFFBOARD
+	st.Armed = true
+
+	// 零油门纯转向：后轮差速原地转，前轮回中（Steering=0），st.Steer 保持 AK
+	f := Update(&st, Inputs{Host: HostInput{DriveSet: true, Throttle: 0, Turn: 40}}, cfg, 0)
+	if f.Left != 40 || f.Right != -40 || f.Steering != 0 {
+		t.Fatalf("zero-throttle turn = L:%d R:%d S:%d, want 40/-40/0", f.Left, f.Right, f.Steering)
+	}
+	if st.Steer != STEER_ACKERMANN {
+		t.Fatalf("st.Steer mutated to %d, want STEER_ACKERMANN", st.Steer)
+	}
+
+	// 有油门时恢复正常阿克曼前轮打角
+	f = Update(&st, Inputs{Host: HostInput{DriveSet: true, Throttle: 50, Turn: 10}}, cfg, 10)
+	if f.Left != 50 || f.Right != 45 || f.Steering != 10 {
+		t.Fatalf("nonzero-throttle turn = L:%d R:%d S:%d, want 50/45/10", f.Left, f.Right, f.Steering)
+	}
+
+	// 零油门零转向保持全零
+	f = Update(&st, Inputs{Host: HostInput{DriveSet: true, Throttle: 0, Turn: 0}}, cfg, 20)
+	if f.Left != 0 || f.Right != 0 || f.Steering != 0 {
+		t.Fatalf("zero/zero = %+v, want all zero", f)
+	}
+}
+
 // 验证 Offboard 下 START 被忽略：模式与武装状态都不变（上位机负责武装）。
 func TestLinkStartIgnored(t *testing.T) {
 	cfg := Config{Caps: CAP_OFFBOARD, MaxLevel: 90}

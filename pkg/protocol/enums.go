@@ -52,7 +52,7 @@ const (
 	FLAG_PS2_OK      uint8 = 1 << 1 // PS2 手柄在线
 	FLAG_AVOIDING    uint8 = 1 << 2 // 自动避障状态机激活
 	FLAG_OBSTACLE    uint8 = 1 << 3 // 超声或红外检测到障碍
-	FLAG_IMU_OK      uint8 = 1 << 4 // IMU 健康（注：GetStatus 同位表示 HasIMU 能力）
+	FLAG_IMU_OK      uint8 = 1 << 4 // IMU 健康（Telemetry 与 GetStatus 同位均表示实时 IMUOK）
 	FLAG_LINE_ACTIVE uint8 = 1 << 5 // 循迹传感器见线
 	FLAG_LINK        uint8 = 1 << 6 // 处于 Offboard 外部接管模式
 	FLAG_FAILSAFE    uint8 = 1 << 7 // 安全锁存激活
@@ -60,7 +60,24 @@ const (
 
 // Telemetry.Flags2（8 位）扩展遥测标志位定义。
 const (
-	FLAG2_CLOSED_LOOP    uint8 = 1 << 0 // 编码器速度闭环开启
-	FLAG2_STALL          uint8 = 1 << 1 // 速度环堵转锁存
-	FLAG2_HAS_GIMBAL_YAW uint8 = 1 << 2 // 车型具备水平云台轴（如 follow）
+	FLAG2_CLOSED_LOOP     uint8 = 1 << 0 // 编码器速度闭环开启
+	FLAG2_STALL           uint8 = 1 << 1 // 速度环堵转锁存
+	FLAG2_HAS_GIMBAL_YAW  uint8 = 1 << 2 // 车型具备水平云台轴（如 follow）
+	FLAG2_STEER_ACKERMANN uint8 = 1 << 3 // 底盘转向策略：1=阿克曼(AK)，0=差速(AR)
+)
+
+// Caps 是编译期外设与模式能力位掩码（firmware/control 通过类型别名零成本复用，
+// 经 GetStatus 7 字节响应尾部大端 u16 上报给上位机）。
+type Caps uint16
+
+const (
+	CAP_STEER_SERVO Caps = 1 << 0 // 前轮转向舵机（PCA9685 ch0）
+	CAP_GIMBAL      Caps = 1 << 1 // 二维相机云台（PCA9685 Pitch+Yaw）
+	CAP_IMU         Caps = 1 << 2 // MPU6050 偏航传感器（I2C1 0x68）
+	CAP_ENCODERS    Caps = 1 << 3 // 左右硬件正交编码器（TIM2/TIM3 + 速度闭环）
+	CAP_LINE        Caps = 1 << 4 // 5 路红外循迹阵列
+	CAP_IR          Caps = 1 << 5 // 左右前向红外避障开关
+	CAP_SONAR_SERVO Caps = 1 << 6 // 超声扫描舵机（PCA9685 ch1）
+	CAP_AUTO_AVOID  Caps = 1 << 7 // 自主避障 FSM
+	CAP_OFFBOARD    Caps = 1 << 8 // 上位机 UART Offboard 接管
 )

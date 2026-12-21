@@ -162,5 +162,155 @@ class GroundStationTest(unittest.TestCase):
         self.assertTrue(snap["uart_drive"])
         self.assertTrue(any(x["tag"] == "ERR" and "detector not loaded" in x["msg"] for x in snap["logs"]))
 
+    def test_pitch_with_gimbal_does_not_pollute_steer_angle_and_maps_flags2(self):
+        import protocol as proto
+        from client import FrameEvent
+
+        self.gs.set_steering_angle(95)
+        # 带二维云台时 pitch_deg=72 是云台俯仰角，绝不能覆盖 ch0 steer_angle
+        p_gimbal = proto.encode_telemetry_payload(
+            0, proto.FLAG_PS2_OK | proto.FLAG_IMU_OK, 0, 0, 500, 0, 0, 0, 0, 0,
+            flags2=proto.FLAG2_CLOSED_LOOP | proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN,
+            pitch_deg=72, yaw_deg=108, sonar_deg=85,
+        )
+        pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 10, "payload": p_gimbal}
+        self.gs.client.events.put(FrameEvent("rx", pkt, time.time()))
+        self.gs._drain_serial()
+        snap = self.gs.snapshot()
+        self.assertEqual(snap["steer_angle"], 95)
+        self.assertEqual(snap["sonar_angle"], 85)
+        self.assertTrue(snap["telemetry"]["has_gimbal_yaw"])
+        self.assertTrue(snap["telemetry"]["steer_ackermann"])
+
+        # 无云台车型（FLAG2_HAS_GIMBAL_YAW=0）时 pitch_deg 才回填 steer_angle
+        p_nogimbal = proto.encode_telemetry_payload(
+            0, proto.FLAG_PS2_OK, 0, 0, 500, 0, 0, 0, 0, 0,
+            flags2=proto.FLAG2_CLOSED_LOOP, pitch_deg=68, yaw_deg=0xFF, sonar_deg=90,
+        )
+        pkt2 = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 11, "payload": p_nogimbal}
+        self.gs.client.events.put(FrameEvent("rx", pkt2, time.time()))
+        self.gs._drain_serial()
+        snap2 = self.gs.snapshot()
+        self.assertEqual(snap2["steer_angle"], 68)
+        self.assertFalse(snap2["telemetry"]["has_gimbal_yaw"])
+        self.assertFalse(snap2["telemetry"]["steer_ackermann"])
+
+    def test_status_7b_caps_5b_legacy_compat_and_live_imu_bit(self):
+        import protocol as proto
+        from client import FrameEvent
+
+        # 退出 Demo 模拟串口态，测试 5B 老固件与 7B 新固件响应解析
+        self.gs.disconnect()
+        self.gs.telemetry.flags = proto.FLAG_OBSTACLE  # bit3=1, bit4=0
+        rsp5 = bytes([proto.RESULT_OK, 0, 0, 45, proto.FLAG_PS2_OK | proto.FLAG_IMU_OK])
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS,
+            "seq": 1, "payload": rsp5,
+        }, time.time()))
+        self.gs._drain_serial()
+        snap5 = self.gs.snapshot()
+        self.assertIsNone(snap5["fw_caps"])
+        self.assertTrue(snap5["telemetry"]["obstacle"])  # 保留遥测实时 bit3
+        self.assertTrue(snap5["telemetry"]["imu_ok"])    # bit4 不再被旧掩码丢弃
+
+        # 7B 新固件响应（arcade: 0x01FE，无 CAP_STEER_SERVO）
+        rsp7 = bytes([proto.RESULT_OK, 3, 1, 50, proto.FLAG_ARMED | proto.FLAG_IMU_OK | proto.FLAG_LINK, 0x01, 0xFE])
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS,
+            "seq": 2, "payload": rsp7,
+        }, time.time()))
+        self.gs._drain_serial()
+        snap7 = self.gs.snapshot()
+        self.assertEqual(snap7["fw_caps"], 0x01FE)
+        self.assertTrue(snap7["telemetry"]["imu_ok"])
+        self.assertTrue(snap7["telemetry"]["armed"])
+
+    def test_auto_status_probe_triggers_once_after_first_telemetry_and_stops_on_5b(self):
+        from unittest import mock
+        import protocol as proto
+        from client import FrameEvent
+
+        self.gs.disconnect()
+        sent = []
+        self.gs.client.send = lambda dev, cmd, payload=b"": (sent.append((dev, cmd, payload)), len(sent))[1]
+        with mock.patch.object(type(self.gs.client), "connected", new_callable=mock.PropertyMock, return_value=True):
+            tel_payload = proto.encode_telemetry_payload(0, proto.FLAG_PS2_OK, 0, 0, 500, 0, 0, 0, 0, 0)
+            tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 1, "payload": tel_payload}
+            self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
+            self.gs._drain_serial()
+            self.assertEqual(sent, [(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS, b"")])
+
+            # 收到老固件 5B GetStatus RSP 后，即使时间过去也不再重发自动探测
+            rsp5 = bytes([proto.RESULT_OK, 0, 0, 40, proto.FLAG_PS2_OK])
+            self.gs.client.events.put(FrameEvent("rx", {
+                "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS,
+                "seq": 1, "payload": rsp5,
+            }, time.time()))
+            self.gs._drain_serial()
+            self.gs._last_status_probe_mono -= 10.0
+            self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
+            self.gs._drain_serial()
+            self.assertEqual(len(sent), 1)
+
+    def test_demo_24b_caps_and_steer_strategy_switch(self):
+        snap = self.gs.snapshot()
+        self.assertEqual(snap["fw_caps"], 0x01FF)
+        time.sleep(0.15)
+        snap = self.gs.snapshot()
+        self.assertTrue(snap["telemetry"]["has_ext"])
+        self.assertTrue(snap["telemetry"]["steer_ackermann"])
+        self.assertTrue(snap["telemetry"]["has_gimbal_yaw"])
+
+        self.gs.set_steer_strategy(False)
+        time.sleep(0.15)
+        self.assertFalse(self.gs.snapshot()["telemetry"]["steer_ackermann"])
+        self.gs.set_steer_strategy(True)
+        time.sleep(0.15)
+        self.assertTrue(self.gs.snapshot()["telemetry"]["steer_ackermann"])
+
+    def test_caps_ui_state_matrix_and_checkbox_qss_zero_qt(self):
+        import protocol as proto
+        from ui.styles import DARK_QSS, caps_ui_state
+
+        self.assertIn("QCheckBox::indicator", DARK_QSS)
+
+        base_tel = {
+            "mode": 0, "mode_name": "RC", "armed": False, "failsafe": False,
+            "has_ext": True, "flags2": proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_HAS_GIMBAL_YAW,
+        }
+        # 1. AkeMan (0x01FF): 全外设 + AK 胶囊 + 未武装可切换
+        st_ak = caps_ui_state({"connected": True, "fw_caps": 0x01FF, "telemetry": base_tel})
+        self.assertTrue(st_ak["known"])
+        self.assertTrue(st_ak["steer_servo"])
+        self.assertTrue(st_ak["can_switch_steer"])
+        self.assertEqual(st_ak["steer_pill"][0], "转向 AK")
+        self.assertTrue(all(st_ak["mode_enabled"].values()))
+
+        # 2. AkeMan 切 AR + 已武装 RC 不允许切换
+        st_ar_busy = caps_ui_state({
+            "connected": True, "fw_caps": 0x01FF,
+            "telemetry": {**base_tel, "armed": True, "flags2": proto.FLAG2_HAS_GIMBAL_YAW},
+        })
+        self.assertEqual(st_ar_busy["steer_pill"][0], "转向 AR")
+        self.assertFalse(st_ar_busy["can_switch_steer"])
+
+        # 3. Arcade (0x01FE): 无 ch0 转向舵机，云台与声呐保持开启
+        st_arcade = caps_ui_state({"connected": True, "fw_caps": 0x01FE, "telemetry": base_tel})
+        self.assertTrue(st_arcade["known"])
+        self.assertFalse(st_arcade["steer_servo"])
+        self.assertTrue(st_arcade["gimbal"])
+        self.assertTrue(st_arcade["sonar_servo"])
+        self.assertFalse(st_arcade["can_switch_steer"])
+        self.assertEqual(st_arcade["steer_pill"][0], "AR 差速")
+
+        # 4. 老固件降级 (fw_caps=None): 全能力开放，不误锁
+        st_legacy = caps_ui_state({"connected": True, "fw_caps": None, "telemetry": {**base_tel, "has_ext": False}})
+        self.assertFalse(st_legacy["known"])
+        self.assertTrue(st_legacy["steer_servo"])
+        self.assertTrue(st_legacy["gimbal"])
+        self.assertTrue(st_legacy["can_switch_steer"])
+        self.assertEqual(st_legacy["steer_pill"][0], "转向 --")
+        self.assertTrue(all(st_legacy["mode_enabled"].values()))
+
 if __name__ == "__main__":
     unittest.main()

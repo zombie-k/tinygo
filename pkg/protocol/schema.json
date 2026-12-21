@@ -41,7 +41,8 @@
       "CMD_CHASSIS_SET_SPEED_PID": 5,
       "CMD_CHASSIS_SET_CLOSED_LOOP": 6,
       "CMD_CHASSIS_SET_MAX_PULSES": 7,
-      "CMD_CHASSIS_SET_HEADING_PI": 8
+      "CMD_CHASSIS_SET_HEADING_PI": 8,
+      "CMD_CHASSIS_SET_STEER": 9
     },
     "steering": {
       "CMD_STEERING_ANGLE": 1,
@@ -105,7 +106,19 @@
   "telemetry_flags2": {
     "FLAG2_CLOSED_LOOP": 1,
     "FLAG2_STALL": 2,
-    "FLAG2_HAS_GIMBAL_YAW": 4
+    "FLAG2_HAS_GIMBAL_YAW": 4,
+    "FLAG2_STEER_ACKERMANN": 8
+  },
+  "caps": {
+    "CAP_STEER_SERVO": 1,
+    "CAP_GIMBAL": 2,
+    "CAP_IMU": 4,
+    "CAP_ENCODERS": 8,
+    "CAP_LINE": 16,
+    "CAP_IR": 32,
+    "CAP_SONAR_SERVO": 64,
+    "CAP_AUTO_AVOID": 128,
+    "CAP_OFFBOARD": 256
   },
   "telemetry_layout": {
     "TELEMETRY_V1_LEN": 16,

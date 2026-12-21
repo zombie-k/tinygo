@@ -39,7 +39,7 @@ func PingFrame(seq uint8) Frame {
 }
 
 // StatusFrame 构造 System.Status（只读查询）；成功响应载荷为
-// [result,mode,armed,level,flags]。
+// [result,mode,armed,level,flags]（新固件附带大端 u16 [caps_hi,caps_lo]）。
 func StatusFrame(seq uint8) Frame {
 	return NewFrame(TYPE_REQ, DEV_SYSTEM, CMD_SYSTEM_STATUS, seq, nil)
 }
@@ -127,6 +127,12 @@ func HeadingPIFrame(seq uint8, kp, ki, deadbandCentiDeg int16) Frame {
 	putBE16(p[2:], ki)
 	putBE16(p[4:], deadbandCentiDeg)
 	return NewFrame(TYPE_REQ, DEV_CHASSIS, CMD_CHASSIS_SET_HEADING_PI, seq, p[:])
+}
+
+// SteerStrategyFrame 构造 Chassis.SetSteer：false=差速(AR)，true=阿克曼(AK)。
+// 仅 CAP_STEER_SERVO 车型且 PERM_TUNE 静止态受理。
+func SteerStrategyFrame(seq uint8, ackermann bool) Frame {
+	return boolFrame(DEV_CHASSIS, CMD_CHASSIS_SET_STEER, seq, ackermann)
 }
 
 // SteeringCenterFrame 构造 Steering.Center（转向/云台回中）。
@@ -221,11 +227,13 @@ func (t Telemetry) OffboardHealthy() bool {
 }
 
 // Status 是 System.Status 成功响应的解码结果，对应载荷
-// [result, mode, armed, level, flags]；其中 result 已校验为 RESULT_OK。
-// Status 的 bit4 是车型能力 HasIMU，而非实时 IMU 健康位。
+// [result, mode, armed, level, flags(, caps_hi, caps_lo)]；其中 result 已校验为 RESULT_OK，
+// flags bit4 与遥测一致为实时 IMUOK；载荷 >=7 字节时填充 Caps 并置 HasCaps=true。
 type Status struct {
 	Mode                Mode
 	Armed, Level, Flags uint8
+	Caps                Caps
+	HasCaps             bool
 }
 
 // DecodeStatus 解析 System.Status 响应；非 System.Status RSP、载荷不足 5 字节或首字节不是 RESULT_OK 时返回 false。
@@ -234,10 +242,15 @@ func DecodeStatus(f Frame) (Status, bool) {
 		f.Len < 5 || f.Payload[0] != RESULT_OK {
 		return Status{}, false
 	}
-	return Status{
+	st := Status{
 		Mode:  Mode(f.Payload[1]),
 		Armed: f.Payload[2],
 		Level: f.Payload[3],
 		Flags: f.Payload[4],
-	}, true
+	}
+	if f.Len >= 7 {
+		st.Caps = Caps(uint16(f.Payload[5])<<8 | uint16(f.Payload[6]))
+		st.HasCaps = true
+	}
+	return st, true
 }

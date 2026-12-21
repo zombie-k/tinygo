@@ -525,29 +525,33 @@ func TestBadPayloadLengthsAndValues(t *testing.T) {
 	}
 }
 
-// 验证 Status 响应 5 字节布局：[OK, mode, armed, level, flags]；
-// Link+已武装时期望 flags = bit0(armed)|bit4(IMU 能力)|bit6(Link)，bit3 为 0。
+// 验证 Status 响应 7 字节布局：[OK, mode, armed, level, flags, caps_hi, caps_lo]；
+// Link+已武装时期望 flags = bit0(armed)|bit4(实时 IMUOK)|bit6(Link)，bit3 为 0，尾部携带大端 Caps。
 func TestStatusReply(t *testing.T) {
-	st := control.NewState(cfg())
+	c := cfg()
+	st := control.NewState(c)
 	st.IMUOK = true
 	h := NewHandler()
 	h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_LEVEL, 3, 30),
-	}, &st, cfg(), 0)
+	}, &st, c, 0)
 
 	b := h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_STATUS, 9),
-	}, &st, cfg(), 10)
+	}, &st, c, 10)
 	f := wantResult(t, b, 0, protocol.RESULT_OK)
 	if f.Type != protocol.TYPE_RSP || f.Dev != protocol.DEV_SYSTEM || f.Cmd != protocol.CMD_SYSTEM_STATUS || f.Seq != 9 {
 		t.Fatalf("reply header = %+v", f)
 	}
-	if f.Len != 5 {
-		t.Fatalf("status Len = %d, want 5", f.Len)
+	if f.Len != 7 {
+		t.Fatalf("status Len = %d, want 7", f.Len)
 	}
-	want := [4]byte{byte(control.MODE_OFFBOARD), 1, 30, 1<<0 | 1<<4 | 1<<6}
+	want := [6]byte{
+		byte(control.MODE_OFFBOARD), 1, 30, 1<<0 | 1<<4 | 1<<6,
+		byte(c.Caps >> 8), byte(c.Caps),
+	}
 	for i := range want {
 		if f.Payload[1+i] != want[i] {
 			t.Fatalf("status byte %d = 0x%02X, want 0x%02X", i+1, f.Payload[1+i], want[i])
@@ -1524,4 +1528,66 @@ func TestSteeringAndGimbalStrictSeparation(t *testing.T) {
 	if b.ActionN != 1 || b.Actions[0] != (Action{Kind: ACTION_GIMBAL_ANGLE, A: 80, B: 120}) {
 		t.Fatalf("arcade actions = %+v, want single ACTION_GIMBAL_ANGLE", b.Actions[:b.ActionN])
 	}
+}
+
+// 验证 CMD_CHASSIS_SET_STEER 的四重门控：CAP_STEER_SERVO、PERM_TUNE、参数范围与武装行进静止锁。
+func TestSetSteerStrategy(t *testing.T) {
+	akCfg := cfg()
+	st := control.NewState(akCfg)
+	h := NewHandler()
+
+	// 1. 未武装可自由切 AR/AK，非法载荷报 BAD_PARAM
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 1, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 2, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 3, 2),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 4),
+	}, &st, akCfg, 0)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
+	wantResult(t, b, 2, protocol.RESULT_BAD_PARAM)
+	wantResult(t, b, 3, protocol.RESULT_BAD_PARAM)
+	if st.Steer != control.STEER_ACKERMANN {
+		t.Fatalf("Steer = %d, want STEER_ACKERMANN", st.Steer)
+	}
+
+	// 2. RC 已武装受 PERM_TUNE 拒收（RESULT_BUSY）
+	st.Armed = true
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 5, 0),
+	}, &st, akCfg, 10)
+	wantResult(t, b, 0, protocol.RESULT_BUSY)
+
+	// 3. Offboard 已武装：静止允许切换，行进（非零 Drive/Wheel）拒绝
+	st.Armed = false
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 6, byte(control.MODE_OFFBOARD)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 7, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 8, 0, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 9, 0),
+	}, &st, akCfg, 20)
+	if st.Steer != control.STEER_ARCADE {
+		t.Fatalf("stationary Offboard switch failed: Steer = %d, want STEER_ARCADE", st.Steer)
+	}
+
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_DRIVE, 10, 30, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 11, 1),
+	}, &st, akCfg, 30)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_BUSY)
+	if st.Steer != control.STEER_ARCADE {
+		t.Fatalf("moving Offboard must reject switch: Steer = %d", st.Steer)
+	}
+
+	// 4. Arcade（无 CAP_STEER_SERVO）一律返回 RESULT_UNSUPPORTED
+	arCfg := cfg()
+	arCfg.Caps &^= control.CAP_STEER_SERVO
+	stAr := control.NewState(arCfg)
+	b = NewHandler().HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 12, 0),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 13, 1),
+	}, &stAr, arCfg, 40)
+	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
+	wantResult(t, b, 1, protocol.RESULT_UNSUPPORTED)
 }

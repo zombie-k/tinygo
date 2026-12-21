@@ -41,6 +41,8 @@ _FLAG_BITS = (
     ("failsafe", "flags", 0x80),
     ("closed_loop_active", "flags2", proto.FLAG2_CLOSED_LOOP),
     ("stalled", "flags2", proto.FLAG2_STALL),
+    ("has_gimbal_yaw", "flags2", proto.FLAG2_HAS_GIMBAL_YAW),
+    ("steer_ackermann", "flags2", proto.FLAG2_STEER_ACKERMANN),
 )
 _FLAG_MAP = {name: (attr, mask) for name, attr, mask in _FLAG_BITS}
 _PROTO_SAME_KEYS = (
@@ -72,7 +74,7 @@ class TelemetrySnapshot:
     has_ext: bool = False                    # 是否包含 24B 扩展载荷（旧 16B 固件为 False）
     failsafe_reason: int = 0                 # 故障锁存原因码（0=无，1..6 见 proto.FAILSAFE_REASON_NAMES）
     level: int = 0                           # 当前速度档位 [0, MaxLevel]
-    flags2: int = 0                          # 扩展状态位掩码（bit0=速度闭环使能，bit1=堵转，bit2=带水平云台）
+    flags2: int = 0                          # 扩展状态位掩码（bit0=速度闭环，bit1=堵转，bit2=带水平云台，bit3=阿克曼转向）
     pwm_l: int = 0                           # 速度环输出给左轮的实际 PWM 占空比 [-100,100]
     pwm_r: int = 0                           # 速度环输出给右轮的实际 PWM 占空比 [-100,100]
     pitch_deg: int = proto.ANGLE_INVALID     # 云台俯仰角或转向等效角（0..180°，0xFF=无效）
@@ -141,6 +143,10 @@ class GroundStation:
         self.speed_pid: List[int] = [180, 50, 0]
         self.max_pulses: List[int] = [370, 370]
         self.heading_pi: List[int] = [85, 15, 150]  # [Kp, Ki, DeadbandCentiDeg] 与 TT 优化默认值对齐
+        self.fw_caps: Optional[int] = None          # 7B GetStatus 上报的编译期固件能力位掩码；None 表示未知/老固件
+        self._status_rsp_received: bool = False
+        self._status_probe_attempts: int = 0
+        self._last_status_probe_mono: float = 0.0
 
         # 遥测与历史曲线（60s @ 10Hz = 600 点）
         self.t0: float = time.monotonic()
@@ -253,6 +259,21 @@ class GroundStation:
             struct.pack(">BB", p, y),
             f"Gimbal(P={p}°,Y={y}°)",
         )
+        with self._lock:
+            if self.demo_mode:
+                self._demo.set_gimbal_angle(p, y)
+
+    def set_steer_strategy(self, ackermann: bool) -> None:
+        val = 1 if ackermann else 0
+        self._send_cmd(
+            proto.DEV_CHASSIS,
+            proto.CMD_CHASSIS_SET_STEER,
+            struct.pack(">B", val),
+            f"SetSteer({'AK' if ackermann else 'AR'})",
+        )
+        with self._lock:
+            if self.demo_mode:
+                self._demo.set_steer_strategy(bool(ackermann))
 
     def connect_serial(self, port: str, baud: int = 115200) -> None:
         self.disconnect()
@@ -263,9 +284,12 @@ class GroundStation:
             self.baud = baud
             self.telemetry_rx_count = 0
             self.last_telemetry_mono = 0.0
+            self.fw_caps = None
+            self._status_rsp_received = False
+            self._status_probe_attempts = 0
+            self._last_status_probe_mono = 0.0
             self._append_log("SYS", f"Connected {port} @ {baud}")
-        # 注意：不在打开串口第 0ms 立刻写帧（/dev/rfcomm0 蓝牙刚建链时立刻写会触发 readiness 报错）；
-        # 固件开机默认 TelemetryEnabled=true，直接被动接收 10Hz 遥测，按需点 Ping 按钮即可同步状态。
+        # 不在打开串口第 0ms 立刻写帧（/dev/rfcomm0 刚建链即写会报错）；首帧遥测到达后再自动查 1 次 GetStatus。
 
     def connect_demo(self) -> None:
         self.disconnect()
@@ -273,6 +297,9 @@ class GroundStation:
             self.demo_mode = True
             self.port = "DEMO"
             self.baud = 115200
+            self.fw_caps = 0x01FF
+            self._status_rsp_received = True
+            self._status_probe_attempts = 0
             self._demo.reset()
             self._append_log("SYS", "已进入本地 Demo 仿真模式（无需 STM32 硬件）")
 
@@ -285,6 +312,10 @@ class GroundStation:
             self.cmd_wheel_l = 0
             self.cmd_wheel_r = 0
             self.demo_mode = False
+            self.fw_caps = None
+            self._status_rsp_received = False
+            self._status_probe_attempts = 0
+            self._last_status_probe_mono = 0.0
         self.client.disconnect()
 
     def _append_log(self, tag: str, msg: str) -> None:
@@ -677,6 +708,9 @@ class GroundStation:
                 cmd_wheel_r=self.cmd_wheel_r,
                 max_pulses_l=self.max_pulses[0],
                 max_pulses_r=self.max_pulses[1],
+                level=self.level,
+                closed_loop=self.closed_loop,
+                sonar_angle=self.sonar_angle,
             )
             if timed_out:
                 self.uart_drive = False
@@ -707,30 +741,50 @@ class GroundStation:
                     if not tel:
                         continue
                     snap = TelemetrySnapshot.from_proto(tel, time.monotonic() - self.t0)
+                    now_m = time.monotonic()
+                    need_status_probe = False
                     with self._lock:
                         if tel["has_ext"]:
                             self.level = tel["level"]
                             self.closed_loop = bool(tel["flags2"] & proto.FLAG2_CLOSED_LOOP)
-                            if tel["pitch_deg"] <= 180:
+                            # 仅无水平云台时 pitch_deg 才代表 ch0 转向角，避免云台俯仰角污染转向滑条与画布前轮角
+                            if not (tel["flags2"] & proto.FLAG2_HAS_GIMBAL_YAW) and tel["pitch_deg"] <= 180:
                                 self.steer_angle = tel["pitch_deg"]
                             if tel["sonar_deg"] <= 180:
                                 self.sonar_angle = tel["sonar_deg"]
                         self._record_telemetry(snap)
+                        # 首帧遥测到达后自动查 1 次 GetStatus（超时最多补发 1 次，收到 5B/7B 响应即停止）
+                        if (
+                            not self.demo_mode
+                            and self.client.connected
+                            and not self._status_rsp_received
+                            and self._status_probe_attempts < 2
+                            and (self._status_probe_attempts == 0 or (now_m - self._last_status_probe_mono) >= 2.0)
+                        ):
+                            self._status_probe_attempts += 1
+                            self._last_status_probe_mono = now_m
+                            need_status_probe = True
                         # 给 Offboard+Arm 切换留 1.0s 宽限期，防止切换前已在途的旧遥测帧立刻误关 uart_drive
                         if (
                             self.uart_drive
-                            and (time.monotonic() - self._drive_enabled_at > 1.0)
+                            and (now_m - self._drive_enabled_at > 1.0)
                             and (snap.mode != 3 or not snap.armed or snap.failsafe)
                         ):
                             self.uart_drive = False
                             self._append_log("WARN", "Telemetry left Offboard/Armed -> UART drive OFF")
+                    if need_status_probe:
+                        try:
+                            self.request_status()
+                        except Exception as exc:
+                            with self._lock:
+                                self._append_log("ERR", f"自动查询固件状态失败: {exc}")
                 elif pkt.get("type") == proto.TYPE_RSP:
                     payload = pkt.get("payload") or b""
                     res_code = payload[0] if payload else 0
                     rname = RESULT_NAMES.get(res_code, f"R{res_code}")
                     with self._lock:
                         self._append_log("RX", f"#{pkt.get('seq')} dev={pkt.get('dev')} cmd={pkt.get('cmd')} -> {rname}")
-                        # 解析 System.GetStatus 响应: [result, mode, armed, level, flags]
+                        # 解析 System.GetStatus 响应: [result, mode, armed, level, flags(, caps_hi, caps_lo)]
                         if (
                             res_code == proto.RESULT_OK
                             and pkt.get("dev") == proto.DEV_SYSTEM
@@ -738,12 +792,15 @@ class GroundStation:
                             and len(payload) >= 5
                         ):
                             mode, armed, level, flags = payload[1], payload[2], payload[3], payload[4]
+                            self._status_rsp_received = True
                             self.level = level
                             self.telemetry.mode = mode
-                            # 保留遥测实时位 bit3 (obstacle) 与 bit4 (IMU health)，避免被 Status 静态能力位覆盖
-                            keep_bits = self.telemetry.flags & ((1 << 3) | (1 << 4))
-                            status_bits = flags & ~((1 << 0) | (1 << 3) | (1 << 4))
+                            # 仅保留遥测实时位 bit3 (obstacle，Status 固定 0)；bit4 与遥测同为实时 IMUOK
+                            keep_bits = self.telemetry.flags & (1 << 3)
+                            status_bits = flags & ~((1 << 0) | (1 << 3))
                             self.telemetry.flags = keep_bits | status_bits | (0x01 if armed else 0)
+                            if len(payload) >= 7:
+                                self.fw_caps = (payload[5] << 8) | payload[6]
                         if res_code == proto.RESULT_NOT_ARMED:
                             self.uart_drive = False
 
@@ -812,6 +869,7 @@ class GroundStation:
                 "speed_pid": list(self.speed_pid),
                 "max_pulses": list(self.max_pulses),
                 "heading_pi": list(self.heading_pi),
+                "fw_caps": self.fw_caps,
                 "stats": {"tx": tx, "rx": rx, "err": err},
                 "telemetry": self.telemetry.to_dict(),
                 "history": {

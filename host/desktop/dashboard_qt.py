@@ -48,10 +48,10 @@ from ui.qt_compat import (  # noqa: E402
     QT_BINDING, QtCore, QtWidgets,
 )
 from ui.styles import (  # noqa: E402
-    BANNER_STYLES, CARD_VAL_STYLE, DARK_QSS,
+    BANNER_STYLES, CAP_BADGES, CAP_BADGE_OFF, CAP_BADGE_ON, CARD_VAL_STYLE, DARK_QSS,
     MODE_COLORS, PILL_BAD, PILL_INFO, PILL_OFF, PILL_OK,
     PILL_WARN, SEND_COALESCE_MS, SONAR_STOP_MM, VISION_MODE_COLORS,
-    build_port_options, line_error, permission_state, pill_style, vision_ui_state,
+    build_port_options, caps_ui_state, line_error, permission_state, pill_style, vision_ui_state,
 )
 from ui.tabs import TabsBuilderMixin  # noqa: E402
 
@@ -90,6 +90,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._last_media_seq = 0                           # 已送入 VisionCanvas 的最新同步媒体帧序号
         self._agent_synced_once = False                    # UDP 连接后是否已完成首次树莓派视觉参数下拉回填
         self._last_vision_ui_key = None                    # 上次刷新三态按钮高亮/置灰状态的缓存键
+        self._last_caps_ui_key = None                      # 上次刷新固件能力徽章与防呆置灰矩阵的缓存键
         self._last_mode_id = -1                            # 上次高亮显示的固件模式号（避免重复改按钮样式）
         self._last_level_synced: Optional[int] = None      # 上次从 24B 遥测反向同步到 UI 滑条的速度档值
         self._scope_paused = False                         # 实时示波器暂停刷新开关
@@ -217,7 +218,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         btn_demo = self._make_btn("Demo 仿真", self._on_connect_demo)
         btn_disc = self._make_btn("断开", self._on_disconnect)
 
-        btn_link = self._make_btn(
+        self.btn_link = self._make_btn(
             "Offboard + Arm", lambda: self._safe(self.gs.enter_link_and_arm), "btnPrimary",
             "SetMode(Offboard) → SetReady(1) → 开启 150ms SetDrive 保活",
         )
@@ -235,11 +236,11 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         for w in (self.cmb_port, self.cmb_baud, btn_ref, self.btn_conn, btn_demo, btn_disc):
             top.addWidget(w)
         top.addStretch(1)
-        for w in (btn_link, btn_arm, btn_disarm, btn_stop):
+        for w in (self.btn_link, btn_arm, btn_disarm, btn_stop):
             top.addWidget(w)
         root.addLayout(top)
 
-        # ---- 精简状态胶囊栏（6 胶囊 + 帧计数，兼容 1280px 宽度不溢出）
+        # ---- 精简状态胶囊栏（7 胶囊 + 帧计数，1280×800 留 ~200px 富余）
         pills = QtWidgets.QHBoxLayout()
         pills.setSpacing(6)
         self.pill: Dict[str, QtWidgets.QLabel] = {}
@@ -247,6 +248,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             ("tel", "未连接"),
             ("owner", "控制权 --"),
             ("mode", "模式 --"),
+            ("steer", "转向 --"),
             ("arm", "DISARMED"),
             ("safety", "安全 --"),
             ("hw", "PS2✗ IMU✗ CL✗"),
@@ -254,7 +256,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             lb = QtWidgets.QLabel(txt)
             lb.setStyleSheet(PILL_OFF)
             if key == "tel":
-                lb.setMinimumWidth(210)
+                lb.setMinimumWidth(175)
             pills.addWidget(lb)
             self.pill[key] = lb
         pills.addStretch(1)
@@ -640,6 +642,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         st = snap["stats"]
         at = snap["autotune"]
         vis = vision_ui_state(snap)
+        caps = caps_ui_state(snap)
         is_udp = vis["is_udp"]
         has_vis = vis["has_vision"]
         has_det = vis["has_detector"]
@@ -691,22 +694,30 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         else:
             safety_pill = ("安全 --", PILL_OFF)
 
+        stalled = bool(tel.get("stalled"))
         hw_txt = (
             f"PS2{'✓' if tel['ps2_ok'] else '✗'} "
             f"IMU{'✓' if tel['imu_ok'] else '✗'} "
             f"CL{'✓' if snap['closed_loop'] else '✗'}"
+            + (" STALL!" if stalled else "")
         )
-        hw_sty = PILL_OK if (live and tel["imu_ok"]) else (PILL_INFO if live else PILL_OFF)
+        hw_sty = PILL_BAD if stalled else (PILL_OK if (live and tel["imu_ok"]) else (PILL_INFO if live else PILL_OFF))
+        steer_txt, steer_sty, steer_tip = caps["steer_pill"]
 
         for key, txt, sty in (
             ("tel", *tel_pill),
             ("owner", *owner_pill),
             ("mode", f"模式 {tel['mode_name']}", pill_style(MODE_COLORS.get(mode_id, "#334155")) if live else PILL_OFF),
+            ("steer", steer_txt, steer_sty),
             ("arm", "ARMED" if tel["armed"] else "DISARMED", pill_style("#15803d", "#ffffff", "#22c55e") if tel["armed"] else PILL_OFF),
             ("safety", *safety_pill),
             ("hw", hw_txt, hw_sty),
         ):
             self._set_label(self.pill[key], txt, sty)
+        if self.pill["steer"].toolTip() != steer_tip:
+            self.pill["steer"].setToolTip(steer_tip)
+        if self.pill["hw"].toolTip() != caps["summary_tip"]:
+            self.pill["hw"].setToolTip(caps["summary_tip"])
         self.lbl_stats.setText(f"TX:{st['tx']}  RX:{st['rx']}  TEL:{tel_cnt}  ERR:{st['err']}")
 
         # ---- 单点权威权限横幅 + OwnerVision 边沿锁态
@@ -718,13 +729,54 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 self._reset_drive_ui()
                 self._pending.pop("gimbal", None)
             self.drive_controls.setEnabled(not vision_owned)
-            self.gimbal_controls.setEnabled(not vision_owned)
             self.lock_drive_bar.setVisible(vision_owned)
             self.btn_takeover_pc.setVisible(vision_owned)
             self.pad.update()
         if self.pad.live != drive_ok:
             self.pad.live = drive_ok
             self.pad.update()
+
+        # ---- 固件能力微徽章、AK/AR 远程切换与防呆置灰矩阵
+        caps_ui_key = (caps["known"], caps["mask"], caps["steer_strategy"], caps["can_switch_steer"], vision_owned)
+        if caps_ui_key != self._last_caps_ui_key:
+            self._last_caps_ui_key = caps_ui_key
+            self.lbl_caps_unknown.setVisible(not caps["known"])
+            for key, _bit, _label in CAP_BADGES:
+                bdg = self._cap_badges[key]
+                bdg.setVisible(caps["known"])
+                if caps["known"]:
+                    bdg.setStyleSheet(CAP_BADGE_ON if caps[key] else CAP_BADGE_OFF)
+
+            can_sw = caps["can_switch_steer"]
+            sw_tip = "" if can_sw else (
+                "固件无 ch0 前轮舵机，固定差速" if not caps["steer_servo"]
+                else "仅未武装或 Offboard（非视觉接管）且静止时可切换 AK/AR"
+            )
+            for btn, is_ak, active_qss in (
+                (self.btn_steer_ak, True, "background-color: #0e7490; color: #ffffff; border: 2px solid #22d3ee; font-weight: 700;"),
+                (self.btn_steer_ar, False, "background-color: #78350f; color: #fef3c7; border: 2px solid #f59e0b; font-weight: 700;"),
+            ):
+                btn.setEnabled(can_sw)
+                btn.setToolTip(sw_tip)
+                btn.setStyleSheet(active_qss if (caps["steer_servo"] and caps["steer_strategy"] is is_ak) else "")
+
+            self.steer_controls.setEnabled(caps["steer_servo"])
+            self.steer_controls.setToolTip("" if caps["steer_servo"] else "固件未装配 ch0 前轮舵机 (CAP_STEER_SERVO=0)")
+            self.gimbal_controls.setEnabled(caps["gimbal"] and not vision_owned)
+            self.gimbal_controls.setToolTip("" if caps["gimbal"] else "固件未装配二维云台 (CAP_GIMBAL=0)")
+            self.sonar_controls.setEnabled(caps["sonar_servo"])
+            self.sonar_controls.setToolTip("" if caps["sonar_servo"] else "固件未装配声呐扫描舵机 (CAP_SONAR_SERVO=0)")
+            self.btn_yaw.setEnabled(caps["imu"])
+            for w in (self.sp_hkp, self.sp_hki, self.sp_hdb, self.btn_pid_heading):
+                w.setEnabled(caps["imu"])
+            for w in (self.sp_lkp, self.sp_lki, self.sp_lkd, self.btn_pid_line):
+                w.setEnabled(caps["line"])
+            self.chk_cl.setEnabled(caps["encoders"])
+            for w in (self.sp_skp, self.sp_ski, self.sp_skd, self.btn_pid_speed, self.grp_enc, self.btn_ap_at):
+                w.setEnabled(caps["encoders"])
+            for mid, btn in self._mode_btns.items():
+                btn.setEnabled(caps["mode_enabled"][mid])
+            self.btn_link.setEnabled(caps["offboard"])
 
         # ---- 模式按钮高亮
         if mode_id != self._last_mode_id:
@@ -754,9 +806,13 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         if not self.sl_son.isSliderDown() and not self.sp_son.hasFocus() and "sonar" not in self._pending:
             for w in (self.sp_son, self.sl_son):
                 self._set_silent(w, sonar)
+        gy = int(tel.get("gimbal_yaw_deg", 0xFF))
+        gp = int(tel.get("pitch_deg", 0xFF))
+        if tel.get("has_ext") and tel.get("has_gimbal_yaw") and 0 <= gy <= 180 and 0 <= gp <= 180:
+            self._set_label(self.lbl_gm_live, f"Y:{gy}° P:{gp}°", "color: #38bdf8; font-family: monospace; font-size: 12px;")
+        else:
+            self._set_label(self.lbl_gm_live, "Y:--° P:--°", "color: #94a3b8; font-family: monospace; font-size: 12px;")
         if tel.get("has_ext") and "gimbal" not in self._pending:
-            gy = int(tel.get("gimbal_yaw_deg", 0xFF))
-            gp = int(tel.get("pitch_deg", 0xFF))
             if 0 <= gy <= 180 and not self.sl_gm_y.isSliderDown() and not self.sp_gm_y.hasFocus():
                 for w in (self.sp_gm_y, self.sl_gm_y):
                     self._set_silent(w, gy)
@@ -776,6 +832,9 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         lbits = "".join("●" if tel["line_mask"] & (1 << i) else "○" for i in range(5))
         err = line_error(tel["line_mask"])
         self.card["line"].setText(f"{lbits} {'--' if err is None else f'{err:+d}'}")
+        line_style = CARD_VAL_STYLE + ("color: #fbbf24;" if tel.get("line_active") else "color: #f8fafc;")
+        if self.card["line"].styleSheet() != line_style:
+            self.card["line"].setStyleSheet(line_style)
         if tel.get("has_ext"):
             self.card["cmd"].setText(
                 f"T:{tel['throttle']:+d}/{tel['turn']:+d} · P:{tel['pwm_l']:+d}/{tel['pwm_r']:+d}"
@@ -800,7 +859,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
         # ---- 按可见性刷新画布与波形（隐藏页不触发无效重绘）
         if self.chassis.isVisible():
-            self.chassis.update_snapshot(snap)
+            self.chassis.update_snapshot(snap if caps["steer_servo"] else {**snap, "steer_angle": 90})
         if not self._scope_paused and self.sc_spd.isVisible():
             h = snap["history"]
             self.sc_spd.set_series([("L", "#38bdf8", h["speed_l"]), ("R", "#34d399", h["speed_r"])])
@@ -809,7 +868,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
         # ---- Auto-Tune
         self.lbl_tune.setText(at["status"])
-        self.btn_at.setEnabled(not at["running"])
+        self.btn_at.setEnabled(caps["encoders"] and not at["running"])
         if at["curve_y"] and self.sc_tune.isVisible():
             self.sc_tune.set_series([("Step", "#14b8a6", at["curve_y"])], ref_y=at["curve_sp"])
 

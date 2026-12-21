@@ -17,20 +17,20 @@ const (
 	MODE_OFFBOARD Mode = protocol.MODE_OFFBOARD
 )
 
-// Caps 是编译期外设与模式能力位掩码：各固件入口以标量常量传入底座，
-// 让 TinyGo/LLVM 常量折叠并死代码消除（DCE）未装配的外设与控制律。
-type Caps uint16
+// Caps 是编译期外设与模式能力位掩码（类型别名直接指向 pkg/protocol.Caps，全仓单一真相源）：
+// 各固件入口以标量常量传入底座，让 TinyGo/LLVM 常量折叠并死代码消除（DCE）未装配的外设与控制律。
+type Caps = protocol.Caps
 
 const (
-	CAP_STEER_SERVO Caps = 1 << iota // 前轮转向舵机（PCA9685 ch0）
-	CAP_GIMBAL                       // 二维相机云台（PCA9685 Pitch+Yaw）
-	CAP_IMU                          // MPU6050 偏航传感器（I2C1 0x68）
-	CAP_ENCODERS                     // 左右硬件正交编码器（TIM2/TIM3 + 速度闭环）
-	CAP_LINE                         // 5 路红外循迹阵列
-	CAP_IR                           // 左右前向红外避障开关
-	CAP_SONAR_SERVO                  // 超声扫描舵机（PCA9685 ch1）
-	CAP_AUTO_AVOID                   // 自主避障 FSM
-	CAP_OFFBOARD                     // 上位机 UART Offboard 接管
+	CAP_STEER_SERVO Caps = protocol.CAP_STEER_SERVO // 前轮转向舵机（PCA9685 ch0）
+	CAP_GIMBAL      Caps = protocol.CAP_GIMBAL      // 二维相机云台（PCA9685 Pitch+Yaw）
+	CAP_IMU         Caps = protocol.CAP_IMU         // MPU6050 偏航传感器（I2C1 0x68）
+	CAP_ENCODERS    Caps = protocol.CAP_ENCODERS    // 左右硬件正交编码器（TIM2/TIM3 + 速度闭环）
+	CAP_LINE        Caps = protocol.CAP_LINE        // 5 路红外循迹阵列
+	CAP_IR          Caps = protocol.CAP_IR          // 左右前向红外避障开关
+	CAP_SONAR_SERVO Caps = protocol.CAP_SONAR_SERVO // 超声扫描舵机（PCA9685 ch1）
+	CAP_AUTO_AVOID  Caps = protocol.CAP_AUTO_AVOID  // 自主避障 FSM
+	CAP_OFFBOARD    Caps = protocol.CAP_OFFBOARD    // 上位机 UART Offboard 接管
 )
 
 // SteerStrategy 是运行期底盘转向策略（与物理能力 CAP_STEER_SERVO 正交）。
