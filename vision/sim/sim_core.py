@@ -44,6 +44,7 @@ class Box:
     h: float = 0.0       # 框高（px）
     score: float = 0.95  # 检测置信度 [0,1]
     label: str = "P0"    # 仿真行人标识（用于 2D/3D 标注）
+    keypoints: Optional[List[Dict[str, float]]] = None  # 可选 5/17 点关键点 [{"X":..,"Y":..,"Conf":..}]
 
 
 def _box_from_dict(d: Optional[Dict], default_score: float = 0.0, label: str = "") -> Box:
@@ -77,12 +78,18 @@ class Params:
     close_height_ratio: float = 0.55     # 近距停稳阈值（框高占比）
     max_throttle: int = 25               # 底盘最大前进油门幅值 [0,100]
     pitch_gain: float = 50.0             # 云台俯仰比例增益
+    pitch_kd: float = 10.0               # 云台俯仰微分阻尼 Kd（°），与 vision/follow/params.go 对齐
     pitch_step: int = 2                  # 单帧最大俯仰步进（度）
     pitch_max_deg_per_sec: float = 60.0  # 帧率无关的云台最大俯仰角速度（°/s），与 vision/follow/params.go 对齐
     pitch_min: int = 15                  # 俯仰舵机软下限（度）
     pitch_max: int = 175                 # 俯仰舵机软上限（度）
     pitch_level: int = 90                # 镜头水平时的舵机基准角（度）
+    forward_pitch: int = 80              # 前视默认俯仰角（度），与 vision/follow/params.go 对齐
     pitch_sign: int = 1                  # +1 表示舵机角度变大为低头，-1 表示反向
+    forward_yaw: int = 90                # 水平舵机正前中位角（度）
+    yaw_sign: int = 1                    # 水平舵机方向符号（+1/-1）
+    yaw_enabled: bool = False            # 是否启用水平云台轴
+    track_mode: str = "chassis"          # 跟踪协同模式：chassis / gimbal / cascade
     cam_height_mm: float = 200.0         # 摄像头光心离地高度（mm）
     person_height_mm: float = 1700.0     # 目标行人参考身高（mm）
     torso_center_mm: float = 850.0       # 全身框中心离地高度（mm），默认 person_height_mm / 2
@@ -91,6 +98,10 @@ class Params:
     min_pitch_deg: float = 5.0           # 启用俯仰三角估距的最小低头角（度）
     hold_ms: float = 300.0               # 目标丢失后底盘指令保持时长（ms）
     pitch_hold_ms: float = 500.0         # 目标丢失后云台开始回中前的等待时长（ms）
+    scan_interval_s: float = 10.0        # 定时水平扫描间隔（s）
+    scan_half_range_deg: int = 80        # 定时水平扫描单侧幅度（度）
+    scan_deg_per_sec: float = 30.0       # 定时水平扫描角速度（°/s）
+    scan_dwell_s: float = 0.4            # 定时水平扫描端点停顿（s）
     sonar_stop_mm: float = 350.0         # 固件超声前向急停门控阈值（mm）
     sim_vision_fps: float = 10.0         # 模拟树莓派视觉推理帧率（5..30 fps）
 
@@ -114,13 +125,13 @@ class Params:
             f"\t\tMinHeight:   {self.min_height_ratio:.2f},\n"
             f"\t\tMinScore:    {self.min_score:.2f},\n"
             f"\t\tLostAfter:   {int(round(self.hold_ms))} * time.Millisecond,\n\n"
-            f"\t\tForwardPitch:      {int(self.pitch_level)},\n"
+            f"\t\tForwardPitch:      {int(self.forward_pitch)},\n"
             f"\t\tMinPitch:          {int(self.pitch_min)},\n"
             f"\t\tMaxPitch:          {int(self.pitch_max)},\n"
             f"\t\tPitchStep:         {int(self.pitch_step)},\n"
             f"\t\tPitchMaxDegPerSec: {self.pitch_max_deg_per_sec:.1f},\n"
             f"\t\tPitchGain:         {self.pitch_gain:.1f},\n"
-            "\t\tPitchKd:           10.0,\n"
+            f"\t\tPitchKd:           {self.pitch_kd:.1f},\n"
             f"\t\tVertDeadzone:      {self.vert_deadzone:.2f},\n"
             f"\t\tPitchHold:         {int(round(self.pitch_hold_ms))} * time.Millisecond,\n"
             f"\t\tLevelPitch:        {int(self.pitch_level)},\n"
@@ -153,7 +164,12 @@ class Params:
             "\t\tBoxFilterDCutoff:       1.0,\n"
             "\t\tDeadzoneHysteresis:     0.5,\n"
             "\t\tThrottleMaxAccelPerSec: 35.0,\n"
-            "\t\tThrottleMaxDecelPerSec: 120.0,\n"
+            "\t\tThrottleMaxDecelPerSec: 120.0,\n\n"
+            "\t\t// 丢目标/待机定时云台扫描默认值\n"
+            f"\t\tScanInterval:     {int(round(self.scan_interval_s * 1000))} * time.Millisecond,\n"
+            f"\t\tScanHalfRangeDeg: {int(self.scan_half_range_deg)},\n"
+            f"\t\tScanDegPerSec:    {self.scan_deg_per_sec:.1f},\n"
+            f"\t\tScanDwell:        {int(round(self.scan_dwell_s * 1000))} * time.Millisecond,\n"
             "\t}\n"
             "}\n"
         )
@@ -166,6 +182,8 @@ class Command:
     throttle: int = 0   # 底盘前进/后退油门 [-100,100]（正为前进）
     turn: int = 0       # 底盘转向指令 [-100,100]（正为向右转）
     pitch: int = 90     # 云台俯仰目标角（0..180°，90° 水平）
+    yaw: int = 90       # 云台水平目标角（0..180°，90° 正前）
+    yaw_set: bool = False
 
 
 @dataclass
@@ -284,29 +302,39 @@ class Tracker:
 
     _INT_PARAM_FIELDS = (
         "max_turn", "max_throttle", "pitch_step",
-        "pitch_min", "pitch_max", "pitch_level", "pitch_sign",
+        "pitch_min", "pitch_max", "pitch_level", "forward_pitch", "pitch_sign",
+        "scan_half_range_deg",
     )
 
     def _params_payload(self) -> Dict:
         payload = asdict(self.p)
         payload.pop("sonar_stop_mm", None)
         payload.pop("sim_vision_fps", None)
+        payload.pop("forward_yaw", None)
+        payload.pop("yaw_sign", None)
+        payload.pop("yaw_enabled", None)
+        scan_s = payload.pop("scan_interval_s", 10.0)
+        dwell_s = payload.pop("scan_dwell_s", 0.4)
+        payload["scan_interval_ms"] = float(scan_s) * 1000.0
+        payload["scan_dwell_ms"] = float(dwell_s) * 1000.0
         for k in self._INT_PARAM_FIELDS:
             payload[k] = int(payload[k])
-        payload["track_mode"] = "chassis"
         return payload
 
     def update(self, now_ms: float, boxes: List[Box]) -> Tuple[Command, Decision]:
         proc = self._ensure_proc()
         assert proc.stdin is not None and proc.stdout is not None
+        box_dicts: List[Dict] = []
+        for b in boxes:
+            bd: Dict = {"x": b.x, "y": b.y, "w": b.w, "h": b.h, "score": b.score}
+            if b.keypoints:
+                bd["Keypoints"] = b.keypoints
+            box_dicts.append(bd)
         req: Dict = {
             "now_ms": int(round(now_ms)),
             "reset": self._need_reset,
             "params": self._params_payload(),
-            "boxes": [
-                {"x": b.x, "y": b.y, "w": b.w, "h": b.h, "score": b.score}
-                for b in boxes
-            ],
+            "boxes": box_dicts,
         }
         if self._pending_pitch is not None:
             req["set_pitch"] = self._pending_pitch
@@ -328,6 +356,8 @@ class Tracker:
             throttle=int(c.get("Throttle", 0)),
             turn=int(c.get("Turn", 0)),
             pitch=int(c.get("Pitch", self.p.pitch_level)),
+            yaw=int(c.get("Yaw", self.p.forward_yaw)),
+            yaw_set=bool(c.get("YawSet", False)),
         )
         self._pitch = cmd.pitch
         self.last_cmd = cmd
@@ -680,8 +710,24 @@ class SimWorld:
             self.params.cam_height_mm = float(bp["cam_height_mm"])
         if bp.get("person_height_mm"):
             self.params.person_height_mm = float(bp["person_height_mm"])
+        if bp.get("torso_center_mm"):
+            self.params.torso_center_mm = float(bp["torso_center_mm"])
         if bp.get("vfov_deg"):
             self.params.vfov_deg = float(bp["vfov_deg"])
+        if "level_pitch" in bp:
+            self.params.pitch_level = int(bp["level_pitch"])
+        if bp.get("pitch_sign"):
+            self.params.pitch_sign = int(bp["pitch_sign"])
+        if "forward_yaw" in bp:
+            self.params.forward_yaw = int(bp["forward_yaw"])
+        if bp.get("yaw_sign"):
+            self.params.yaw_sign = int(bp["yaw_sign"])
+        if "yaw_enabled" in bp:
+            self.params.yaw_enabled = bool(bp["yaw_enabled"])
+        if "deadzone" in bp:
+            self.params.deadzone = float(bp["deadzone"])
+        if "disagree_ratio" in bp:
+            self.params.disagree_ratio = float(bp["disagree_ratio"])
 
         fw = float(data.get("frame_w") or 640.0)
         fh = float(data.get("frame_h") or 480.0)
@@ -699,6 +745,8 @@ class SimWorld:
             throttle=int(c.get("throttle", 0)),
             turn=int(c.get("turn", 0)),
             pitch=int(c.get("pitch", self.params.pitch_level)),
+            yaw=int(c.get("yaw", self.params.forward_yaw)),
+            yaw_set=bool(c.get("yaw_set", False)),
         )
         d = data.get("decision") or {}
         self.decision = Decision(
@@ -714,6 +762,7 @@ class SimWorld:
             pitch_dist_mm=float(d.get("pitch_dist_mm", 0.0)),
             dist_disagree=bool(d.get("dist_disagree", False)),
             bottom_clipped=bool(d.get("bottom_clipped", False)),
+            top_clipped=bool(d.get("top_clipped", False)),
             pitch_moved=bool(d.get("pitch_moved", False)),
         )
 

@@ -555,6 +555,7 @@ type SonarServo struct {
 	LastAngle      int16 // 最近一次成功写入 PCA9685 的声呐角（0..180°，初始 90°）
 	lastPulseNs    int32 // 最近一次成功写入 PCA9685 的脉宽（ns）
 	written        bool  // 是否已向硬件写入过至少一次
+	fromPulse      bool  // 上一次写入是否来自 SetPulse（切回 Set 时跳过 1° 死区确保对齐）
 	lastResetAngle int16 // 上一次清空超声中值滤波与设置静音窗时的角度（用于累计跨角判定）
 	MuteUntilMs    int64 // 静音窗截止时间戳（ms）；nowMs < MuteUntilMs 期间丢弃回波不入滤波器
 }
@@ -567,6 +568,7 @@ func (s *SonarServo) Init(channel uint8, enabled bool, trimNs int32) {
 	s.LastAngle = control.SONAR_CENTER_DEG
 	s.lastResetAngle = control.SONAR_CENTER_DEG
 	s.written = false
+	s.fromPulse = false
 	s.lastPulseNs = 0
 	s.MuteUntilMs = 0
 }
@@ -599,15 +601,17 @@ func (s *SonarServo) Set(servos *servo.Controller, flt *SonarFilter, angle int16
 	if diff < 0 {
 		diff = -diff
 	}
-	if s.written && diff == 1 && angle != control.SONAR_CENTER_DEG {
+	if s.written && !s.fromPulse && diff == 1 && angle != control.SONAR_CENTER_DEG {
 		return
 	}
+	s.fromPulse = false
 	s.writePulse(servos, flt, s.AngleToPulseNs(angle), angle, nowMs)
 }
 
 // SetPulse 按纳秒脉宽直写声呐舵机（500–2500µs），供上位机标定与角度覆盖复用。
 func (s *SonarServo) SetPulse(servos *servo.Controller, flt *SonarFilter, pulseNs int32, nowMs int64) {
 	pulseNs = servo.ClampPulseNs(pulseNs)
+	s.fromPulse = true
 	s.writePulse(servos, flt, pulseNs, servo.PulseNsToAngle(pulseNs-s.TrimNs), nowMs)
 }
 

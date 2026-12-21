@@ -28,15 +28,17 @@ System (DEV=0x00):
 Chassis (DEV=0x01):
   0x00 Stop / 0x01 SetDrive(i8,i8) / 0x02 SetWheel(i8,i8) /
   0x03 SetPID(3×i16) / 0x04 SetLevel(u8) / 0x05 SetSpeedPID(3×i16) /
-  0x06 SetClosedLoop(u8) / 0x07 SetMaxPulses(u16,u16)
+  0x06 SetClosedLoop(u8) / 0x07 SetMaxPulses(u16,u16) /
+  0x08 SetHeadingPI(3×i16) / 0x09 SetSteer(u8: 0=AR,1=AK)
 Steering (DEV=0x02):
-  0x01 SetAngle(u8 angle) / 0x02 SetPulse(u16 us) / 0x03 Center（无载荷）
+  0x01 SetAngle(u8 angle) / 0x02 SetPulse(u16 us) / 0x03 Center（无载荷）/
+  0x04 SetGimbal(u8 pitch, u8 yaw)
 Sonar (DEV=0x03): 0x01 Read / 0x02 SetServoAngle(u8 angle) / 0x03 SetPulse(u16 us)
 Line (DEV=0x04): 0x01 Read
 IMU (DEV=0x05): 0x01 ReadYaw / 0x02 ResetYaw
-事件 (TYPE=EVT, DEV=0x00)：0x20 Telemetry（16B），0x21..0x23 预留。
+事件 (TYPE=EVT, DEV=0x00)：0x20 Telemetry（24B，兼容旧 16B），0x21..0x23 预留。
 
-三、遥测载荷（16 字节，>BBbbHHHhhh）
+三、遥测载荷（24 字节，前 16B >BBbbHHHhhh + 扩展 8B >BBBbbBBB，兼容旧 16B）
 --------------------------------------------------------------------------------
 偏移   类型   字段              说明
 0      u8     mode             0 RC / 1 AutoLine / 2 AutoAvoid / 3 Offboard

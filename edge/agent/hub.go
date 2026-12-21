@@ -48,10 +48,11 @@ const (
 	maxSerialConsecError = 10                      // 串口连续 Poll 错误上限；达到后退出进程交由 systemd/上层重启
 )
 
-// stampedVisionCmd 封装视觉线程产出的最新一拍控制指令及其生成时刻（用于 300ms 陈旧度判定）。
+// stampedVisionCmd 封装视觉线程产出的最新一拍控制指令、生成时刻及其所属控制权代次（用于 300ms 陈旧度与切权防回放判定）。
 type stampedVisionCmd struct {
 	cmd follow.Command // 视觉控制律输出的油门、转向与二维云台目标角
 	at  time.Time      // 指令生成时间戳（零值表示尚未产出有效视觉指令）
+	gen uint64         // 产生该指令时的 Hub.ownerGen 代次
 }
 
 // Hub 是运行在树莓派上的唯一车端中枢，同时支持：
@@ -68,11 +69,13 @@ type Hub struct {
 	subMu   sync.RWMutex           // 保护 subs 订阅者表
 	subs    map[string]*subscriber // 活跃 UDP 对端表（key 为 addr.String()，上限 maxUDPPeers）
 
-	ownerMu         sync.RWMutex     // 保护 owner / ownerGen / visionMode / visionLinkReady 控制权与视觉形态状态
+	ownerMu         sync.RWMutex     // 保护 owner / ownerGen / visionMode / visionLinkReady / pendingRelease 控制权与视觉形态状态
 	owner           relay.Owner      // 当前 STM32 运动控制权归属（OwnerPC 或 OwnerVision）
-	ownerGen        uint64           // 控制权切换代次，防止视觉发包协程在切权竞态中把旧控制帧误写到串口
+	ownerGen        uint64           // 控制权切换代次，防止视觉发包/退权协程在切权竞态中把旧控制帧误写到串口
 	visionMode      relay.VisionMode // 视觉形态（off / stream / detect / track），不变量：VisionTrack ⟺ OwnerVision
 	visionLinkReady bool             // 视觉主导下是否已完成对 STM32 的 Offboard + Arm 握手
+	pendingRelease  bool             // 是否有待异步执行的有序退权三帧（避免阻塞 udpRxLoop）
+	releaseGen      uint64           // 待执行有序退权对应的 ownerGen 代次
 
 	stm32Mu     sync.RWMutex       // 保护最近一帧 STM32 遥测快照
 	stm32Tel    protocol.Telemetry // 最近一次从 STM32 解码的 24B 遥测数据
@@ -82,6 +85,7 @@ type Hub struct {
 	visionCmdSlot capture.Slot[stampedVisionCmd] // 无锁最新帧槽：视觉推理线程写，100ms 驱动循环读
 	mediaSlot     capture.Slot[relay.MediaFrame] // 无锁最新帧槽：视觉线程写最新 JPEG+Meta，UDP 媒体发送协程读
 	mediaNotify   chan struct{}                  // 容量 1 的非阻塞信号量，唤醒 UDP 媒体广播协程
+	releaseNotify chan struct{}                  // 容量 1 的非阻塞信号量，唤醒 visionDriveLoop 异步执行有序退权三帧
 }
 
 // NewHub 创建车端中枢。保持既有契约：vision 非空且具备检测器时默认 VisionTrack（OwnerVision），
@@ -116,12 +120,13 @@ func newHubWithMode(car stm32Port, listenAddr string, vision visionHooks, initMo
 		owner = relay.OwnerVision
 	}
 	h := &Hub{
-		car:         car,
-		vision:      vision,
-		subs:        make(map[string]*subscriber),
-		owner:       owner,
-		visionMode:  initMode,
-		mediaNotify: make(chan struct{}, 1),
+		car:           car,
+		vision:        vision,
+		subs:          make(map[string]*subscriber),
+		owner:         owner,
+		visionMode:    initMode,
+		mediaNotify:   make(chan struct{}, 1),
+		releaseNotify: make(chan struct{}, 1),
 	}
 	if listenAddr != "" {
 		uaddr, err := net.ResolveUDPAddr("udp", listenAddr)
@@ -185,18 +190,61 @@ func (h *Hub) downgradeVisionModeLocked() relay.VisionMode {
 	return relay.VisionStream
 }
 
+// OwnerGen 返回当前控制权切换代次（供视觉推理线程在推理前捕获，提交时防切权回放）。
+func (h *Hub) OwnerGen() uint64 {
+	h.ownerMu.RLock()
+	defer h.ownerMu.RUnlock()
+	return h.ownerGen
+}
+
+// scheduleRelease 异步安排一次带代次校验的有序退权三帧，避免在 udpRxLoop 上 Sleep 阻塞急停收包。
+func (h *Hub) scheduleRelease(gen uint64) {
+	if h.vision == nil {
+		return
+	}
+	select {
+	case h.releaseNotify <- struct{}{}:
+	default:
+	}
+}
+
+// sendPCReleaseFrame 在串口写锁内二次校验控制权已切回 PC 且代次仍匹配 gen，
+// 防止迟到的退权 Arm(false)/Mode(RC) 或失联补发的 Drive(0,0) 覆盖新一轮视觉武装状态。
+// 锁序约定与 sendVisionCarFrame 一致：carMu -> ownerMu.RLock。
+func (h *Hub) sendPCReleaseFrame(gen uint64, f protocol.Frame) bool {
+	h.carMu.Lock()
+	defer h.carMu.Unlock()
+	h.ownerMu.RLock()
+	ok := h.owner == relay.OwnerPC && h.ownerGen == gen
+	h.ownerMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if h.car == nil {
+		return true
+	}
+	_ = h.car.Send(f)
+	return true
+}
+
 // releaseOffboardToRC 主动退出视觉控车时下发有序退权三帧：Drive(0,0) → Arm(false) → Mode(RC)。
-// 不使用 StopFrame（避免锁存 Failsafe 导致红灯与锁死 PS2 十字键云台）。
-func (h *Hub) releaseOffboardToRC() {
+// 不使用 StopFrame（避免锁存 Failsafe 导致红灯与锁死 PS2 十字键云台）；每帧受 gen 校验保护。
+func (h *Hub) releaseOffboardToRC(ctx context.Context, gen uint64) {
 	frames := []protocol.Frame{
 		protocol.DriveFrame(h.nextCarSeq(), 0, 0),
 		protocol.ArmFrame(h.nextCarSeq(), false),
 		protocol.ModeFrame(h.nextCarSeq(), protocol.MODE_RC),
 	}
 	for i, f := range frames {
-		_ = h.sendCarFrame(f)
+		if !h.sendPCReleaseFrame(gen, f) {
+			return
+		}
 		if i+1 < len(frames) {
-			time.Sleep(15 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(15 * time.Millisecond):
+			}
 		}
 	}
 }
@@ -220,9 +268,17 @@ func (h *Hub) SetVisionMode(next relay.VisionMode) error {
 	prevMode := h.visionMode
 	h.owner = nextOwner
 	h.visionMode = next
+	var releaseGen uint64
 	if nextOwner != prevOwner {
 		h.ownerGen++
 		h.visionLinkReady = false
+		if prevOwner == relay.OwnerVision && nextOwner == relay.OwnerPC {
+			h.pendingRelease = true
+			h.releaseGen = h.ownerGen
+			releaseGen = h.ownerGen
+		} else {
+			h.pendingRelease = false
+		}
 	}
 	changed := nextOwner != prevOwner || next != prevMode
 	h.ownerMu.Unlock()
@@ -232,7 +288,7 @@ func (h *Hub) SetVisionMode(next relay.VisionMode) error {
 		h.vision.ResetTracker()
 	}
 	if prevOwner == relay.OwnerVision && nextOwner == relay.OwnerPC {
-		h.releaseOffboardToRC()
+		h.scheduleRelease(releaseGen)
 	}
 	if changed {
 		h.broadcastAgentRsp()
@@ -242,7 +298,7 @@ func (h *Hub) SetVisionMode(next relay.VisionMode) error {
 
 // SetOwner 切换控制权（兼容 autotune.py）：
 //   - OwnerVision：等价于切换至 VisionTrack；
-//   - OwnerPC：若当前在 TRACK，降级至 DETECT（无模型则 STREAM）并发送有序退权三帧。
+//   - OwnerPC：若当前在 TRACK，降级至 DETECT（无模型则 STREAM）并异步发送有序退权三帧。
 func (h *Hub) SetOwner(next relay.Owner) error {
 	if next != relay.OwnerPC && next != relay.OwnerVision {
 		return fmt.Errorf("unsupported owner %q (want pc or vision)", next)
@@ -257,10 +313,14 @@ func (h *Hub) SetOwner(next relay.Owner) error {
 	h.ownerMu.Lock()
 	prevOwner := h.owner
 	prevMode := h.visionMode
+	var releaseGen uint64
 	if prevOwner == relay.OwnerVision || prevMode == relay.VisionTrack {
 		h.owner = relay.OwnerPC
 		if prevOwner != relay.OwnerPC {
 			h.ownerGen++
+			h.pendingRelease = true
+			h.releaseGen = h.ownerGen
+			releaseGen = h.ownerGen
 		}
 		h.visionLinkReady = false
 		h.visionMode = h.downgradeVisionModeLocked()
@@ -269,7 +329,7 @@ func (h *Hub) SetOwner(next relay.Owner) error {
 	h.ownerMu.Unlock()
 
 	if prevOwner == relay.OwnerVision {
-		h.releaseOffboardToRC()
+		h.scheduleRelease(releaseGen)
 	}
 	if changed {
 		h.broadcastAgentRsp()
@@ -311,9 +371,21 @@ func (h *Hub) TelemetrySnapshot() *protocol.Telemetry {
 	return &cp
 }
 
-// SubmitVisionCommand 由本地视觉跟踪线程每帧调用，覆写带时间戳的最新视觉目标指令。
+// SubmitVisionCommand 由本地视觉跟踪线程每帧调用，按当前控制权代次覆写带时间戳的最新视觉目标指令。
 func (h *Hub) SubmitVisionCommand(cmd follow.Command) {
-	h.visionCmdSlot.Store(stampedVisionCmd{cmd: cmd, at: time.Now()})
+	h.SubmitVisionCommandForGen(h.OwnerGen(), cmd)
+}
+
+// SubmitVisionCommandForGen 在 ownerMu.RLock 内校验 gen 与当前 OwnerVision 代次一致后才写入指令槽，
+// 根除 TRACK -> STREAM -> TRACK 竞态下迟到推理帧污染新一轮控制会话。
+func (h *Hub) SubmitVisionCommandForGen(gen uint64, cmd follow.Command) {
+	h.ownerMu.RLock()
+	ok := h.owner == relay.OwnerVision && h.ownerGen == gen
+	h.ownerMu.RUnlock()
+	if !ok {
+		return
+	}
+	h.visionCmdSlot.Store(stampedVisionCmd{cmd: cmd, at: time.Now(), gen: gen})
 }
 
 // PublishMedia 异步推送最新同步媒体帧（Meta + 可选 JPEG），永不阻塞调用方。
@@ -449,7 +521,7 @@ func (h *Hub) serialRxLoop(ctx context.Context) error {
 				gen := h.ownerGen
 				h.ownerMu.RUnlock()
 				h.dropVisionToPC(gen, false)
-				return fmt.Errorf("agent: stm32 serial failed %d consecutive times: %w", consecErr, err)
+				return fmt.Errorf("agent: stm32 serial failed %d consecutive times (exit for supervisor restart): %w", consecErr, err)
 			}
 			select {
 			case <-ctx.Done():
@@ -490,9 +562,17 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-h.releaseNotify:
 		case <-ticker.C:
 		}
 		h.ownerMu.Lock()
+		if h.pendingRelease {
+			relGen := h.releaseGen
+			h.pendingRelease = false
+			h.ownerMu.Unlock()
+			h.releaseOffboardToRC(ctx, relGen)
+			continue
+		}
 		if h.owner != relay.OwnerVision {
 			h.ownerMu.Unlock()
 			continue
@@ -553,12 +633,11 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 		}
 
 		stamped, ok := h.visionCmdSlot.Load()
-		cmd := stamped.cmd
-		if !ok || stamped.at.IsZero() || now.Sub(stamped.at) > visionCmdStaleTTL {
-			// 推理卡顿/无新帧超过 300ms 时强制归零底盘运动，绝不用陈旧非零速度持续喂 STM32 500ms 链路看门狗。
-			cmd.Throttle = 0
-			cmd.Turn = 0
+		var cmd follow.Command
+		if ok && stamped.gen == gen && !stamped.at.IsZero() && now.Sub(stamped.at) <= visionCmdStaleTTL {
+			cmd = stamped.cmd
 		}
+		// 推理卡顿/无新帧超过 300ms 或代次不匹配时强制归零底盘与云台指令，绝不喂陈旧速度。
 		sendDrive, sendGimbal, sendPing := sched.Step(now, cmd)
 		if sendDrive {
 			if !h.sendVisionCarFrame(gen, protocol.DriveFrame(h.nextCarSeq(), cmd.Throttle, cmd.Turn)) {
@@ -590,16 +669,19 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 func (h *Hub) dropVisionToPC(gen uint64, sendDriveZero bool) {
 	h.ownerMu.Lock()
 	changed := h.owner == relay.OwnerVision && h.ownerGen == gen
+	var nextGen uint64
 	if changed {
 		h.owner = relay.OwnerPC
 		h.ownerGen++
+		nextGen = h.ownerGen
+		h.pendingRelease = false
 		h.visionLinkReady = false
 		h.visionMode = h.downgradeVisionModeLocked()
 	}
 	h.ownerMu.Unlock()
 	if changed {
 		if sendDriveZero {
-			_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
+			h.sendPCReleaseFrame(nextGen, protocol.DriveFrame(h.nextCarSeq(), 0, 0))
 		}
 		h.broadcastAgentRsp()
 	}
@@ -685,6 +767,7 @@ func (h *Hub) handleProtoTx(raw []byte, raddr *net.UDPAddr) {
 			prevMode := h.visionMode
 			h.owner = relay.OwnerPC
 			h.ownerGen++
+			h.pendingRelease = false
 			h.visionLinkReady = false
 			if h.visionMode == relay.VisionTrack {
 				h.visionMode = h.downgradeVisionModeLocked()
@@ -905,6 +988,7 @@ func (h *Hub) touchSubscriberLocked(raddr *net.UDPAddr, now time.Time) *subscrib
 
 func (h *Hub) mediaTxLoop(ctx context.Context) {
 	var lastSeq uint64
+	var lastErrLog time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -918,6 +1002,10 @@ func (h *Hub) mediaTxLoop(ctx context.Context) {
 		lastSeq = seq
 		raw, err := relay.EncodeMediaFrame(mf)
 		if err != nil {
+			if lastErrLog.IsZero() || time.Since(lastErrLog) >= 5*time.Second {
+				fmt.Printf("agent: encode media frame failed: %v\n", err)
+				lastErrLog = time.Now()
+			}
 			continue
 		}
 		h.broadcastToSubscribers(relay.ChanMediaFrame, raw, true)

@@ -20,11 +20,14 @@ const USAGE = `commands:
   arm 0|1                      arm only works after entering Offboard
   pid <kp> <ki> <kd>           line PID, gains scaled by 1000 (int16)
   speedpid <kp> <ki> <kd>      encoder speed-loop PID, gains scaled by 1000
+  headingpi <kp> <ki> <db>     auto heading-hold PI + deadband (0.01 deg)
   closedloop <0|1>             1=closed-loop speed control, 0=open-loop
   maxpulses <l> <r>            full-speed encoder pulses per 50ms (>0)
+  steer ak|ar                  switch steering strategy (ackermann|arcade, CAP_STEER_SERVO only)
   level <0-255>
   servo <ch> <angle>           ch 0=steering, 1=sonar; angle 0..180
   servo-pulse <ch> <us>        ch 0=steering, 1=sonar; pulse width in MICROSECONDS
+  gimbal <pitch> <yaw>         2D vision gimbal ch3/ch2 angles 0..180
   sonar`
 
 var noArgCommands = map[string]func(uint8) protocol.Frame{
@@ -95,6 +98,12 @@ func parseCommand(words []string, seq uint8) (protocol.Frame, error) {
 			return protocol.Frame{}, err
 		}
 		return protocol.SpeedPIDFrame(seq, g[0], g[1], g[2]), nil
+	case "headingpi":
+		g, err := parsePID3(name, args)
+		if err != nil {
+			return protocol.Frame{}, err
+		}
+		return protocol.HeadingPIFrame(seq, g[0], g[1], g[2]), nil
 	case "closedloop":
 		on, err := parseBool01(name, args)
 		if err != nil {
@@ -107,6 +116,18 @@ func parseCommand(words []string, seq uint8) (protocol.Frame, error) {
 			return protocol.Frame{}, err
 		}
 		return protocol.MaxPulsesFrame(seq, uint16(l), uint16(r)), nil
+	case "steer":
+		if err := exact(args, 1, "steer ak|ar"); err != nil {
+			return protocol.Frame{}, err
+		}
+		switch strings.ToLower(args[0]) {
+		case "ak", "ackermann", "1":
+			return protocol.SteerStrategyFrame(seq, true), nil
+		case "ar", "arcade", "diff", "0":
+			return protocol.SteerStrategyFrame(seq, false), nil
+		default:
+			return protocol.Frame{}, fmt.Errorf("unknown steer strategy %q (use ak|ar)", args[0])
+		}
 	case "level":
 		if err := exact(args, 1, "level <0-255>"); err != nil {
 			return protocol.Frame{}, err
@@ -128,6 +149,12 @@ func parseCommand(words []string, seq uint8) (protocol.Frame, error) {
 			return protocol.Frame{}, err
 		}
 		return protocol.ServoPulseFrame(seq, uint8(ch), uint16(us))
+	case "gimbal":
+		pitch, yaw, err := parsePair(args, "gimbal <pitch> <yaw>", "pitch", "yaw", 0, 180, 0, 180)
+		if err != nil {
+			return protocol.Frame{}, err
+		}
+		return protocol.GimbalFrame(seq, int(pitch), int(yaw)), nil
 	default:
 		return protocol.Frame{}, fmt.Errorf("unknown command %q", name)
 	}
@@ -218,7 +245,43 @@ func flagNames(flags uint8) string {
 }
 
 func statusFlagNames(flags uint8) string {
-	return formatFlagNames(flags, "imu_cap")
+	return formatFlagNames(flags, "imu")
+}
+
+func capNames(caps protocol.Caps) string {
+	specs := []struct {
+		bit  protocol.Caps
+		name string
+	}{
+		{protocol.CAP_STEER_SERVO, "steer_servo"},
+		{protocol.CAP_GIMBAL, "gimbal"},
+		{protocol.CAP_IMU, "imu"},
+		{protocol.CAP_ENCODERS, "encoders"},
+		{protocol.CAP_LINE, "line"},
+		{protocol.CAP_IR, "ir"},
+		{protocol.CAP_SONAR_SERVO, "sonar_servo"},
+		{protocol.CAP_AUTO_AVOID, "auto_avoid"},
+		{protocol.CAP_OFFBOARD, "offboard"},
+	}
+	var names []string
+	for _, s := range specs {
+		if caps&s.bit != 0 {
+			names = append(names, s.name)
+		}
+	}
+	if len(names) == 0 {
+		return "-"
+	}
+	return strings.Join(names, ",")
+}
+
+func formatStatusLine(st protocol.Status) string {
+	base := fmt.Sprintf("mode=%s armed=%d level=%d flags=%s",
+		modeName(st.Mode), st.Armed, st.Level, statusFlagNames(st.Flags))
+	if st.HasCaps {
+		return fmt.Sprintf("%s caps=0x%04X(%s)", base, uint16(st.Caps), capNames(st.Caps))
+	}
+	return base
 }
 
 func formatFlagNames(flags uint8, imuName string) string {

@@ -90,7 +90,11 @@ func (a *App) Run(caps control.Caps, spec *AppSpec) {
 		in := a.Peripherals.ReadInputs(caps, spec, tick, nowMs)
 
 		n, extraStop, hasExtraStop := DrainMailboxWithStop(&a.Mailbox, &a.Frames)
+		batchPrevMode := a.State.Mode
 		a.Handler.HandleBatchWithStopInto(&a.Batch, a.Frames[:n], extraStop, hasExtraStop, &a.State, spec.Config, nowMs)
+		if a.State.Mode != batchPrevMode && caps&control.CAP_GIMBAL != 0 {
+			a.State.Gimbal.Center(spec.Config.Gimbal)
+		}
 		in.Host = a.Batch.Host
 		in.SuppressStart = a.Batch.Stop
 

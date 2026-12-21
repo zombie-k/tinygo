@@ -201,7 +201,7 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     """按固件 control.HostAllows 与树莓派控制权规则推导当前权限。
 
     返回 (level, text, drive_ok, tune_ok)：
-      PERM_DRIVE：mode==Offboard 且 armed 且非 OwnerVision（否则 SetDrive/SetWheel 被拒或被视觉接管）
+      PERM_DRIVE：mode==Offboard 且 armed 且非 OwnerVision 且无 failsafe
       PERM_TUNE ：!armed 或 mode==Offboard（否则调参/舵机/Level 返回 BUSY）
     """
     if not snap.get("connected"):
@@ -210,14 +210,30 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     offboard = tel["mode"] == 3
     armed = tel["armed"]
     tune_ok = (not armed) or offboard
-    if tel["failsafe"] and not armed:
-        return "bad", "FAILSAFE：固件已因超时/急停解除武装。确认安全后点击「Offboard + Arm」重新进入。", False, True
-    if vision_ui_state(snap)["vision_owned"]:
+    vision_owned = vision_ui_state(snap)["vision_owned"]
+    raw_caps = snap.get("fw_caps")
+    can_offboard = True if raw_caps is None else bool(int(raw_caps) & _pgen.CAP_OFFBOARD)
+
+    if tel["failsafe"]:
+        if vision_owned:
+            return (
+                "bad",
+                "FAILSAFE：固件已触发故障锁存，且当前由视觉追踪接管。请先点击「一键切回 PC 接管」，确认安全后再重新进入 Offboard + Arm。",
+                False,
+                tune_ok,
+            )
+        return (
+            "bad",
+            "FAILSAFE：固件已因超时/急停/堵转触发故障锁存。确认安全后点击「Offboard + Arm」重新进入。",
+            False,
+            tune_ok,
+        )
+    if vision_owned:
         return (
             "info",
             "视觉追踪接管中 (Owner: VISION · TRACK)：PC 底盘与云台直控已锁定，Space 急停随时有效。",
             False,
-            True,
+            tune_ok,
         )
     if offboard and armed:
         if snap.get("uart_drive"):
@@ -227,6 +243,13 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     if offboard:
         return "warn", "Offboard 但未武装：驾驶命令将返回 NOT_ARMED；调参/舵机允许。点击「Offboard + Arm」开始驾驶。", False, True
     if not armed:
+        if not can_offboard:
+            return (
+                "info",
+                f"{tel['mode_name']} 未武装：PERM_TUNE ✔ 可调参、舵机/云台标定、Level；当前固件未启用 Offboard (CAP_OFFBOARD=0)。",
+                False,
+                True,
+            )
         return ("info", f"{tel['mode_name']} 未武装：PERM_TUNE ✔ 可调参、舵机/云台标定、Level；"
                 "驾驶需切到 Offboard 并武装。", False, True)
     return ("bad", f"{tel['mode_name']} 已武装（PS2/板载控制中）：调参/舵机返回 BUSY，驾驶返回 UNSUPPORTED。"

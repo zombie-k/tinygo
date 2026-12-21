@@ -258,3 +258,10 @@ func TestMediaFrameKeypointsRoundtripAndOmitEmpty(t *testing.T) {
 		t.Fatalf("plain frame must omit keypoints key, got %s", string(plainRaw[4:]))
 	}
 }
+
+func TestEncodeChunkRejectsOversizedPayload(t *testing.T) {
+	oversized := make([]byte, 0xFFFF+1)
+	if got := EncodeChunk(ChanProtoTx, 1, 0, 1, oversized); got != nil {
+		t.Fatalf("expected nil for oversized chunk payload, got len=%d", len(got))
+	}
+}

@@ -1,6 +1,6 @@
 # PID 实车调参总指南（航向 / 循迹 / 速度环）
 
-- **适用车型**：`akeman`、`arcade/enc`、`arcade/tt`、`follow`
+- **适用车型**：`akeman`、`arcade`（全仓两套全功能固件，视觉跟随复用 `MODE_OFFBOARD + CAP_GIMBAL`）
 - **关联文档**：数学推导见 [`algorithms-and-theory.md`](algorithms-and-theory.md)，协议命令号见 [`protocol.md`](protocol.md)，验收回填见 [`verification.md`](verification.md)。
 
 ---
@@ -15,24 +15,24 @@
 
 ---
 
-## 1. 第 1 套：Auto 直行航向保持 PI/PID（`arcade/tt` 优先）
+## 1. 第 1 套：Auto 直行航向保持 PI/PID（`arcade` 差速开环场景优先）
 
-- **作用**：解决无编码器 TT 车在 Auto 巡航时因左右电机固有转速差导致的直行跑偏。
-- **固件静态默认值（`firmware/app/arcade/tt/config.go`）**：`HeadingHoldKp: 85`、`HeadingHoldKi: 15`、`HeadingHoldKd: 90`（角速度阻尼，抑制甩尾）、`HeadingHoldDeadbandCentiDeg: 150`（1.5°）、`HeadingHoldMaxTurn: 15`。
-- **上位机在线热调（免重烧）**：协议命令 `Chassis.SetHeadingPI (0x08)`（`PERM_TUNE`，未武装或 Offboard 下可用），可在原生 Qt 地面站 `host/desktop/main.py`（`dashboard_qt.py` Tab 4 参数与调优页）或 `host/ioctl` 实时下发。
+- **作用**：解决差速小车（尤其未装编码器或切开环运行时）在 Auto 巡航时因左右电机固有转速差导致的直行跑偏。
+- **固件静态默认值（`firmware/app/arcade/config.go`）**：`HeadingHoldKp: 85`、`HeadingHoldKi: 15`、`HeadingHoldKd: 90`（角速度阻尼，抑制甩尾）、`HeadingHoldDeadbandCentiDeg: 150`（1.5°）、`HeadingHoldMaxTurn: 15`。
+- **上位机在线热调（免重烧）**：协议命令 `Chassis.SetHeadingPI (0x08)`（`PERM_TUNE`，未武装或 Offboard 下可用），可在原生 Qt 地面站 `host/desktop/main.py`（`dashboard_qt.py` Tab 3「调参与标定」）或 `host/ioctl headingpi <kp> <ki> <db>` 实时下发。
 
 ### 实车步骤
 1. **先确认 IMU 偏航符号（只做一次）**：上电静止 2s 校准后，顺时针右转 90°，确认 OLED 第 1 行 `Y:` 约为 `+90` 且 `I:1`（未接 IMU 时航向保持自动关闭）。
 2. **先调 P（设 `H-Ki = 0`）**：`Level = 30` 在 3 米空地跑直线；走歪拉回慢则每次 `+20~30`，左右画龙则每次 `-20~30`，直到不画龙、仅略偏一侧。
 3. **再加 I 消“偏心”**：从 `15~20` 起步（每次 `+5~10`），1–2s 内吃平左右轮固有转速差；若仍有回正甩尾，可在 `config.go` 增大 `HeadingHoldKd` 阻尼。
-4. **回写固化**：将最终值回填 `firmware/app/arcade/tt/config.go` 重烧。
+4. **回写固化**：将最终值回填 `firmware/app/arcade/config.go` 重烧。
 
 ---
 
 ## 2. 第 2 套：5 路循迹 PD（`AutoLine` 模式，通常 `Ki = 0`）
 
-- **固件静态默认值**：`akeman`/`arcade/tt` 为 `LineKp: 300, LineKi: 0, LineKd: 800`；`arcade/enc` 为 `LineKp: 300, LineKi: 0, LineKd: 0`（`follow` 无循迹传感器，未置 `CAP_LINE`）。
-- **上位机在线热调**：协议命令 `Chassis.SetPID (0x03)`，通过 `host/desktop/main.py`（`dashboard_qt.py` Tab 4）或 `host/ioctl pid <kp> <ki> <kd>` 下发。
+- **固件静态默认值**：`akeman` / `arcade` 均默认启用 `CAP_LINE`（`LineKp: 300, LineKi: 0, LineKd: 800`）。
+- **上位机在线热调**：协议命令 `Chassis.SetPID (0x03)`，通过 `host/desktop/main.py`（`dashboard_qt.py` Tab 3）或 `host/ioctl pid <kp> <ki> <kd>` 下发。
 
 ### 实车步骤
 1. **先验证循迹方向**：黑线放最左传感器 `T1` 下，OLED 误差 `E:` 应为负数且车向左修正；若方向相反，改 `config.go` 的 `LineOrder`，不要把 `LineKp` 改为负数。
@@ -41,15 +41,15 @@
 
 ---
 
-## 3. 第 3 套：编码器闭环速度环 PID（仅 `akeman` / `arcade/enc` / `follow`）
+## 3. 第 3 套：编码器闭环速度环 PID（`akeman` / `arcade` 通用）
 
-> `arcade/tt` 无编码器（`Speed.Enabled = false`，DCE 裁剪），无需调此环。
+> 若底盘未安装编码器，可经 `Chassis.SetClosedLoop(0)`（或将 `config.go` 中 `Speed.Enabled = false`）切至开环斜坡，无需调此环。
 
-闭环在 `firmware/control/speed.go`：每 **50ms** 用编码器脉冲做**前馈 + 位置式 P/D + 条件积分抗饱和**（带 `corr` 累加器与输出抗饱和限幅），再经斜坡限幅 / 死区补偿 / 堵转保护。增益约定 **×1000**（`Kp=180` 表示 $0.180$）。当前生产默认：`akeman` `180/50/0`（`MaxPulses 422/418`），`arcade`/`follow` `150/50/0`（`MaxPulses 370/370`）。
+闭环在 `firmware/control/speed.go`：每 **50ms** 用编码器脉冲做**前馈 + 位置式 P/D + 条件积分抗饱和**（带 `corr` 累加器与输出抗饱和限幅），再经斜坡限幅 / 死区补偿 / 堵转保护。增益约定 **×1000**（`Kp=180` 表示 $0.180$）。当前生产默认：`akeman` `180/50/0`（`MaxPulses 422/418`），`arcade` `150/50/0`（`MaxPulses 370/370`）。
 
 | 方案 | 入口 | 优点 | 适用场景 |
 |------|------|------|----------|
-| **方案 A（推荐）：上位机在线自动整定** | `host/desktop/autotune.py` 或 `host/desktop/main.py`（Tab 4） | **无需重烧固件**，复用 `pkg/protocol` 自动完成 FOPDT 辨识 → IMC 初值 → 闭环坐标寻优，支持 `--simulate` 离线预演 | 生产固件已烧录、日常换电池/换地面/实车微调 |
+| **方案 A（推荐）：上位机在线自动整定** | `host/desktop/autotune.py` 或 `host/desktop/main.py`（Tab 3） | **无需重烧固件**，复用 `pkg/protocol` 自动完成 FOPDT 辨识 → IMC 初值 → 闭环坐标寻优，支持 `--simulate` 离线预演 | 生产固件已烧录、日常换电池/换地面/实车微调 |
 | **方案 B：板端独立扫描例程** | `firmware/examples/speed_pid_tune` | 不依赖上位机，直接测 `EncoderSign`/`MinPWM`/`MaxPulses` 并扫 `Kp`/`Ki` | 首次装机摸底、无上位机联调环境 |
 
 ### 3.1 方案 A：上位机在线联动自动调参
@@ -88,9 +88,9 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 | `Kp` | 增量比例项（×1000） | 实测 `100–250` 最稳；`≥500` 环路增益过高易离散振荡 |
 | `Ki` | 增量积分项（×1000） | 消除稳态静差且无低频晃动（典型 `30–100`） |
 | `Kd` | 二阶差分项（×1000） | 编码器量化噪声大，默认保持 `0` |
-| `SlewLimit` | 每 50ms 最大 PWM 步长 | `akeman` 25% / `arcade`/`follow` 30%，抑制起步浪涌 |
+| `SlewLimit` | 每 50ms 最大 PWM 步长 | `akeman` 25% / `arcade` 30%，抑制起步浪涌 |
 
-关注优先级：**方向对 → MaxPulses 准 → 不振 → 静差小 → 起步不猛**。将输出回填 `firmware/app/{akeman,arcade/enc,follow}/config.go`；**首次必须架起车轮**，落地后若轻微过冲可将 `Kp`/`Ki` 下调 `15%–25%`。
+关注优先级：**方向对 → MaxPulses 准 → 不振 → 静差小 → 起步不猛**。将输出回填 `firmware/app/{akeman,arcade}/config.go`；**首次必须架起车轮**，落地后若轻微过冲可将 `Kp`/`Ki` 下调 `15%–25%`。
 
 ---
 

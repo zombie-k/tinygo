@@ -1,4 +1,4 @@
-# TinyGo STM32 车队（`gemini/tinygo_refactor_v1`）
+# TinyGo STM32 车队（`gemini/tinygo_refactor`）
 
 自研 PCB + STM32F103C8T6。扁平共享驱动 + 编译期 `control.Caps` 裁剪单底座（`firmware/internal/apprun`）+ 薄车入口；PS2 / OLED（DMA）/ DWT 等已板测路径保留在 `firmware/driver/*`。全车共用 `board.PCB`（`Tracking5 = PC14`）。
 

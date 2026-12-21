@@ -66,7 +66,11 @@ type Packet struct {
 }
 
 // EncodeChunk 将单个分片封装为 14 字节头 + payload。
+// payload 超过 uint16 上限（65535）时返回 nil，避免长度字段静默回绕。
 func EncodeChunk(ch Channel, frameID uint32, chunkIdx, totalChunks uint16, payload []byte) []byte {
+	if len(payload) > 0xFFFF {
+		return nil
+	}
 	buf := make([]byte, HeaderLen+len(payload))
 	buf[0] = Magic0
 	buf[1] = Magic1

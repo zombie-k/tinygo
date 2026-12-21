@@ -328,7 +328,16 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 			}
 		}
 		timedOut := tr.seen && (now.Sub(tr.lastSeen) >= p.LostAfter || now.Before(tr.lastSeen))
-		if (!locked && qualified > 1) || timedOut {
+		// 单目标瞬失 IoU 但中心大幅跳变（如一帧内旧人离开新人入画）同样视作目标切换，避免残留微分尖峰与手势计时。
+		jumped := false
+		if !locked && tr.hasBox && tr.seen && p.FrameW > 0 && p.FrameH > 0 {
+			oldCX, oldCY := tr.lastBox.X+tr.lastBox.W/2, tr.lastBox.Y+tr.lastBox.H/2
+			newCX, newCY := b.X+b.W/2, b.Y+b.H/2
+			if math.Hypot((newCX-oldCX)/p.FrameW, (newCY-oldCY)/p.FrameH) > 0.35 {
+				jumped = true
+			}
+		}
+		if (!locked && (qualified > 1 || jumped)) || timedOut {
 			tr.resetControlMemory()
 			tr.resetGestureTimers()
 			if timedOut {
@@ -349,7 +358,9 @@ func (tr *Tracker) UpdateDebug(now time.Time, boxes []Box) (Command, Decision) {
 	tr.last = cmd
 	tr.lastBox = b
 	tr.hasBox = true
-	tr.lastSeen = now
+	if !tr.seen || !now.Before(tr.lastSeen) {
+		tr.lastSeen = now
+	}
 	tr.seen = true
 	return cmd, dec
 }
@@ -390,6 +401,7 @@ func (tr *Tracker) resetScanState() {
 // 仅在检测到 17 点关键点时更新计时，避免单帧漏检打断，且切换后须放下手 >=0.2s 才允许再次切换。
 func (tr *Tracker) updateGesturePause(rawB Box, seenDt float64) bool {
 	if len(rawB.Keypoints) != 17 {
+		tr.resetGestureTimers()
 		return tr.gesturePaused
 	}
 	stepDt := 0.0
@@ -798,7 +810,8 @@ func (tr *Tracker) cascadeChassisTurn(yawOffsetDeg, seenDt float64) (turn int8, 
 }
 
 // scaleThrottleForYaw 在串级模式下按云台偏角对前进油门做安全衰减：
-//   - |yawOffsetDeg| >= ChassisTurnOnlyYawDeg（默认 35°）：油门置 0，先原地转正车头；
+//   - ChassisTurnOnlyYawDeg > 0 且 |yawOffsetDeg| >= ChassisTurnOnlyYawDeg（默认 35°）：油门置 0，先原地转正车头（仅差速车适用）；
+//   - ChassisTurnOnlyYawDeg <= 0（阿克曼/akeman 车型推荐）：禁用零油门原地转，避免零油门打方向死锁，仅做余弦衰减；
 //   - ChassisYawDeadzoneDeg < |yawOffsetDeg| < 35°：按 cos(yawOffsetDeg) 平滑衰减。
 func scaleThrottleForYaw(p Params, th int8, yawOffsetDeg float64) int8 {
 	if th <= 0 {
@@ -815,7 +828,11 @@ func scaleThrottleForYaw(p Params, th int8, yawOffsetDeg float64) int8 {
 	if cosScale <= 0 {
 		return 0
 	}
-	return int8(clamp(math.Round(float64(th)*cosScale), 0, float64(p.MaxThrottle)))
+	scaled := math.Round(float64(th) * cosScale)
+	if p.ChassisTurnOnlyYawDeg <= 0 && scaled < 1 {
+		scaled = 1
+	}
+	return int8(clamp(scaled, 0, float64(p.MaxThrottle)))
 }
 
 // ---- 云台水平（Yaw）基准与偏角辅助 ----

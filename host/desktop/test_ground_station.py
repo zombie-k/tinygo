@@ -312,5 +312,91 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(st_legacy["steer_pill"][0], "转向 --")
         self.assertTrue(all(st_legacy["mode_enabled"].values()))
 
+    def test_disconnect_resets_stale_telemetry_and_demo_arm_requires_offboard(self):
+        # 1. Demo 下在 RC 模式直接 SetReady(1) 必须被拒（与真实固件一致）
+        self.gs.set_mode(0)
+        self.gs.set_ready(True)
+        time.sleep(0.15)
+        self.assertFalse(self.gs.snapshot()["telemetry"]["armed"])
+
+        # 2. 进入 Offboard+Arm 产生遥测历史与急停 failsafe，断开后旧状态与曲线必须清零
+        self.gs.enter_link_and_arm()
+        self.gs.set_drive_target(50, 0)
+        time.sleep(0.22)
+        self.gs.emergency_stop()
+        time.sleep(0.15)
+        self.assertTrue(self.gs.snapshot()["telemetry"]["failsafe"])
+        self.assertGreater(len(self.gs.snapshot()["history"]["t"]), 0)
+
+        self.gs.disconnect()
+        snap = self.gs.snapshot()
+        self.assertFalse(snap["connected"])
+        self.assertFalse(snap["telemetry"]["armed"])
+        self.assertFalse(snap["telemetry"]["failsafe"])
+        self.assertEqual(snap["telemetry_rx_count"], 0)
+        self.assertEqual(snap["history"]["t"], [])
+        self.assertIsNone(snap["fw_caps"])
+
+    def test_permission_and_caps_conflict_truth_table(self):
+        import protocol as proto
+        from ui.styles import caps_ui_state, permission_state
+
+        def snap(tel_ov=None, **kw):
+            tel = {
+                "mode": 3, "mode_name": "Offboard", "armed": True, "failsafe": False,
+                "has_ext": True, "flags2": proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_HAS_GIMBAL_YAW,
+            }
+            if tel_ov:
+                tel.update(tel_ov)
+            base = {"connected": True, "is_udp": False, "uart_drive": True, "agent": None, "fw_caps": 0x01FF, "telemetry": tel}
+            base.update(kw)
+            return base
+
+        # 1. Failsafe + Armed 同现绝不能落入绿色 PERM_DRIVE
+        lvl, txt, drive_ok, tune_ok = permission_state(snap({"failsafe": True, "armed": True, "mode": 3}))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, True))
+        self.assertIn("FAILSAFE", txt)
+
+        # 2. Failsafe + OwnerVision：提示先切回 PC 接管
+        lvl, txt, drive_ok, tune_ok = permission_state(snap(
+            {"failsafe": True, "armed": False, "mode": 0, "mode_name": "RC"},
+            is_udp=True,
+            agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
+        ))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, True))
+        self.assertIn("切回 PC", txt)
+
+        # 3. OwnerVision + RC + Armed：tune_ok 必须为 False（遵循 !armed || offboard）
+        lvl, _, drive_ok, tune_ok = permission_state(snap(
+            {"mode": 0, "mode_name": "RC", "armed": True, "failsafe": False},
+            is_udp=True,
+            agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
+        ))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, False))
+
+        # 4. CAP_OFFBOARD=0 裁剪固件：offboard=False、模式 3 禁用、横幅不误导
+        s_no_off = snap({"mode": 0, "mode_name": "RC", "armed": False}, fw_caps=0x00FF)
+        cs = caps_ui_state(s_no_off)
+        self.assertFalse(cs["offboard"])
+        self.assertFalse(cs["mode_enabled"][3])
+        lvl, txt, drive_ok, tune_ok = permission_state(s_no_off)
+        self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, True))
+        self.assertIn("CAP_OFFBOARD=0", txt)
+
+    def test_emergency_stop_prevents_in_flight_enter_link_and_arm(self):
+        orig_set_ready = self.gs.set_ready
+
+        def racy_set_ready(armed: bool) -> None:
+            orig_set_ready(armed)
+            # 模拟 set_ready 完成瞬间并发触发紧急停止
+            self.gs.emergency_stop()
+
+        self.gs.set_ready = racy_set_ready
+        try:
+            self.gs.enter_link_and_arm()
+        finally:
+            self.gs.set_ready = orig_set_ready
+        self.assertFalse(self.gs.snapshot()["uart_drive"])
+
 if __name__ == "__main__":
     unittest.main()

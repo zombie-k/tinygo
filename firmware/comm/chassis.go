@@ -33,7 +33,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		h.latchWheel(left, right)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_PID:
-		if !b.requireTune(f, 6, true, st) {
+		if !b.requireTune(f, 6, cfg.Caps&control.CAP_LINE != 0, st) {
 			return
 		}
 		kp, ki, kd, ok := parsePIDGains(b, f)
@@ -63,6 +63,10 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		st.Speed.SetPID(kp, ki, kd)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_CLOSED_LOOP:
+		if f.Len < 1 {
+			b.reply(f, protocol.RESULT_BAD_PARAM)
+			return
+		}
 		if !b.requireTune(f, 1, f.Payload[0] != 1 || cfg.Caps&control.CAP_ENCODERS != 0, st) {
 			return
 		}
@@ -115,8 +119,9 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 			b.reply(f, protocol.RESULT_BAD_PARAM)
 			return
 		}
-		// 武装行进中禁止切换转向策略（对齐 PS2 R2 静止门控，避免高速混控突变）。
-		if st.Armed && h.drive.set && (h.drive.throttle != 0 || h.drive.turn != 0 || h.drive.left != 0 || h.drive.right != 0) {
+		// 武装行进中（含速度环仍有非零输出 PWM）禁止切换转向策略，对齐 PS2 R2 静止门控，避免高速混控突变。
+		pwmL, pwmR := st.Speed.PWM()
+		if st.Armed && (pwmL != 0 || pwmR != 0 || (h.drive.set && (h.drive.throttle != 0 || h.drive.turn != 0 || h.drive.left != 0 || h.drive.right != 0))) {
 			b.reply(f, protocol.RESULT_BUSY)
 			return
 		}

@@ -105,6 +105,10 @@ func (c *Conn) waitConnected(deadline time.Time) error {
 		}
 		n, err := c.port.Read(c.buf[:])
 		if err != nil {
+			if errors.Is(err, io.EOF) && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
 			return err
 		}
 		if n > 0 {

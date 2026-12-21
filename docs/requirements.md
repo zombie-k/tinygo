@@ -347,7 +347,7 @@
 | FR-ACT-01 | TB6612：`SetSpeed(left,right)` 接收 -100..100；`Direction` 按真值表给出 IN1/IN2；`Duty` 做 `mag*top/100`；无 `-1` 哨兵；越界 clamp；`Stop`=滑行、`Brake`=短路 | 代码审查；`TestDirectionTruthTable`、`TestDuty`、`TestNormalize` |
 | FR-ACT-02 | 初始化完成后，运行时电机写入只在 `hw.ApplyDrive`（写 `PWML/PWMR`；构造阶段 `newHardware` 额外 `motor.Stop()`）；`Armed && !Failsafe` 才 `SetSpeed`，否则 `Stop()`。速度环输出在安全门之后计算，堵转锁存撤销武装并置 `FailsafeStall` | 代码审查；`TestSafetyGate`、`TestUpdateStallLatchesFailsafe` |
 | FR-ACT-03 | 转向舵机：`TurnPulseNs` 以 `MidPulseNs+TrimNs` 为中位；`turn=-100/+100` 固定到 `MinPulseNs`/`MaxPulseNs`；`turn=0` 与停车同一中位；AkeMan trim=50,000ns | `TestTurnPulseNs` |
-| FR-ACT-04 | 主机 `Steering.SetAngle` 把 0..180 映射到标定转向范围；`SetPulse` 线单位 µs，固件先把 µs 夹到标定 `MinPulseNs..MaxPulseNs` 再换算 ns；`Center` 回中；均不得越过机械端点。Arcade `HasSteeringServo=false` 时三条命令返回 `UNSUPPORTED` | `TestActuatorActionsWhileDisarmed`、`TestSteeringUnsupportedWithoutServo`、`TestSteeringPulseClampsToServoRange` |
+| FR-ACT-04 | 主机 `Steering.SetAngle` 把 0..180 映射到标定转向范围；`SetPulse` 线单位 µs，固件先把 µs 夹到标定 `MinPulseNs..MaxPulseNs` 再换算 ns；`Center` 回中；均不得越过机械端点。无 `CAP_STEER_SERVO`（如 `arcade`）时三条命令返回 `UNSUPPORTED` | `TestActuatorActionsWhileDisarmed`、`TestSteeringUnsupportedWithoutServo`、`TestSteeringPulseClampsToServoRange` |
 | FR-ACT-05 | 声呐舵机：`SetAngle(0..180)`；安全帧强制 90°；主机 `Sonar.SetServoAngle` 仅在允许调参时执行 | `TestApplySafety`、`TestActuatorActionsWhileDisarmed` |
 | FR-ACT-06 | 两车都做舵机写入缓存：与上次相同的脉宽/角度跳过 I2C，减少总线占用。AkeMan 缓存 ch0/ch1；Arcade 缓存 ch1 声呐。Arcade 在 `!Armed 或 Link` 下的主机 `Sonar.SetServoAngle` 写成持久覆盖，后续拍继续生效，直到模式切换、非 Link 重新 arm、Stop/急停时清除；Link 下控制帧 `SonarAngle=-1` 表示保持不动 | 代码审查（`firmware/internal/apprun/peripherals.go` 与 `runtime.go` 的 `setSteering`/`SonarServo`/`ApplyDrive`） |
 | FR-ACT-07 | Arcade 不写 ch0；`comm` 对 `Steering.*` 与 `IMU.ResetYaw` 先做车型能力检查并返回 `UNSUPPORTED`；`ApplyAction` 只处理 SonarAngle，Steering/ResetYaw 即使到达也无动作 | `TestSteeringUnsupportedWithoutServo`、`TestIMUResetUnsupportedWithoutIMU`；代码审查 |
@@ -375,11 +375,11 @@
 | FR-COMM-05 | Mailbox：8 槽 SPSC，`head/tail` 原子；满时丢新帧并置 overflow；零值可用；不阻塞 | `TestMailboxFIFOAndOverflow`、`TestMailboxConcurrentSPSC`、`TestMailboxClearOverflow` |
 | FR-COMM-06 | 主环每 10ms 最多 drain 4 帧；每批最多 4 应答/4 动作；应答只在主环写 | `TestBatchCapsAtFourFrames`；代码审查 |
 | FR-COMM-07 | 命令只修改 `control.State` 或产生 `Action`；应用层在 `ApplyDrive` 后执行动作；SetPID/SetLevel 立即生效并附 Action；不分配 | `TestHandleBatchDoesNotAllocate`、`TestActuatorActionsWhileDisarmed` |
-| FR-COMM-08 | `System.GetStatus` 返回 `[result,mode,armed,level,flags]`；flags bit0 armed、bit1 PS2、bit2 avoiding、bit4 `HasIMU`（能力位，host `status` 显示 `imu_cap`；遥测 bit4 才是 IMU 健康 `imu`）、bit5 line、bit6 Link、bit7 failsafe；bit3（obstacle）恒 0，障碍位只在遥测。`Line.Active` 每 tick 按输入刷新（与模式无关）；Link 中 `PS2OK` 每 tick 按最近读取刷新 | `TestStatusReply`、`TestStatusIMUBit`、`TestLineActiveTracksInputInAllModes` |
+| FR-COMM-08 | `System.GetStatus` 返回 7B `[result,mode,armed,level,flags,caps_hi,caps_lo]`（上位机向下兼容 5B）；`flags` bit0 armed、bit1 PS2、bit2 avoiding、bit4 实时 `st.IMUOK`（与遥测同口径）、bit5 line、bit6 Link、bit7 failsafe、bit3 恒 0；尾部 2B 大端 `caps` 上报编译期 `control.Caps` 位掩码 | `TestStatusReply`、`TestStatusIMUBit`、`TestDecodeStatus` |
 | FR-COMM-09 | `System.SetTelemetry(0/1)` 开/关遥测；其他值 BAD_PARAM；命令不写入 Flash | `TestSetTelemetry` |
 | FR-COMM-10 | `SetPID` 载荷为 3×int16 大端（增益×1000），每项必须在 `0..10000`，越界 `BAD_PARAM` 且不修改 PID；`SetLevel` 为 u8，超过 MaxLevel 钳位；长度不足 `BAD_PARAM` | `TestPIDTuningWhileDisarmed`、`TestPIDGainRangeValidation`、`TestLevelClampAndAction`、`TestBadPayloadLengthsAndValues` |
 | FR-COMM-11 | 同批 Stop/模式/arm 转换必须清除本批更早接受的 Drive/Wheel，防止 pre-stop 驱动在重新 arm 后残留 | `TestStopClearsEarlierDriveInSameBatch`、`TestModeAndArmTransitionsClearEarlierDriveInSameBatch` |
-| FR-COMM-12 | 车型能力检查先于权限/武装：载荷长度合法时，Arcade（`HasSteeringServo=false`）的 `Steering.SetAngle/SetPulse/Center`、Arcade（`HasIMU=false`）的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不得回 `OK` 假成功；`SetPulse` 线上 µs 夹到标定舵机范围 | `TestSteeringUnsupportedWithoutServo`、`TestIMUResetUnsupportedWithoutIMU`、`TestSteeringPulseClampsToServoRange` |
+| FR-COMM-12 | 车型能力检查先于权限/武装：载荷长度合法时，无 `CAP_STEER_SERVO` 车型的 `Steering.SetAngle/SetPulse/Center` 与 `Chassis.SetSteer`、无 `CAP_IMU` 车型的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不得回 `OK` 假成功；`SetPulse` 线上 µs 夹到标定舵机范围 | `TestSteeringUnsupportedWithoutServo`、`TestIMUResetUnsupportedWithoutIMU`、`TestSteeringPulseClampsToServoRange` |
 | FR-COMM-13 | **Stop 赢过整批（stop-wins）**：一批中只要含被接受的 `System.Stop`/`Chassis.Stop`，本批所有动作全部丢弃（包括 Stop 之后到达帧追加的动作）；重复 Stop/重复 SELECT（无状态迁移）同样跳过动作批；本拍任一方向的 arm/模式变化也丢弃整批动作——`prevArmed/prevMode` 在 `comm.HandleBatch` 之前捕获，因此同拍 host `SetMode/SetReady` 与 PS2 状态变化都计入；应用层置 `SuppressStart`，同拍非 Link 的 PS2 START 不得重新武装。保证 `[SteeringAngle, Stop]` 任何顺序都不会在安全中位后移动舵机 | `TestStopClearsEarlierActions`、`TestActionAfterStopDiscarded`、`TestModeAndArmTransitionsClearEarlierActions`、`TestBatchStopFlag`、`TestSuppressStartKeepsDisarmed` |
 | FR-COMM-14 | 速度环命令 `Chassis.SetSpeedPID(0x05)`（3×i16，增益 ×1000，0..10000）、`SetClosedLoop(0x06)`（u8 0/1）、`SetMaxPulses(0x07)`（2×u16，>0）；权限 PermTune（未武装或 Link），非 Link armed 返回 `BUSY`；直接修改 `State.Speed`，不产生硬件 Action；长度/取值非法 `BAD_PARAM` 且不改状态 | `TestSpeedLoopTuningCommands`、`TestSpeedLoopTuningRequiresPermTune`、`TestSpeedLoopTuningAllowedInLinkArmed`、`TestSpeedLoopBadParams` |
 
@@ -399,7 +399,7 @@
 |----|------|------|
 | FR-CFG-01 | 每车参数集中在 `firmware/<car>/config.go` 的 `control.Config`；控制包不猜默认值 | 代码审查 |
 | FR-CFG-02 | 参数默认值按 §9 表；实车不得通过改控制符号“修方向”，只能改 `LineOrder`/`YawSign`/`TrimNs`/PID/阈值 | 代码审查；`verification.md` |
-| FR-CFG-03 | 两车差异必须由配置表达：`DefaultMode`、`Chassis`、`AllowAuto`、`HasSteeringServo`、`HasIMU`、`Servo`、PID | `config.go`；构建 |
+| FR-CFG-03 | 两车差异必须由配置表达：`Caps`（编译期 `control.Caps` 位掩码）、`DefaultMode`、`DefaultSteer`、`Servo`、PID | `config.go`；构建 |
 | FR-CFG-04 | Level：0..90，步进 10；Triangle +10、Cross -10、R2 归零（R1 与 Square 切 AutoAvoid）；上电 level=0；START 不改变 level | `TestLevelButtons`；实车 |
 | FR-CFG-05 | PID 增益在 wire 与代码中均按 ×1000 约定；`SetPID` 同时 Reset 历史 | `TestSetPIDResets`、`TestPIDTuningWhileDisarmed` |
 | FR-CFG-06 | 命令/模式/level/PID/舵机位置均不写 Flash；上电回到默认值 | 代码审查；实车重启 |
@@ -411,7 +411,7 @@
 
 | ID | 需求 | 验证 |
 |----|------|------|
-| FR-HOST-01 | canonical 上位机为 `host/desktop`；协议常量必须与固件一致：`SetReady=0x11`、`SetTelemetry=0x12`、Steering 单字节、Status 5B、遥测 counts/s；`--self-test` 覆盖金帧与命令编号 | `desktop/test_protocol.py`、`main.py --self-test` |
+| FR-HOST-01 | canonical 上位机为 `host/desktop`；协议常量必须与固件一致：`SetReady=0x11`、`SetTelemetry=0x12`、Steering 单字节、Status 7B（兼容 5B）、遥测 24B（兼容 16B，counts/s）；`--self-test` 覆盖金帧与命令编号 | `desktop/test_protocol.py`、`main.py --self-test` |
 | FR-HOST-02 | UART 驾驶必须显式 Link+Armed，每 150ms 续期；收到 `NOT_ARMED`、遥测离开 Link、断线或急停时自动退出并发送 Stop | `app.py` 代码审查；实车链路待验证 |
 | FR-HOST-03 | 调参/舵机/遥测开关只影响当前开机周期；日志/CSV/曲线不写 Flash；不覆盖 PS2 优先权 | `app.py`；实车待验证 |
 | FR-HOST-04 | 蓝牙工具 `host/bluetooth/btctl.py` 提供 ports/doctor/at-scan/at-console/configure/bind/unbind/link-test；配置/绑定默认 dry-run，`--apply` 才写；link-test 只发 Ping | `test_btctl.py`、`btctl.py --self-test`；真实 HC-05 待验证 |
@@ -606,12 +606,9 @@
 
 | 配置 | AkeMan | Arcade | 说明 |
 |------|--------|--------|------|
-| `DefaultMode` | `Manual` | `Line` | 上电模式 |
-| `Chassis` | `Ackermann` | `Arcade` | 混控 |
-| `AllowAuto` | `true` | `false` | Arcade 无 Auto |
-| `AllowLink` | `true` | `true` | Link 可用 |
-| `HasSteeringServo` | `true` | `false` | ch0 |
-| `HasIMU` | `true` | `false` | MPU6050 |
+| `DefaultMode` | `MODE_RC` | `MODE_RC` | 上电模式 |
+| `DefaultSteer` | `STEER_ACKERMANN` | `STEER_ARCADE` | 默认转向策略（AkeMan 支持 R2 / `0x09` 切换） |
+| `Caps` | `0x01FF`（全外设） | `0x01FE`（除 `CAP_STEER_SERVO` 外全外设） | 编译期能力位掩码（见 `schema.json`） |
 | `MaxLevel` | `90` | `90` | 速度上限 |
 | `SteeringGainPct` | `100` | `100` | 手动转向增益 |
 | `Servo.MinPulseNs` | `1_166_666` | 0（未用） | 1.166ms |

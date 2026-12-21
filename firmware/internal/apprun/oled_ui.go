@@ -22,11 +22,10 @@ import (
 //go:noinline
 func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpec, p *Peripherals) {
 	d.Clear()
-	var buf [64]byte
 	in := p.LastInputs
 	frame := p.LastFrame
 
-	line := buf[:0]
+	line := p.oledBuf[:0]
 	line = append(line, spec.Name...)
 	line = append(line, ' ')
 	line = append(line, ModeName(st.Mode)...)
@@ -34,7 +33,7 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	line = append(line, ArmedName(st.Armed)...)
 	d.ShowLineBytes(0, line)
 
-	line = buf[:0]
+	line = p.oledBuf[:0]
 	line = append(line, "D:"...)
 	line = AppendDistance(line, in)
 	line = append(line, " IR:"...)
@@ -46,7 +45,7 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	}
 	d.ShowLineBytes(1, line)
 
-	line = buf[:0]
+	line = p.oledBuf[:0]
 	line = append(line, "Thr:"...)
 	line = textfmt.AppendItoa(line, int(frame.Throttle))
 	line = append(line, " Trn:"...)
@@ -60,7 +59,7 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	}
 	d.ShowLineBytes(2, line)
 
-	line = buf[:0]
+	line = p.oledBuf[:0]
 	line = append(line, "Lv:"...)
 	line = textfmt.AppendItoa(line, int(st.Level))
 	if caps&control.CAP_LINE != 0 {
@@ -71,7 +70,7 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	}
 	d.ShowLineBytes(3, line)
 
-	line = buf[:0]
+	line = p.oledBuf[:0]
 	if caps&control.CAP_GIMBAL != 0 {
 		line = append(line, "Gim P:"...)
 		line = textfmt.AppendItoa(line, st.Gimbal.CurPitch)
@@ -84,7 +83,7 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	line = textfmt.AppendItoa(line, int(p.SonarSrv.LastAngle))
 	d.ShowLineBytes(4, line)
 
-	line = buf[:0]
+	line = p.oledBuf[:0]
 	line = append(line, "Enc L:"...)
 	if caps&control.CAP_ENCODERS != 0 {
 		line = textfmt.AppendItoa(line, int(p.Enc.CPSL))
@@ -95,7 +94,7 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	}
 	d.ShowLineBytes(5, line)
 
-	line = buf[:0]
+	line = p.oledBuf[:0]
 	line = append(line, "Av:"...)
 	line = append(line, AvoidName(st.Avoid.Phase)...)
 	line = append(line, " P:"...)
@@ -106,7 +105,7 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	line = AppendBit(line, st.Mode == control.MODE_OFFBOARD)
 	d.ShowLineBytes(6, line)
 
-	line = buf[:0]
+	line = p.oledBuf[:0]
 	line = append(line, spec.Version...)
 	line = append(line, ' ')
 	line = append(line, ReasonName(st.Reason)...)

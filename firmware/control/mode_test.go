@@ -918,3 +918,65 @@ func TestControlHotPathZeroAllocs(t *testing.T) {
 		t.Fatalf("control hot path allocated %.2f times/run, want 0", allocs)
 	}
 }
+
+func TestLinkIRLimitPreservesRatioAndDirection(t *testing.T) {
+	cfg := Config{
+		Caps:                 CAP_OFFBOARD,
+		DefaultSteer:         STEER_ARCADE,
+		IRThrottleLimit:      30,
+		OffboardObstacleGate: true,
+	}
+	st := NewState(cfg)
+	st.Mode = MODE_OFFBOARD
+	st.Armed = true
+
+	// WheelSet(100, -50) 净前进右弧：IR 触发后必须等比缩放，不能翻转成净倒转。
+	f := Update(&st, Inputs{
+		IRLeft: true,
+		Host:   HostInput{WheelSet: true, Left: 100, Right: -50},
+	}, cfg, 0)
+	if f.Left != 30 || f.Right != -15 {
+		t.Fatalf("WheelSet IR limit = L:%d R:%d, want 30/-15", f.Left, f.Right)
+	}
+	if int32(f.Left)+int32(f.Right) <= 0 {
+		t.Fatalf("WheelSet IR limit reversed net direction: L:%d R:%d", f.Left, f.Right)
+	}
+
+	// DriveSet(60, 40) -> 差速 L=100, R=20，等比缩放到 L=30, R=6。
+	f = Update(&st, Inputs{
+		IRRight: true,
+		Host:    HostInput{DriveSet: true, Throttle: 60, Turn: 40},
+	}, cfg, 10)
+	if f.Left != 30 || f.Right != 6 {
+		t.Fatalf("DriveSet IR limit = L:%d R:%d, want 30/6", f.Left, f.Right)
+	}
+}
+
+func TestPS2R2BlockedWhileSpinningInArcade(t *testing.T) {
+	cfg := Config{
+		Caps:            CAP_STEER_SERVO,
+		DefaultSteer:    STEER_ARCADE,
+		MaxLevel:        90,
+		SteeringGainPct: 100,
+	}
+	st := NewState(cfg)
+	st.Mode = MODE_RC
+	st.Armed = true
+	st.Level = 50
+
+	// LY=0, LX=100 正在差速原地高速旋转：按 R2 不得切回阿克曼。
+	Update(&st, Inputs{
+		PS2: PS2Input{Attempted: true, Present: true, LY: 0, LX: 100, Pressed: BTN_R2},
+	}, cfg, 0)
+	if st.Steer != STEER_ARCADE {
+		t.Fatalf("R2 switched steer while spinning in place: got %d, want STEER_ARCADE", st.Steer)
+	}
+
+	// LY=0, LX=0 静止：按 R2 允许切换。
+	Update(&st, Inputs{
+		PS2: PS2Input{Attempted: true, Present: true, LY: 0, LX: 0, Pressed: BTN_R2},
+	}, cfg, 10)
+	if st.Steer != STEER_ACKERMANN {
+		t.Fatalf("R2 failed to switch steer when stationary: got %d, want STEER_ACKERMANN", st.Steer)
+	}
+}

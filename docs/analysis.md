@@ -1,8 +1,8 @@
 # 当前状态分析（2026-12-09 全栈重构与并发安全加固后）
 
-> **2026-12-09 同步说明**：当前生产入口为四套固件（`firmware/app/{akeman,arcade,tt,follow}`），全部收口至共享运行时 `firmware/internal/apprun`（`EarlyInit`/`InitI2C1`/`RunLoop`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）与统一 4KB 栈 target（`targets/bluepill-4k.json`），IWDG 独立看门狗为标称 **2500ms**；`UARTReceiverTask` 限制 32B/轮 + `Gosched`；`PS2Reader.Recover` 在 Offboard 跳过且指数退避（1s→8s）并在 `Reconfigure` 前喂狗；`i2cbus.EnterControl/LeaveControl` 增加物理 STOP/BUSY 空闲等待与 `I2C1.SWRST` + 9-clock 运行期自愈；`mpu6050` 消除 50Hz 堆逃逸；`control.Arm` 复位速度环消除 `FAILSAFE_STALL` 重武装二次锁死；`control/link.go` 统一 `OffboardObstacleGate`（30mm 滞回 + `FLAG_BRAKE`）；`comm` 阻断本地已武装车辆被外部 `SetMode(OFFBOARD)` 劫持，同批 Stop 后写命令均回 `RESULT_BUSY`；`Mailbox.TakeEmergencyStopFrame` 保留原始 `Dev/Seq`；`edge/agent` 切换白名单仲裁、Fail-Closed 遥测看门狗、串口连错 10 次退出与分片让路；`vision/detect` 与 `vision/follow` 完成 ORT 加锁、NaN/时间回跳/长停顿斜率限幅加固，并新增 `vision/follow/cmd/simstep`；`host/desktop` 拆分 `_tx_lock` 与 `_conn_gen` 消除急停/保活/异步重连竞态；`scripts/gen-protocol.py --check` 同步校验 24B 遥测与 `pkg/relay` 11 项常量。下表历史修复记录保留供追溯。
+> **2026-12-21 同步说明**：全仓已收口为两套全功能生产固件（`firmware/app/{akeman,arcade}`，视觉跟随回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL`），统一由编译期 `control.Caps` 裁剪单底座 `firmware/internal/apprun`（`EarlyInit`/`InitI2C1`/`App.Run`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）与统一 4KB 栈 target（`targets/bluepill-4k.json`）驱动，IWDG 独立看门狗为标称 **2500ms**；`UARTReceiverTask` 限制 32B/轮 + `Gosched`；`PS2Reader.Recover` 在 Offboard 跳过且指数退避（1s→8s）并在 `Reconfigure` 前喂狗；`i2cbus.EnterControl/LeaveControl` 增加物理 STOP/BUSY 空闲等待与 `I2C1.SWRST` + 9-clock 运行期自愈；`mpu6050` 消除 50Hz 堆逃逸；`control.Arm` 复位速度环消除 `FAILSAFE_STALL` 重武装二次锁死；`control/link.go` 统一 `OffboardObstacleGate`（30mm 滞回 + `FLAG_BRAKE`）；`comm` 阻断本地已武装车辆被外部 `SetMode(OFFBOARD)` 劫持，同批 Stop 后写命令均回 `RESULT_BUSY`；`System.GetStatus` 扩展为 7B（附 `caps` 能力掩码）并支持 `CMD_CHASSIS_SET_STEER (0x09)` 远程切换 AK/AR；`Mailbox.TakeEmergencyStopFrame` 保留原始 `Dev/Seq`；`edge/agent` 切换白名单仲裁、Fail-Closed 遥测看门狗、串口连错 10 次退出与分片让路；`vision/detect` 与 `vision/follow` 完成 ORT 加锁、NaN/时间回跳/长停顿斜率限幅加固，并新增 `vision/follow/cmd/simstep`；`host/desktop` 拆分 `demo_sim.py` 与 `ui/` 并完成异步命令队列、急停优先通道与线程安全加固；`scripts/gen-protocol.py --check` 同步校验 24B 遥测、能力掩码与 `pkg/relay` 常量。下表历史修复记录保留供追溯。
 
-- 基线：四车共享架构工作树（`firmware/app/{akeman,arcade,tt,follow}` + `firmware/{board,control,comm,driver,internal/apprun}`
+- 基线：两车共享单底座工作树（`firmware/app/{akeman,arcade}` + `firmware/{board,control,comm,driver,internal/apprun}`
   + `pkg/{protocol,relay,transport,textfmt}` + `edge/agent` + `host/*` + `vision/{capture,detect,follow,sim}`）；旧 `pkg/*`、`sensor/*`、`host/{gui,pi4b}` 已归档在 `legacy/`。
 - 目标硬件：STM32F103C8T6（Blue Pill，64KB Flash / 20KB RAM）+ PCB V2。
 - 工具链：TinyGo 0.44.0 / Go 1.25.1 / 统一 `-target=./targets/bluepill-4k.json`（`./scripts/build.sh`）。
@@ -13,8 +13,8 @@
 
 | 产品 | 正式入口 | 定位 | 默认模式 | 关键差异 |
 |------|----------|------|----------|----------|
-| AkeMan | `firmware/app/akeman` | 完整车：手动 / 循迹 / 自动避障 / Link | Manual | Ackermann 混控 + PCA9685 ch0 转向舵机、MPU6050、前向双 IR、编码器、超声扫描 |
-| Arcade | `firmware/app/arcade` | 简易车：手动 / 循迹 / Link | Line | 纯 Arcade 混控、无转向舵机、无 IMU、无前向 IR、`AllowAuto=false` |
+| AkeMan | `firmware/app/akeman` | 全功能车：RC / 循迹 / 避障 / Offboard（含视觉跟随） | `MODE_RC` | 全 `control.Caps`（含 `CAP_STEER_SERVO`）：默认阿克曼混控 + ch0 转向舵机（支持 R2 / `0x09` 切差速）+ ch1 声呐 + ch2/ch3 云台 + IMU/IR/编码器/循迹 |
+| Arcade | `firmware/app/arcade` | 全功能差速车：RC / 循迹 / 避障 / Offboard（含视觉跟随） | `MODE_RC` | 除 `CAP_STEER_SERVO` 外全能力（DCE 剔除 ch0 转向代码）：差速混控 + ch1 声呐 + ch2/ch3 云台 + IMU（含航向保持）/IR/编码器（可动态切开环）/循迹 |
 
 **正式 vs 历史**
 
@@ -37,10 +37,9 @@
 
 | 包/文件 | 职责 | 主要依赖/边界 |
 |---------|------|----------------|
-| `firmware/app/{akeman,arcade,tt}/main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 编排启动与 10ms 主循环 | `apprun`、`control` |
-| `firmware/app/{akeman,arcade,tt,follow}/config.go` | 各车 `control.Config` 值、引脚、周期/通道常量 | `board`、`control` |
-| `firmware/app/follow/{main,gimbal}.go` | 跟随车入口与纯 Go 二维云台状态机（可宿主机 `go test`） | `apprun`、`control` |
-| `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 四车共享运行时：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED 画面与 2500ms IWDG 主循环 | `driver/*`、`control`、`comm`、`protocol`、`textfmt` |
+| `firmware/app/{akeman,arcade}/main.go` | 声明编译期 `caps` 与 `apprun.AppSpec` 并委托 `apprun.App.Run` 编排启动与 10ms 主循环 | `apprun`、`control` |
+| `firmware/app/{akeman,arcade}/config.go` | 各车 `control.Caps`、`control.Config` 值、引脚、周期/通道常量 | `board`、`control` |
+| `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 两车共享运行时单底座：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED 画面与 2500ms IWDG 主循环 | `driver/*`、`control`、`comm`、`protocol`、`textfmt` |
 | `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`）、`DisableJTAG()` | 只导入 `machine`/`volatile`/`unsafe` |
 | `firmware/control` | 类型、混控、PID、循迹、安全门、模式仲裁、避障 FSM、Link | 纯包：不导入 `machine`/`time`/驱动 |
 | `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；权限表 | 导入 `control`、`pkg/protocol`；纯包 |

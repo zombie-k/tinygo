@@ -257,6 +257,7 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		lastStale = time.Time{}
 
 		vmode := hub.VisionMode()
+		gen := hub.OwnerGen()
 		wantVideo, quality := hub.HasVideoSubscribers()
 		// 无 PC 订阅者时：STREAM 跳过 JPEG 编码，DETECT 同时跳过 ONNX 推理与 JPEG 编码；
 		// 仅 TRACK 在无订阅时继续闭环追踪（保住模式 C 树莓派独跑零 UDP 开销）。
@@ -338,8 +339,8 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 			continue
 		}
 
-		// VisionTrack：推理中途若已切离 TRACK，丢弃迟到帧避免误提交指令或闪出旧 HUD。
-		if hub.VisionMode() != relay.VisionTrack {
+		// VisionTrack：推理中途若已切离 TRACK 或控制权代次变化，丢弃迟到帧避免误提交指令或闪出旧 HUD。
+		if hub.VisionMode() != relay.VisionTrack || hub.OwnerGen() != gen {
 			continue
 		}
 
@@ -358,12 +359,12 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		curMode := v.mode
 		v.mu.Unlock()
 
-		hub.SubmitVisionCommand(cmd)
+		hub.SubmitVisionCommandForGen(gen, cmd)
 
 		// 仅当有 PC 订阅视频流时才编码 JPEG（模式 C 树莓派独跑零额外 CPU 开销）
 		if wantVideo, quality := hub.HasVideoSubscribers(); wantVideo {
 			jpegBytes := encodeRawFrameJPEG(raw, quality)
-			if hub.VisionMode() != relay.VisionTrack {
+			if hub.VisionMode() != relay.VisionTrack || hub.OwnerGen() != gen {
 				continue
 			}
 			outBoxes := toVisionBoxes(boxes)
@@ -380,30 +381,30 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 						State:          dec.State,
 						FrameW:         raw.W,
 						FrameH:         raw.H,
-						FPS:            fps,
-						InferMs:        inferMs,
+						FPS:            finiteOrZero(fps),
+						InferMs:        finiteOrZero(inferMs),
 						Boxes:          outBoxes,
 						HasSelected:    dec.HasSelected,
 						SelectedIndex:  dec.SelectedIndex,
 						RawBox:         toVisionBoxPlain(dec.RawSelected),
 						SelectedBox:    toVisionBoxPlain(dec.Selected),
 						TrackLocked:    dec.TrackLocked,
-						HorizErr:       dec.HorizErr,
-						VertErr:        dec.VertErr,
-						Deadzone:       hDZ,
-						VertDeadzone:   vDZ,
-						BoxDistMM:      dec.BoxDistMM,
-						PitchDistMM:    dec.PitchDistMM,
-						YawOffsetDeg:   dec.YawOffsetDeg,
+						HorizErr:       finiteOrZero(dec.HorizErr),
+						VertErr:        finiteOrZero(dec.VertErr),
+						Deadzone:       finiteOrZero(hDZ),
+						VertDeadzone:   finiteOrZero(vDZ),
+						BoxDistMM:      finiteOrZero(dec.BoxDistMM),
+						PitchDistMM:    finiteOrZero(dec.PitchDistMM),
+						YawOffsetDeg:   finiteOrZero(dec.YawOffsetDeg),
 						TargetThrottle: cmd.Throttle,
 						TargetTurn:     cmd.Turn,
 						TargetPitch:    cmd.Pitch,
 						TargetYawSet:   cmd.YawSet,
 						TargetYaw:      cmd.Yaw,
-						YawKp:          curParams.YawGain,
-						YawKd:          curParams.YawKd,
-						PitchKp:        curParams.PitchGain,
-						PitchKd:        curParams.PitchKd,
+						YawKp:          finiteOrZero(curParams.YawGain),
+						YawKd:          finiteOrZero(curParams.YawKd),
+						PitchKp:        finiteOrZero(curParams.PitchGain),
+						PitchKd:        finiteOrZero(curParams.PitchKd),
 					},
 				},
 				JPEG: jpegBytes,

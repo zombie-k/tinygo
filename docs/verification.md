@@ -76,7 +76,7 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 
 说明：
 
-- 以上为 2026-12-20 执行 `./scripts/build-cars.sh`（`targets/bluepill-4k.json`、统一 `apprun.App.Run(caps, &spec)` 编译期 `control.Caps` DCE 裁剪、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈、统一 8 行 OLED 与统一 Offboard 门控）的本机 TinyGo 实测产物；经 `arm-none-eabi-nm` 核验 `arcade` 未链入 `TurnPulseNs`，两车均包含 IMU / Avoid / Line / Gimbal 符号。
+- 以上为 2026-12-20 执行 `./scripts/build.sh`（`targets/bluepill-4k.json`、统一 `apprun.App.Run(caps, &spec)` 编译期 `control.Caps` DCE 裁剪、2500ms IWDG、`i2cbus.EnterControl` 硬件自愈、统一 8 行 OLED 与统一 Offboard 门控）的本机 TinyGo 实测产物；经 `arm-none-eabi-nm` 核验 `arcade` 未链入 `TurnPulseNs`，两车均包含 IMU / Avoid / Line / Gimbal 符号。
 - `-size short` 的 RAM 只含 data+bss；OLED `Device` 在 TinyGo 堆上（`TestDeviceSizeBudget` 锁定 ≤2100B），实际运行静态+堆约 7.9–8.0KB，加上 4KB 主栈合计约 12.0KB，远低于 20KB SRAM 上限。
 - 两车全部使用固定 `time.Sleep` 网格（`apprun.TickGrid`），不引入 `time.Ticker` 的 zoneinfo/格式化运行时；未在实车测量栈深度/中断嵌套最坏情况。
 

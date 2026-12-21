@@ -76,13 +76,11 @@ func run(argv []string) int {
 		return 3
 	}
 
-	// 响应首字节是结果码；Status 额外把载荷解码成人可读字段（flags bit4 为实时 IMUOK；
-	// CLI 渲染保持 statusFlagNames 既有字段名兼容）。
+	// 响应首字节是结果码；Status 额外把 5B/7B 载荷解码成人可读字段（含实时 IMUOK 与 7B 固件能力掩码）。
 	fmt.Println(formatReply(resp))
 	if resp.Dev == protocol.DEV_SYSTEM && resp.Cmd == protocol.CMD_SYSTEM_STATUS {
 		if st, ok := protocol.DecodeStatus(resp); ok {
-			fmt.Printf("mode=%s armed=%d level=%d flags=%s\n",
-				modeName(st.Mode), st.Armed, st.Level, statusFlagNames(st.Flags))
+			fmt.Println(formatStatusLine(st))
 		}
 	}
 	// 固件明确拒绝（非 OK）时退出码 1，便于 shell 脚本区分“链路通但命令被拒”。

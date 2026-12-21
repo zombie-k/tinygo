@@ -180,20 +180,20 @@ func (d *Detector) runAndDecode(scale, padX, padY, frameW, frameH float64) ([]de
 		minSc = DefaultDecodeMinScore
 	}
 	boxes := Decode(data, d.anchors, minSc)
-	const maxPreNMSCandidates = 200
-	if len(boxes) > maxPreNMSCandidates {
-		sort.Slice(boxes, func(i, j int) bool { return boxes[i].Score > boxes[j].Score })
-		boxes = boxes[:maxPreNMSCandidates]
-	}
-	boxes = detect.NMS(boxes, DefaultNMSIoU)
-	valid := boxes[:0]
+	// 先反变换并裁切回原图可见区域，再按得分截断与 NMS，避免贴边/灰边外区域扭曲 IoU。
+	mapped := boxes[:0]
 	for _, b := range boxes {
 		cb := detect.ClipBox(MapBox(b, scale, padX, padY), frameW, frameH)
 		if cb.W > 0 && cb.H > 0 {
-			valid = append(valid, cb)
+			mapped = append(mapped, cb)
 		}
 	}
-	return valid, nil
+	const maxPreNMSCandidates = 200
+	if len(mapped) > maxPreNMSCandidates {
+		sort.Slice(mapped, func(i, j int) bool { return mapped[i].Score > mapped[j].Score })
+		mapped = mapped[:maxPreNMSCandidates]
+	}
+	return detect.NMS(mapped, DefaultNMSIoU), nil
 }
 
 // Close 幂等释放推理会话与张量资源。

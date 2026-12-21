@@ -35,9 +35,14 @@ type udpPort struct {
 	doneCh    chan struct{}
 	wantVideo atomic.Bool
 
-	cbMu     sync.RWMutex
-	onMedia  func(relay.MediaFrame)
-	onStatus func(relay.AgentRsp)
+	cbMu          sync.RWMutex
+	onMedia       func(relay.MediaFrame)
+	onStatus      func(relay.AgentRsp)
+	cbPendingMu   sync.Mutex
+	pendingMedia  *relay.MediaFrame
+	pendingStatus *relay.AgentRsp
+	cbNotify      chan struct{}
+	cbDone        chan struct{}
 }
 
 func openUDP(addr string) (*udpPort, error) {
@@ -51,16 +56,77 @@ func openUDP(addr string) (*udpPort, error) {
 	}
 	_ = conn.SetReadBuffer(2 << 20)
 	u := &udpPort{
-		conn:   conn,
-		reasm:  relay.NewReassembler(4, 250*time.Millisecond),
-		rxBuf:  make([]byte, relay.MaxPacketBytes),
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
+		conn:     conn,
+		reasm:    relay.NewReassembler(4, 250*time.Millisecond),
+		rxBuf:    make([]byte, relay.MaxPacketBytes),
+		stopCh:   make(chan struct{}),
+		doneCh:   make(chan struct{}),
+		cbNotify: make(chan struct{}, 1),
+		cbDone:   make(chan struct{}),
 	}
 	// 建链后立即发一次订阅（默认不拉视频流，ioctl/gamepad 零视频带宽开销）。
 	_ = u.sendSubscribe()
 	go u.keepaliveLoop()
+	go u.callbackLoop()
 	return u, nil
+}
+
+func (u *udpPort) callbackLoop() {
+	defer close(u.cbDone)
+	for {
+		select {
+		case <-u.stopCh:
+			return
+		case <-u.cbNotify:
+		}
+		for {
+			u.cbPendingMu.Lock()
+			mf := u.pendingMedia
+			u.pendingMedia = nil
+			st := u.pendingStatus
+			u.pendingStatus = nil
+			u.cbPendingMu.Unlock()
+			if mf == nil && st == nil {
+				break
+			}
+			if st != nil {
+				u.cbMu.RLock()
+				fn := u.onStatus
+				u.cbMu.RUnlock()
+				if fn != nil {
+					fn(*st)
+				}
+			}
+			if mf != nil {
+				u.cbMu.RLock()
+				fn := u.onMedia
+				u.cbMu.RUnlock()
+				if fn != nil {
+					fn(*mf)
+				}
+			}
+		}
+	}
+}
+
+func (u *udpPort) enqueueStatus(rsp relay.AgentRsp) {
+	u.cbPendingMu.Lock()
+	u.pendingStatus = &rsp
+	u.cbPendingMu.Unlock()
+	select {
+	case u.cbNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (u *udpPort) enqueueMedia(mf relay.MediaFrame) {
+	u.cbPendingMu.Lock()
+	u.pendingMedia = &mf
+	u.cbPendingMu.Unlock()
+	select {
+	case u.cbNotify <- struct{}{}:
+	default:
+	}
 }
 
 func (u *udpPort) keepaliveLoop() {
@@ -171,21 +237,11 @@ func (u *udpPort) Read(p []byte) (int, error) {
 		case relay.ChanAgentRsp:
 			var rsp relay.AgentRsp
 			if json.Unmarshal(payload, &rsp) == nil {
-				u.cbMu.RLock()
-				fn := u.onStatus
-				u.cbMu.RUnlock()
-				if fn != nil {
-					fn(rsp)
-				}
+				u.enqueueStatus(rsp)
 			}
 		case relay.ChanMediaFrame:
 			if mf, err := relay.DecodeMediaFrame(payload); err == nil {
-				u.cbMu.RLock()
-				fn := u.onMedia
-				u.cbMu.RUnlock()
-				if fn != nil {
-					fn(mf)
-				}
+				u.enqueueMedia(mf)
 			}
 		}
 		if !time.Now().Before(deadline) {
@@ -200,6 +256,7 @@ func (u *udpPort) Close() error {
 	}
 	close(u.stopCh)
 	<-u.doneCh
+	<-u.cbDone
 	raw, _ := json.Marshal(relay.AgentCmd{Op: relay.OpUnsubscribe})
 	chunks, splitErr := relay.Split(relay.ChanAgentCmd, u.seq.Add(1), raw, relay.DefaultMTU)
 	u.writeMu.Lock()

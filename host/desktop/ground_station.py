@@ -128,6 +128,7 @@ class GroundStation:
         # 控制状态
         self.uart_drive: bool = False
         self._drive_enabled_at: float = 0.0
+        self._stop_gen: int = 0  # 急停代数令牌：防止在途 enter_link_and_arm 在急停后复活 uart_drive
         self.wheel_mode: bool = False
         self.cmd_throttle: int = 0
         self.cmd_turn: int = 0
@@ -275,6 +276,19 @@ class GroundStation:
             if self.demo_mode:
                 self._demo.set_steer_strategy(bool(ackermann))
 
+    def _reset_session_telemetry_locked(self) -> None:
+        """清空上一会话的遥测快照、历史曲线与计数，防止断连/切车/切 Demo 后残留污染 UI。"""
+        self.telemetry = TelemetrySnapshot()
+        self.telemetry_rx_count = 0
+        self.last_telemetry_mono = 0.0
+        self.hist_t.clear()
+        self.hist_sl.clear()
+        self.hist_sr.clear()
+        self.hist_dist.clear()
+        self.hist_yaw.clear()
+        self.demo_tx = 0
+        self.demo_rx = 0
+
     def connect_serial(self, port: str, baud: int = 115200) -> None:
         self.disconnect()
         self.client.connect(port, baud)
@@ -282,8 +296,7 @@ class GroundStation:
             self.demo_mode = False
             self.port = port
             self.baud = baud
-            self.telemetry_rx_count = 0
-            self.last_telemetry_mono = 0.0
+            self._reset_session_telemetry_locked()
             self.fw_caps = None
             self._status_rsp_received = False
             self._status_probe_attempts = 0
@@ -297,6 +310,7 @@ class GroundStation:
             self.demo_mode = True
             self.port = "DEMO"
             self.baud = 115200
+            self._reset_session_telemetry_locked()
             self.fw_caps = 0x01FF
             self._status_rsp_received = True
             self._status_probe_attempts = 0
@@ -316,6 +330,7 @@ class GroundStation:
             self._status_rsp_received = False
             self._status_probe_attempts = 0
             self._last_status_probe_mono = 0.0
+            self._reset_session_telemetry_locked()
         self.client.disconnect()
 
     def _append_log(self, tag: str, msg: str) -> None:
@@ -383,13 +398,21 @@ class GroundStation:
             if not armed:
                 self.uart_drive = False
             if self.demo_mode:
-                self._demo.set_ready(bool(armed))
+                if not self._demo.set_ready(bool(armed)):
+                    self._append_log("WARN", "DEMO SetReady(1) -> NOT_ARMED（固件仅 Offboard 模式可武装）")
 
     def enter_link_and_arm(self) -> None:
         """一键安全进入 Offboard 并武装，同时开启 150ms 驾驶保活续期。"""
+        with self._lock:
+            gen = self._stop_gen
         self.set_mode(3)
+        with self._lock:
+            if self._stop_gen != gen:
+                return
         self.set_ready(True)
         with self._lock:
+            if self._stop_gen != gen:
+                return
             self.uart_drive = True
             self.wheel_mode = False
             self._drive_enabled_at = time.monotonic()
@@ -399,11 +422,12 @@ class GroundStation:
             self.cmd_wheel_r = 0
             self._demo.touch_drive()
         with self._tx_lock:
-            self.send_drive(0, 0)
+            self._flush_drive_locked()
 
     def emergency_stop(self) -> None:
         """最高优先级急停：清零目标、中止正在运行的实机 Auto-Tune、退出 UART 驾驶并下发 Chassis.Stop。"""
         with self._lock:
+            self._stop_gen += 1
             self.uart_drive = False
             self.wheel_mode = False
             self.cmd_throttle = 0
@@ -572,13 +596,15 @@ class GroundStation:
             use_sim = self.demo_mode or (not self.client.connected) if simulate is None else simulate
             port, baud = self.port, self.baud
             self.autotune_running = True
+            self._autotune_cancel.clear()  # 在开线程前持锁清零，杜绝启动瞬间按 Space 急停被 _worker 抹除
             self.autotune_status = "Running FOPDT + IMC Auto-Tune..."
             self._append_log("TUNE", f"启动自动速度环整定 ({'仿真电机模型' if use_sim else f'实机 {port}'})")
 
         def _worker() -> None:
             reopen_serial = False
             try:
-                self._autotune_cancel.clear()
+                if self._autotune_cancel.is_set():
+                    raise InterruptedError("Auto-Tune 已由操作员急停取消")
                 if not use_sim and self.client.connected:
                     # 临时释放串口给 HardwareTarget 独占，结束后自动重连
                     with self._lock:
@@ -586,6 +612,8 @@ class GroundStation:
                     self.client.disconnect()
                     reopen_serial = True
                     time.sleep(0.15)
+                if self._autotune_cancel.is_set():
+                    raise InterruptedError("Auto-Tune 已由操作员急停取消")
                 target = (
                     autotune.SimulatedPlant()
                     if use_sim
@@ -633,8 +661,14 @@ class GroundStation:
                 if reopen_serial and not self._stop.is_set() and not self.demo_mode and not self.client.connected:
                     try:
                         self.client.connect(port, baud)
-                    except Exception:
-                        pass
+                        with self._lock:
+                            self._status_rsp_received = False
+                            self._status_probe_attempts = 0
+                            self._last_status_probe_mono = 0.0
+                    except Exception as exc:
+                        with self._lock:
+                            self.autotune_status = f"{self.autotune_status} (串口重连失败: {exc})"
+                            self._append_log("ERR", f"Auto-Tune 结束后串口重连失败: {exc}")
                 with self._lock:
                     self.autotune_running = False
 

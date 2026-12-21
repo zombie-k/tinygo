@@ -149,7 +149,22 @@ func (d *Detector) runAndDecode(lb detect.Letterbox, frameW, frameH float64) ([]
 		bboxes[i] = bt.GetData()
 		kps[i] = kt.GetData()
 	}
-	boxes := Decode(scores, bboxes, kps, d.numAnchors, lb, frameW, frameH, d.minScore)
+	// 按实际 stride-8 输出元素数反推/校验每格锚点数（1 或 2），防止动态 SCRFD 模型默认按 2 锚点错位解码。
+	grid8 := (d.inputH / Strides[0]) * (d.inputW / Strides[0])
+	numAnchors := d.numAnchors
+	if grid8 > 0 && len(scores[0]) > 0 {
+		switch len(scores[0]) {
+		case grid8:
+			numAnchors = 1
+		case 2 * grid8:
+			numAnchors = 2
+		default:
+			return nil, fmt.Errorf("scrfd: stride-8 output count %d incompatible with %dx%d grid (%d)",
+				len(scores[0]), d.inputW, d.inputH, grid8)
+		}
+		d.numAnchors = numAnchors
+	}
+	boxes := Decode(scores, bboxes, kps, numAnchors, lb, frameW, frameH, d.minScore)
 	return detect.NMS(boxes, DefaultNMSIoU), nil
 }
 

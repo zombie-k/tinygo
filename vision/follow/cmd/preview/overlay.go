@@ -197,10 +197,12 @@ func drawDecisionOverlay(
 	gocv.PutText(img, pitTxt, image.Pt(435, barY+8), gocv.FontHersheySimplex, 0.46, colText, 1)
 }
 
-func isFiniteKP(kp follow.Keypoint, minConf float64) bool {
+func isFiniteKP(kp follow.Keypoint, minConf float64, w, h int) bool {
 	return !math.IsNaN(kp.X) && !math.IsInf(kp.X, 0) &&
 		!math.IsNaN(kp.Y) && !math.IsInf(kp.Y, 0) &&
 		!math.IsNaN(kp.Conf) && !math.IsInf(kp.Conf, 0) &&
+		kp.X >= 0 && kp.X <= float64(w) &&
+		kp.Y >= 0 && kp.Y <= float64(h) &&
 		kp.Conf >= minConf
 }
 
@@ -213,7 +215,7 @@ func drawKeypoints(img *gocv.Mat, b follow.Box, w, h int, selected bool) {
 			rad = 3
 		}
 		for i, kp := range kps {
-			if !isFiniteKP(kp, 1e-6) {
+			if !isFiniteKP(kp, 1e-6, w, h) {
 				continue
 			}
 			gocv.Circle(img, kpToPt(kp.X, kp.Y, w, h), rad, faceKPColors[i], -1)
@@ -226,13 +228,13 @@ func drawKeypoints(img *gocv.Mat, b follow.Box, w, h int, selected bool) {
 		}
 		for _, e := range coco17Edges {
 			a, c := kps[e[0]], kps[e[1]]
-			if !isFiniteKP(a, minKPConf) || !isFiniteKP(c, minKPConf) {
+			if !isFiniteKP(a, minKPConf, w, h) || !isFiniteKP(c, minKPConf, w, h) {
 				continue
 			}
 			gocv.Line(img, kpToPt(a.X, a.Y, w, h), kpToPt(c.X, c.Y, w, h), colAccent, lineW)
 		}
 		for _, kp := range kps {
-			if !isFiniteKP(kp, minKPConf) {
+			if !isFiniteKP(kp, minKPConf, w, h) {
 				continue
 			}
 			gocv.Circle(img, kpToPt(kp.X, kp.Y, w, h), rad, colLocked, -1)

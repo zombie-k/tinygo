@@ -32,12 +32,17 @@ class DemoSimulator:
         self.armed = False
         self.last_drive = time.monotonic()
 
-    def set_ready(self, armed: bool) -> None:
-        """设置武装状态；重新武装时清除故障锁存并刷新心跳计时。"""
-        self.armed = bool(armed)
-        if self.armed:
+    def set_ready(self, armed: bool) -> bool:
+        """设置武装状态；按固件语义仅 MODE_OFFBOARD 允许武装，重新武装时清除故障锁存并刷新心跳计时。"""
+        if armed:
+            if self.mode_id != 3:
+                return False
+            self.armed = True
             self.failsafe = False
             self.last_drive = time.monotonic()
+            return True
+        self.armed = False
+        return True
 
     def touch_drive(self) -> None:
         """刷新 Offboard 驾驶心跳时间戳，防止 550ms 模拟链路超时。"""

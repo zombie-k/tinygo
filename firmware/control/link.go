@@ -66,11 +66,15 @@ func updateLink(st *State, in Inputs, cfg Config, caps Caps) DriveFrame {
 			f.Flags |= FLAG_BRAKE
 			return f
 		}
-		if f.Left > cfg.IRThrottleLimit {
-			f.Left = cfg.IRThrottleLimit
+		maxPos := f.Left
+		if f.Right > maxPos {
+			maxPos = f.Right
 		}
-		if f.Right > cfg.IRThrottleLimit {
-			f.Right = cfg.IRThrottleLimit
+		if maxPos > cfg.IRThrottleLimit {
+			limit := int32(cfg.IRThrottleLimit)
+			denom := int32(maxPos)
+			f.Left = int16(int32(f.Left) * limit / denom)
+			f.Right = int16(int32(f.Right) * limit / denom)
 		}
 		if f.Throttle > cfg.IRThrottleLimit {
 			f.Throttle = cfg.IRThrottleLimit

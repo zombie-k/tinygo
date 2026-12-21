@@ -1,8 +1,12 @@
-"""host/desktop/autotune.py 单元测试：验证 FOPDT 辨识、IMC 综合与闭环仿真自动寻优。"""
+"""host/desktop/autotune.py 单元测试：验证 FOPDT 辨识、IMC 综合、闭环仿真寻优与硬件急停安全边界。"""
 import math
+import threading
+import time
 import unittest
 
 import autotune
+import protocol as proto
+from client import FrameEvent
 
 
 class AutotuneTest(unittest.TestCase):
@@ -39,6 +43,72 @@ class AutotuneTest(unittest.TestCase):
         self.assertLess(best["overshoot_pct"], 20.0)
         self.assertIn("MaxPulsesL:", res["go_snippet"])
         self.assertIn("Kp:", res["go_snippet"])
+
+    def test_hardware_target_aborts_on_operator_failsafe_without_rearm(self):
+        sent = []
+        events = []
+
+        class FakeClient:
+            connected = True
+            is_udp = False
+            drain_calls = 0
+
+            def send(self, dev, cmd, payload=b""):
+                sent.append((dev, cmd, bytes(payload)))
+                return len(sent) & 0xFF
+
+            def drain(self):
+                self.drain_calls += 1
+                # 第 1 次 drain 是 0.4s 静止期清旧缓存；第 2 次在阶跃测量循环内注入急停遥测
+                if self.drain_calls == 1:
+                    return []
+                out, events[:] = list(events), []
+                return out
+
+        ht = autotune.HardwareTarget("/dev/null")
+        ht.client = FakeClient()
+        # 注入一条 PS2 SELECT / 协议急停触发的 24B 遥测（非堵转）：必须直接中止且禁止置 _need_rearm
+        tel_payload = proto.encode_telemetry_payload(
+            mode=0, flags=proto.FLAG_FAILSAFE, throttle=0, turn=0,
+            dist=500, ir=0, line=0, yaw=0, speed_l=0, speed_r=0,
+            failsafe_reason=proto.FAILSAFE_DISARMED,
+        )
+        events.append(FrameEvent(
+            "rx",
+            {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 1, "payload": tel_payload},
+            time.time(),
+        ))
+        with self.assertRaises(InterruptedError):
+            ht._collect_step(50, 0.2)
+        self.assertFalse(ht._need_rearm)
+        # 退出前必须发零轮速帧停车
+        self.assertEqual(sent[-1], (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, b"\x00\x00"))
+
+    def test_hardware_target_aborts_on_zero_telemetry_and_cancel_in_connect(self):
+        cancel = threading.Event()
+        cancel.set()
+        ht = autotune.HardwareTarget("/dev/nonexistent", cancel_event=cancel)
+        with self.assertRaises(InterruptedError):
+            ht.connect()
+
+        sent = []
+
+        class QuietClient:
+            connected = True
+            is_udp = False
+
+            def send(self, dev, cmd, payload=b""):
+                sent.append((dev, cmd, bytes(payload)))
+                return 1
+
+            def drain(self):
+                return []
+
+        ht2 = autotune.HardwareTarget("/dev/null")
+        ht2.client = QuietClient()
+        with self.assertRaises(RuntimeError):
+            ht2._collect_step(50, 0.05)
+        self.assertEqual(sent[-1], (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, b"\x00\x00"))
 
 
 if __name__ == "__main__":

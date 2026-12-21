@@ -6,21 +6,21 @@
 
 ## 1. 设计目标与三种可插拔拓扑
 
-本仓库服务 4 套 STM32 固件（`akeman` / `arcade` / `tt` / `follow`）。所有上位机工具通过**统一端点字符串**屏蔽底层传输介质，使上位机可像外设一样“即插即拔”，在三种部署形态间无缝切换，且业务流程完全一致：
+本仓库服务 2 套全功能 STM32 固件（`akeman` / `arcade`，视觉跟随回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL`）。所有上位机工具通过**统一端点字符串**屏蔽底层传输介质，使上位机可像外设一样“即插即拔”，在三种部署形态间无缝切换，且业务流程完全一致：
 
 ```mermaid
 flowchart LR
   subgraph ModeA["模式 A：PC 直连 STM32（无树莓派）"]
-    PC_A["PC 上位机\ndashboard_qt / ioctl / gamepad"] -- "serial:///dev/ttyUSB0\n或 /dev/rfcomm0" --> STM32_A["STM32\nakeman/arcade/tt/follow"]
+    PC_A["PC 上位机\ndashboard_qt / ioctl / gamepad"] -- "serial:///dev/ttyUSB0\n或 /dev/rfcomm0" --> STM32_A["STM32\nakeman / arcade"]
   end
 
   subgraph ModeC["模式 C：树莓派直连 STM32（树莓派是唯一主上位机）"]
-    PI_C["树莓派 edge/agent\n(-listen '' 或无 PC 订阅)\n零 JPEG / 零 UDP 开销"] -- "serial:///dev/ttyUSB0" --> STM32_C["STM32\nfollow 等固件"]
+    PI_C["树莓派 edge/agent\n(-listen '' 或无 PC 订阅)\n零 JPEG / 零 UDP 开销"] -- "serial:///dev/ttyUSB0" --> STM32_C["STM32\nakeman / arcade"]
   end
 
   subgraph ModeB["模式 B：树莓派车端中枢 + PC 远程控制与渲染"]
     PC_B["PC 上位机\ndashboard_qt / ioctl / gamepad"] <-- "udp://<pi-ip>:9000\npkg/relay 单端口双工" --> PI_B["树莓派 edge/agent\n串口独占 + 控制权仲裁 + 可选视觉插件"]
-    PI_B -- "serial:///dev/ttyUSB0" --> STM32_B["STM32\nakeman/arcade/tt/follow"]
+    PI_B -- "serial:///dev/ttyUSB0" --> STM32_B["STM32\nakeman / arcade"]
   end
 ```
 
@@ -36,7 +36,7 @@ flowchart LR
 
 ## 2. 中继模式 UDP 协议：`pkg/relay`
 
-`pkg/relay`（Go）与 `host/desktop/relay.py`（Python）实现完全一致的二进制规范，**仅依赖标准库，零 OpenCV/GUI 耦合，服务全部 4 套固件的中继模式**。
+`pkg/relay`（Go）与 `host/desktop/relay.py`（Python）实现完全一致的二进制规范，**仅依赖标准库，零 OpenCV/GUI 耦合，服务两套固件的中继模式**。
 
 ### 2.1 14 字节 UDP 分片信封（MTU ≤ 1200B）
 
@@ -133,18 +133,21 @@ stateDiagram-v2
 | **`host/ioctl/`** | Go | 单命令 CLI 调试工具 | `serial://` / `udp://` |
 | **`host/gamepad/`** | Go | Switch/Xbox 手柄 20Hz 驾驶工具 | `serial://` / `udp://` |
 | **`host/bluetooth/`** | Python | HC-05 蓝牙扫描/AT 配置/rfcomm 绑定（`btctl.py`） | 串口 / Bluetooth |
-| **`host/desktop/`** | Python | **唯一原生 Qt 桌面上位机**（见下表 7 个文件） | `serial://` / `udp://` / `--demo` |
+| **`host/desktop/`** | Python | **唯一原生 Qt 桌面上位机**（见下表核心模块） | `serial://` / `udp://` / `--demo` |
 
-### `host/desktop/` 内部 7 个核心文件职责
+### `host/desktop/` 内部核心模块职责
 
 | 文件 | 职责 |
 | :--- | :--- |
-| `protocol.py` | STM32 帧编解码与 CRC-8（由 `scripts/gen-protocol.py --check` 校验一致） |
+| `protocol_gen.py` | 由 `scripts/gen-protocol.py --generate` 从 `pkg/protocol/schema.json` 自动生成的协议常量 |
+| `protocol.py` | STM32 帧编解码、CRC-8 与 24B/16B 遥测解析（导入 `protocol_gen.py`，经 `--check` 校验一致） |
 | `relay.py` | 与 `pkg/relay` 对齐的 Python 中继 UDP 分片与 `MEDIA_FRAME` 编解码（零外部依赖） |
 | `client.py` | 统一客户端 `CarClient`（`SerialClient` 别名）：透明收发 `serial://` 与 `udp://` |
+| `demo_sim.py` | 离线 `--demo` 差速物理、超声/循迹与二维云台仿真模型 |
 | `autotune.py` | 速度环 FOPDT 辨识 + IMC + 闭环自动整定纯算法 |
 | `ground_station.py` | 地面站核心引擎（无 GUI 依赖）：状态缓存、150ms 保活、Demo 仿真、日志/CSV |
-| `dashboard_qt.py` | **唯一原生 Qt 界面**（PyQt5/PySide6）：底盘态势 + **视觉与树莓派实时渲染/控制权/调参** + 示波器 + PID/Auto-Tune + 日志 |
+| `ui/{qt_compat,styles,widgets,tabs}.py` | PyQt5/PySide6 兼容层、权限/能力/视觉状态推导、4 个 `QPainter` 画布与右侧 4-Tab 混入 |
+| `dashboard_qt.py` | **唯一原生 Qt 界面**（PyQt5/PySide6）：自适应主视口（FPV/底盘态势/分屏）+ 驾驶/云台/示波器/PID/Auto-Tune/日志 |
 | `main.py` / `run.sh` | 统一命令行入口（`--port` / `--demo` / `--list-ports` / `--self-test`） |
 
 ---

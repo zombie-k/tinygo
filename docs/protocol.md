@@ -1,7 +1,7 @@
 # UART 协议（pkg/protocol v1）
 
-- 日期：2026-12-09（全栈架构重构与安全加固后同步）
-- 适用：`firmware/app/{akeman,arcade/enc,arcade/tt,follow}`、`edge/agent`、`host/ioctl`、`host/gamepad`、`host/desktop/{protocol.py,relay.py}`
+- 日期：2026-12-21（双车收口 + 7B Status 能力掩码 + AK/AR 转向切换同步）
+- 适用：`firmware/app/{akeman,arcade}`、`edge/agent`、`host/ioctl`、`host/gamepad`、`host/desktop/{protocol.py,relay.py}`
 - 实现：`pkg/protocol`（Go，单一真相源 `schema.json`）、`host/desktop/protocol.py`（Python 镜像，由 `scripts/gen-protocol.py --check` 交叉校验）
 - 物理层：UART1，115200 8N1，TTL；默认端口蓝牙 `/dev/rfcomm0`、树莓派 `/dev/serial0`（或经 `pkg/relay` UDP 透明中继）
 - 状态：代码与 host/Python/schema 校验一致；**未实车抓包验证**
@@ -94,7 +94,7 @@ AA 55 01 01 00 01 2A 00 0C ED
 |-----|----:|------|------|------|
 | System | `0x00` | Stop | 无 | 急停：停车 + disarm；Link 中保持 Link 并重启 `LinkTimeoutMs` grace |
 | System | `0x01` | Ping | 无 | 存活探测 |
-| System | `0x02` | GetStatus | 无 | 返回 `[result, mode, armed, level, flags]` |
+| System | `0x02` | GetStatus | 无 | 返回 7B `[result, mode, armed, level, flags, caps_hi, caps_lo]`（兼容旧 5B） |
 | System | `0x10` | SetMode | u8 `0..3` | `MODE_RC` / `MODE_AUTO_LINE` / `MODE_AUTO_AVOID` / `MODE_OFFBOARD` |
 | System | `0x11` | SetReady | u8 `0/1` | 1=arm（仅 Link）；0=disarm（任意） |
 | System | `0x12` | SetTelemetry | u8 `0/1` | 开/关 100ms 遥测 EVT |
@@ -105,9 +105,10 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 循迹 PID，增益 ×1000，每项须 `0..10000`，越界 `BAD_PARAM`；仅可调时接受 |
 | Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)`；仅可调时接受 |
 | Chassis | `0x05` | SetSpeedPID | i16 Kp, i16 Ki, i16 Kd | 编码器速度环增益 ×1000，每项须 `0..10000`；仅可调时接受 |
-| Chassis | `0x06` | SetClosedLoop | u8 `0/1` | 1=闭环（需 `HasEncoders`），0=开环斜坡；仅可调时接受 |
+| Chassis | `0x06` | SetClosedLoop | u8 `0/1` | 1=闭环（需 `CAP_ENCODERS`），0=开环斜坡；仅可调时接受 |
 | Chassis | `0x07` | SetMaxPulses | u16 left, u16 right | 左右满速 50ms 编码器脉冲数，必须 >0；仅可调时接受 |
-| Chassis | `0x08` | `SetHeadingPI` | 6B (`>hhh`: Kp, Ki, DeadbandCentiDeg) | Auto 直行 IMU 航向保持 PI 热调（需 `HasIMU`、`PERM_TUNE`） |
+| Chassis | `0x08` | `SetHeadingPI` | 6B (`>hhh`: Kp, Ki, DeadbandCentiDeg) | Auto 直行 IMU 航向保持 PI 热调（需 `CAP_IMU`、`PERM_TUNE`） |
+| Chassis | `0x09` | `SetSteer` | u8 `0/1` | 切换转向策略：`0=STEER_ARCADE`（差速）、`1=STEER_ACKERMANN`（阿克曼）；需 `CAP_STEER_SERVO` + `PERM_TUNE` 且武装行进中静止 |
 | Steering | `0x01` | SetAngle | u8 angle `0..180` | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：映射到标定转向范围，90=中位；Arcade 返回 `UNSUPPORTED` |
 | Steering | `0x02` | SetPulse | u16 pulse | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：**线单位 µs**，夹到 `MinPulseNs..MaxPulseNs` 转 ns；Arcade 返回 `UNSUPPORTED` |
 | Steering | `0x03` | Center | 无 | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：回到 `MidPulseNs+TrimNs`，不影响 ch2/ch3 云台；Arcade 返回 `UNSUPPORTED` |
@@ -150,15 +151,16 @@ Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
 
 ### 3.4 `System.GetStatus` 响应载荷
 
-固定 5 字节：
+当前固件固定返回 **7 字节**（上位机 `DecodeStatus` 与桌面端向下兼容旧版 5 字节）：
 
-| 偏移 | 字段 |
-|-----:|------|
-| 0 | result（`OK`） |
-| 1 | mode（0 `MODE_RC`、1 `MODE_AUTO_LINE`、2 `MODE_AUTO_AVOID`、3 `MODE_OFFBOARD`） |
-| 2 | armed（0/1） |
-| 3 | level（0..90） |
-| 4 | flags |
+| 偏移 | 字段 | 说明 |
+|-----:|------|------|
+| 0 | result | `RESULT_OK` (`0x00`) |
+| 1 | mode | `0 MODE_RC`、`1 MODE_AUTO_LINE`、`2 MODE_AUTO_AVOID`、`3 MODE_OFFBOARD` |
+| 2 | armed | `0` 未武装 / `1` 已武装 |
+| 3 | level | 当前速度档 `0..90` |
+| 4 | flags | 状态标志（见下） |
+| 5–6 | caps | `uint16 BE` 编译期 `control.Caps` 能力位掩码（`bit0` `CAP_STEER_SERVO` .. `bit8` `CAP_OFFBOARD`，详见 `schema.json`） |
 
 `flags` 与遥测位定义一致，但只包含 `State` 能回答的位：
 
@@ -166,14 +168,10 @@ Drive/Wheel 会刷新 Link 保活时间戳，但不产生驱动）。
 - bit1 PS2 OK
 - bit2 avoiding（`Avoid.Phase != Idle`）
 - bit3 obstacle —— 状态层不填，恒 0（看遥测）
-- bit4 实时 IMU 健康态 —— `st.IMUOK`（由 `control.Update` 每拍同步，与遥测 bit4 同口径）
+- bit4 实时 IMU 健康态 —— `st.IMUOK`（由 `control.Update` 每拍同步，与遥测 bit4 同口径；静态 IMU 能力由 `caps` bit2 `CAP_IMU` 上报）
 - bit5 line active
 - bit6 Link
 - bit7 failsafe
-
-注意 bit4 与遥测同名位语义不同：Status 的是**车型能力**，遥测的是**当前
-IMU 是否可信**。host `status` 输出把 Status bit4 渲染为 `imu_cap`，遥测输出
-仍用 `imu`，不要按同一个名字解读。
 
 `Line.Active` 每 tick 按输入刷新（与模式无关）；Link 中 `PS2OK` 每 tick
 按最近一次 PS2 读取刷新。
@@ -242,7 +240,7 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 | 14–15 | i16 | encR | 右轮 counts/s，饱和 |
 | 16 | u8 | failsafe_reason | 0 NONE、1 DISARMED、2 PS2_LOST、3 LINK_LOST、4 MODE_CHANGE、5 PROTOCOL、6 STALL |
 | 17 | u8 | level | 当前速度档（0..90） |
-| 18 | u8 | flags2 | 扩展标志：bit0 速度闭环开启、bit1 堵转锁存、bit2 具备水平云台轴 |
+| 18 | u8 | flags2 | 扩展标志：bit0 速度闭环开启、bit1 堵转锁存、bit2 具备水平云台轴、bit3 阿克曼转向策略 (`FLAG2_STEER_ACKERMANN`) |
 | 19 | i8 | pwmL | 实际输出到 TB6612 的左轮占空比（-100..100） |
 | 20 | i8 | pwmR | 实际输出到 TB6612 的右轮占空比（-100..100） |
 | 21 | u8 | pitch_deg | 俯仰/转向舵机当前角度（0..180°，`0xFF` 无此轴） |
@@ -391,18 +389,21 @@ ioctl mode manual        -> OK；退出 Link + disarm
 |-----|----|------|
 | `ioctl stop` | System.Stop | 急停 |
 | `ioctl ping` | System.Ping | |
-| `ioctl status` | System.GetStatus | 额外打印 mode/armed/level/flags |
+| `ioctl status` | System.GetStatus | 额外打印 `mode`/`armed`/`level`/`flags` 与 7B `caps` |
 | `ioctl drive <throttle> <turn>` | Chassis.SetDrive i8,i8 | -100..100；需 Link + armed |
 | `ioctl wheel <left> <right>` | Chassis.SetWheel i8,i8 | -100..100；需 Link + armed |
 | `ioctl mode rc\|auto-line\|auto-avoid\|offboard` | System.SetMode u8 | 兼容旧别名 `manual\|line\|avoid\|auto\|link` |
 | `ioctl arm 0\|1` | System.SetReady u8 | `arm 1` 只在 Link 生效 |
 | `ioctl pid <kp> <ki> <kd>` | Chassis.SetPID 3×i16 | 循迹 PID，增益 ×1000；int16 |
 | `ioctl speedpid <kp> <ki> <kd>` | Chassis.SetSpeedPID 3×i16 | 速度环 PID，增益 ×1000 |
+| `ioctl headingpi <kp> <ki> <db>` | Chassis.SetHeadingPI 3×i16 | Auto 航向保持 PI 与死区（0.01°） |
 | `ioctl closedloop <0\|1>` | Chassis.SetClosedLoop u8 | 1=闭环，0=开环直通 |
 | `ioctl maxpulses <l> <r>` | Chassis.SetMaxPulses 2×u16 | 左右满速 50ms 脉冲数，1..65535 |
+| `ioctl steer ak\|ar` | Chassis.SetSteer u8 | 切换转向策略（`ak`/`1`=阿克曼，`ar`/`0`=差速；仅 `CAP_STEER_SERVO` + 静止） |
 | `ioctl level <0-255>` | Chassis.SetLevel u8 | 固件夹到 0..90 |
 | `ioctl servo <ch> <angle>` | ch0=Steering.SetAngle；ch1=Sonar.SetServoAngle | angle 0..180 |
 | `ioctl servo-pulse <ch> <us>` | ch0=Steering.SetPulse；ch1=Sonar.SetPulse | **单位 µs** |
+| `ioctl gimbal <pitch> <yaw>` | Steering.SetGimbal 2×u8 | 二维云台 ch3 俯仰 / ch2 水平（0..180） |
 | `ioctl sonar` | Sonar.Read | 只回结果码 |
 
 退出码：`0` 结果码 OK；`1` 固件返回非 OK；`2` CLI 参数错误；

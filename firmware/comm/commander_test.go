@@ -1591,3 +1591,37 @@ func TestSetSteerStrategy(t *testing.T) {
 	wantResult(t, b, 0, protocol.RESULT_UNSUPPORTED)
 	wantResult(t, b, 1, protocol.RESULT_UNSUPPORTED)
 }
+
+func TestSetClosedLoopEmptyPayloadWithStaleByte(t *testing.T) {
+	arCfg := cfg()
+	arCfg.Caps &^= control.CAP_ENCODERS
+	st := control.NewState(arCfg)
+	f := req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 1)
+	f.Len = 0
+	f.Payload[0] = 1 // 模拟 Decoder 复用缓冲残留的非零字节
+	b := NewHandler().HandleBatch([]protocol.Frame{f}, &st, arCfg, 0)
+	wantResult(t, b, 0, protocol.RESULT_BAD_PARAM)
+}
+
+func TestSetSteerRejectedWhileSpeedPWMNonZero(t *testing.T) {
+	akCfg := cfg()
+	akCfg.Speed.Enabled = true
+	akCfg.Speed.SlewLimit = 100
+	st := control.NewState(akCfg)
+	h := NewHandler()
+	h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(control.MODE_OFFBOARD)),
+		req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_READY, 2, 1),
+	}, &st, akCfg, 0)
+
+	// 制造非零实际速度环 PWM（模拟刚清零指令但尚未停稳）
+	st.Speed.SetTarget(40, 40)
+	st.Speed.Update(0, 0)
+	b := h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 3, 0),
+	}, &st, akCfg, 10)
+	wantResult(t, b, 0, protocol.RESULT_BUSY)
+	if st.Steer != control.STEER_ACKERMANN {
+		t.Fatalf("Steer changed while PWM non-zero: got %d, want STEER_ACKERMANN", st.Steer)
+	}
+}

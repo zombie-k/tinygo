@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
+	"os"
 	"sync"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -37,6 +39,7 @@ type Detector struct {
 	nmsIoU        float64              // NMS 抑制 IoU 阈值（默认 0.30）
 	candidateSize int                  // NMS 前按分数截断的最大候选框数，控制最坏后处理耗时
 	topK          int                  // 最终保留的最高分人脸框上限
+	warnedAspect  bool                 // 非 4:3 / 竖屏拉伸畸变仅告警一次
 }
 
 func newFromIO(modelPath string, inputs, outputs []ort.InputOutputInfo) (*Detector, error) {
@@ -175,6 +178,15 @@ func (d *Detector) DetectBGR(frame detect.RawFrame) ([]detect.Box, error) {
 }
 
 func (d *Detector) runAndDecode(frameW, frameH float64) ([]detect.Box, error) {
+	if !d.warnedAspect && frameW > 0 && frameH > 0 && d.inputW > 0 && d.inputH > 0 {
+		inRatio := float64(d.inputW) / float64(d.inputH)
+		frRatio := frameW / frameH
+		if math.Abs(frRatio-inRatio)/inRatio > 0.15 {
+			d.warnedAspect = true
+			fmt.Fprintf(os.Stderr, "ultraface: warning: frame %.0fx%.0f (ratio %.2f) stretched to %dx%d (ratio %.2f); aspect distortion may degrade recall\n",
+				frameW, frameH, frRatio, d.inputW, d.inputH, inRatio)
+		}
+	}
 	if err := d.sess.Run(); err != nil {
 		return nil, err
 	}

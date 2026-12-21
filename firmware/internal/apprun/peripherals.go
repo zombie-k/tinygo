@@ -86,6 +86,7 @@ type Peripherals struct {
 
 	LastInputs control.Inputs     // 本拍采集的传感器快照（供遥测与 OLED 复用）
 	LastFrame  control.DriveFrame // 本拍控制层输出的驾驶帧（供遥测与 OLED 展示）
+	oledBuf    [64]byte           // DrawOLED 静态复用行缓冲（避免每 250ms 逃逸到堆分配 64B）
 }
 
 // Setup 按编译期能力掩码 caps 统一初始化装配的外设；重叶子保持 noinline 护 4KB 栈，

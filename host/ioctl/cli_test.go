@@ -6,23 +6,83 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-func TestStatusFlagNamesDistinguishesIMUCapability(t *testing.T) {
-	if got, want := statusFlagNames(1<<4), "imu_cap"; got != want {
+func TestStatusFlagNamesAnd7BCaps(t *testing.T) {
+	if got, want := statusFlagNames(1<<4), "imu"; got != want {
 		t.Fatalf("statusFlagNames(bit4) = %q, want %q", got, want)
 	}
 	if got, want := flagNames(1<<4), "imu"; got != want {
 		t.Fatalf("flagNames(bit4) = %q, want %q", got, want)
 	}
 	if got, want := statusFlagNames(0xFF),
-		"armed,ps2,avoid,obstacle,imu_cap,line,link,failsafe"; got != want {
-		t.Fatalf("statusFlagNames(0xFF) = %q, want %q", got, want)
-	}
-	if got, want := flagNames(0xFF),
 		"armed,ps2,avoid,obstacle,imu,line,link,failsafe"; got != want {
-		t.Fatalf("flagNames(0xFF) = %q, want %q", got, want)
+		t.Fatalf("statusFlagNames(0xFF) = %q, want %q", got, want)
 	}
 	if got, want := statusFlagNames(0), "-"; got != want {
 		t.Fatalf("statusFlagNames(0) = %q, want %q", got, want)
+	}
+
+	st5 := protocol.Status{Mode: protocol.MODE_RC, Armed: 0, Level: 40, Flags: protocol.FLAG_IMU_OK}
+	if got := formatStatusLine(st5); got != "mode=rc armed=0 level=40 flags=imu" {
+		t.Fatalf("formatStatusLine(5B) = %q", got)
+	}
+	st7 := protocol.Status{
+		Mode:    protocol.MODE_OFFBOARD,
+		Armed:   1,
+		Level:   50,
+		Flags:   protocol.FLAG_ARMED | protocol.FLAG_LINK | protocol.FLAG_IMU_OK,
+		Caps:    protocol.CAP_GIMBAL | protocol.CAP_IMU | protocol.CAP_OFFBOARD,
+		HasCaps: true,
+	}
+	if got := formatStatusLine(st7); got != "mode=offboard armed=1 level=50 flags=armed,imu,link caps=0x0106(gimbal,imu,offboard)" {
+		t.Fatalf("formatStatusLine(7B) = %q", got)
+	}
+}
+
+func TestParseSteerGimbalAndHeadingPICommands(t *testing.T) {
+	f, err := parseCommand([]string{"steer", "ak"}, 1)
+	if err != nil {
+		t.Fatalf("steer ak: %v", err)
+	}
+	if f.Dev != protocol.DEV_CHASSIS || f.Cmd != protocol.CMD_CHASSIS_SET_STEER || f.Len != 1 || f.Payload[0] != 1 {
+		t.Fatalf("steer ak frame = %+v", f)
+	}
+	f, err = parseCommand([]string{"steer", "ar"}, 2)
+	if err != nil || f.Payload[0] != 0 {
+		t.Fatalf("steer ar = (%+v, %v)", f, err)
+	}
+
+	f, err = parseCommand([]string{"gimbal", "80", "110"}, 3)
+	if err != nil {
+		t.Fatalf("gimbal: %v", err)
+	}
+	if f.Dev != protocol.DEV_STEERING || f.Cmd != protocol.CMD_STEERING_GIMBAL || f.Len != 2 || f.Payload[0] != 80 || f.Payload[1] != 110 {
+		t.Fatalf("gimbal frame = %+v", f)
+	}
+
+	f, err = parseCommand([]string{"headingpi", "85", "15", "150"}, 4)
+	if err != nil {
+		t.Fatalf("headingpi: %v", err)
+	}
+	if f.Dev != protocol.DEV_CHASSIS || f.Cmd != protocol.CMD_CHASSIS_SET_HEADING_PI || f.Len != 6 {
+		t.Fatalf("headingpi frame = %+v", f)
+	}
+	wantH := []byte{0x00, 0x55, 0x00, 0x0F, 0x00, 0x96}
+	for i, b := range wantH {
+		if f.Payload[i] != b {
+			t.Fatalf("headingpi payload[%d] = 0x%02X, want 0x%02X", i, f.Payload[i], b)
+		}
+	}
+
+	for _, bad := range [][]string{
+		{"steer"},
+		{"steer", "invalid"},
+		{"gimbal", "80"},
+		{"gimbal", "181", "90"},
+		{"headingpi", "85", "15"},
+	} {
+		if _, err := parseCommand(bad, 1); err == nil {
+			t.Fatalf("parseCommand(%v) succeeded, want error", bad)
+		}
 	}
 }
 

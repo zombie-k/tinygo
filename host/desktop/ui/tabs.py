@@ -308,9 +308,12 @@ class TabsBuilderMixin:
         gg.setContentsMargins(0, 0, 0, 0)
         gg.setVerticalSpacing(5)
         gg.setHorizontalSpacing(6)
-        queue_gm = lambda _v: self._queue("gimbal", lambda: self.gs.set_gimbal_angle(self.sp_gm_p.value(), self.sp_gm_y.value()))
-        self.sl_gm_y, self.sp_gm_y = self._make_slider_pair(0, 180, 90, queue_gm, spin_width=68)
-        self.sl_gm_p, self.sp_gm_p = self._make_slider_pair(0, 180, 90, queue_gm, spin_width=68)
+        def _queue_gm(_v=0) -> None:
+            p, y = self.sp_gm_p.value(), self.sp_gm_y.value()
+            self._queue("gimbal", lambda p=p, y=y: self.gs.set_gimbal_angle(p, y))
+
+        self.sl_gm_y, self.sp_gm_y = self._make_slider_pair(0, 180, 90, _queue_gm, spin_width=68)
+        self.sl_gm_p, self.sp_gm_p = self._make_slider_pair(0, 180, 90, _queue_gm, spin_width=68)
         btn_gm_mid = self._make_btn("双轴回中 90°", self._on_gimbal_center, no_focus=True)
         self.lbl_gm_live = self._hint("Y:--° P:--°")
         self.lbl_gm_live.setStyleSheet("color: #94a3b8; font-family: monospace; font-size: 12px;")
@@ -332,7 +335,11 @@ class TabsBuilderMixin:
         self.sp_pulse = self._make_spin(500, 2500, self.gs.steer_pulse, 82)
         self.sp_pulse.setSuffix(" µs")
         self.sp_pulse.setSingleStep(10)
-        btn_pulse = self._make_btn("下发脉宽 (0x02)", lambda: self._safe(lambda: self.gs.set_steering_pulse(self.sp_pulse.value())), no_focus=True)
+        def _send_pulse() -> None:
+            us = self.sp_pulse.value()
+            self._safe(lambda us=us: self.gs.set_steering_pulse(us))
+
+        btn_pulse = self._make_btn("下发脉宽 (0x02)", _send_pulse, no_focus=True)
         btn_center = self._make_btn("回中 (0x03)", self._on_center_steering, no_focus=True)
         self._add_slider_row(g_str, 0, "转向舵机 (ch0·Akeman)", self.sl_str, self.sp_str)
         pulse_row = QtWidgets.QHBoxLayout()
@@ -466,7 +473,11 @@ class TabsBuilderMixin:
                 setattr(self, attr, sp)
             btn = QtWidgets.QPushButton(btn_txt)
             btn.setObjectName(obj_name)
-            btn.clicked.connect(lambda _=False, fn=setter, ss=spins: self._safe(lambda: fn(*(s.value() for s in ss))))
+            def _send_pid(_=False, fn=setter, ss=spins) -> None:
+                vals = tuple(s.value() for s in ss)
+                self._safe(lambda fn=fn, vals=vals: fn(*vals))
+
+            btn.clicked.connect(_send_pid)
             setattr(self, btn_attr, btn)
             pg.addWidget(QtWidgets.QLabel(name), r, 0)
             for c, w in enumerate((*spins, btn), start=1):
@@ -479,7 +490,11 @@ class TabsBuilderMixin:
         self.sp_mpr = self._make_spin(1, 65535, self.gs.max_pulses[1], 84)
         btn_mp = QtWidgets.QPushButton("下发 MaxPulses")
         btn_mp.setObjectName("btnPrimary")
-        btn_mp.clicked.connect(lambda: self._safe(lambda: self.gs.set_max_pulses(self.sp_mpl.value(), self.sp_mpr.value())))
+        def _send_mp() -> None:
+            l, r = self.sp_mpl.value(), self.sp_mpr.value()
+            self._safe(lambda l=l, r=r: self.gs.set_max_pulses(l, r))
+
+        btn_mp.clicked.connect(_send_mp)
         for w in (QtWidgets.QLabel("左 L"), self.sp_mpl, QtWidgets.QLabel("右 R"), self.sp_mpr, btn_mp):
             he.addWidget(w)
         he.addStretch(1)
@@ -528,17 +543,21 @@ class TabsBuilderMixin:
         self.sp_pkd = self._make_dspin(0, 100, 10.0)
         self.btn_apply_vis = QtWidgets.QPushButton("下发视觉参数")
         self.btn_apply_vis.setObjectName("btnPrimary")
-        self.btn_apply_vis.clicked.connect(
-            lambda: self._safe(
-                lambda: self.gs.set_agent_vision(
-                    track_mode=self.cmb_tmode.currentText(),
-                    yaw_kp=self.sp_ykp.value(),
-                    yaw_kd=self.sp_ykd.value(),
-                    pitch_kp=self.sp_pkp.value(),
-                    pitch_kd=self.sp_pkd.value(),
+        def _send_vis() -> None:
+            tm = self.cmb_tmode.currentText()
+            ykp, ykd = self.sp_ykp.value(), self.sp_ykd.value()
+            pkp, pkd = self.sp_pkp.value(), self.sp_pkd.value()
+            self._safe(
+                lambda tm=tm, ykp=ykp, ykd=ykd, pkp=pkp, pkd=pkd: self.gs.set_agent_vision(
+                    track_mode=tm,
+                    yaw_kp=ykp,
+                    yaw_kd=ykd,
+                    pitch_kp=pkp,
+                    pitch_kd=pkd,
                 )
             )
-        )
+
+        self.btn_apply_vis.clicked.connect(_send_vis)
         self.btn_rst_tr_tune = QtWidgets.QPushButton("复位跟踪器 (回90°)")
         self.btn_rst_tr_tune.clicked.connect(lambda: self._safe(self.gs.reset_agent_tracker))
 

@@ -144,9 +144,9 @@ func keypointDistanceMM(p Params, b Box) (distMM, equivHRatio float64, ok bool) 
 			return 0, 0, false
 		}
 		if isValidKP(nose, minKeypointConf) {
-			minEyeX, maxEyeX := min(re.X, le.X), max(re.X, le.X)
-			margin := 0.20 * ipdPx
-			if nose.X < minEyeX-margin || nose.X > maxEyeX+margin {
+			eyeMidX := (re.X + le.X) / 2
+			// 收紧侧脸拒绝阈值（约 >20-25° 偏转）：避免中等侧脸瞳距缩短导致估距偏远而过度逼近。
+			if math.Abs(nose.X-eyeMidX) > 0.35*ipdPx {
 				return 0, 0, false
 			}
 		}

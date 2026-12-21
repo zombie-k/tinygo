@@ -248,9 +248,9 @@ func handleButtons(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) (st
 		setModeCaps(st, caps, mode, nowMs)
 	}
 
-	// R2（需 CAP_STEER_SERVO）：RC 下未武装或静止(|LY|<5)时切换 STEER_ACKERMANN ↔ STEER_ARCADE。
+	// R2（需 CAP_STEER_SERVO）：RC 下未武装或静止(|LY|<5 && |LX|<5)时切换 STEER_ACKERMANN ↔ STEER_ARCADE。
 	if caps&CAP_STEER_SERVO != 0 && in.PS2.Pressed&BTN_R2 != 0 && st.Mode == MODE_RC {
-		if !st.Armed || (in.PS2.LY > -5 && in.PS2.LY < 5) {
+		if !st.Armed || (in.PS2.LY > -5 && in.PS2.LY < 5 && in.PS2.LX > -5 && in.PS2.LX < 5) {
 			if st.Steer == STEER_ACKERMANN {
 				st.Steer = STEER_ARCADE
 			} else {

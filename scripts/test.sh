@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 上位机/纯逻辑验证流水线：gofmt + 可主机测试的 Go 包 + host 构建 +
-# Python 协议/工具测试（desktop/bluetooth/gui）。不烧录、不跑实车；双车生产固件构建见 scripts/build-cars.sh。
+# Python 协议/工具测试（desktop/bluetooth/gui）。不烧录、不跑实车；双车生产固件构建见 scripts/build.sh。
 set -euo pipefail
 
 # 统一切到仓库根目录，后续相对路径与 go 包路径才成立。
@@ -47,6 +47,15 @@ go test -race -count=1 ./pkg/protocol ./pkg/relay ./pkg/transport ./edge/agent .
 # 4) 上位机 Go 工具编译检查（不运行、不需要串口）。
 echo "== go build: edge, host & simstep =="
 go build ./edge/agent ./host/ioctl ./host/gamepad ./vision/follow/cmd/simstep
+
+# 4b) 可选 -tags ort 视觉编译与检测器测试（本机检测到 opencv4 或显式 ORT_CHECK=1 时执行）。
+if [[ "${ORT_CHECK:-0}" == "1" ]] || (command -v pkg-config >/dev/null 2>&1 && pkg-config --exists opencv4); then
+  echo "== go build/test (-tags ort): edge/agent, preview & detect =="
+  go build -tags ort ./edge/agent ./vision/follow/cmd/preview
+  go test -tags ort -count=1 ./vision/detect/...
+else
+  echo "== SKIP (-tags ort): opencv4 not found (set ORT_CHECK=1 to enforce) =="
+fi
 
 # 5) Python 语法/协议自检与单元测试；不需要 pyserial/matplotlib/显示器。
 echo "== protocol: schema check =="

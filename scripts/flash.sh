@@ -62,6 +62,11 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
+if [[ "$UNLOCK" -eq 1 && "$MODE" != "uart" ]]; then
+	echo "ERROR: --unlock 仅支持 --uart 串口 Bootloader 模式（示例: ./scripts/flash.sh --uart --unlock ./firmware/app/arcade）" >&2
+	exit 2
+fi
+
 TARGET="${TARGET:-./firmware/app/akeman}"
 # 剥离尾部斜杠（如 Shell Tab 补全产生的 firmware/app/arcade/），防止静默回退 2KB 栈 target。
 TARGET="${TARGET%/}"
@@ -91,7 +96,7 @@ if [[ "$MODE" == "swd" ]]; then
 		echo "== openocd SWD (${SWD_KHZ} kHz): program & verify =="
 		if ! openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
 			-c "adapter speed ${SWD_KHZ}" \
-			-c "program $ELF verify reset exit"; then
+			-c "program {$ELF} verify reset exit"; then
 			echo "HINT: 若仍报 SWD 通信失败，请检查 SWDIO/SWCLK/GND 杜邦线接触，或尝试 SWD_KHZ=100 ./scripts/flash.sh $TARGET；亦可用 BOOT0=1 + --uart 串口烧录。" >&2
 			exit 1
 		fi

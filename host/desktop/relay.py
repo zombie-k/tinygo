@@ -67,6 +67,8 @@ class Packet:
 
 
 def encode_chunk(channel: int, frame_id: int, chunk_idx: int, total_chunks: int, payload: bytes) -> bytes:
+    if len(payload) > 0xFFFF:
+        raise ValueError("chunk payload exceeds uint16")
     header = struct.pack(
         HEADER_FMT,
         MAGIC0,
@@ -191,6 +193,8 @@ def decode_media_frame(raw: bytes) -> Optional[Tuple[Dict, bytes]]:
     try:
         meta = json.loads(raw[4 : 4 + meta_len].decode("utf-8"))
     except Exception:
+        return None
+    if not isinstance(meta, dict):
         return None
     jpeg = raw[4 + meta_len :]
     return meta, jpeg

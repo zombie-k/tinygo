@@ -575,27 +575,36 @@ matched:
 		t.Fatalf("unexpected AgentRsp: %+v", gotRsp)
 	}
 
-	tail := car.sentSnapshot()[beforeLen:]
-	// 校验有序退权三帧：Drive(0,0) → Arm(false) → Mode(RC)，且绝不含 CMD_SYSTEM_STOP
+	// 校验异步有序退权三帧：Drive(0,0) → Arm(false) → Mode(RC)，且绝不含 CMD_SYSTEM_STOP
 	step := 0
-	for _, f := range tail {
-		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_STOP {
-			t.Fatalf("active release must not send CMD_SYSTEM_STOP (would latch failsafe): %+v", tail)
+	var tail []protocol.Frame
+	waitRelease := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(waitRelease) {
+		tail = car.sentSnapshot()[beforeLen:]
+		step = 0
+		for _, f := range tail {
+			if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_STOP {
+				t.Fatalf("active release must not send CMD_SYSTEM_STOP (would latch failsafe): %+v", tail)
+			}
+			switch step {
+			case 0:
+				if f.Dev == protocol.DEV_CHASSIS && f.Cmd == protocol.CMD_CHASSIS_DRIVE && f.Len == 2 && f.Payload[0] == 0 && f.Payload[1] == 0 {
+					step = 1
+				}
+			case 1:
+				if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_READY && f.Len == 1 && f.Payload[0] == 0 {
+					step = 2
+				}
+			case 2:
+				if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_MODE && f.Len == 1 && f.Payload[0] == byte(protocol.MODE_RC) {
+					step = 3
+				}
+			}
 		}
-		switch step {
-		case 0:
-			if f.Dev == protocol.DEV_CHASSIS && f.Cmd == protocol.CMD_CHASSIS_DRIVE && f.Len == 2 && f.Payload[0] == 0 && f.Payload[1] == 0 {
-				step = 1
-			}
-		case 1:
-			if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_READY && f.Len == 1 && f.Payload[0] == 0 {
-				step = 2
-			}
-		case 2:
-			if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_MODE && f.Len == 1 && f.Payload[0] == byte(protocol.MODE_RC) {
-				step = 3
-			}
+		if step == 3 {
+			break
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if step != 3 {
 		t.Fatalf("ordered release sequence Drive(0,0)->Arm(false)->Mode(RC) incomplete (step=%d), tail=%+v", step, tail)
@@ -830,4 +839,81 @@ func TestHubOwnerPCNoSerialSideEffects(t *testing.T) {
 			relay.VisionStream,
 		},
 	)
+}
+
+func TestHubReleaseAbortsOnImmediateTrackReentry(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal"}
+	hub, err := newHubWithMode(car, "", vh, relay.VisionTrack)
+	if err != nil {
+		t.Fatalf("newHubWithMode: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// 先切出 TRACK 再立刻切回 TRACK：异步退权应因 ownerGen 变化立即中止，不发 Arm(false)/Mode(RC)。
+	if err := hub.SetVisionMode(relay.VisionStream); err != nil {
+		t.Fatalf("SetVisionMode(stream): %v", err)
+	}
+	if err := hub.SetVisionMode(relay.VisionTrack); err != nil {
+		t.Fatalf("SetVisionMode(track): %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	for _, f := range car.sentSnapshot() {
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_READY && f.Len == 1 && f.Payload[0] == 0 {
+			t.Fatalf("stale release Arm(false) fired after re-entering TRACK: %+v", f)
+		}
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_MODE && f.Len == 1 && f.Payload[0] == byte(protocol.MODE_RC) {
+			t.Fatalf("stale release Mode(RC) fired after re-entering TRACK: %+v", f)
+		}
+	}
+}
+
+func TestHubSubmitVisionCommandRejectsStaleGen(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal"}
+	hub, err := newHubWithMode(car, "", vh, relay.VisionTrack)
+	if err != nil {
+		t.Fatalf("newHubWithMode: %v", err)
+	}
+	oldGen := hub.OwnerGen()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// TRACK -> STREAM -> TRACK 推进 ownerGen
+	if err := hub.SetVisionMode(relay.VisionStream); err != nil {
+		t.Fatalf("SetVisionMode(stream): %v", err)
+	}
+	if err := hub.SetVisionMode(relay.VisionTrack); err != nil {
+		t.Fatalf("SetVisionMode(track): %v", err)
+	}
+	// 用上一轮 oldGen 提交非零驱动指令，必须被丢弃
+	hub.SubmitVisionCommandForGen(oldGen, follow.Command{Throttle: 80, Turn: 40})
+	time.Sleep(120 * time.Millisecond)
+
+	for _, f := range car.sentSnapshot() {
+		if f.Dev == protocol.DEV_CHASSIS && f.Cmd == protocol.CMD_CHASSIS_DRIVE && f.Len == 2 {
+			if int8(f.Payload[0]) == 80 || int8(f.Payload[1]) == 40 {
+				t.Fatalf("stale generation vision command leaked to STM32: %+v", f)
+			}
+		}
+	}
 }

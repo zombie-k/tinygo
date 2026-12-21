@@ -236,7 +236,7 @@ $$u_{\text{turn}} = \operatorname{clamp}\!\left(u_P + u_I,\; \pm \min(\text{Head
 
 ### 9.3 参数位置与实车整定
 
-参数位于 `firmware/app/arcade/tt/config.go`（`HeadingHoldKp / Ki / Kd / DeadbandCentiDeg / MaxTurn`）：
+参数位于 `firmware/app/arcade/config.go`（`HeadingHoldKp / Ki / Kd / DeadbandCentiDeg / MaxTurn`）：
 - **直行左右画龙（振荡）**：减小 `HeadingHoldKp`（如 `180 → 110`）或微增死区（`100 → 150`）；
 - **仍缓慢偏向一侧**：增大 `HeadingHoldKi`（如 `25 → 45`）；
 - **一启动就越拐越偏**：正反馈，核对 `YawSign` 与 `mpu.SetYawAxis` 方向（须满足顺时针右转 90° 时 OLED `Y:` 为 `+90`）。

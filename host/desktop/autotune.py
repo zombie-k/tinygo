@@ -361,23 +361,33 @@ class HardwareTarget:
         self.client = SerialClient()
         self.cancel_event = cancel_event
         self._need_rearm = False
+        self._consec_stalls = 0
 
     def _check_cancel(self) -> None:
         if self.cancel_event is not None and self.cancel_event.is_set():
             self.stop()
             raise InterruptedError("Auto-Tune 已由操作员急停取消")
 
+    def _sleep_cancelable(self, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self._check_cancel()
+            time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+
     def connect(self) -> None:
+        self._check_cancel()
         self.client.connect(self.port, self.baud)
+        self._check_cancel()
         if self.client.is_udp:
             # 经树莓派 car-agent 连接时先请求切换控制权到 pc，避免视觉主导期 SetMode/SetReady 被拒（RESULT_BUSY）
             self.client.send_agent_cmd({"op": relay.OP_SET_OWNER, "owner": relay.OWNER_PC})
-        time.sleep(0.2)
+        self._sleep_cancelable(0.2)
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING)
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY, bytes([1]))
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([3]))   # MODE_OFFBOARD
         self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))  # ARMED
         self._need_rearm = False
+        self._consec_stalls = 0
 
     def close(self) -> None:
         try:
@@ -458,41 +468,70 @@ class HardwareTarget:
         t0 = time.monotonic()
         last_tx = 0.0
         payload = struct.pack(">bb", wheel_pct, wheel_pct)
-        while True:
-            self._check_cancel()
-            now = time.monotonic()
-            elapsed = now - t0
-            if elapsed >= duration_s:
-                break
-            # 每 100ms 续期 Offboard（固件超时 500ms）
-            if now - last_tx >= 0.10:
-                self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, payload)
-                last_tx = now
-            for ev in self.client.drain():
-                if ev.direction == "err":
-                    raise RuntimeError(f"串口通信异常: {ev.packet.get('error', '')}")
-                if ev.direction != "rx":
-                    continue
-                pkt = ev.packet
-                if (
-                    pkt["type"] == proto.TYPE_EVT
-                    and pkt["dev"] == proto.DEV_SYSTEM
-                    and pkt["cmd"] == proto.EVT_TELEMETRY
-                ):
-                    tel = proto.decode_telemetry(pkt["payload"])
-                    if tel is None:
+        try:
+            while True:
+                self._check_cancel()
+                now = time.monotonic()
+                elapsed = now - t0
+                if elapsed >= duration_s:
+                    break
+                # 每 100ms 续期 Offboard（固件超时 500ms）
+                if now - last_tx >= 0.10:
+                    self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, payload)
+                    last_tx = now
+                for ev in self.client.drain():
+                    if ev.direction == "err":
+                        raise RuntimeError(f"串口通信异常: {ev.packet.get('error', '')}")
+                    if ev.direction != "rx":
                         continue
-                    if tel["flags"] & proto.FLAG_FAILSAFE:
-                        stalled = True
-                        self._need_rearm = True
-                    times.append(round(elapsed, 3))
-                    yl.append(tel["speed_l"] / CPS_TO_50MS)
-                    yr.append(tel["speed_r"] / CPS_TO_50MS)
-            if stalled:
-                break
-            time.sleep(0.01)
+                    pkt = ev.packet
+                    if (
+                        pkt["type"] == proto.TYPE_EVT
+                        and pkt["dev"] == proto.DEV_SYSTEM
+                        and pkt["cmd"] == proto.EVT_TELEMETRY
+                    ):
+                        tel = proto.decode_telemetry(pkt["payload"])
+                        if tel is None:
+                            continue
+                        is_fs = bool(tel["flags"] & proto.FLAG_FAILSAFE)
+                        is_stall = bool(
+                            tel["has_ext"]
+                            and (
+                                tel["failsafe_reason"] == proto.FAILSAFE_STALL
+                                or (tel["flags2"] & proto.FLAG2_STALL)
+                            )
+                        )
+                        if is_fs or tel["mode"] != proto.MODE_OFFBOARD or not (tel["flags"] & proto.FLAG_ARMED):
+                            if is_stall:
+                                stalled = True
+                                self._consec_stalls += 1
+                                self._need_rearm = True
+                                if self._consec_stalls >= 2:
+                                    raise RuntimeError("连续触发堵转保护 (FAILSAFE_STALL)，请检查车轮是否架空，中止整定")
+                                break
+                            reason = (
+                                proto.FAILSAFE_REASON_NAMES.get(tel["failsafe_reason"], f"R{tel['failsafe_reason']}")
+                                if tel["has_ext"]
+                                else f"mode={tel['mode']} flags=0x{tel['flags']:02X}"
+                            )
+                            raise InterruptedError(f"固件触发保护/退出 Offboard ({reason})，中止 Auto-Tune（禁止自动复武装）")
+                        times.append(round(elapsed, 3))
+                        yl.append(tel["speed_l"] / CPS_TO_50MS)
+                        yr.append(tel["speed_r"] / CPS_TO_50MS)
+                if stalled:
+                    break
+                time.sleep(0.01)
+        finally:
+            if self.client.connected:
+                try:
+                    self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
+                except Exception:
+                    pass
 
-        self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
+        if not stalled:
+            if not times:
+                raise RuntimeError("未收到编码器遥测帧，中止 Auto-Tune")
+            self._consec_stalls = 0
         return times, yl, yr, stalled
 
     def run_open_loop_step(self, wheel_pct: int, duration_s: float) -> tuple[list[float], list[float], list[float]]:

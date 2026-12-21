@@ -29,11 +29,13 @@ type paramOverride struct {
 	CloseHeightRatio  *float64 `json:"close_height_ratio,omitempty"`    // 停稳对应的近距框高占比
 	MaxThrottle       *int8    `json:"max_throttle,omitempty"`          // 最大前进油门幅值 [0,100]
 	PitchGain         *float64 `json:"pitch_gain,omitempty"`            // 云台俯仰比例增益
+	PitchKd           *float64 `json:"pitch_kd,omitempty"`              // 云台俯仰微分阻尼 Kd（°）
 	PitchStep         *int     `json:"pitch_step,omitempty"`            // 单拍俯仰最大步进角（度）
 	PitchMaxDegPerSec *float64 `json:"pitch_max_deg_per_sec,omitempty"` // 帧率无关的俯仰最大角速度（°/s）
 	PitchMin          *int     `json:"pitch_min,omitempty"`             // 俯仰舵机软下限（度）
 	PitchMax          *int     `json:"pitch_max,omitempty"`             // 俯仰舵机软上限（度）
-	PitchLevel        *int     `json:"pitch_level,omitempty"`           // 水平基准角（同步覆盖 LevelPitch 与 ForwardPitch）
+	PitchLevel        *int     `json:"pitch_level,omitempty"`           // 镜头水平参考角（仅覆盖 LevelPitch）
+	ForwardPitch      *int     `json:"forward_pitch,omitempty"`         // 前视默认俯仰角（仅覆盖 ForwardPitch）
 	PitchSign         *int     `json:"pitch_sign,omitempty"`            // 俯仰方向极性（+1 角度变大为低头，-1 反向）
 	CamHeightMM       *float64 `json:"cam_height_mm,omitempty"`         // 摄像头离地高度（mm）
 	PersonHeightMM    *float64 `json:"person_height_mm,omitempty"`      // 目标参考身高（mm）
@@ -43,6 +45,10 @@ type paramOverride struct {
 	MinPitchDeg       *float64 `json:"min_pitch_deg,omitempty"`         // 启用三角估距所需的最小低头偏角（度）
 	HoldMs            *float64 `json:"hold_ms,omitempty"`               // 目标丢失后油门/转向保持时长（ms）
 	PitchHoldMs       *float64 `json:"pitch_hold_ms,omitempty"`         // 目标丢失后云台开始回中前的等待时长（ms）
+	ScanIntervalMs    *float64 `json:"scan_interval_ms,omitempty"`      // 定时扫描间隔（ms）
+	ScanHalfRangeDeg  *int     `json:"scan_half_range_deg,omitempty"`   // 定时扫描单侧幅度（度）
+	ScanDegPerSec     *float64 `json:"scan_deg_per_sec,omitempty"`      // 定时扫描角速度（°/s）
+	ScanDwellMs       *float64 `json:"scan_dwell_ms,omitempty"`         // 定时扫描端点停顿时长（ms）
 	TrackMode         *string  `json:"track_mode,omitempty"`            // 协同模式覆盖：chassis / gimbal / cascade
 }
 
@@ -70,14 +76,18 @@ func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	setIf(&p.NearHeight, ov.CloseHeightRatio)
 	setIf(&p.MaxThrottle, ov.MaxThrottle)
 	setIf(&p.PitchGain, ov.PitchGain)
+	setIf(&p.PitchKd, ov.PitchKd)
 	setIf(&p.PitchStep, ov.PitchStep)
 	setIf(&p.PitchMaxDegPerSec, ov.PitchMaxDegPerSec)
 	setIf(&p.MinPitch, ov.PitchMin)
 	setIf(&p.MaxPitch, ov.PitchMax)
 	if ov.PitchLevel != nil {
 		p.LevelPitch = *ov.PitchLevel
-		p.ForwardPitch = *ov.PitchLevel
+		if ov.ForwardPitch == nil {
+			p.ForwardPitch = *ov.PitchLevel
+		}
 	}
+	setIf(&p.ForwardPitch, ov.ForwardPitch)
 	if ov.PitchSign != nil {
 		p.PitchSign = float64(*ov.PitchSign)
 	}
@@ -92,6 +102,14 @@ func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	}
 	if ov.PitchHoldMs != nil {
 		p.PitchHold = time.Duration(*ov.PitchHoldMs * float64(time.Millisecond))
+	}
+	if ov.ScanIntervalMs != nil {
+		p.ScanInterval = time.Duration(*ov.ScanIntervalMs * float64(time.Millisecond))
+	}
+	setIf(&p.ScanHalfRangeDeg, ov.ScanHalfRangeDeg)
+	setIf(&p.ScanDegPerSec, ov.ScanDegPerSec)
+	if ov.ScanDwellMs != nil {
+		p.ScanDwell = time.Duration(*ov.ScanDwellMs * float64(time.Millisecond))
 	}
 	if ov.TrackMode != nil {
 		if m, err := follow.NormalizeTrackMode(*ov.TrackMode); err == nil {

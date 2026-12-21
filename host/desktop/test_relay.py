@@ -146,6 +146,14 @@ class TestRelayCodec(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_endpoint("udp://missing-port")
 
+    def test_encode_chunk_rejects_oversized_and_decode_media_rejects_non_dict(self) -> None:
+        with self.assertRaises(ValueError):
+            relay.encode_chunk(relay.CHAN_PROTO_TX, 1, 0, 1, b"x" * 0x10000)
+
+        for bad_json in (b"null", b"[]", b"123", b'"str"'):
+            raw = len(bad_json).to_bytes(4, "big") + bad_json
+            self.assertIsNone(relay.decode_media_frame(raw))
+
 
 class TestUDPClientLoopback(unittest.TestCase):
     def test_udp_request_and_media_receive(self) -> None:

@@ -144,7 +144,7 @@ HC-05 → STM32 UART1 → 协议应答链路正常；不表示电机/安全功�
 python3 host/desktop/main.py --port /dev/rfcomm0
 ```
 
-UART 驾驶仍需在界面显式“启用 UART 驾驶”（Link + Armed），每 150ms
+UART 驾驶仍需在界面显式点击「Offboard + Arm」（Offboard + Armed），每 150ms
 续期；PS2 随时可接管。
 
 ## 8. 常见问题

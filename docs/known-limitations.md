@@ -6,7 +6,7 @@
 
 ## 1. 状态声明
 
-- 固件：四车生产入口（`akeman`/`arcade`/`tt`/`follow`）已完成 `apprun.RunLoop` 统一收敛、统一 4KB 栈 `targets/bluepill-4k.json`、`board.EnableWatchdog(2500)` IWDG 接入、`i2cbus.EnterControl` 硬件空闲等待与 `SWRST`+9-clock 自愈、3 样本超声中值滤波、统一 Offboard 防撞门控与 `FAILSAFE_STALL` 重武装复位修复；2026-12-09 最新 Flash/RAM 体积已回填 `verification.md`。
+- 固件：两车全功能生产入口（`akeman` / `arcade`，视觉跟随复用 `MODE_OFFBOARD + CAP_GIMBAL`）已完成 `apprun.App.Run` 统一收敛、编译期 `control.Caps` DCE 裁剪、统一 4KB 栈 `targets/bluepill-4k.json`、`board.EnableWatchdog(2500)` IWDG 接入、`i2cbus.EnterControl` 硬件空闲等待与 `SWRST`+9-clock 自愈、3 样本超声中值滤波、统一 Offboard 防撞门控与 `FAILSAFE_STALL` 重武装复位修复；最新 Flash/RAM 体积已回填 `verification.md`。
 - 测试：`./scripts/test.sh`（含 `gofmt`、Go 单测与 `-race`、`scripts/gen-protocol.py --check`、Python 38 项单测）与 `./scripts/build.sh` 均已通过。
 - 实车：**0 项**通过。所有方向、PID、舵机 trim、`YawSign`、`LineOrder`、阈值、`MaxPulses`、TB6612 20kHz/STBY、IWDG 2.5s 喂狗余量、OLED DMA 与长稳均未验证。
 
@@ -35,7 +35,7 @@
 | 堵转锁存 | 误判导致中途停车 | `FailsafeStall` 锁存并立即 `Speed.Reset()` 释放内部锁（`control.Arm` 重武装不再二次误触发） | 排查机械/编码器后再 arm；可调大 `StallCycles` |
 | IWDG 硬件看门狗 | 启动校准后启用 2500ms 超时（按最坏 60kHz LSI 仍 ≥1660ms 余量）；若单拍阻塞超时会触发芯片复位 | 仅在 2s MPU 校准后开启，每 10ms 喂狗，PS2 `Reconfigure` 前亦主动喂狗，OLED DMA 有 100ms abort 上限 | 先刷 `examples/watchdog_dma` 验证喂狗与超时复位行为 |
 | OLED 整帧 DMA | 与 PCA9685/MPU 抢 I2C；DMA 异常卡住 | 上电与运行期均支持 `RecoverI2C` 9 时钟 + `I2C1.SWRST`；控制事务经 `i2cbus.EnterControl` 抢占并等待物理 STOP/BUSY 空闲；DMA 有 100ms 超时 abort | 实车 I2C 异常时排查上拉/线长或降速至 100kHz |
-| 重烧后 OLED Init 失败 | 上一帧中途复位，OLED 拉住 SDA | 四车/示例在 I2C Configure 前 `RecoverI2C`；示例重试一次 | 仍失败查 0x3C/PB6/PB7/上拉/共地 |
+| 重烧后 OLED Init 失败 | 上一帧中途复位，OLED 拉住 SDA | 两车/示例在 I2C Configure 前 `RecoverI2C`；示例重试一次 | 仍失败查 0x3C/PB6/PB7/上拉/共地 |
 | DMA 帧率 | 400kHz 下约 23ms/帧，20Hz 理论值受丢帧限制 | 250ms 重绘 + 50ms 最小间隔；忙则丢帧 | 显示不是控制路径；必要时降低重绘频率 |
 | 堆内存 | `-size short` 不统计 OLED `Device` | `TestDeviceSizeBudget` ≤2100B；实际估算约 6.4KB | 新增堆对象前重新估算 RAM |
 | 闭环遥测语义 | `encL/encR` 是 50ms counts/s，不是累计 | 文档/协议已注明 | 上位机不得把它当累计里程 |
@@ -50,7 +50,7 @@
 - 超声 4m/无效回波、3 样本中值滤波延迟、扫描舵机机械到位与角度标定。
 - 转向舵机机械端点/trim、声呐舵机 0/90/180 与车头方向。
 - 避障 FSM 实际转向角度、扫描时间（约 1.1–1.2s）、总时长硬上限（10s）与地面摩擦。
-- IWDG 硬件看门狗：代码已接入四车入口（2500ms），但尚未在 Blue Pill 实板验证 LSI 频偏与异常复现。
+- IWDG 硬件看门狗：代码已接入两车入口（2500ms），但尚未在 Blue Pill 实板验证 LSI 频偏与异常复现。
 - 参数不持久化：所有主机调参重启回默认值。
 
 ## 5. 上位机、蓝牙、调试与示例

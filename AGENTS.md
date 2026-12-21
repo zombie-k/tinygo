@@ -1,6 +1,6 @@
 # AGENTS.md
 
-工作树：`tinygo`（`/home/kekys/github/tinygo`），当前开发/生产分支 **`gemini/tinygo_refactor_v1`**。
+工作树：`tinygo`（`/home/kekys/github/tinygo`），当前开发/生产分支 **`gemini/tinygo_refactor`**。
 
 - 入口：`firmware/app/akeman`、`firmware/app/arcade`（全仓收口为两套全功能固件，视觉跟随回归为任意车型的 `MODE_OFFBOARD + CAP_GIMBAL`）
 - 共享运行时与看门狗：`firmware/internal/apprun`（编译期 `control.Caps` 裁剪单底座、统一有界 UART1 TX、三点超声中值滤波、统一 8 行 OLED DMA 调度）、`firmware/board`（`board.PCB` 引脚与 PCA9685 `ch0` 转向/`ch1` 声呐/`ch2` 云台 Yaw/`ch3` 云台 Pitch 单一真相源 + IWDG）

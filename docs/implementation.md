@@ -20,16 +20,15 @@
 
 | 路径 | 职责 | 为什么这样分层 |
 |------|------|----------------|
-| `firmware/app/{akeman,arcade,tt}/main.go` | 声明 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一启动与 10ms 主循环 | 四套固件消除主循环与外设样板重复，统一 2500ms IWDG |
-| `firmware/app/{akeman,arcade,tt,follow}/config.go` | `control.Config` 参数、板级引脚、周期/通道与电机校准常量 | 参数集中且是纯值；实车调参只改这里 |
-| `firmware/app/follow/{main,gimbal}.go` | 行人跟随差速固件入口 + 纯 Go 二维云台状态机（Pitch ch3 / Yaw ch2）；`cfg.OffboardObstacleGate=true` 启用 `control/link.go` 统一防撞门控 | 统一走 `targets/bluepill-4k.json` 与 `apprun.App.Run` |
-| `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 四车共享运行时：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED framebuffer 渲染与 10ms 主循环 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本包，各车不再各自维护重复的 `io.go`/`ui.go`/`uart.go` |
+| `firmware/app/{akeman,arcade}/main.go` | 声明编译期 `caps` 与 `apprun.AppSpec` 并委托 `apprun.App.Run` 统一启动与 10ms 主循环 | 两套全功能固件消除主循环与外设样板重复，统一 2500ms IWDG 与 `control.Caps` DCE 裁剪 |
+| `firmware/app/{akeman,arcade}/config.go` | `control.Caps`、`control.Config` 参数、板级引脚、周期/通道与电机校准常量 | 参数集中且是纯值；实车调参只改这里；两车均默认启用 `CAP_GIMBAL` 与 `OffboardObstacleGate=true` |
+| `firmware/internal/apprun/{app,peripherals,oled_ui,runtime}.go` | 两车共享运行时单底座：外设构造（`InitI2C1`/`SonarServo`/`ApplyMotor`/`OverrideGuard`）、传感器采样、执行器写入、8 行 OLED framebuffer 渲染与 10ms 主循环 | **唯一硬件所有者**：I2C/UART 写只在主循环进入本包，各车不再各自维护重复的 `io.go`/`ui.go`/`uart.go` |
 | `edge/agent` | 树莓派车端中枢（模式 C 独立运行 / 模式 B UDP 中继 + 可选 `-tags ort` 视觉插件） | 白名单控制权仲裁 + Fail-Closed 遥测看门狗 + 串口连错退出 |
 | `vision/follow` | 跟随库 `package follow`：连续时间 PD、三层防抖滤波、二维云台串级、NaN/时间回跳防护 | 与 `host` 平级。`go test` 不链接 OpenCV / ONNX Runtime |
 | `vision/follow/cmd/preview` | Ubuntu PC 纯本地离线可视化调试入口 | 仅支持本地相机/录像离线预览与 `-ws :8765` 3D 实时桥接（实车统一走 `edge/agent` + `host/desktop`） |
 | `vision/follow/cmd/simstep` | 纯 Go NDJSON 步进 CLI | 向 Python/HTML 仿真器暴露 `Tracker.UpdateDebug` 单一真相源 |
 | `vision/sim/{sim3d.py,sim3d.html}` | Python 版 + 浏览器版 3D 闭环仿真器 | 默认参数与 `vision/follow/params.go` 对齐（`VFOV=33.1°`），支持桥接反投影 |
-| `firmware/internal/apprun` | 四车共享运行时 | `EarlyInit`/`InitI2C1`(SWRST+9-clock)/`CalibrateMPU`/`RunLoop`(IWDG 2500ms)/32B 有界 UART RX/PS2 指数退避恢复/`SonarServo`/`ApplyMotor`/`OverrideGuard`/OLED DMA 调度/24B 遥测 |
+| `firmware/internal/apprun` | 两车共享运行时单底座 | `EarlyInit`/`InitI2C1`(SWRST+9-clock)/`CalibrateMPU`/`App.Run`(IWDG 2500ms)/32B 有界 UART RX/PS2 指数退避恢复/`SonarServo`/`ApplyMotor`/`OverrideGuard`/OLED DMA 调度/24B 遥测 |
 | `firmware/control` | 模式仲裁、安全状态机（`Arm`/`Stop`）、Manual/Line/Auto/Link（含统一 `OffboardObstacleGate` 30mm 滞回 + `FLAG_BRAKE`）、避障 FSM、PID、混控 | **纯包**：不导入 `machine`、驱动或 `time`；可 `go test` |
 | `firmware/comm` | 协议请求 → 状态修改 + 应答 + 延迟动作；防本地武装劫持 + Stop-wins 批隔离 | 纯包，只依赖 `control` 与 `pkg/protocol` |
 | `firmware/board` | PCB V2 引脚表（`Akeman`/`Arcade`，均 `Tracking5=PC14`）、`DisableJTAG`、IWDG 硬件看门狗 | 引脚与看门狗真相只有一份 |
@@ -66,23 +65,22 @@ firmware/app/* ─> board / control / comm / driver ─> machine
 `firmware/control`、`firmware/comm`、`pkg/protocol`、`pkg/textfmt`
 都不导入 `machine` 或 `time`；时间以 `nowMs int64` 注入。
 
-### 1.2 两车差异（实现层）
+### 1.2 两车差异（实现层，基于编译期 `control.Caps`）
 
-| 项目 | AkeMan | Arcade |
-|------|--------|--------|
-| 底盘混控 | `AckermannMix`：外侧轮保持、内侧轮减速 + ch0 转向舵机 | `ArcadeMix`：左右轮差速；超 100 同步缩放 |
-| 默认模式 | `Manual` | `Line` |
-| Auto 避障 | `AllowAuto=true` | `AllowAuto=false`（`R1`/`Square` 在非 Link 与 Link 下均忽略） |
-| 前向 IR | 有，50ms 轮询 | 无（引脚定义存在但不配置） |
-| MPU6050 | 有，20ms 更新，启动校准 | 无，`IMUOK=false` |
-| 转向舵机 | PCA9685 ch0，带 trim 与写入缓存 | 不使用 ch0 |
-| 声呐舵机 | PCA9685 ch1，带写入缓存与主机覆盖 | PCA9685 ch1，带写入缓存；`!Armed 或 Link` 下主机角度为持久覆盖；Link 下 `updateLink` 返回 `SonarAngle=-1` 表示保持不动（disarm/failsafe 时安全帧仍写 90°） |
-| 循环实现 | `time.Sleep` 固定网格 | 同左（`time.Sleep` 固定网格） |
+| 项目 | AkeMan (`0x01FF`) | Arcade (`0x01FE`) |
+|------|-------------------|-------------------|
+| 默认转向策略 | `STEER_ACKERMANN`（外侧轮保持、内侧轮减速 + ch0 转向舵机；未武装/静止可按 `R2` 或 `0x09 SetSteer` 切差速） | `STEER_ARCADE`（左右轮差速；超 100 同步缩放；无 ch0 舵机，DCE 裁剪 `TurnPulseNs`） |
+| 默认模式 | `MODE_RC` | `MODE_RC` |
+| 避障 / 循迹 / Offboard | 均置位 `CAP_AUTO_AVOID`、`CAP_LINE`、`CAP_OFFBOARD`（含 `OffboardObstacleGate=true`） | 同左 |
+| 前向 IR / MPU6050 / 编码器 | 均置位 `CAP_IR`、`CAP_IMU`、`CAP_ENCODERS`（无编码器底盘可经 `SetClosedLoop(0)` 切开环） | 同左（含 `HeadingHold` 航向保持） |
+| 转向舵机 (ch0) | `CAP_STEER_SERVO=1`，带 trim 与写入缓存 | `CAP_STEER_SERVO=0`，不使用 ch0，`Steering 0x01..0x03` 返回 `UNSUPPORTED` |
+| 声呐 (ch1) 与二维云台 (ch2/ch3) | 均置位 `CAP_SONAR_SERVO` + `CAP_GIMBAL`，四路执行器缓存严格分离 | 同左 |
+| 循环实现 | `time.Sleep` 固定 10ms 网格（`apprun.TickGrid`） | 同左 |
 | Tracking5 | PC14 | PC14 |
 
 ### 1.3 资源基线（统一 4KB 栈 `targets/bluepill-4k.json`）
 
-四车最新实测 `code / data / bss / Flash / RAM` 与预算余量统一记录在单一真相源 [`verification.md`](verification.md) §3（预算 Flash ≤63,000B、静态 RAM ≤12,288B；另 OLED `Device` 在 TinyGo 堆上占约 2.1KB，`TestDeviceSizeBudget` 锁定 ≤2100B）。四车均用 `time.Sleep` 10ms 网格；OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C 抖动、栈深度与中断嵌套。
+两车最新实测 `code / data / bss / Flash / RAM` 与预算余量统一记录在单一真相源 [`verification.md`](verification.md) §3（预算 Flash ≤63,000B、静态 RAM ≤12,288B；另 OLED `Device` 在 TinyGo 堆上占约 2.1KB，`TestDeviceSizeBudget` 锁定 ≤2100B）。两车均用 `time.Sleep` 10ms 网格；OI-10 已关闭。资源数字只代表编译产物，未包含实车电源/I2C 抖动、栈深度与中断嵌套。
 
 ---
 
@@ -622,13 +620,13 @@ RX goroutine **只做字节解析**：不写 UART、不碰 I2C、不读写 `cont
   主机 Stop 还经 `in.SuppressStart` 抑制同拍 PS2 START 重新武装。
 - 只读命令（`Sonar.Read`、`Line.Read`、`IMU.ReadYaw`）当前只回
   `OK`，不携带测量数据；实时数据走 100ms 遥测 EVT 或 OLED。
-- `System.GetStatus` 是例外，返回 5 字节载荷：
-  `[result, mode, armed, level, flags]`。flags bit4=`HasIMU`（车型能力，
-  host `status` 显示 `imu_cap`；遥测同名位才是 IMU 健康 `imu`），bit3
-  （障碍）恒 0；`Line.Active` 每 tick 刷新，Link 中 `PS2OK` 每 tick 按
-  最近读取刷新。
-- 车型能力检查先于权限/武装：Arcade（`HasSteeringServo=false`）的
-  `Steering.*` 与（`HasIMU=false`）的 `IMU.ResetYaw` 直接返回
+- `System.GetStatus` 是例外，当前固件返回 7 字节载荷：
+  `[result, mode, armed, level, flags, caps_hi, caps_lo]`（上位机向下兼容旧版 5B）。
+  `flags` bit4 与遥测同口径，表示实时 `st.IMUOK`；静态硬件能力统一由尾部 2B 大端 `caps`
+  （`control.Caps`）上报，bit3（障碍）恒 0；`Line.Active` 每 tick 刷新，Link 中 `PS2OK`
+  每 tick 按最近读取刷新。
+- 车型能力检查先于权限/武装：基于 `cfg.Caps` 位掩码，`arcade`（无 `CAP_STEER_SERVO`）的
+  `Steering.SetAngle/SetPulse/Center`（ch0）与 `Chassis.SetSteer` 直接返回
   `UNSUPPORTED`，不会回 `OK` 假成功。
 - 坏帧/CRC 错/截断不会产生 `BAD_FRAME` 应答；解码器直接丢弃并重同步。
   `ResultBadFrame` 预留给将来显式校验。

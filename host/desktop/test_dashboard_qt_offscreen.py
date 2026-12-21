@@ -1,0 +1,167 @@
+"""host/desktop/dashboard_qt.py 离屏 Qt 回归测试（无 Qt 绑定环境自动 skip）。"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+try:
+    import dashboard_qt
+    from ground_station import GroundStation
+    from ui.qt_compat import EV_KEY_PRESS, EV_KEY_RELEASE, KEY, Qt, QtCore, QtGui, QtWidgets
+    _HAS_QT = True
+except (ImportError, SystemExit):
+    _HAS_QT = False
+
+
+class _BrokenSettings:
+    """模拟损坏/不可写的 QSettings，验证主窗口启动与刷新不崩溃。"""
+
+    def value(self, _key, default=""):
+        return ["corrupt-non-string"]
+
+    def setValue(self, _key, _val):
+        raise OSError("read-only config dir")
+
+
+@unittest.skipUnless(_HAS_QT, "PySide6/PyQt5 unavailable")
+class DashboardQtOffscreenTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self) -> None:
+        self.gs = GroundStation()
+        self.gs.connect_demo()
+        self.win = dashboard_qt.QtGroundStationWindow(
+            self.gs,
+            persist_settings=True,
+            settings=_BrokenSettings(),
+        )
+        # 停掉定时器和后台工作线程，便于确定性检查入队闭包与刷新逻辑
+        self.win._timer.stop()
+        self.win._flush_timer.stop()
+        self.win._cmd_stop.set()
+        self.win._cmd_worker.join(timeout=0.5)
+
+    def tearDown(self) -> None:
+        self.win.close()
+        self._app.processEvents()
+
+    def test_closures_capture_scalars_not_qt_widgets(self) -> None:
+        captured = []
+        self.win._safe = lambda fn, urgent=False: captured.append(fn)
+        self.win._queue = lambda key, fn: captured.append((key, fn))
+
+        calls = []
+        self.gs.set_gimbal_angle = lambda p, y: calls.append(("gimbal", p, y))
+        self.gs.set_steering_pulse = lambda us: calls.append(("pulse", us))
+        self.gs.set_max_pulses = lambda l, r: calls.append(("mp", l, r))
+        self.gs.set_speed_pid = lambda kp, ki, kd: calls.append(("spid", kp, ki, kd))
+        self.gs.set_agent_vision = lambda **kw: calls.append(("vis", kw))
+
+        # 1. 设值并触发槽函数
+        self.win.sp_gm_p.setValue(75)
+        self.win.sp_gm_y.setValue(115)
+        self.win.sp_pulse.setValue(1620)
+        self.win.sp_mpl.setValue(410)
+        self.win.sp_mpr.setValue(395)
+        self.win.sp_skp.setValue(220)
+        self.win.sp_ski.setValue(60)
+        self.win.sp_skd.setValue(10)
+        self.win.cmb_tmode.setCurrentText("cascade")
+        self.win.sp_ykp.setValue(77.5)
+
+        captured.clear()
+        self.win.sp_gm_p.setValue(76)
+        self.win.btn_pid_speed.click()
+        self.win.btn_apply_vis.click()
+
+        # 2. 在后台闭包执行前大幅篡改所有控件，验证闭包已提前捕获旧标量值（不跨线程读 Qt 控件）
+        # 仅保留点击/变更前入队的 3 个目标闭包（排除后续篡改 sp_gm_p 产生的新闭包）
+        to_run = list(captured)
+        self.win.sp_gm_p.setValue(10)
+        self.win.sp_gm_y.setValue(10)
+        self.win.sp_skp.setValue(999)
+        self.win.sp_ski.setValue(888)
+        self.win.sp_skd.setValue(777)
+        self.win.cmb_tmode.setCurrentText("gimbal")
+        self.win.sp_ykp.setValue(1.0)
+
+        for item in to_run:
+            fn = item[1] if isinstance(item, tuple) else item
+            fn()
+
+        self.assertIn(("gimbal", 76, 115), calls)
+        # btn_pid_speed 在构造时绑定了真实 self.gs.set_speed_pid，直接验证 gs.speed_pid 收到的是旧标量 [220, 60, 10]
+        self.assertEqual(self.gs.speed_pid, [220, 60, 10])
+        vis_calls = [c[1] for c in calls if c[0] == "vis"]
+        self.assertEqual(len(vis_calls), 1)
+        self.assertEqual(vis_calls[0]["track_mode"], "cascade")
+        self.assertAlmostEqual(vis_calls[0]["yaw_kp"], 77.5)
+
+    def test_wasd_key_release_not_stuck_when_focus_enters_input(self) -> None:
+        sent = []
+        self.win._apply_drive = lambda trn, thr, immediate=False: sent.append((trn, thr, immediate))
+        self.win.isActiveWindow = lambda: True
+
+        # 1. 按下 W
+        self.win._keys.add("fwd")
+        # 2. 焦点切入 QSpinBox：_on_focus_changed 应立即清键归零
+        self.win._on_focus_changed(self.win.pad, self.win.sp_kb)
+        self.assertEqual(self.win._keys, set())
+        self.assertEqual(sent[-1], (0, 0, True))
+
+        # 3. 即使焦点已在 QSpinBox 且 _keys 非空，KeyRelease(W) 也必须被捕获并归零
+        sent.clear()
+        self.win._keys.add("fwd")
+        self.win.sp_kb.setFocus()
+        self._app.processEvents()
+        orig_focus = QtWidgets.QApplication.focusWidget
+        QtWidgets.QApplication.focusWidget = staticmethod(lambda: self.win.sp_kb)
+        try:
+            ev = QtGui.QKeyEvent(EV_KEY_RELEASE, KEY["Key_W"], Qt.NoModifier)
+            handled = self.win.eventFilter(self.win.sp_kb, ev)
+        finally:
+            QtWidgets.QApplication.focusWidget = orig_focus
+        self.assertTrue(handled)
+        self.assertEqual(self.win._keys, set())
+        self.assertEqual(sent[-1], (0, 0, True))
+
+    def test_owner_vision_locks_arm_and_corrupt_agent_json_does_not_crash(self) -> None:
+        snap = self.gs.snapshot()
+        snap["is_udp"] = True
+        snap["demo_mode"] = False
+        snap["agent"] = {
+            "ok": True,
+            "owner": "vision",
+            "has_vision": True,
+            "has_detector": True,
+            "vision_mode": "track",
+            "track_mode": "cascade",
+            "yaw_kp": "not-a-number",
+            "yaw_kd": float("nan"),
+        }
+        snap["telemetry"]["failsafe"] = True
+        snap["telemetry"]["armed"] = False
+        self.gs.snapshot = lambda: snap
+
+        # _refresh 不得因非法 yaw_kp/NaN 崩溃，且必须锁定 btn_link/btn_arm/drive_controls/gimbal_controls
+        self.win._refresh()
+        self.assertFalse(self.win.drive_controls.isEnabled())
+        self.assertFalse(self.win.gimbal_controls.isEnabled())
+        self.assertFalse(self.win.btn_link.isEnabled())
+        self.assertFalse(self.win.btn_arm.isEnabled())
+        self.assertTrue(all(not b.isEnabled() for b in self.win._mode_btns.values()))
+        self.assertIn("视觉追踪接管", self.win.gimbal_controls.toolTip())
+
+
+if __name__ == "__main__":
+    unittest.main()
