@@ -1,5 +1,5 @@
 // 本文件覆盖执行器数学：
-// Clamp100 限幅、Arcade/Ackermann 混控与正交 mixSteer、TurnPulseNs 分段线性与端点夹紧。
+// Clamp100 限幅、Arcade/Ackermann 混控与正交 mixSteer、TurnPulseUs/PulseToSteerAngle 与 AnglePulseUs 往返校验。
 // 测试名保持英文，断言值与生产常量一致。
 
 package control
@@ -31,17 +31,90 @@ func TestAckermannMix(t *testing.T) {
 	}
 }
 
-// 验证脉宽端点被钉死在 Min/Max，中位为 Mid+Trim，转向 0 取中位。
-func TestTurnPulseNs(t *testing.T) {
-	cfg := ServoConfig{MinPulseNs: 1_166_666, MidPulseNs: 1_500_000, MaxPulseNs: 1_833_333, TrimNs: 50_000}
-	if got := TurnPulseNs(-100, cfg); got != 1_166_666 {
+// 验证转向脉宽端点被钉死在 Min/Max，中位为 Mid+Trim，Invert 前置取反且 PulseToSteerAngle 精确反算。
+func TestTurnPulseUsAndSteerAngle(t *testing.T) {
+	cfg := ServoConfig{MinPulseUs: 1167, MidPulseUs: 1500, MaxPulseUs: 1833, TrimUs: 50}
+	if got := TurnPulseUs(-100, cfg); got != 1167 {
 		t.Fatalf("min %d", got)
 	}
-	if got := TurnPulseNs(100, cfg); got != 1_833_333 {
+	if got := TurnPulseUs(100, cfg); got != 1833 {
 		t.Fatalf("max %d", got)
 	}
-	if got := TurnPulseNs(0, cfg); got != 1_550_000 {
+	if got := TurnPulseUs(0, cfg); got != 1550 {
 		t.Fatalf("center %d", got)
+	}
+	if got := PulseToSteerAngle(1167, cfg); got != 0 {
+		t.Fatalf("left lock angle = %d, want 0", got)
+	}
+	if got := PulseToSteerAngle(1550, cfg); got != 90 {
+		t.Fatalf("center angle = %d, want 90", got)
+	}
+	if got := PulseToSteerAngle(1833, cfg); got != 180 {
+		t.Fatalf("right lock angle = %d, want 180", got)
+	}
+
+	// Invert=true 在插值前取反输入：不越出物理硬端点且中位保持 Mid+Trim
+	invCfg := cfg
+	invCfg.Invert = true
+	if got := TurnPulseUs(-100, invCfg); got != 1833 {
+		t.Fatalf("invert left = %d, want 1833", got)
+	}
+	if got := TurnPulseUs(100, invCfg); got != 1167 {
+		t.Fatalf("invert right = %d, want 1167", got)
+	}
+	if got := TurnPulseUs(0, invCfg); got != 1550 {
+		t.Fatalf("invert center = %d, want 1550", got)
+	}
+	if got := PulseToSteerAngle(1833, invCfg); got != 0 {
+		t.Fatalf("invert left lock angle = %d, want 0", got)
+	}
+	if got := PulseToSteerAngle(1550, invCfg); got != 90 {
+		t.Fatalf("invert center angle = %d, want 90", got)
+	}
+	if got := PulseToSteerAngle(1167, invCfg); got != 180 {
+		t.Fatalf("invert right lock angle = %d, want 180", got)
+	}
+
+	// 零值 ServoConfig 安全退化为 [500, 2500]
+	lo, hi := (ServoConfig{}).Bounds()
+	if lo != 500 || hi != 2500 {
+		t.Fatalf("zero Bounds = (%d,%d), want (500,2500)", lo, hi)
+	}
+}
+
+// 验证 AngleToPulseUs/PulseUsToAngle 全量 0..180° 可逆性与 3000µs 镜像恒等式，
+// 以及 AnglePulseUs 非对称软限位在 Invert 前夹紧的严格顺序。
+func TestAnglePulseUsRoundTripAndInvertOrder(t *testing.T) {
+	for deg := int16(0); deg <= 180; deg++ {
+		us := AngleToPulseUs(deg)
+		if got := PulseUsToAngle(us); got != deg {
+			t.Fatalf("PulseUsToAngle(AngleToPulseUs(%d)) = %d", deg, got)
+		}
+		if sum := us + AngleToPulseUs(180-deg); sum != 3000 {
+			t.Fatalf("mirror broken at %d°: %d + %d = %d", deg, us, AngleToPulseUs(180-deg), sum)
+		}
+	}
+	// 非对称软限位 15°..175°（667..2444 µs）+ Invert=true：
+	// 15° 先夹在 667 µs 再镜像 3000-667 = 2333 µs（165°）；175° 先夹在 2444 µs 再镜像 556 µs（5°）。
+	cfg := ServoConfig{
+		MinPulseUs: AngleToPulseUs(15),
+		MidPulseUs: AngleToPulseUs(80),
+		MaxPulseUs: AngleToPulseUs(175),
+		TrimUs:     50,
+		Invert:     true,
+	}
+	if got := AnglePulseUs(0, cfg); got != 3000-AngleToPulseUs(15) {
+		t.Fatalf("asymmetric invert low clamp got %d, want %d", got, 3000-AngleToPulseUs(15))
+	}
+	if got := AnglePulseUs(180, cfg); got != 3000-AngleToPulseUs(175) {
+		t.Fatalf("asymmetric invert high clamp got %d, want %d", got, 3000-AngleToPulseUs(175))
+	}
+	p90 := AnglePulseUs(90, cfg)
+	if p90 != 3000-(1500+50) {
+		t.Fatalf("AnglePulseUs(90) = %d, want 1450", p90)
+	}
+	if got := PulseToLogicalAngle(p90, cfg); got != 90 {
+		t.Fatalf("PulseToLogicalAngle(%d) = %d, want 90", p90, got)
 	}
 }
 

@@ -56,9 +56,9 @@ var calib = motor.Calib{
 }
 
 var steerCfg = control.ServoConfig{
-	MinPulseNs: 500_000,
-	MidPulseNs: 1_500_000,
-	MaxPulseNs: 2_500_000,
+	MinPulseUs: 500,
+	MidPulseUs: 1500,
+	MaxPulseUs: 2500,
 }
 
 const (
@@ -71,19 +71,18 @@ const (
 
 // speedCfg 与 firmware/app/arcade/config.go 的 Speed 字段相同。
 var speedCfg = control.SpeedConfig{
-	Enabled:         true,
-	MaxPulsesL:      370,
-	MaxPulsesR:      370,
-	EncoderSignL:    1,
-	EncoderSignR:    1,
-	MinPWM:          5,
-	Kp:              500,
-	Ki:              800,
-	Kd:              0,
-	SlewLimit:       30,
-	StallPWM:        60,
-	StallCycles:     20,
-	ControlPeriodMs: 50,
+	Enabled:      true,
+	MaxPulsesL:   370,
+	MaxPulsesR:   370,
+	EncoderSignL: 1,
+	EncoderSignR: 1,
+	MinPWM:       5,
+	Kp:           500,
+	Ki:           800,
+	Kd:           0,
+	SlewLimit:    30,
+	StallPWM:     60,
+	StallCycles:  20,
 }
 
 func main() {
@@ -164,7 +163,7 @@ func main() {
 		encPrimed      bool
 		encDL, encDR   int32
 		stalled        bool
-		lastSteerPulse int32 = -1
+		lastSteerPulse uint16
 		lastSonarAngle int16 = -1
 	)
 
@@ -205,7 +204,7 @@ func main() {
 			m.Stop()
 			speed.SetTarget(0, 0)
 			centerServos(ctrl)
-			lastSteerPulse = -1
+			lastSteerPulse = 0
 			lastSonarAngle = -1
 			uart.Write([]byte("manual_motor_sonar: DISARMED+center\r\n"))
 		}
@@ -229,14 +228,14 @@ func main() {
 			left, right = control.ArcadeMix(throttle, turn)
 		}
 
-		pulse := control.TurnPulseNs(turn, steerCfg)
+		pulse := control.TurnPulseUs(turn, steerCfg)
 		sonarAngle := exps2.SonarAngleFromStick(ry)
 		if hostlink.State.TakeSteerCenter() {
-			pulse = control.TurnPulseNs(0, steerCfg)
+			pulse = control.TurnPulseUs(0, steerCfg)
 		} else if us, ok := hostlink.State.SteerPulseSet(); ok {
-			pulse = int32(us) * 1000
+			pulse = us
 		} else if ang, ok := hostlink.State.SteerAngleSet(); ok {
-			pulse = control.TurnPulseNs(int16(ang)-90, steerCfg)
+			pulse = control.TurnPulseUs(int16(ang)-90, steerCfg)
 		}
 		if ang, ok := hostlink.State.SonarAngleSet(); ok {
 			sonarAngle = int16(ang)
@@ -367,7 +366,7 @@ func serviceSonar(lastSonarMs *int64, lastMm *int32, nowMs int64) {
 
 func centerServos(ctrl *servo.Controller) {
 	i2cbus.RunControl(func() {
-		ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseNs(0, steerCfg))
+		ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseUs(0, steerCfg))
 		ctrl.SetAngle(board.PCB.SonarServoChan, int(control.SONAR_CENTER_DEG))
 	})
 }

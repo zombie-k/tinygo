@@ -35,7 +35,7 @@ var avoidScanAngles = [4]int16{180, 135, 45, 0}
 
 // AvoidInput 是一个避障 tick 的完整、硬件无关快照。DistValid 表示 DistMM
 // 是否足够新（SonarValidWindowMs 由调用方判定）；FSM 把所有无效采样按
-// 0mm（阻塞）处理。
+// 0mm（阻塞）处理。Config/Heading 均以只读指针传入，避免在 STM32 4KB 栈上整块拷贝 Config。
 type AvoidInput struct {
 	NowMs          int64
 	DistMM         int32
@@ -45,9 +45,11 @@ type AvoidInput struct {
 	YawCentiDeg    int32
 	IMUOK          bool
 	Armed          bool
-	CruiseThrottle int16         // Idle 巡航油门（来自操作员速度档）
-	Steer          SteerStrategy // 当前转向策略（仅 Idle 航向保持纠偏使用；避障转向固定 STEER_ARCADE 原地转）
-	Config         Config
+	CruiseThrottle int16              // Idle 巡航油门（来自操作员速度档）
+	Steer          SteerStrategy      // 当前转向策略（仅 Idle 航向保持纠偏使用；避障转向固定 STEER_ARCADE 原地转）
+	Caps           Caps               // 编译期常量传入，保 LLVM DCE
+	Config         *AvoidConfig       // 只读指针（零拷贝；nil 时按零值安全退化）
+	Heading        *HeadingHoldConfig // 热调指针（运行时传 &st.Heading；nil 时自动回退 &Config.Heading）
 }
 
 // AvoidOutput 是一个避障 tick 的执行器命令。Avoiding 仅在 FSM 为 Idle 且
@@ -77,7 +79,15 @@ func ResetAvoid(st *AvoidState) {
 // 函数是纯的：时间只来自 in.NowMs。disarm 会立刻复位 FSM 并返回零运动，
 // 即使正在坦克转向中也不例外。
 func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
+	var zeroCfg AvoidConfig
 	cfg := in.Config
+	if cfg == nil {
+		cfg = &zeroCfg
+	}
+	heading := in.Heading
+	if heading == nil {
+		heading = &cfg.Heading
+	}
 
 	// 没有武装的操作员时绝不继续转向。ApplySafety 是最终门控，但这里必须
 	// 主动停止，确保重新武装时从 Idle 干净起步。
@@ -118,16 +128,16 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 			out.Brake = true
 			break
 		}
-		// 无障碍：定速直行；启用 HeadingHoldKp 且 IMU 健康时，闭环锁定当前航向修正跑偏。
+		// 无障碍：定速直行；启用 Heading.Kp 且 IMU 健康时，闭环锁定当前航向修正跑偏。
 		cruise := Clamp100(int32(in.CruiseThrottle))
-		turn := avoidCruiseHeadingTurn(st, in, cfg, cruise)
+		turn := avoidCruiseHeadingTurn(st, in, cfg, heading, cruise)
 		out.Throttle = cruise
 		out.Turn = turn
 		if turn == 0 {
 			out.Left = cruise
 			out.Right = cruise
 		} else {
-			out.Left, out.Right, out.Steering = mixSteer(in.Steer, cfg.Caps, cruise, turn)
+			out.Left, out.Right, out.Steering = mixSteer(in.Steer, in.Caps, cruise, turn)
 		}
 
 	case AVOID_STOPPING:
@@ -199,7 +209,7 @@ func UpdateAvoid(st *AvoidState, in AvoidInput) AvoidOutput {
 
 	case AVOID_COOLDOWN:
 		out.SonarAngle = SONAR_CENTER_DEG
-		if in.NowMs-st.CooldownStartMs >= cfg.AvoidCooldownMs {
+		if in.NowMs-st.CooldownStartMs >= cfg.CooldownMs {
 			ResetAvoid(st)
 			break
 		}
@@ -245,7 +255,7 @@ func divClamp32(prod int64, div, limit int32) int32 {
 }
 
 // avoidEchoGrace 是到位后再等回波的时间。优先用配置的有效窗，至少 50ms。
-func avoidEchoGrace(cfg Config) int64 {
+func avoidEchoGrace(cfg *AvoidConfig) int64 {
 	if cfg.SonarValidWindowMs > AVOID_MIN_ECHO_WAIT_MS {
 		return cfg.SonarValidWindowMs
 	}
@@ -261,7 +271,7 @@ func avoidSample(in AvoidInput) int32 {
 }
 
 // AVOID_CHOOSE 把 IR 结果融合进扫描结果，选出最通畅的方向，并启动转向相位。
-func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
+func avoidChoose(st *AvoidState, in AvoidInput, cfg *AvoidConfig) {
 	dists := &st.Dists
 	// IR 触发会否决整侧扇区：声呐锥形波束可能漏掉低矮或细窄障碍，而 IR
 	// 看到了。融合后的 0 会保留在状态里，便于遥测解释为何否决该侧。
@@ -297,11 +307,11 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 	// 回正更快。
 	switch best {
 	case 0:
-		if dists[1] >= cfg.ObstacleDistThresholdMM && dists[1] >= dists[0]-cfg.AvoidPrefer45HysteresisMM {
+		if dists[1] >= cfg.ObstacleDistThresholdMM && dists[1] >= dists[0]-cfg.Prefer45HysteresisMM {
 			best = 1
 		}
 	case 3:
-		if dists[2] >= cfg.ObstacleDistThresholdMM && dists[2] >= dists[3]-cfg.AvoidPrefer45HysteresisMM {
+		if dists[2] >= cfg.ObstacleDistThresholdMM && dists[2] >= dists[3]-cfg.Prefer45HysteresisMM {
 			best = 2
 		}
 	}
@@ -323,7 +333,7 @@ func avoidChoose(st *AvoidState, in AvoidInput, cfg Config) {
 // yaw 是驱动累计角（不是 ±180° 归一化角）：跨越 180°/360° 不清零，delta
 // 直接相减仍然连续；只有在累计角达到 int32 饱和极限时才可能失真，时间兜底
 // 仍会结束转向。这里刻意不做最短角差归一化，否则 180° 目标会被折叠。
-func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
+func avoidTurnDone(st *AvoidState, in AvoidInput, cfg *AvoidConfig) bool {
 	if in.IMUOK && cfg.YawSign != 0 {
 		// 统一到“左转 delta 为负、右转 delta 为正”的约定，防御性归一化为 ±1。
 		delta := (in.YawCentiDeg - st.StartYaw) * yawSign(cfg.YawSign)
@@ -348,7 +358,7 @@ func avoidTurnDone(st *AvoidState, in AvoidInput, cfg Config) bool {
 
 // avoidDriveTurn 填充避障转向命令：全车统一走 STEER_ARCADE 原地旋转（throttle=0, turn=±TankTurnSpeedPct），
 // 前轮舵机保持回正 90°（Steering=0）。
-func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
+func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg *AvoidConfig) {
 	turn := cfg.TankTurnSpeedPct
 	if st.TurnLeft {
 		turn = -turn
@@ -359,13 +369,13 @@ func avoidDriveTurn(st *AvoidState, out *AvoidOutput, cfg Config) {
 	out.Left, out.Right = ArcadeMix(0, turn)
 }
 
-// avoidCruiseHeadingTurn 在 Auto Idle 巡航阶段利用 IMU 偏航角实现 PI 航向保持：
+// avoidCruiseHeadingTurn 在 Auto Idle 巡航阶段利用 IMU 偏航角实现 PID 航向保持：
 //   - 首次以正油门巡航（含避障 Cooldown 结束复位后）锁定当前 Yaw 为目标航向；
 //   - 符号约定与 avoidTurnDone 一致：右偏 delta>0 → err<0 → 负 turn 向左纠偏；
 //   - 积分项带抗饱和限幅，可自动吸收 TT 无编码器左右电机的固有转速差；
-//   - 纠偏幅值同时受 HeadingHoldMaxTurn 与当前 cruise 限制，保证内侧轮只减速不反转。
-func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise int16) int16 {
-	if cruise <= 0 || !in.IMUOK || cfg.YawSign == 0 || cfg.HeadingHoldKp <= 0 {
+//   - 纠偏幅值同时受 heading.MaxTurn 与当前 cruise 限制，保证内侧轮只减速不反转。
+func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg *AvoidConfig, heading *HeadingHoldConfig, cruise int16) int16 {
+	if cruise <= 0 || !in.IMUOK || cfg.YawSign == 0 || heading.Kp <= 0 {
 		st.CruiseYawSet = false
 		st.CruiseIntegral = 0
 		st.HasCruiseLastMs = false
@@ -423,7 +433,7 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 	}
 
 	err := (st.CruiseYaw - in.YawCentiDeg) * sign
-	db := cfg.HeadingHoldDeadbandCentiDeg
+	db := heading.DeadbandCentiDeg
 	if db < 0 {
 		db = 0
 	}
@@ -431,7 +441,7 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 		err = 0
 	}
 
-	maxTurn := cfg.HeadingHoldMaxTurn
+	maxTurn := heading.MaxTurn
 	if maxTurn <= 0 {
 		maxTurn = 25
 	}
@@ -442,23 +452,23 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 	// 统一在毫转向（×1000）精度下累加 P / I / D，避免三项各自整除截断丢失最多 ~3 个单位纠偏量。
 	// 中间乘积按 int32 安全范围裁剪（最大有效输出 ±maxTurn*1000 ≤ ±100000），全程使用硬件 int32 SDIV。
 	const clampMilli int32 = 200_000
-	pMilli := divClamp32(int64(err)*int64(cfg.HeadingHoldKp), 10, clampMilli)
+	pMilli := divClamp32(int64(err)*int64(heading.Kp), 10, clampMilli)
 
 	// 微分阻尼（Derivative on Measurement）：车头向右甩（yawRate>0）时输出负向阻尼提前刹停摆头，
 	// 即使刚进入角度死区也持续压制残余角速度，避免冲出死区另一侧形成左右甩尾。
 	var dMilli int32
-	if cfg.HeadingHoldKd > 0 {
-		dMilli = -divClamp32(int64(st.CruiseYawRate)*int64(cfg.HeadingHoldKd), 100, clampMilli)
+	if heading.Kd > 0 {
+		dMilli = -divClamp32(int64(st.CruiseYawRate)*int64(heading.Kd), 100, clampMilli)
 	}
 
 	var iMilli int32
-	if cfg.HeadingHoldKi > 0 {
+	if heading.Ki > 0 {
 		iLimit := int32(maxTurn) / 2
 		if iLimit < 1 && maxTurn > 0 {
 			iLimit = 1
 		}
-		maxInt := (iLimit * 1_000_000) / cfg.HeadingHoldKi
-		curIMilli := (int32(st.CruiseIntegral) * cfg.HeadingHoldKi) / 1000
+		maxInt := (iLimit * 1_000_000) / heading.Ki
+		curIMilli := (int32(st.CruiseIntegral) * heading.Ki) / 1000
 		preTotalMilli := pMilli + curIMilli + dMilli
 		maxTurnMilli := int32(maxTurn) * 1000
 		// 条件抗饱和：输出已顶到 ±maxTurn 且误差继续推向饱和侧时冻结积分，避免超调反推。
@@ -472,8 +482,8 @@ func avoidCruiseHeadingTurn(st *AvoidState, in AvoidInput, cfg Config, cruise in
 			}
 			st.CruiseIntegral = nextInt
 		}
-		// st.CruiseIntegral ∈ [-maxInt, maxInt]，乘以 HeadingHoldKi 严格 ≤ iLimit*1e6 ≤ 5e7，落入 int32。
-		iMilli = (int32(st.CruiseIntegral) * cfg.HeadingHoldKi) / 1000
+		// st.CruiseIntegral ∈ [-maxInt, maxInt]，乘以 heading.Ki 严格 ≤ iLimit*1e6 ≤ 5e7，落入 int32。
+		iMilli = (int32(st.CruiseIntegral) * heading.Ki) / 1000
 	}
 
 	totalMilli := pMilli + iMilli + dMilli

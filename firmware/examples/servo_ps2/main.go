@@ -2,7 +2,7 @@
 //
 // 映射（与 manual_ps2 / motor / sonar 示例统一）：
 //
-//	LX → 转向 ch0（TurnPulseNs）
+//	LX → 转向 ch0（TurnPulseUs）
 //	RY → 声呐云台 ch1（角度 0..180，中位 90°）
 //	○ / START → 两路回中
 //
@@ -40,13 +40,13 @@ const (
 	stickDeadzone int16 = 8 // 小于此绝对值视为 0，减少 I2C 抖动写
 )
 
-// 与 AkeMan config.Servo 一致的安全端点，避免 SetFromStick 全行程顶死。
+// 与 AkeMan config.SteerServo 一致的安全端点，避免 SetFromStick 全行程顶死。
 var steerCfg = control.ServoConfig{
-	//MinPulseNs: 1_166_666,
-	MinPulseNs: 500_000,
-	MidPulseNs: 1_500_000,
-	MaxPulseNs: 2_500_000,
-	//MaxPulseNs: 1_833_333,
+	//MinPulseUs: 1167,
+	MinPulseUs: 500,
+	MidPulseUs: 1500,
+	MaxPulseUs: 2500,
+	//MaxPulseUs: 1833,
 }
 
 func main() {
@@ -96,7 +96,7 @@ func main() {
 	uart.Write([]byte("servo_ps2: connected type=" + typ + "; LX=steer RY=sonar\r\n"))
 
 	var (
-		lastSteerPulse int32 = -1
+		lastSteerPulse uint16
 		lastSonarAngle int16 = -1
 		failStreak     int
 		n              int
@@ -132,14 +132,14 @@ func main() {
 			uart.Write([]byte("servo_ps2: center\r\n"))
 		}
 
-		pulse := control.TurnPulseNs(lx, steerCfg)
+		pulse := control.TurnPulseUs(lx, steerCfg)
 		sonarAngle := exps2.SonarAngleFromStick(ry)
 		if hostlink.State.TakeSteerCenter() {
-			pulse = control.TurnPulseNs(0, steerCfg)
+			pulse = control.TurnPulseUs(0, steerCfg)
 		} else if us, ok := hostlink.State.SteerPulseSet(); ok {
-			pulse = int32(us) * 1000
+			pulse = us
 		} else if ang, ok := hostlink.State.SteerAngleSet(); ok {
-			pulse = control.TurnPulseNs(int16(ang)-90, steerCfg)
+			pulse = control.TurnPulseUs(int16(ang)-90, steerCfg)
 		}
 		if ang, ok := hostlink.State.SonarAngleSet(); ok {
 			sonarAngle = int16(ang)
@@ -158,7 +158,7 @@ func main() {
 		if len(l0) > 21 {
 			l0 = l0[:21]
 		}
-		l1 := "LX=" + textfmt.Itoa(int(lx)) + " us=" + textfmt.Itoa(int(pulse/1000))
+		l1 := "LX=" + textfmt.Itoa(int(lx)) + " us=" + textfmt.Itoa(int(pulse))
 		l2 := "RY=" + textfmt.Itoa(int(ry)) + " ang=" + textfmt.Itoa(int(sonarAngle))
 		l3 := "O/ST center"
 		exoled.Show(disp, l0, l1, l2, l3)
@@ -176,7 +176,7 @@ func main() {
 		if n%100 == 0 {
 			uart.Write([]byte(
 				"servo_ps2 n=" + textfmt.Itoa(n) +
-					" LX=" + textfmt.Itoa(int(lx)) + " us=" + textfmt.Itoa(int(pulse/1000)) +
+					" LX=" + textfmt.Itoa(int(lx)) + " us=" + textfmt.Itoa(int(pulse)) +
 					" RY=" + textfmt.Itoa(int(ry)) + " ang=" + textfmt.Itoa(int(sonarAngle)) +
 					"\r\n",
 			))
@@ -186,7 +186,7 @@ func main() {
 }
 
 func applySteer(ctrl *servo.Controller, turn int16) {
-	ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseNs(turn, steerCfg))
+	ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseUs(turn, steerCfg))
 }
 
 func applySonar(ctrl *servo.Controller, angle int16) {

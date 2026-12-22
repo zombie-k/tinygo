@@ -20,7 +20,7 @@
 | 前向 IR | 左 PC15 / 右 PB1，启用 | 左 PC15 / 右 PB1，启用 |
 | MPU6050 | I2C1 `0x68`，启用 | I2C1 `0x68`，启用（含巡航航向保持 PID） |
 | 编码器 TIM2/3 | 启用（默认闭环 `Enabled=true`） | 启用（默认闭环 `Enabled=true`；无编码器底盘可经 `CMD_CHASSIS_SET_CLOSED_LOOP(0)` 动态切开环） |
-| PCA9685 ch0 | **前轮转向舵机**（`CAP_STEER_SERVO`） | **不使用**（`TurnPulseNs` 等编译期 DCE 裁剪） |
+| PCA9685 ch0 | **前轮转向舵机**（`CAP_STEER_SERVO`） | **不使用**（`TurnPulseUs` 等编译期 DCE 裁剪） |
 | PCA9685 ch1 | **超声扫描舵机**（`CAP_SONAR_SERVO`） | **超声扫描舵机**（`CAP_SONAR_SERVO`） |
 | PCA9685 ch2 | **二维云台水平轴 Yaw**（`CAP_GIMBAL`，`10–170°`，`YAW_INVERT=true`） | **二维云台水平轴 Yaw**（同左） |
 | PCA9685 ch3 | **二维云台俯仰轴 Pitch**（`CAP_GIMBAL`，`15–175°`，默认居中 `80°`） | **二维云台俯仰轴 Pitch**（同左） |
@@ -197,38 +197,38 @@ goroutine 只解析字节并入 mailbox。
 | 参数 | 值 |
 |------|----|
 | 周期 | 50Hz（20ms） |
-| 最小脉宽 | `1_166_666 ns` ≈ **1.166ms** |
-| 中位（未 trim） | `1_500_000 ns` = **1.5ms** |
-| 最大脉宽 | `1_833_333 ns` ≈ **1.833ms** |
-| 中位 trim | `+50_000 ns` = **+50µs** |
-| 实际中位 | 1.5ms + 50µs = **1.55ms** |
+| 最小脉宽 | `1167 µs` ≈ **1.167ms** |
+| 中位（未 trim） | `1500 µs` = **1.5ms** |
+| 最大脉宽 | `1833 µs` ≈ **1.833ms** |
+| 中位 trim | `+50 µs` |
+| 实际中位 | 1500 + 50 = **1550 µs**（1.55ms） |
 | turn 范围 | -100..100；turn=0 与 Stop/安全帧同一中位 |
-| 端点保护 | `TurnPulseNs` 最终夹到 `MinPulseNs..MaxPulseNs`；trim 不会越界 |
+| 端点保护 | `TurnPulseUs` 最终夹到 `MinPulseUs..MaxPulseUs`；trim 不会越界 |
 
-`TurnPulseNs` 从“trim 后的中位”向两端线性插值：`turn<0` 靠近 Min，
+`TurnPulseUs` 从“trim 后的中位”向两端线性插值：`turn<0` 靠近 Min，
 `turn>0` 靠近 Max；实际左右方向由舵机安装/连杆决定，**用实车确认**，
 不要仅凭符号假设。
 
 主机命令：
 
 - `Steering.SetAngle(0..180)`：映射到 turn `(angle-90)*100/90`，再走
-  `TurnPulseNs`；90° 是实际中位（含 trim）。
-- `Steering.SetPulse(u16)`：**线单位 µs**；固件乘 1000 转 ns，并夹到
-  1.166–1.833ms。
-- `Steering.Center`：回到 `TurnPulseNs(0)`。
+  `TurnPulseUs`；90° 是实际中位（含 trim）。
+- `Steering.SetPulse(u16)`：**单位 µs**；固件直接按 `SteerServo.Bounds()` 夹到
+  1167–1833µs。
+- `Steering.Center`：回到 `TurnPulseUs(0)`。
 
 标定步骤：
 
 1. 上电 disarmed，OLED 行 2（0 起，物理第 3 行）的 `Trn:0` 或主机
    `servo 0 90`。
-2. 观察前轮是否正前；偏左/偏右以 10–20µs 步长改 `TrimNs`。
+2. 观察前轮是否正前；偏左/偏右以 10–20µs 步长改 `SteerServo.TrimUs`。
 3. 左右满舵测试机械端点，确认不顶死、不堵转；必要时调整舵机臂/连杆，
    不要靠改 Min/Max 硬顶。
-4. 记录最终 `TrimNs` 到 [`verification.md`](verification.md)。
+4. 记录最终 `TrimUs` 到 [`verification.md`](verification.md)。
 
 ### 8.2 声呐舵机（两车 ch1）
 
-- 逻辑角 `0..180`，**90° = 车头正前**；按车在 `config.go` 通过 `AppSpec.SonarServoTrimNs` 配置中位微调（线性平移 `AngleToPulseNs(angle) + TrimNs` 并夹紧在 `0.5–2.5ms`，当前实车标定 `+50µs` 使 `90° = 1550µs`）。
+- 逻辑角 `0..180`，**90° = 车头正前**；按车在 `config.go` 通过 `Config.SonarServo`（`ServoConfig{TrimUs: 50}`）配置中位微调（经 `control.AnglePulseUs` 线性平移 `AngleToPulseUs(angle) + TrimUs` 并夹紧在 `500–2500µs`，当前实车标定 `+50µs` 使 `90° = 1550µs`）。
 - Manual（`MODE_RC`）：右摇杆水平轴 `RX` 控制声呐水平扫角 `(100-RX)*180/200`（左推看左 `180°`、居中 `90°`、右推看右 `0°`，与 `avoidScanAngles` 坐标系一致），`±90` 对应约 `171°..9°`；`RY` 留空为安全 no-op。
 - Line：保持 90°。
 - Auto（AkeMan）：扫描角 `[180,135,45,0]`（左 90/左 45/右 45/右 90）；

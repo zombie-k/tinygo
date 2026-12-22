@@ -41,10 +41,10 @@ func updateLink(st *State, in Inputs, cfg Config, caps Caps) DriveFrame {
 
 	// 实时更新超声滞回锁存状态与障碍标志，保证即使静止时 FLAG_OBSTACLE 也与传感器真实一致。
 	sonarBlocked := false
-	if cfg.ObstacleDistThresholdMM > 0 && in.SonarValid && in.SonarMM >= 0 {
-		if in.SonarMM < cfg.ObstacleDistThresholdMM {
+	if cfg.Avoid.ObstacleDistThresholdMM > 0 && in.SonarValid && in.SonarMM >= 0 {
+		if in.SonarMM < cfg.Avoid.ObstacleDistThresholdMM {
 			st.OffboardObstacleLatched = true
-		} else if st.OffboardObstacleLatched && in.SonarMM >= cfg.ObstacleDistThresholdMM+offboardObstacleHysteresisMM {
+		} else if st.OffboardObstacleLatched && in.SonarMM >= cfg.Avoid.ObstacleDistThresholdMM+offboardObstacleHysteresisMM {
 			st.OffboardObstacleLatched = false
 		}
 		sonarBlocked = st.OffboardObstacleLatched

@@ -16,10 +16,10 @@ func cfg() control.Config {
 			control.CAP_STEER_SERVO | control.CAP_GIMBAL |
 			control.CAP_IMU | control.CAP_ENCODERS | control.CAP_SONAR_SERVO,
 		DefaultSteer: control.STEER_ACKERMANN,
-		Servo: control.ServoConfig{
-			MinPulseNs: 500_000,
-			MidPulseNs: 1_500_000,
-			MaxPulseNs: 2_500_000,
+		SteerServo: control.ServoConfig{
+			MinPulseUs: 500,
+			MidPulseUs: 1500,
+			MaxPulseUs: 2500,
 		},
 	}
 }
@@ -29,7 +29,7 @@ func bareCfg() control.Config {
 	c := cfg()
 	c.Caps &^= control.CAP_STEER_SERVO | control.CAP_GIMBAL | control.CAP_IMU
 	c.DefaultSteer = control.STEER_ARCADE
-	c.Servo = control.ServoConfig{}
+	c.SteerServo = control.ServoConfig{}
 	return c
 }
 
@@ -285,7 +285,7 @@ func TestActuatorTuningWhileArmedAllowed(t *testing.T) {
 	}
 }
 
-// 验证未武装时四类执行器命令都生成正确动作，重点是脉宽 1500µs→1_500_000ns。
+// 验证未武装时四类执行器命令都生成正确动作，脉宽保持 µs 直通（1500µs）。
 func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	st := control.NewState(cfg())
 	h := NewHandler()
@@ -300,7 +300,7 @@ func TestActuatorActionsWhileDisarmed(t *testing.T) {
 	}
 	want := []Action{
 		{Kind: ACTION_STEERING_ANGLE, A: 45},
-		{Kind: ACTION_STEERING_PULSE, A: 1_500_000}, // 线上 1500 µs，动作内为 ns
+		{Kind: ACTION_STEERING_PULSE, A: 1500}, // 线上与动作统一为 µs
 		{Kind: ACTION_STEERING_CENTER},
 		{Kind: ACTION_SONAR_ANGLE, A: 60},
 	}
@@ -1152,8 +1152,8 @@ func TestHandleBatchWithStopIntoPreservesAll4Replies(t *testing.T) {
 	}
 }
 
-// 验证 Steering.SetPulse 把线上 µs 夹到 cfg.Servo 端点对应的 µs 范围：
-// 3000µs→2500µs 上限、100µs→500µs 下限，Action.A 始终为 ns。
+// 验证 Steering.SetPulse 把线上 µs 夹到 cfg.SteerServo 端点对应的 µs 范围：
+// 3000µs→2500µs 上限、100µs→500µs 下限，Action.A 保持 µs。
 func TestSteeringPulseClampsToServoRange(t *testing.T) {
 	c := cfg()
 	st := control.NewState(c)
@@ -1166,9 +1166,9 @@ func TestSteeringPulseClampsToServoRange(t *testing.T) {
 		wantResult(t, b, i, protocol.RESULT_OK)
 	}
 	want := []Action{
-		{Kind: ACTION_STEERING_PULSE, A: 2_500_000},
-		{Kind: ACTION_STEERING_PULSE, A: 500_000},
-		{Kind: ACTION_STEERING_PULSE, A: 2_500_000},
+		{Kind: ACTION_STEERING_PULSE, A: 2500},
+		{Kind: ACTION_STEERING_PULSE, A: 500},
+		{Kind: ACTION_STEERING_PULSE, A: 2500},
 	}
 	if b.ActionN != len(want) {
 		t.Fatalf("ActionN = %d, want %d", b.ActionN, len(want))
@@ -1180,7 +1180,7 @@ func TestSteeringPulseClampsToServoRange(t *testing.T) {
 	}
 }
 
-// 验证 Sonar.SetPulse 夹到扫描舵机 500–2500µs，且不套用转向舵机 cfg.Servo 端点。
+// 验证 Sonar.SetPulse 夹到 cfg.SonarServo（零值归一化为 500–2500µs），且不套用转向舵机 cfg.SteerServo 端点。
 func TestSonarPulseClampsToScanServoRange(t *testing.T) {
 	c := bareCfg()
 	c.Caps |= control.CAP_SONAR_SERVO
@@ -1194,9 +1194,9 @@ func TestSonarPulseClampsToScanServoRange(t *testing.T) {
 		wantResult(t, b, i, protocol.RESULT_OK)
 	}
 	want := []Action{
-		{Kind: ACTION_SONAR_PULSE, A: 1_500_000},
-		{Kind: ACTION_SONAR_PULSE, A: 2_500_000},
-		{Kind: ACTION_SONAR_PULSE, A: 500_000},
+		{Kind: ACTION_SONAR_PULSE, A: 1500},
+		{Kind: ACTION_SONAR_PULSE, A: 2500},
+		{Kind: ACTION_SONAR_PULSE, A: 500},
 	}
 	if b.ActionN != len(want) {
 		t.Fatalf("ActionN = %d, want %d", b.ActionN, len(want))
@@ -1429,8 +1429,8 @@ func TestSetHeadingPICommand(t *testing.T) {
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_HEADING_PI, 1, 0x00, 0xB4, 0x00, 0x19, 0x00, 0x64),
 	}, &st, c, 0)
 	wantResult(t, b, 0, protocol.RESULT_OK)
-	if st.HeadingKp != 180 || st.HeadingKi != 25 || st.HeadingDeadband != 100 {
-		t.Fatalf("heading PI = (%d,%d,%d), want (180,25,100)", st.HeadingKp, st.HeadingKi, st.HeadingDeadband)
+	if st.Heading.Kp != 180 || st.Heading.Ki != 25 || st.Heading.DeadbandCentiDeg != 100 {
+		t.Fatalf("heading PI = (%d,%d,%d), want (180,25,100)", st.Heading.Kp, st.Heading.Ki, st.Heading.DeadbandCentiDeg)
 	}
 }
 
@@ -1513,7 +1513,7 @@ func TestSteeringAndGimbalStrictSeparation(t *testing.T) {
 	arCfg := cfg()
 	arCfg.Caps &^= control.CAP_STEER_SERVO
 	arCfg.DefaultSteer = control.STEER_ARCADE
-	arCfg.Servo = control.ServoConfig{}
+	arCfg.SteerServo = control.ServoConfig{}
 	stAr := control.NewState(arCfg)
 	b = NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DEV_STEERING, protocol.CMD_STEERING_ANGLE, 10, 45),

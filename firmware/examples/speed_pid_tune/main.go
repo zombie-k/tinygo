@@ -256,19 +256,18 @@ func trial(disp *oled.Device, led machine.Pin, m *motor.TB6612, encL, encR *enco
 
 func baseSpeedCfg(signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32) control.SpeedConfig {
 	return control.SpeedConfig{
-		Enabled:         true,
-		MaxPulsesL:      maxL,
-		MaxPulsesR:      maxR,
-		EncoderSignL:    signL,
-		EncoderSignR:    signR,
-		MinPWM:          minPWM,
-		Kp:              kp,
-		Ki:              ki,
-		Kd:              0,
-		SlewLimit:       100, // 调参时放开斜率，避免盖住增益差异
-		StallPWM:        90,
-		StallCycles:     40, // 架起时放宽，减少误锁
-		ControlPeriodMs: periodMs,
+		Enabled:      true,
+		MaxPulsesL:   maxL,
+		MaxPulsesR:   maxR,
+		EncoderSignL: signL,
+		EncoderSignR: signR,
+		MinPWM:       minPWM,
+		Kp:           kp,
+		Ki:           ki,
+		Kd:           0,
+		SlewLimit:    100, // 调参时放开斜率，避免盖住增益差异
+		StallPWM:     90,
+		StallCycles:  40, // 架起时放宽，减少误锁
 	}
 }
 
@@ -374,7 +373,6 @@ func printConfig(signL, signR int8, maxL, maxR int32, minPWM int16, kp, ki int32
 	demo.WriteLine("  SlewLimit:       30,")
 	demo.WriteLine("  StallPWM:        60,")
 	demo.WriteLine("  StallCycles:     20,")
-	demo.WriteLine("  ControlPeriodMs: 50,")
 	demo.WriteLine("},")
 	demo.WriteLine("----- end -----")
 }

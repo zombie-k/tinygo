@@ -21,33 +21,29 @@ import (
 	"tinygo.org/x/drivers/pca9685"
 )
 
-// cachedServo 封装单路云台舵机的 I2C1 抢占写入与角度缓存去重；
-// OLED DMA 忙（EnterControl 返回 false）时直接跳过且不更新缓存，留待下一拍重试。
-type cachedServo struct {
+// servoChan 是单路 PCA9685 舵机的扁平 6B 写原语（I2C1 抢占仲裁 + µs 脉宽缓存去重）。
+// OLED DMA 忙（EnterControl 返回 false）或未初始化时直接跳过且不更新 set/lastUs，留待下一拍补写。
+type servoChan struct {
 	ch     uint8
-	cached bool
-	last   int
+	set    bool
+	lastUs uint16
 }
 
-func (s *cachedServo) setAngle(servos *servo.Controller, angle int) {
+func (s *servoChan) writePulse(servos *servo.Controller, us uint16) bool {
 	if servos == nil {
-		return
+		return false
 	}
-	if angle < 0 {
-		angle = 0
-	} else if angle > 180 {
-		angle = 180
-	}
-	if s.cached && angle == s.last {
-		return
+	if s.set && us == s.lastUs {
+		return false
 	}
 	if !i2cbus.EnterControl() {
-		return
+		return false
 	}
-	servos.SetAngle(s.ch, angle)
+	servos.SetPulse(s.ch, us)
 	i2cbus.LeaveControl()
-	s.last = angle
-	s.cached = true
+	s.lastUs = us
+	s.set = true
+	return true
 }
 
 // Peripherals 聚合双车固件共用的外设句柄与运行态快照（静态嵌入 App，零堆分配）。
@@ -72,17 +68,16 @@ type Peripherals struct {
 	yawCentiDeg int32   // 最近一次从 IMU 读出的偏航角缓存（单位 0.01°）
 
 	// 阿克曼前轮转向舵机缓存（PCA9685 ch0，仅 CAP_STEER_SERVO 生效）
-	lastSteerPulse   int32 // 最近一次实际写入 PCA9685 ch0 的转向脉宽（ns），用于去重避免无意义 I2C 写入
-	steerPulseSet    bool  // lastSteerPulse 是否已初始化
-	hostSteerPulseNs int32 // 上位机下发的持久转向脉宽覆盖值（ns）
-	hostSteerActive  bool  // 是否处于上位机转向舵机覆盖态（安全边沿或回中时自动清除）
+	steerCh          servoChan // ch0 转向舵机写缓存（µs）
+	hostSteerPulseUs uint16    // 上位机下发的持久转向脉宽覆盖值（µs）
+	hostSteerActive  bool      // 是否处于上位机转向舵机覆盖态（安全边沿或回中时自动清除）
 
 	// 二维相机云台缓存（PCA9685 ch2 Yaw / ch3 Pitch，仅 CAP_GIMBAL 生效）
-	pitchServo cachedServo // 云台俯仰轴写缓存（ch3）
-	yawServo   cachedServo // 云台水平轴写缓存（ch2）
+	pitchCh servoChan // 云台俯仰轴写缓存（ch3，µs）
+	yawCh   servoChan // 云台水平轴写缓存（ch2，µs）
 
-	hostSonarPulseNs int32 // 上位机下发的持久声呐脉宽覆盖值（ns）
-	hostSonarActive  bool  // 是否处于上位机声呐舵机覆盖态（角度/脉宽统一转脉宽）
+	hostSonarPulseUs uint16 // 上位机下发的持久声呐脉宽覆盖值（µs）
+	hostSonarActive  bool   // 是否处于上位机声呐舵机覆盖态（角度/脉宽统一转脉宽 µs）
 
 	LastInputs control.Inputs     // 本拍采集的传感器快照（供遥测与 OLED 复用）
 	LastFrame  control.DriveFrame // 本拍控制层输出的驾驶帧（供遥测与 OLED 展示）
@@ -101,7 +96,7 @@ func (p *Peripherals) Setup(caps control.Caps, spec *AppSpec, st *control.State)
 	}
 	p.setupSonarPS2PCA(caps&control.CAP_SONAR_SERVO != 0, caps&control.CAP_IR != 0, spec)
 	if caps&control.CAP_STEER_SERVO != 0 {
-		p.setSteering(spec.Pins.SteerServoChan, control.TurnPulseNs(0, spec.Config.Servo))
+		p.setupSteer(spec)
 	}
 	if caps&control.CAP_SONAR_SERVO != 0 {
 		p.SonarSrv.Set(p.Servos, &p.SonarFlt, control.SONAR_CENTER_DEG, 0)
@@ -156,8 +151,8 @@ func (p *Peripherals) setupEncoders(spec *AppSpec) {
 //go:noinline
 func (p *Peripherals) setupSonarPS2PCA(hasSonarPWM, hasIR bool, spec *AppSpec) {
 	pins := spec.Pins
-	p.SonarFlt.MaxGapMs = spec.Config.SonarValidWindowMs
-	p.SonarSrv.Init(pins.SonarServoChan, hasSonarPWM, spec.SonarServoTrimNs)
+	p.SonarFlt.MaxGapMs = spec.Config.Avoid.SonarValidWindowMs
+	p.SonarSrv.Init(pins.SonarServoChan, hasSonarPWM, spec.Config.SonarServo)
 
 	sonar.Register(pins.Trig, pins.Echo)
 	sonar.EnableIRQ()
@@ -190,12 +185,18 @@ func (p *Peripherals) setupIMU(spec *AppSpec) {
 }
 
 //go:noinline
+func (p *Peripherals) setupSteer(spec *AppSpec) {
+	p.steerCh = servoChan{ch: spec.Pins.SteerServoChan}
+	p.steerCh.writePulse(p.Servos, control.TurnPulseUs(0, spec.Config.SteerServo))
+}
+
+//go:noinline
 func (p *Peripherals) setupGimbal(spec *AppSpec, st *control.State) {
-	p.pitchServo = cachedServo{ch: spec.Pins.GimbalPitchChan}
-	p.yawServo = cachedServo{ch: spec.Pins.GimbalYawChan}
-	pOut, yOut := st.Gimbal.Step(spec.Config.Gimbal)
-	p.pitchServo.setAngle(p.Servos, pOut)
-	p.yawServo.setAngle(p.Servos, yOut)
+	p.pitchCh = servoChan{ch: spec.Pins.GimbalPitchChan}
+	p.yawCh = servoChan{ch: spec.Pins.GimbalYawChan}
+	pUs, yUs := st.Gimbal.Step(spec.Config.Gimbal)
+	p.pitchCh.writePulse(p.Servos, pUs)
+	p.yawCh.writePulse(p.Servos, yUs)
 }
 
 //go:noinline
@@ -205,15 +206,16 @@ func (p *Peripherals) setupOLED(spec *AppSpec) {
 	p.Disp.Init(d, drawIntervalMs, flushIntervalMs)
 }
 
-// ReadInputs 按 10ms 主节拍分频采集全部启用的传感器输入。
-func (p *Peripherals) ReadInputs(caps control.Caps, spec *AppSpec, tick uint32, nowMs int64) control.Inputs {
-	var in control.Inputs
-	in.NowMs = nowMs
+// ReadInputs 按 10ms 主节拍分频采集全部启用的传感器输入，直接写入 p.LastInputs（零栈拷贝）。
+func (p *Peripherals) ReadInputs(caps control.Caps, spec *AppSpec, tick uint32, nowMs int64) {
+	in := &p.LastInputs
+	*in = control.Inputs{NowMs: nowMs}
 
 	if tick%sonarTriggerTicks == 0 {
-		p.SonarSrv.Poll(&p.SonarFlt, nowMs)
+		muted := caps&control.CAP_SONAR_SERVO != 0 && p.SonarSrv.Muted(nowMs)
+		p.pollSonar(nowMs, muted)
 	}
-	in.SonarMM, in.SonarValid = p.SonarFlt.Reading(nowMs, spec.Config.SonarValidWindowMs)
+	in.SonarMM, in.SonarValid = p.SonarFlt.Reading(nowMs, spec.Config.Avoid.SonarValidWindowMs)
 
 	p.PS2.Pressed = 0
 	if tick%ps2ReadTicks == 0 {
@@ -221,7 +223,7 @@ func (p *Peripherals) ReadInputs(caps control.Caps, spec *AppSpec, tick uint32, 
 	}
 
 	if caps&control.CAP_LINE != 0 {
-		p.readLine(&in)
+		p.readLine(in)
 	}
 	if caps&control.CAP_IR != 0 {
 		if tick%irReadTicks == 0 {
@@ -232,19 +234,27 @@ func (p *Peripherals) ReadInputs(caps control.Caps, spec *AppSpec, tick uint32, 
 		in.IRRight = p.irRight
 	}
 	if caps&control.CAP_IMU != 0 {
-		p.readMPU(tick, &in)
+		p.readMPU(tick, in)
 	}
 	if caps&control.CAP_ENCODERS != 0 {
-		p.readEncoders(tick, &in)
+		p.readEncoders(tick, in)
 	} else {
 		// 无编码器开环变体：每 10ms 推进开环斜坡，降低航向保持纠偏滞后。
 		in.EncValid = true
 	}
 
 	in.PS2 = p.PS2.Input(tick%ps2ReadTicks == 0)
+}
 
-	p.LastInputs = in
-	return in
+// pollSonar 独立读取 HC-SR04 超声波回波并在非静音窗推进三点中值滤波与新一轮 Trigger。
+func (p *Peripherals) pollSonar(nowMs int64, muted bool) {
+	mm := sonar.TryRead()
+	if !muted {
+		if mm >= 0 {
+			p.SonarFlt.Push(mm, nowMs)
+		}
+		sonar.Trigger()
+	}
 }
 
 //go:noinline
@@ -279,8 +289,8 @@ func (p *Peripherals) readEncoders(tick uint32, in *control.Inputs) {
 		in.EncValid = p.Enc.Read(int32(encoderReadTicks * 10))
 	}
 	in.EncDeltaL, in.EncDeltaR = p.Enc.DeltaL, p.Enc.DeltaR
-	in.EncLeft = int32(p.Enc.CPSL)
-	in.EncRight = int32(p.Enc.CPSR)
+	in.EncCPSL = int32(p.Enc.CPSL)
+	in.EncCPSR = int32(p.Enc.CPSR)
 }
 
 // ClearHostOverrides 清除上位机持久舵机/云台覆盖并回中云台。
@@ -306,7 +316,7 @@ func (p *Peripherals) ApplyDrive(caps control.Caps, spec *AppSpec, st *control.S
 	}
 	if caps&control.CAP_SONAR_SERVO != 0 {
 		if p.hostSonarActive {
-			p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, p.hostSonarPulseNs, p.LastInputs.NowMs)
+			p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, p.hostSonarPulseUs, p.LastInputs.NowMs)
 		} else if f.SonarAngle >= 0 {
 			p.SonarSrv.Set(p.Servos, &p.SonarFlt, f.SonarAngle, p.LastInputs.NowMs)
 		}
@@ -318,63 +328,49 @@ func (p *Peripherals) ApplyDrive(caps control.Caps, spec *AppSpec, st *control.S
 
 //go:noinline
 func (p *Peripherals) applySteer(spec *AppSpec, f control.DriveFrame) {
-	steer := control.TurnPulseNs(f.Steering, spec.Config.Servo)
+	steer := control.TurnPulseUs(f.Steering, spec.Config.SteerServo)
 	if p.hostSteerActive {
-		steer = p.hostSteerPulseNs
+		steer = p.hostSteerPulseUs
 	}
-	p.setSteering(spec.Pins.SteerServoChan, steer)
+	p.steerCh.writePulse(p.Servos, steer)
 }
 
 //go:noinline
 func (p *Peripherals) applyGimbal(f control.DriveFrame) {
-	if f.GimbalPitch >= 0 {
-		p.pitchServo.setAngle(p.Servos, int(f.GimbalPitch))
+	if f.GimbalPitchUs > 0 {
+		p.pitchCh.writePulse(p.Servos, f.GimbalPitchUs)
 	}
-	if f.GimbalYaw >= 0 {
-		p.yawServo.setAngle(p.Servos, int(f.GimbalYaw))
+	if f.GimbalYawUs > 0 {
+		p.yawCh.writePulse(p.Servos, f.GimbalYawUs)
 	}
 }
 
 // ApplyAction 执行上位机延迟硬件动作：ch0 转向、ch1 声呐、ch2/ch3 云台严格分离，互不覆盖。
-func (p *Peripherals) ApplyAction(caps control.Caps, spec *AppSpec, st *control.State, a comm.Action) {
+func (p *Peripherals) ApplyAction(caps control.Caps, spec *AppSpec, st *control.State, a *comm.Action) {
 	switch a.Kind {
-	case comm.ACTION_STEERING_ANGLE:
+	case comm.ACTION_STEERING_ANGLE, comm.ACTION_STEERING_PULSE, comm.ACTION_STEERING_CENTER:
 		if caps&control.CAP_STEER_SERVO != 0 {
-			turn := control.Clamp100((a.A - 90) * 100 / 90)
-			pulse := control.TurnPulseNs(turn, spec.Config.Servo)
-			p.hostSteerPulseNs = pulse
-			p.hostSteerActive = true
-			p.setSteering(spec.Pins.SteerServoChan, pulse)
-		}
-	case comm.ACTION_STEERING_PULSE:
-		if caps&control.CAP_STEER_SERVO != 0 {
-			pulse := clampInt32(a.A, spec.Config.Servo.MinPulseNs, spec.Config.Servo.MaxPulseNs)
-			p.hostSteerPulseNs = pulse
-			p.hostSteerActive = true
-			p.setSteering(spec.Pins.SteerServoChan, pulse)
-		}
-	case comm.ACTION_STEERING_CENTER:
-		if caps&control.CAP_STEER_SERVO != 0 {
-			p.hostSteerActive = false
-			p.setSteering(spec.Pins.SteerServoChan, control.TurnPulseNs(0, spec.Config.Servo))
+			p.applySteerAction(spec, a)
 		}
 	case comm.ACTION_GIMBAL_ANGLE:
 		if caps&control.CAP_GIMBAL != 0 {
-			st.Gimbal.SetTargetPitch(int(a.A), spec.Config.Gimbal)
-			st.Gimbal.SetTargetYaw(int(a.B), spec.Config.Gimbal)
+			st.Gimbal.SetTargetPitch(int16(a.A), spec.Config.Gimbal)
+			st.Gimbal.SetTargetYaw(int16(a.B), spec.Config.Gimbal)
 		}
 	case comm.ACTION_SONAR_ANGLE:
 		if caps&control.CAP_SONAR_SERVO != 0 {
-			pulse := p.SonarSrv.AngleToPulseNs(int16(a.A))
-			p.hostSonarPulseNs = pulse
+			pulse := control.AnglePulseUs(int16(a.A), spec.Config.SonarServo)
+			p.hostSonarPulseUs = pulse
 			p.hostSonarActive = true
 			p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, pulse, p.LastInputs.NowMs)
 		}
 	case comm.ACTION_SONAR_PULSE:
 		if caps&control.CAP_SONAR_SERVO != 0 {
-			p.hostSonarPulseNs = a.A
+			lo, hi := spec.Config.SonarServo.Bounds()
+			pulse := clampUint16(a.A, lo, hi)
+			p.hostSonarPulseUs = pulse
 			p.hostSonarActive = true
-			p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, a.A, p.LastInputs.NowMs)
+			p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, pulse, p.LastInputs.NowMs)
 		}
 	case comm.ACTION_RESET_YAW:
 		if caps&control.CAP_IMU != 0 {
@@ -386,21 +382,25 @@ func (p *Peripherals) ApplyAction(caps control.Caps, spec *AppSpec, st *control.
 	}
 }
 
-// setSteering 通过高优先级 I2C1 仲裁向转向舵机写入脉宽（ns）；相同脉宽自动去重跳过。
-func (p *Peripherals) setSteering(channel uint8, pulseNs int32) {
-	if p.Servos == nil {
-		return
+//go:noinline
+func (p *Peripherals) applySteerAction(spec *AppSpec, a *comm.Action) {
+	switch a.Kind {
+	case comm.ACTION_STEERING_ANGLE:
+		turn := control.Clamp100((a.A - 90) * 100 / 90)
+		pulse := control.TurnPulseUs(turn, spec.Config.SteerServo)
+		p.hostSteerPulseUs = pulse
+		p.hostSteerActive = true
+		p.steerCh.writePulse(p.Servos, pulse)
+	case comm.ACTION_STEERING_PULSE:
+		lo, hi := spec.Config.SteerServo.Bounds()
+		pulse := clampUint16(a.A, lo, hi)
+		p.hostSteerPulseUs = pulse
+		p.hostSteerActive = true
+		p.steerCh.writePulse(p.Servos, pulse)
+	case comm.ACTION_STEERING_CENTER:
+		p.hostSteerActive = false
+		p.steerCh.writePulse(p.Servos, control.TurnPulseUs(0, spec.Config.SteerServo))
 	}
-	if p.steerPulseSet && pulseNs == p.lastSteerPulse {
-		return
-	}
-	if !i2cbus.EnterControl() {
-		return
-	}
-	p.Servos.SetPulse(channel, pulseNs)
-	i2cbus.LeaveControl()
-	p.lastSteerPulse = pulseNs
-	p.steerPulseSet = true
 }
 
 // SendTelemetry 打包并发送 24B 标准遥测帧。
@@ -416,8 +416,8 @@ func (p *Peripherals) SendTelemetry(caps control.Caps, spec *AppSpec, st *contro
 		snap.HasGimbalYaw = true
 	} else if caps&control.CAP_STEER_SERVO != 0 {
 		snap.PitchDeg = 90
-		if p.steerPulseSet {
-			snap.PitchDeg = uint8(servo.PulseNsToAngle(p.lastSteerPulse))
+		if p.steerCh.set {
+			snap.PitchDeg = control.PulseToSteerAngle(p.steerCh.lastUs, spec.Config.SteerServo)
 		}
 	}
 	var cpsL, cpsR int16
@@ -429,22 +429,22 @@ func (p *Peripherals) SendTelemetry(caps control.Caps, spec *AppSpec, st *contro
 
 //go:noinline
 func (p *Peripherals) sendTelemetryFrame(spec *AppSpec, st *control.State, seq uint8, cpsL, cpsR int16, snap ServoSnapshot) {
-	obs := ObstacleDetected(p.LastFrame, p.LastInputs, spec.Config.ObstacleDistThresholdMM)
+	obs := ObstacleDetected(p.LastFrame, p.LastInputs, spec.Config.Avoid.ObstacleDistThresholdMM)
 	t := BuildTelemetry(st, p.LastInputs, p.LastFrame, cpsL, cpsR, obs, snap)
 	WriteFrame(spec.Pins.UART, protocol.EncodeTelemetry(t, seq))
 }
 
-func clampInt32(v, lo, hi int32) int32 {
-	if v < lo {
+func clampUint16(v int32, lo, hi uint16) uint16 {
+	if v < int32(lo) {
 		return lo
 	}
-	if v > hi {
+	if v > int32(hi) {
 		return hi
 	}
-	return v
+	return uint16(v)
 }
 
-func clampAngleU8(v int) uint8 {
+func clampAngleU8(v int16) uint8 {
 	if v < 0 {
 		return 0
 	}

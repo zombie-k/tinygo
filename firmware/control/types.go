@@ -88,14 +88,55 @@ const (
 	FAILSAFE_STALL FailsafeReason = protocol.FAILSAFE_STALL
 )
 
-// ServoConfig 保存转向舵机的脉宽标定，单位全部为 ns。
-// MinPulseNs/MaxPulseNs 是机械端点，MidPulseNs 是中位，TrimNs 只平移中位
-// （中位 = MidPulseNs + TrimNs），不改变两端点。
+// ServoConfig 是单路 PCA9685 舵机的微秒级标定原语（ARM32 上 10B，align=2）。
+// 零值安全约定：MinPulseUs==0 视为 500，MidPulseUs==0 视为 1500，MaxPulseUs==0 视为 2500。
+// 转向（TurnPulseUs）将 Min/Max 视为物理硬端点且 Invert 在插值前取反输入；
+// 声呐/云台（AnglePulseUs）先逻辑域叠加 TrimUs 并夹紧 [Min, Max]，再按 Invert 镜像 3000-us。
 type ServoConfig struct {
-	MinPulseNs int32 // 左端点脉宽（ns）
-	MidPulseNs int32 // 中位脉宽（ns）
-	MaxPulseNs int32 // 右端点脉宽（ns）
-	TrimNs     int32 // 中位微调（ns）
+	MinPulseUs uint16 // 最小限位脉宽（µs）；转向为物理左端点，声呐/云台为逻辑软下限
+	MidPulseUs uint16 // 中位/回中脉宽（µs）
+	MaxPulseUs uint16 // 最大限位脉宽（µs）；转向为物理右端点，声呐/云台为逻辑软上限
+	TrimUs     int16  // 机械中位微调（µs）
+	Invert     bool   // 反装标志
+}
+
+// HeadingHoldConfig 是 AutoAvoid Idle 巡航阶段 IMU 航向保持的 PID 参数（ARM32 20B）。
+// Kp <= 0 时关闭，保持开环直通兼容。
+type HeadingHoldConfig struct {
+	Kp               int32 // 比例增益：turn = err_centideg * Kp / 10000
+	Ki               int32 // 积分增益：自动吸收左右电机固有转速差（0=纯比例）
+	Kd               int32 // 微分阻尼增益（基于实测偏航角速度）：dTerm = -yawRate_cdeg_s * Kd / 100000
+	DeadbandCentiDeg int32 // 航向死区（0.01°），如 150 = 1.5°
+	MaxTurn          int16 // 航向纠偏最大转向量（且不超过当前巡航油门）
+}
+
+// AvoidConfig 是自动避障 FSM 与巡航航向保持的标定参数。
+type AvoidConfig struct {
+	ObstacleDistThresholdMM int32 // 避障触发距离阈值（mm），等于阈值仍可通行
+	SonarValidWindowMs      int64 // 声呐读数有效期（ms），由调用方判定
+	ScanSettleMs            int64 // 扫描舵机到位后的稳定时间（ms）
+	CooldownMs              int64 // 避障结束后的冷却（ms）
+	Prefer45HysteresisMM    int32 // 90° 扇区优先时允许 45° 落后的容差（mm）
+	TankTurnSpeedPct        int16 // 避障原地差速转向轮速幅值
+	Turn45TimeoutMs         int64 // 45° 转向时间兜底（ms）
+	Turn90TimeoutMs         int64 // 90° 转向时间兜底（ms）
+	Turn180TimeoutMs        int64 // 180° 转向时间兜底（ms）
+	TurnToleranceCentiDeg   int32 // 到达判据容差（0.01°）
+	// YawSign 对齐 yaw 与转向方向（+1/-1；0 关闭 yaw 判据）。
+	// 注：板级安装极性唯一真相源为 apprun.AppSpec.IMUYawSign；此处保持 +1（或 0 禁用 / 单测开关）。
+	YawSign int32
+	Heading HeadingHoldConfig // AutoAvoid Idle 巡航 IMU 航向保持标定
+}
+
+// LineConfig 是五路红外循迹的 PID 与丢线策略配置。
+type LineConfig struct {
+	Kp          int32          // 循迹 PID 比例增益，×1000
+	Ki          int32          // 积分增益，×1000
+	Kd          int32          // 微分增益，×1000
+	MaxIntegral int32          // 积分项绝对值限幅
+	LostMs      int64          // 丢线后允许搜索的时长（ms）
+	LostPolicy  LostLinePolicy // 丢线后策略
+	Order       LineOrder      // Tracking1 在五路阵列中的物理位置
 }
 
 // Config 是每辆车的调参集合，由各固件 config.go 提供；control 包不猜默认值。
@@ -106,39 +147,15 @@ type Config struct {
 	Caps         Caps          // 编译期外设与模式能力位掩码
 	DefaultSteer SteerStrategy // 上电默认底盘转向策略（STEER_ACKERMANN 仅 CAP_STEER_SERVO 合法）
 
-	MaxLevel        int16 // 手动/循迹/巡航的最大速度档 [0,100]
-	SteeringGainPct int16 // 手动转向增益百分比
-	Servo           ServoConfig
-	Gimbal          GimbalConfig // 二维云台机械限位、中位微调与平滑速率（非云台车为零值）
+	MaxLevel        int16        // 手动/循迹/巡航的最大速度档 [0,100]
+	SteeringGainPct int16        // 手动转向增益百分比
+	SteerServo      ServoConfig  // ch0 前轮转向舵机标定（µs）
+	SonarServo      ServoConfig  // ch1 声呐扫描舵机标定（µs，含 TrimUs 微调）
+	Gimbal          GimbalConfig // ch2/ch3 二维云台机械限位、中位微调与平滑速率（非云台车为零值）
 	IRThrottleLimit int16        // IR 触发时的前进限速 [0,100]
 
-	ObstacleDistThresholdMM   int32 // 避障触发距离阈值（mm），等于阈值仍可通行
-	SonarValidWindowMs        int64 // 声呐读数有效期（ms），由调用方判定
-	ScanSettleMs              int64 // 扫描舵机到位后的稳定时间（ms）
-	AvoidCooldownMs           int64 // 避障结束后的冷却（ms）
-	AvoidPrefer45HysteresisMM int32 // 90° 扇区优先时允许 45° 落后的容差（mm）
-	TankTurnSpeedPct          int16 // 避障原地差速转向轮速幅值
-	Turn45TimeoutMs           int64 // 45° 转向时间兜底（ms）
-	Turn90TimeoutMs           int64 // 90° 转向时间兜底（ms）
-	Turn180TimeoutMs          int64 // 180° 转向时间兜底（ms）
-	TurnToleranceCentiDeg     int32 // 到达判据容差（0.01°）
-	YawSign                   int32 // +1/-1 对齐 yaw 与转向方向；0 关闭 yaw 判据
-
-	// 直行航向保持（AutoAvoid 模式 Idle 巡航时用 IMU 修正无编码器左右轮转速差）。
-	// HeadingHoldKp <= 0 时关闭，保持开环直通兼容。
-	HeadingHoldKp               int32 // 比例增益：turn = err_centideg * Kp / 10000
-	HeadingHoldKi               int32 // 积分增益：自动吸收左右电机固有转速差（0=纯比例）
-	HeadingHoldKd               int32 // 微分阻尼增益（基于实测偏航角速度）：dTerm = -yawRate_cdeg_s * Kd / 100000
-	HeadingHoldDeadbandCentiDeg int32 // 航向死区（0.01°），如 150 = 1.5°
-	HeadingHoldMaxTurn          int16 // 航向纠偏最大转向量（且不超过当前巡航油门）
-
-	LineKp          int32 // 循迹 PID 比例增益，×1000
-	LineKi          int32 // 积分增益，×1000
-	LineKd          int32 // 微分增益，×1000
-	LineMaxIntegral int32 // 积分项绝对值限幅
-	LineLostMs      int64 // 丢线后允许搜索的时长（ms）
-	LostLinePolicy  LostLinePolicy
-	LineOrder       LineOrder
+	Avoid AvoidConfig // 自动避障 FSM 与巡航航向保持标定
+	Line  LineConfig  // 五路红外循迹 PID 与丢线策略标定
 
 	// Speed 是编码器闭环速度环的标定。零值关闭闭环（Enabled=false），
 	// 其余量在 NewSpeedState 中归一化；两车 config.go 显式给出标定值。
@@ -201,8 +218,8 @@ type Inputs struct {
 	SonarValid    bool    // 声呐读数是否在有效窗口内
 	YawCentiDeg   int32   // 偏航角（0.01°）
 	IMUOK         bool    // IMU 数据是否有效
-	EncLeft       int32   // 左编码器速度（counts/s，遥测/显示用）
-	EncRight      int32   // 右编码器速度（counts/s，遥测/显示用）
+	EncCPSL       int32   // 左编码器速度（counts/s，遥测/显示用）
+	EncCPSR       int32   // 右编码器速度（counts/s，遥测/显示用）
 	// EncDeltaL/R 是最近一个 50ms 速度环周期的原始正交增量（4 倍频边沿数），
 	// 供闭环速度环使用；EncoderSign 在控制层统一修正方向。
 	EncDeltaL int32
@@ -239,18 +256,18 @@ const (
 // Throttle/Turn 是驾驶意图；Left/Right 是最终轮速目标；PWML/PWMR 是速度环
 // 处理后的电机占空比，硬件层只按 PWM 驱动 TB6612。
 type DriveFrame struct {
-	Mode        Mode       // 本 tick 生效的模式
-	Throttle    int16      // 油门意图 [-100,100]
-	Turn        int16      // 转向意图 [-100,100]
-	Left        int16      // 左轮速度目标 [-100,100]
-	Right       int16      // 右轮速度目标 [-100,100]
-	PWML        int16      // 左轮最终 PWM [-100,100]；闭环关闭时等于 Left
-	PWMR        int16      // 右轮最终 PWM [-100,100]；闭环关闭时等于 Right
-	Steering    int16      // 转向舵机指令 [-100,100]
-	SonarAngle  int16      // 声呐舵机角度 [0,180]；-1 表示保持不动（仅 Offboard）
-	GimbalPitch int16      // 云台俯仰物理输出角 [0,180]；-1 表示未启用云台
-	GimbalYaw   int16      // 云台水平物理输出角 [0,180]；-1 表示未启用云台
-	Flags       FrameFlags // 显示/遥测标志
+	Mode          Mode       // 本 tick 生效的模式
+	Throttle      int16      // 油门意图 [-100,100]
+	Turn          int16      // 转向意图 [-100,100]
+	Left          int16      // 左轮速度目标 [-100,100]
+	Right         int16      // 右轮速度目标 [-100,100]
+	PWML          int16      // 左轮最终 PWM [-100,100]；闭环关闭时等于 Left
+	PWMR          int16      // 右轮最终 PWM [-100,100]；闭环关闭时等于 Right
+	Steering      int16      // 转向舵机指令 [-100,100]
+	SonarAngle    int16      // 声呐舵机角度 [0,180]；-1 表示保持不动（仅 Offboard）
+	GimbalPitchUs uint16     // 云台俯仰硬件输出脉宽（µs，500..2500；0 表示未启用云台）
+	GimbalYawUs   uint16     // 云台水平硬件输出脉宽（µs，500..2500；0 表示未启用云台）
+	Flags         FrameFlags // 显示/遥测标志
 }
 
 // LineState 是循迹器跨 tick 的记忆。
@@ -315,20 +332,18 @@ type State struct {
 	Steer SteerStrategy // 当前底盘转向策略（STEER_ARCADE 或 STEER_ACKERMANN）
 	Level int16         // 速度档 [0,MaxLevel]
 	Safety
-	IMUOK                   bool        // 运行时 IMU 健康态（由 Update 每拍从 in.IMUOK 同步，供 status/遥测统一口径）
-	PID                     PID         // 循迹 PID 状态
-	Line                    LineState   // 循迹记忆
-	Avoid                   AvoidState  // 避障 FSM 记忆
-	Speed                   SpeedState  // 编码器闭环速度环
-	Gimbal                  GimbalState // 二维云台状态（非云台车为零值）
-	PS2FailCount            uint8       // 连续 PS2 读取失败次数
-	PS2EverConnected        bool        // PS2 是否成功读过帧（区分“未接”与“掉线”）
-	TelemetryEnabled        bool        // 是否发送遥测
-	LinkStartMs             int64       // 进入 Offboard 的时间戳（ms）
-	HeadingKp               int32       // 运行时 Auto 航向保持 Kp（初值来自 Config，可由上位机 0x08 热调）
-	HeadingKi               int32       // 运行时 Auto 航向保持 Ki
-	HeadingDeadband         int32       // 运行时 Auto 航向保持死区（0.01°）
-	OffboardObstacleLatched bool        // Offboard 超声门控滞回锁存：触发后需退回阈值+30mm 才解除
+	IMUOK                   bool              // 运行时 IMU 健康态（由 Update 每拍从 in.IMUOK 同步，供 status/遥测统一口径）
+	PID                     PID               // 循迹 PID 状态
+	Line                    LineState         // 循迹记忆
+	Avoid                   AvoidState        // 避障 FSM 记忆
+	Speed                   SpeedState        // 编码器闭环速度环
+	Gimbal                  GimbalState       // 二维云台状态（非云台车为零值）
+	PS2FailCount            uint8             // 连续 PS2 读取失败次数
+	PS2EverConnected        bool              // PS2 是否成功读过帧（区分“未接”与“掉线”）
+	TelemetryEnabled        bool              // 是否发送遥测
+	LinkStartMs             int64             // 进入 Offboard 的时间戳（ms）
+	Heading                 HeadingHoldConfig // 运行时 Auto 航向保持热调副本（初值来自 cfg.Avoid.Heading，永不被 ResetAvoid 清空）
+	OffboardObstacleLatched bool              // Offboard 超声门控滞回锁存：触发后需退回阈值+30mm 才解除
 }
 
 // NewState 构造初始控制器状态：未武装、速度档 0、避障 Idle、遥测开启，
@@ -350,13 +365,11 @@ func NewStateWithCaps(cfg Config, caps Caps) State {
 	return State{
 		Mode:             cfg.DefaultMode,
 		Steer:            steer,
-		PID:              NewPID(cfg.LineKp, cfg.LineKi, cfg.LineKd, cfg.LineMaxIntegral),
+		PID:              NewPID(cfg.Line.Kp, cfg.Line.Ki, cfg.Line.Kd, cfg.Line.MaxIntegral),
 		Speed:            NewSpeedState(cfg.Speed),
 		Gimbal:           gimbal,
 		TelemetryEnabled: true,
-		HeadingKp:        cfg.HeadingHoldKp,
-		HeadingKi:        cfg.HeadingHoldKi,
-		HeadingDeadband:  cfg.HeadingHoldDeadbandCentiDeg,
+		Heading:          cfg.Avoid.Heading,
 	}
 }
 
@@ -367,10 +380,11 @@ func (st *State) IsStalled() bool {
 }
 
 // SetHeadingHold 在线更新 AutoAvoid 巡航 IMU 航向保持参数并清零积分，避免旧积分跳变。
+// 保留 Kd 与 MaxTurn 静态标定值，且不受 ResetAvoid 影响。
 func (st *State) SetHeadingHold(kp, ki, deadbandCentiDeg int32) {
-	st.HeadingKp = kp
-	st.HeadingKi = ki
-	st.HeadingDeadband = deadbandCentiDeg
+	st.Heading.Kp = kp
+	st.Heading.Ki = ki
+	st.Heading.DeadbandCentiDeg = deadbandCentiDeg
 	st.Avoid.CruiseIntegral = 0
 }
 

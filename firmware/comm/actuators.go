@@ -19,18 +19,18 @@ func (b *Batch) handleAngle(f *protocol.Frame, supported bool, kind ActionKind) 
 	b.reply(f, protocol.RESULT_OK)
 }
 
-// handlePulse 处理 2B 大端微秒脉宽类舵机命令，夹紧到 [minUS, maxUS] 后转 ns。
-func (b *Batch) handlePulse(f *protocol.Frame, supported bool, minUS, maxUS int32, kind ActionKind) {
+// handlePulse 处理 2B 大端微秒脉宽类舵机命令，夹紧到 [minUs, maxUs]（µs）。
+func (b *Batch) handlePulse(f *protocol.Frame, supported bool, minUs, maxUs uint16, kind ActionKind) {
 	if !b.requireAction(f, 2, supported) {
 		return
 	}
-	pulse := int32(uint16(f.Payload[0])<<8 | uint16(f.Payload[1]))
-	if pulse < minUS {
-		pulse = minUS
-	} else if pulse > maxUS {
-		pulse = maxUS
+	pulse := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])
+	if pulse < minUs {
+		pulse = minUs
+	} else if pulse > maxUs {
+		pulse = maxUs
 	}
-	b.addAction(Action{Kind: kind, A: pulse * 1000})
+	b.addAction(Action{Kind: kind, A: int32(pulse)})
 	b.reply(f, protocol.RESULT_OK)
 }
 
@@ -43,7 +43,8 @@ func (h *Handler) steering(b *Batch, f *protocol.Frame, cfg control.Config) {
 	case protocol.CMD_STEERING_ANGLE:
 		b.handleAngle(f, hasSteer, ACTION_STEERING_ANGLE)
 	case protocol.CMD_STEERING_PULSE:
-		b.handlePulse(f, hasSteer, cfg.Servo.MinPulseNs/1000, cfg.Servo.MaxPulseNs/1000, ACTION_STEERING_PULSE)
+		minUs, maxUs := cfg.SteerServo.Bounds()
+		b.handlePulse(f, hasSteer, minUs, maxUs, ACTION_STEERING_PULSE)
 	case protocol.CMD_STEERING_CENTER:
 		if !b.requireAction(f, 0, hasSteer) {
 			return
@@ -75,8 +76,9 @@ func (h *Handler) sonar(b *Batch, f *protocol.Frame, cfg control.Config) {
 	case protocol.CMD_SONAR_SET_SERVO:
 		b.handleAngle(f, hasSonar, ACTION_SONAR_ANGLE)
 	case protocol.CMD_SONAR_SET_PULSE:
-		// 声呐扫描舵机走 0.5–2.5ms 全行程，不能套用转向舵机的 cfg.Servo 端点。
-		b.handlePulse(f, hasSonar, 500, 2500, ACTION_SONAR_PULSE)
+		// 声呐扫描舵机按 cfg.SonarServo 端点夹紧（零值自动归一化为 500..2500µs）。
+		minUs, maxUs := cfg.SonarServo.Bounds()
+		b.handlePulse(f, hasSonar, minUs, maxUs, ACTION_SONAR_PULSE)
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}

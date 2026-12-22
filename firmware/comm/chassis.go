@@ -87,7 +87,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		kp := int32(be16(f.Payload[0:2]))
 		ki := int32(be16(f.Payload[2:4]))
 		db := int32(be16(f.Payload[4:6]))
-		if kp < 0 || kp > MAX_PID_GAIN || ki < 0 || ki > MAX_PID_GAIN || db < 0 || db > 2000 {
+		if kp < 0 || kp > MAX_HEADING_GAIN || ki < 0 || ki > MAX_HEADING_GAIN || db < 0 || db > MAX_HEADING_DEADBAND_CDEG {
 			b.reply(f, protocol.RESULT_BAD_PARAM)
 			return
 		}
@@ -120,7 +120,9 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 			return
 		}
 		// 武装行进中（含任一轮速目标或速度环输出 PWM 非零）禁止切换转向策略，对齐 PS2 R2 静止门控，避免高速混控突变。
-		if st.Armed && (st.Speed.Moving() || (h.drive.set && (h.drive.throttle != 0 || h.drive.turn != 0 || h.drive.left != 0 || h.drive.right != 0))) {
+		if st.Armed && (st.Speed.Moving() ||
+			(h.drive.DriveSet && (h.drive.Throttle != 0 || h.drive.Turn != 0)) ||
+			(h.drive.WheelSet && (h.drive.Left != 0 || h.drive.Right != 0))) {
 			b.reply(f, protocol.RESULT_BUSY)
 			return
 		}
@@ -136,7 +138,7 @@ func (h *Handler) requireDrive(b *Batch, f *protocol.Frame, st *control.State, n
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return 0, 0, false
 	}
-	h.lastDriveMs = nowMs
+	h.drive.LastDriveMs = nowMs
 	if !control.HostAllows(st, control.PERM_DRIVE) {
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return 0, 0, false

@@ -10,7 +10,7 @@ import "testing"
 
 // 验证手动映射：油门=LY*level/100=45，转向=LX*SteeringGainPct/100=100。
 func TestManualLevelAndTurn(t *testing.T) {
-	cfg := Config{Caps: CAP_STEER_SERVO | CAP_SONAR_SERVO, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, SteeringGainPct: 100, IRThrottleLimit: 30, Servo: ServoConfig{}}
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_SONAR_SERVO, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, SteeringGainPct: 100, IRThrottleLimit: 30, SteerServo: ServoConfig{}}
 	st := NewState(cfg)
 	st.Armed = true
 	in := Inputs{PS2: PS2Input{Attempted: true, Present: true, LY: 90, LX: 100, RX: 0}, NowMs: 0}
@@ -23,7 +23,7 @@ func TestManualLevelAndTurn(t *testing.T) {
 
 // 验证线在左（负误差）时循迹转向为负，即向左修正。
 func TestLineLeftTurnsLeft(t *testing.T) {
-	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, LineKp: 300, LineKd: 0, LineLostMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, Line: LineConfig{Kp: 300, Kd: 0, LostMs: 200, LostPolicy: LOST_LINE_SEARCH_THEN_STOP}}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
@@ -153,7 +153,7 @@ func TestManualSonarAngleMapping(t *testing.T) {
 
 // 验证 SearchThenStop：搜索期半速，超过窗口停车但保持武装，找回后恢复满速。
 func TestLineLostLineSearchThenStop(t *testing.T) {
-	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_SEARCH_THEN_STOP}
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, Line: LineConfig{Kp: 300, LostMs: 200, LostPolicy: LOST_LINE_SEARCH_THEN_STOP}}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
@@ -192,7 +192,7 @@ func TestLineLostLineSearchThenStop(t *testing.T) {
 
 // 验证 Continue 策略：超过搜索窗口仍保持半速继续搜索。
 func TestLineLostLineContinue(t *testing.T) {
-	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_CONTINUE}
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, Line: LineConfig{Kp: 300, LostMs: 200, LostPolicy: LOST_LINE_CONTINUE}}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
@@ -208,7 +208,7 @@ func TestLineLostLineContinue(t *testing.T) {
 
 // 验证 Stop 策略在丢线当 tick 就停车（不等待搜索窗口）。
 func TestLineLostLineStopIsImmediate(t *testing.T) {
-	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, LineKp: 300, LineLostMs: 200, LostLinePolicy: LOST_LINE_STOP}
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_LINE, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, Line: LineConfig{Kp: 300, LostMs: 200, LostPolicy: LOST_LINE_STOP}}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_LINE
 	st.Armed = true
@@ -228,10 +228,12 @@ func TestLineLostLineStopIsImmediate(t *testing.T) {
 func TestAutoCruiseAndAvoid(t *testing.T) {
 	cfg := Config{
 		Caps: CAP_STEER_SERVO | CAP_AUTO_AVOID | CAP_IR, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90,
-		ObstacleDistThresholdMM: 350, ScanSettleMs: 250, AvoidCooldownMs: 300,
-		TankTurnSpeedPct: 50,
-		Turn45TimeoutMs:  2500, Turn90TimeoutMs: 3000, Turn180TimeoutMs: 4000,
-		TurnToleranceCentiDeg: 500,
+		Avoid: AvoidConfig{
+			ObstacleDistThresholdMM: 350, ScanSettleMs: 250, CooldownMs: 300,
+			TankTurnSpeedPct: 50,
+			Turn45TimeoutMs:  2500, Turn90TimeoutMs: 3000, Turn180TimeoutMs: 4000,
+			TurnToleranceCentiDeg: 500,
+		},
 	}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_AVOID
@@ -268,7 +270,7 @@ func TestAutoCruiseAndAvoid(t *testing.T) {
 
 // 验证未武装的 Auto 不驱动轮子，并把避障 FSM 复位回 Idle。
 func TestAutoDisarmedStops(t *testing.T) {
-	cfg := Config{Caps: CAP_STEER_SERVO | CAP_AUTO_AVOID, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, ObstacleDistThresholdMM: 350}
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_AUTO_AVOID, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, Avoid: AvoidConfig{ObstacleDistThresholdMM: 350}}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_AVOID
 	st.Level = 60 // 故意不武装
@@ -285,7 +287,7 @@ func TestAutoDisarmedStops(t *testing.T) {
 
 // 验证 Auto 下 PS2 掉线：disarm、锁存 PS2Lost、帧清零并复位避障 FSM。
 func TestUpdateAutoDisarmOnPS2Loss(t *testing.T) {
-	cfg := Config{Caps: CAP_STEER_SERVO | CAP_AUTO_AVOID, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, StopOnLinkLoss: true, ObstacleDistThresholdMM: 350}
+	cfg := Config{Caps: CAP_STEER_SERVO | CAP_AUTO_AVOID, DefaultSteer: STEER_ACKERMANN, MaxLevel: 90, StopOnLinkLoss: true, Avoid: AvoidConfig{ObstacleDistThresholdMM: 350}}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_AVOID
 	st.Armed = true
@@ -420,15 +422,17 @@ func TestLinkModeKeyExits(t *testing.T) {
 // 验证未武装状态下循迹不会积累 PID 积分或提前耗尽丢线窗口。
 func TestUpdateLineDisarmedDoesNotWindUp(t *testing.T) {
 	cfg := Config{
-		DefaultMode:     MODE_AUTO_LINE,
-		Caps:            CAP_LINE,
-		MaxLevel:        90,
-		LineKp:          300,
-		LineKi:          100,
-		LineKd:          800,
-		LineMaxIntegral: 100000,
-		LineLostMs:      200,
-		LostLinePolicy:  LOST_LINE_SEARCH_THEN_STOP,
+		DefaultMode: MODE_AUTO_LINE,
+		Caps:        CAP_LINE,
+		MaxLevel:    90,
+		Line: LineConfig{
+			Kp:          300,
+			Ki:          100,
+			Kd:          800,
+			MaxIntegral: 100000,
+			LostMs:      200,
+			LostPolicy:  LOST_LINE_SEARCH_THEN_STOP,
+		},
 	}
 	st := NewState(cfg)
 	st.Level = 50
@@ -805,56 +809,57 @@ func TestCircleCenterAndIMUOKSync(t *testing.T) {
 // 覆盖 RC / AutoLine / AutoAvoid / Offboard + 闭环速度环 + 二维云台，必须 0 allocs/op。
 func TestControlHotPathZeroAllocs(t *testing.T) {
 	cfg := Config{
-		DefaultMode:                 MODE_RC,
-		Caps:                        CAP_STEER_SERVO | CAP_GIMBAL | CAP_IMU | CAP_ENCODERS | CAP_LINE | CAP_IR | CAP_SONAR_SERVO | CAP_AUTO_AVOID | CAP_OFFBOARD,
-		DefaultSteer:                STEER_ACKERMANN,
-		MaxLevel:                    90,
-		SteeringGainPct:             100,
-		IRThrottleLimit:             30,
-		ObstacleDistThresholdMM:     350,
-		SonarValidWindowMs:          200,
-		ScanSettleMs:                250,
-		AvoidCooldownMs:             300,
-		AvoidPrefer45HysteresisMM:   100,
-		TankTurnSpeedPct:            50,
-		Turn45TimeoutMs:             2500,
-		Turn90TimeoutMs:             3000,
-		Turn180TimeoutMs:            4000,
-		TurnToleranceCentiDeg:       500,
-		YawSign:                     1,
-		HeadingHoldKp:               85,
-		HeadingHoldKi:               15,
-		HeadingHoldKd:               90,
-		HeadingHoldDeadbandCentiDeg: 150,
-		HeadingHoldMaxTurn:          15,
-		LineKp:                      300,
-		LineKd:                      800,
-		LineMaxIntegral:             100000,
-		LineLostMs:                  200,
-		LostLinePolicy:              LOST_LINE_SEARCH_THEN_STOP,
+		DefaultMode:     MODE_RC,
+		Caps:            CAP_STEER_SERVO | CAP_GIMBAL | CAP_IMU | CAP_ENCODERS | CAP_LINE | CAP_IR | CAP_SONAR_SERVO | CAP_AUTO_AVOID | CAP_OFFBOARD,
+		DefaultSteer:    STEER_ACKERMANN,
+		MaxLevel:        90,
+		SteeringGainPct: 100,
+		IRThrottleLimit: 30,
+		Avoid: AvoidConfig{
+			ObstacleDistThresholdMM: 350,
+			SonarValidWindowMs:      200,
+			ScanSettleMs:            250,
+			CooldownMs:              300,
+			Prefer45HysteresisMM:    100,
+			TankTurnSpeedPct:        50,
+			Turn45TimeoutMs:         2500,
+			Turn90TimeoutMs:         3000,
+			Turn180TimeoutMs:        4000,
+			TurnToleranceCentiDeg:   500,
+			YawSign:                 1,
+			Heading: HeadingHoldConfig{
+				Kp:               85,
+				Ki:               15,
+				Kd:               90,
+				DeadbandCentiDeg: 150,
+				MaxTurn:          15,
+			},
+		},
+		Line: LineConfig{
+			Kp:          300,
+			Kd:          800,
+			MaxIntegral: 100000,
+			LostMs:      200,
+			LostPolicy:  LOST_LINE_SEARCH_THEN_STOP,
+		},
 		Gimbal: GimbalConfig{
-			PitchMin:        15,
-			PitchMax:        175,
-			PitchCenter:     80,
-			YawMin:          10,
-			YawMax:          170,
-			YawCenter:       90,
+			Pitch:           ServoConfig{MinPulseUs: AngleToPulseUs(15), MidPulseUs: AngleToPulseUs(80), MaxPulseUs: AngleToPulseUs(175)},
+			Yaw:             ServoConfig{MinPulseUs: AngleToPulseUs(10), MidPulseUs: AngleToPulseUs(90), MaxPulseUs: AngleToPulseUs(170)},
 			SlewDegPerTick:  2,
 			ManualStepTicks: 1,
 		},
 		Speed: SpeedConfig{
-			Enabled:         true,
-			MaxPulsesL:      400,
-			MaxPulsesR:      400,
-			EncoderSignL:    1,
-			EncoderSignR:    1,
-			MinPWM:          5,
-			Kp:              150,
-			Ki:              50,
-			SlewLimit:       25,
-			StallPWM:        60,
-			StallCycles:     20,
-			ControlPeriodMs: 50,
+			Enabled:      true,
+			MaxPulsesL:   400,
+			MaxPulsesR:   400,
+			EncoderSignL: 1,
+			EncoderSignR: 1,
+			MinPWM:       5,
+			Kp:           150,
+			Ki:           50,
+			SlewLimit:    25,
+			StallPWM:     60,
+			StallCycles:  20,
 		},
 		StopOnLinkLoss:       true,
 		LinkTimeoutMs:        500,

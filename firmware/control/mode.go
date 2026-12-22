@@ -115,7 +115,7 @@ func UpdateWithCaps(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) Dr
 		}
 	case MODE_AUTO_AVOID:
 		if caps&CAP_AUTO_AVOID != 0 {
-			f = updateAuto(st, in, cfg, caps, nowMs)
+			f = updateAuto(st, in, &cfg, caps, nowMs)
 		} else {
 			setModeCaps(st, caps, MODE_RC, nowMs)
 			f = updateManual(st, in, cfg, caps)
@@ -182,8 +182,8 @@ func UpdateWithCaps(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) Dr
 
 	// 二维云台 10ms 纯状态机：仅 CAP_GIMBAL 编译入固件；SELECT/急停/模式切换/故障边沿
 	// 严格压过一切手动十字键输入，消除急停回中同拍竞态并修复 50ms 门控降速问题。
-	f.GimbalPitch = -1
-	f.GimbalYaw = -1
+	f.GimbalPitchUs = 0
+	f.GimbalYawUs = 0
 	if caps&CAP_GIMBAL != 0 {
 		if stopped || in.SuppressStart || st.Mode != prevMode ||
 			(st.Failsafe && (!prevFailsafe || st.Reason != prevReason)) ||
@@ -198,9 +198,7 @@ func UpdateWithCaps(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) Dr
 				st.Gimbal.UpdateManual(in.PS2.Buttons, in.PS2.Pressed, cfg.Gimbal)
 			}
 		}
-		pOut, yOut := st.Gimbal.Step(cfg.Gimbal)
-		f.GimbalPitch = int16(pOut)
-		f.GimbalYaw = int16(yOut)
+		f.GimbalPitchUs, f.GimbalYawUs = st.Gimbal.Step(cfg.Gimbal)
 	}
 	return f
 }
@@ -305,7 +303,7 @@ func updateLine(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) DriveF
 		return f
 	}
 	wasLost := st.Line.Lost
-	err, active, lostMs := UpdateLine(&st.Line, in.Line, cfg.LineOrder, nowMs)
+	err, active, lostMs := UpdateLine(&st.Line, in.Line, cfg.Line.Order, nowMs)
 	if active {
 		f.Flags |= FLAG_LINE_ACTIVE
 	}
@@ -317,9 +315,9 @@ func updateLine(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) DriveF
 	// 丢线时先判断是否应该停车：Stop 策略立即停；其余策略在超过搜索
 	// 窗口后停车，只有 Continue 永不因丢线停车。
 	if !active {
-		stop := cfg.LostLinePolicy == LOST_LINE_STOP
-		if !stop && lostMs > cfg.LineLostMs {
-			stop = cfg.LostLinePolicy != LOST_LINE_CONTINUE
+		stop := cfg.Line.LostPolicy == LOST_LINE_STOP
+		if !stop && lostMs > cfg.Line.LostMs {
+			stop = cfg.Line.LostPolicy != LOST_LINE_CONTINUE
 		}
 		if stop {
 			// 丢线停车时复位 PID 与时间基线，避免残留积分或过长 dt 在重新寻回黑线时造成反向猛甩。
@@ -347,17 +345,11 @@ func updateLine(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) DriveF
 }
 
 // updateAuto 执行一个自动避障 tick。FSM 直接接收当前武装状态（未武装时
-// 复位）以及操作员速度档作为巡航油门；本函数只上报 FSM 要求的结果。
-// 保持 noinline 避免 runCfg/AvoidInput 局部副本膨胀 App.Run 的 4KB 主栈帧。
+// 复位）以及操作员速度档作为巡航油门；通过只读指针传入 AvoidConfig 与热调 Heading，
+// 零栈拷贝且保持 noinline 避免膨胀 App.Run 的 4KB 主栈帧。
 //
 //go:noinline
-func updateAuto(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) DriveFrame {
-	// 将运行时热调后的航向保持 PI 与死区覆盖到本拍配置副本中（不改全局 cfg；HeadingHoldKd 保持 cfg 原值）。
-	runCfg := cfg
-	runCfg.Caps = caps
-	runCfg.HeadingHoldKp = st.HeadingKp
-	runCfg.HeadingHoldKi = st.HeadingKi
-	runCfg.HeadingHoldDeadbandCentiDeg = st.HeadingDeadband
+func updateAuto(st *State, in Inputs, cfg *Config, caps Caps, nowMs int64) DriveFrame {
 	out := UpdateAvoid(&st.Avoid, AvoidInput{
 		NowMs:          nowMs,
 		DistMM:         in.SonarMM,
@@ -369,7 +361,9 @@ func updateAuto(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) DriveF
 		Armed:          st.Armed && !st.Failsafe,
 		CruiseThrottle: st.Level,
 		Steer:          st.Steer,
-		Config:         runCfg,
+		Caps:           caps,
+		Config:         &cfg.Avoid,
+		Heading:        &st.Heading,
 	})
 
 	f := DriveFrame{
@@ -386,7 +380,7 @@ func updateAuto(st *State, in Inputs, cfg Config, caps Caps, nowMs int64) DriveF
 	if out.Brake {
 		f.Flags |= FLAG_BRAKE
 	}
-	if obstacleDetected(in.IRLeft, in.IRRight, in.SonarValid, in.SonarMM, cfg.ObstacleDistThresholdMM) {
+	if obstacleDetected(in.IRLeft, in.IRRight, in.SonarValid, in.SonarMM, cfg.Avoid.ObstacleDistThresholdMM) {
 		f.Flags |= FLAG_OBSTACLE
 	}
 	return f

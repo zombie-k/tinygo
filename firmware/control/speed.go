@@ -31,21 +31,19 @@
 
 package control
 
-// SpeedConfig 是编码器闭环速度环的标定参数。MaxPulses 必须与
-// ControlPeriodMs 对应：满速直行一个控制周期（默认 50ms）的编码器脉冲数，
-// 两车默认 370（JBG520 估算），必须实车测量。
+// SpeedConfig 是编码器闭环速度环的标定参数。MaxPulses 对应满速直行一个控制周期
+// （调度器 50ms）的编码器脉冲数，两车默认 370（JBG520 估算），必须实车测量。
 type SpeedConfig struct {
-	Enabled         bool  // 默认是否开启闭环；false 时目标直通为 PWM
-	MaxPulsesL      int32 // 左轮满速每控制周期脉冲数
-	MaxPulsesR      int32 // 右轮满速每控制周期脉冲数
-	EncoderSignL    int8  // 编码器方向修正：前进计数递增填 1，递减填 -1
-	EncoderSignR    int8
-	MinPWM          int16 // 电机死区补偿的最小 PWM 百分比 [0,100]
-	Kp, Ki, Kd      int32 // 增量 PID 系数（×1000）
-	SlewLimit       int16 // 每个控制周期 PWM 最大变化量 [1,100]
-	StallPWM        int16 // 触发堵转检测的 PWM 下限 [0,100]
-	StallCycles     int   // 连续多少个周期无脉冲判定堵转
-	ControlPeriodMs int   // 速度环周期（ms），仅用于文档/校验；实际由调度器决定
+	Enabled      bool  // 默认是否开启闭环；false 时目标直通为 PWM
+	MaxPulsesL   int32 // 左轮满速每控制周期脉冲数
+	MaxPulsesR   int32 // 右轮满速每控制周期脉冲数
+	EncoderSignL int8  // 编码器方向修正：前进计数递增填 1，递减填 -1
+	EncoderSignR int8
+	MinPWM       int16 // 电机死区补偿的最小 PWM 百分比 [0,100]
+	Kp, Ki, Kd   int32 // 增量 PID 系数（×1000）
+	SlewLimit    int16 // 每个控制周期 PWM 最大变化量 [1,100]
+	StallPWM     int16 // 触发堵转检测的 PWM 下限 [0,100]
+	StallCycles  int   // 连续多少个周期无脉冲判定堵转
 }
 
 // SpeedState 是双轮速度环的完整状态：配置 + 目标 + PID 误差历史 + 输出 +
@@ -81,8 +79,7 @@ type SpeedState struct {
 //   - EncoderSign 为 0 时按 1 处理（未配置视为正向）；
 //   - MinPWM 夹到 0..100；
 //   - SlewLimit 非正时取 100，并夹到不超过 100；
-//   - StallPWM 非正时取 60，StallCycles 非正时取 20；
-//   - ControlPeriodMs 非正时取 50（仅文档用途）。
+//   - StallPWM 非正时取 60，StallCycles 非正时取 20。
 func NewSpeedState(cfg SpeedConfig) SpeedState {
 	if cfg.MaxPulsesL <= 0 {
 		cfg.MaxPulsesL = 370
@@ -113,9 +110,6 @@ func NewSpeedState(cfg SpeedConfig) SpeedState {
 	}
 	if cfg.StallCycles <= 0 {
 		cfg.StallCycles = 20
-	}
-	if cfg.ControlPeriodMs <= 0 {
-		cfg.ControlPeriodMs = 50
 	}
 	return SpeedState{cfg: cfg}
 }

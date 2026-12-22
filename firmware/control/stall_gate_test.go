@@ -59,12 +59,12 @@ func TestStallRearmWithNonZeroTargetDoesNotRetrip(t *testing.T) {
 // DriveSet 与 WheelSet 在净前进/原地旋转/倒车上语义一致，且带 30mm 滞回与 FLAG_BRAKE。
 func TestOffboardObstacleGateConsistencyAndHysteresis(t *testing.T) {
 	c := Config{
-		DefaultMode:             MODE_OFFBOARD,
-		Caps:                    CAP_OFFBOARD | CAP_IR,
-		OffboardObstacleGate:    true,
-		ObstacleDistThresholdMM: 350,
-		IRThrottleLimit:         0,
-		LinkTimeoutMs:           500,
+		DefaultMode:          MODE_OFFBOARD,
+		Caps:                 CAP_OFFBOARD | CAP_IR,
+		OffboardObstacleGate: true,
+		Avoid:                AvoidConfig{ObstacleDistThresholdMM: 350},
+		IRThrottleLimit:      0,
+		LinkTimeoutMs:        500,
 	}
 	st := NewState(c)
 	SetMode(&st, c, MODE_OFFBOARD, 0)

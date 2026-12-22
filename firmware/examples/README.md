@@ -111,7 +111,7 @@ python3 -m serial.tools.miniterm /dev/ttyUSB0 115200
 
 - ch1 云台在 45°/90°/135° 间摆动；ch0 仅 AkeMan，60°/90°/120°。
 - 舵机嗡嗡响/电流大：立即断电，检查机械端点/连杆；不要靠改
-  `Min/MaxPulseNs` 硬顶。舵机用 5V 独立供电并共地。
+  `Min/MaxPulseUs` 硬顶。舵机用 5V 独立供电并共地。
 
 ### servo_ps2
 

@@ -4,62 +4,43 @@ package control
 // 职责边界：
 //   - 视觉侧（vision/follow）负责计算目标角；
 //   - 本文件运行在 STM32 10ms 主循环（control.UpdateWithCaps）中，作为“安全执行器”负责四件事：
-//     1. 机械软限位：把目标角夹紧在 [PitchMin, PitchMax] / [YawMin, YawMax]；
-//     2. 10ms 斜坡平滑（Slew Rate）：每拍最多推进 SlewDegPerTick，防止失联/急停回中时猛甩；
-//     3. 机械中位微调（Trim）与倒装映射：写入 PCA9685 前叠加 Trim 并在软限位内夹紧；
+//     1. 机械软限位：把逻辑目标角夹紧在 Pitch/Yaw 对应的 ServoConfig 逻辑软限位内；
+//     2. 10ms 斜坡平滑（Slew Rate）：每拍最多推进 SlewDegPerTick（整数度，零累计舍入漂移）；
+//     3. 机械中位微调（TrimUs）与倒装映射：Step 输出端通过 AnglePulseUs 统一换算为 µs；
 //     4. 手动模式（MODE_RC）PS2 十字键 10ms 分频手控，由控制层统一受 SELECT 急停最高优先级压制。
 
 // GimbalConfig 是固件侧二维云台的机械限位、中位微调与平滑速率配置。
 type GimbalConfig struct {
-	PitchMin        int   // 俯仰逻辑角机械软下限（0..180°，保护 CSI 排线不拉扯）
-	PitchMax        int   // 俯仰逻辑角机械软上限（0..180°）
-	PitchCenter     int   // 俯仰逻辑居中角（度，<=0 时默认 90°）
-	PitchTrim       int   // 俯仰机械中位微调偏置（度），写入舵机前叠加并在软限位内夹紧
-	PitchInvert     bool  // true 时输出到舵机的物理角为 180 - (CurPitch + PitchTrim)
-	YawMin          int   // 水平偏航逻辑角机械软下限（0..180°）
-	YawMax          int   // 水平偏航逻辑角机械软上限（0..180°）
-	YawCenter       int   // 水平偏航逻辑居中角（度，<=0 时默认 90°）
-	YawTrim         int   // 水平偏航机械中位微调偏置（度），修正舵盘安装偏差
-	YawInvert       bool  // true 时输出到舵机的物理角为 180 - (CurYaw + YawTrim)，屏蔽倒装方向
-	SlewDegPerTick  int   // 每 10ms 拍最大变化度数（Follow 默认 2° => 200°/s；<=0 表示不限速直达）
-	ManualStepTicks uint8 // 手柄按住十字键时每隔多少个 10ms 拍步进 1°（0 时默认 2 => 50°/s）
+	Pitch           ServoConfig // 俯仰轴 µs 标定（逻辑软限位、回中位、TrimUs 微调、反装）
+	Yaw             ServoConfig // 水平轴 µs 标定（逻辑软限位、回中位、TrimUs 微调、反装）
+	SlewDegPerTick  int16       // 每 10ms 拍最大变化度数（Follow 默认 2° => 200°/s；<=0 表示不限速直达）
+	ManualStepTicks uint8       // 手柄按住十字键时每隔多少个 10ms 拍步进 1°（0 时默认 2 => 50°/s）
 }
 
-func (cfg GimbalConfig) pitchCenter() int {
-	c := cfg.PitchCenter
-	if c <= 0 {
-		c = 90
-	}
-	if cfg.PitchMax > 0 {
-		c = clampInt(c, cfg.PitchMin, cfg.PitchMax)
-	}
-	return c
+func servoLogicalBoundsDeg(s ServoConfig) (minDeg, maxDeg int16) {
+	n := s.normalized()
+	return PulseUsToAngle(n.MinPulseUs), PulseUsToAngle(n.MaxPulseUs)
 }
 
-func (cfg GimbalConfig) yawCenter() int {
-	c := cfg.YawCenter
-	if c <= 0 {
-		c = 90
-	}
-	if cfg.YawMax > 0 {
-		c = clampInt(c, cfg.YawMin, cfg.YawMax)
-	}
-	return c
+func servoCenterDeg(s ServoConfig) int16 {
+	n := s.normalized()
+	minDeg, maxDeg := PulseUsToAngle(n.MinPulseUs), PulseUsToAngle(n.MaxPulseUs)
+	return clampInt16(PulseUsToAngle(n.MidPulseUs), minDeg, maxDeg)
 }
 
 // GimbalState 保存俯仰与水平两轴的目标角与当前平滑输出角（均处于逻辑坐标系，未叠加 Trim）。
 type GimbalState struct {
-	TargetPitch int   // 俯仰目标逻辑角（度，按 [PitchMin, PitchMax] 夹紧）
-	CurPitch    int   // 经 10ms 斜坡平滑后的当前俯仰逻辑角（度，同时作为遥测 PitchDeg 上报）
-	TargetYaw   int   // 水平偏航目标逻辑角（度，按 [YawMin, YawMax] 夹紧）
-	CurYaw      int   // 经 10ms 斜坡平滑后的当前水平逻辑角（度，同时作为遥测 YawDeg 上报）
+	TargetPitch int16 // 俯仰目标逻辑角（度，按 Pitch 软限位夹紧）
+	CurPitch    int16 // 经 10ms 斜坡平滑后的当前俯仰逻辑角（度，同时作为遥测 PitchDeg 上报）
+	TargetYaw   int16 // 水平偏航目标逻辑角（度，按 Yaw 软限位夹紧）
+	CurYaw      int16 // 经 10ms 斜坡平滑后的当前水平逻辑角（度，同时作为遥测 YawDeg 上报）
 	manualDiv   uint8 // MODE_RC 持续按住 PS2 十字键时的步进分频计数器（0..ManualStepTicks-1）
 }
 
 // NewGimbalState 按 cfg 创建初始居中的云台状态（未配置中心角时默认 90°, 90°）。
 func NewGimbalState(cfg GimbalConfig) GimbalState {
-	pc := cfg.pitchCenter()
-	yc := cfg.yawCenter()
+	pc := servoCenterDeg(cfg.Pitch)
+	yc := servoCenterDeg(cfg.Yaw)
 	return GimbalState{
 		TargetPitch: pc,
 		CurPitch:    pc,
@@ -69,19 +50,21 @@ func NewGimbalState(cfg GimbalConfig) GimbalState {
 }
 
 // SetTargetPitch 设置俯仰目标角并按机械限位夹紧。
-func (g *GimbalState) SetTargetPitch(angle int, cfg GimbalConfig) {
-	g.TargetPitch = clampInt(angle, cfg.PitchMin, cfg.PitchMax)
+func (g *GimbalState) SetTargetPitch(angle int16, cfg GimbalConfig) {
+	lo, hi := servoLogicalBoundsDeg(cfg.Pitch)
+	g.TargetPitch = clampInt16(angle, lo, hi)
 }
 
 // SetTargetYaw 设置水平目标角并按机械限位夹紧。
-func (g *GimbalState) SetTargetYaw(angle int, cfg GimbalConfig) {
-	g.TargetYaw = clampInt(angle, cfg.YawMin, cfg.YawMax)
+func (g *GimbalState) SetTargetYaw(angle int16, cfg GimbalConfig) {
+	lo, hi := servoLogicalBoundsDeg(cfg.Yaw)
+	g.TargetYaw = clampInt16(angle, lo, hi)
 }
 
 // Center 将俯仰与水平目标角设为配置的居中角（当前角在后续 10ms 拍中经 Step 平滑回中）。
 func (g *GimbalState) Center(cfg GimbalConfig) {
-	g.TargetPitch = cfg.pitchCenter()
-	g.TargetYaw = cfg.yawCenter()
+	g.TargetPitch = servoCenterDeg(cfg.Pitch)
+	g.TargetYaw = servoCenterDeg(cfg.Yaw)
 }
 
 // UpdateManual 在 MODE_RC 下以 10ms 节拍响应 PS2 十字键与 Circle 回中键：
@@ -129,28 +112,22 @@ func (g *GimbalState) UpdateManual(buttons, pressed uint16, cfg GimbalConfig) {
 	}
 }
 
-// Step 在每个 10ms 控制拍中推进当前角向目标角靠拢，并返回叠加 Trim、反装映射且夹在 [0, 180] 的舵机物理输出角。
-func (g *GimbalState) Step(cfg GimbalConfig) (pitchOut, yawOut int) {
-	g.TargetPitch = clampInt(g.TargetPitch, cfg.PitchMin, cfg.PitchMax)
-	g.TargetYaw = clampInt(g.TargetYaw, cfg.YawMin, cfg.YawMax)
+// Step 在每个 10ms 控制拍中推进当前逻辑角向目标角靠拢，并返回经 TrimUs、软限位与反装映射后的舵机硬件脉宽（µs）。
+func (g *GimbalState) Step(cfg GimbalConfig) (pitchUs, yawUs uint16) {
+	pLo, pHi := servoLogicalBoundsDeg(cfg.Pitch)
+	yLo, yHi := servoLogicalBoundsDeg(cfg.Yaw)
+	g.TargetPitch = clampInt16(g.TargetPitch, pLo, pHi)
+	g.TargetYaw = clampInt16(g.TargetYaw, yLo, yHi)
 
-	g.CurPitch = stepTowardInt(g.CurPitch, g.TargetPitch, cfg.SlewDegPerTick)
-	g.CurYaw = stepTowardInt(g.CurYaw, g.TargetYaw, cfg.SlewDegPerTick)
+	g.CurPitch = stepTowardInt16(g.CurPitch, g.TargetPitch, cfg.SlewDegPerTick)
+	g.CurYaw = stepTowardInt16(g.CurYaw, g.TargetYaw, cfg.SlewDegPerTick)
 
-	pitchOut = mapServoAngle(g.CurPitch, cfg.PitchTrim, cfg.PitchMin, cfg.PitchMax, cfg.PitchInvert)
-	yawOut = mapServoAngle(g.CurYaw, cfg.YawTrim, cfg.YawMin, cfg.YawMax, cfg.YawInvert)
-	return pitchOut, yawOut
+	pitchUs = AnglePulseUs(g.CurPitch, cfg.Pitch)
+	yawUs = AnglePulseUs(g.CurYaw, cfg.Yaw)
+	return pitchUs, yawUs
 }
 
-func mapServoAngle(logical, trim, lo, hi int, invert bool) int {
-	a := clampInt(logical+trim, lo, hi)
-	if invert {
-		a = 180 - a
-	}
-	return clampInt(a, 0, 180)
-}
-
-func stepTowardInt(cur, target, maxStep int) int {
+func stepTowardInt16(cur, target, maxStep int16) int16 {
 	if maxStep <= 0 {
 		return target
 	}
@@ -164,7 +141,7 @@ func stepTowardInt(cur, target, maxStep int) int {
 	return target
 }
 
-func clampInt(v, lo, hi int) int {
+func clampInt16(v, lo, hi int16) int16 {
 	if v < lo {
 		return lo
 	}

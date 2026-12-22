@@ -19,7 +19,6 @@ var (
 		Config:           cfg,
 		MotorCalib:       motorCalib,
 		MotorHasSTBY:     MOTOR_HAS_STBY,
-		SonarServoTrimNs: SONAR_SERVO_TRIM_NS,
 		PauseOLEDOnAvoid: true,
 		IMUYawAxis:       mpu6050.YAW_AXIS_X,
 		IMUYawSign:       -1,

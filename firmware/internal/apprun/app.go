@@ -44,8 +44,7 @@ type AppSpec struct {
 	MotorCalib   motor.Calib    // TB6612 左右轮极性、死区与最大占空比标定
 	MotorHasSTBY bool           // 硬件是否引出 TB6612 STBY 使能脚（false 表示 STBY 硬件常拉高）
 
-	SonarServoTrimNs int32 // 声呐扫描舵机机械中位微调（ns，线性平移脉宽并夹在 0.5–2.5ms；0 表示默认 90°=1.5ms）
-	PauseOLEDOnAvoid bool  // 避障扫描期间是否暂停启动新 OLED DMA 刷新，降低 I2C1 竞争（仍保持超时强断看门狗）
+	PauseOLEDOnAvoid bool // 避障扫描期间是否暂停启动新 OLED DMA 刷新，降低 I2C1 竞争（仍保持超时强断看门狗）
 
 	IMUYawAxis uint8 // MPU6050 竖直偏航积分轴（mpu6050.YAW_AXIS_X / Y / Z，取决于模块安装朝向）
 	IMUYawSign int32 // 偏航角方向符号（+1 或 -1，0 视为 +1），统一约定车体右转/左转正负
@@ -87,7 +86,7 @@ func (a *App) Run(caps control.Caps, spec *AppSpec) {
 		nowMs := grid.Next()
 		board.FeedWatchdog()
 
-		in := a.Peripherals.ReadInputs(caps, spec, tick, nowMs)
+		a.Peripherals.ReadInputs(caps, spec, tick, nowMs)
 
 		n, extraStop, hasExtraStop := DrainMailboxWithStop(&a.Mailbox, &a.Frames)
 		batchPrevMode := a.State.Mode
@@ -95,11 +94,11 @@ func (a *App) Run(caps control.Caps, spec *AppSpec) {
 		if a.State.Mode != batchPrevMode && caps&control.CAP_GIMBAL != 0 {
 			a.State.Gimbal.Center(spec.Config.Gimbal)
 		}
-		in.Host = a.Batch.Host
-		in.SuppressStart = a.Batch.Stop
+		a.Peripherals.LastInputs.Host = a.Batch.Host
+		a.Peripherals.LastInputs.SuppressStart = a.Batch.Stop
 
 		prevArmed, prevMode := a.State.Armed, a.State.Mode
-		frame := control.UpdateWithCaps(&a.State, in, spec.Config, caps, nowMs)
+		frame := control.UpdateWithCaps(&a.State, a.Peripherals.LastInputs, spec.Config, caps, nowMs)
 
 		stopped := a.Batch.Stop || frame.Flags&control.FLAG_STOPPED != 0
 		centered := frame.Flags&control.FLAG_CENTER_PERIPH != 0
@@ -109,7 +108,7 @@ func (a *App) Run(caps control.Caps, spec *AppSpec) {
 		a.Peripherals.ApplyDrive(caps, spec, &a.State, frame)
 		if !stopped && !centered && a.State.Armed == prevArmed && a.State.Mode == prevMode {
 			for i := 0; i < a.Batch.ActionN; i++ {
-				a.Peripherals.ApplyAction(caps, spec, &a.State, a.Batch.Actions[i])
+				a.Peripherals.ApplyAction(caps, spec, &a.State, &a.Batch.Actions[i])
 			}
 		}
 

@@ -49,9 +49,9 @@ var calib = motor.Calib{
 
 // 与 servo_ps2 相同端点，避免全行程顶死。
 var steerCfg = control.ServoConfig{
-	MinPulseNs: 500_000,
-	MidPulseNs: 1_500_000,
-	MaxPulseNs: 2_500_000,
+	MinPulseUs: 500,
+	MidPulseUs: 1500,
+	MaxPulseUs: 2500,
 }
 
 const (
@@ -124,7 +124,7 @@ func main() {
 		failStreak     int
 		n              int
 		lastFlushMs    int64
-		lastSteerPulse int32 = -1
+		lastSteerPulse uint16
 		lastSonarAngle int16 = -1
 	)
 
@@ -159,7 +159,7 @@ func main() {
 			armed = false
 			m.Stop()
 			centerServos(ctrl)
-			lastSteerPulse = -1
+			lastSteerPulse = 0
 			lastSonarAngle = -1
 			uart.Write([]byte("manual_ps2: DISARMED+center\r\n"))
 		}
@@ -183,14 +183,14 @@ func main() {
 			left, right = control.ArcadeMix(throttle, turn)
 		}
 
-		pulse := control.TurnPulseNs(turn, steerCfg)
+		pulse := control.TurnPulseUs(turn, steerCfg)
 		sonarAngle := exps2.SonarAngleFromStick(ry)
 		if hostlink.State.TakeSteerCenter() {
-			pulse = control.TurnPulseNs(0, steerCfg)
+			pulse = control.TurnPulseUs(0, steerCfg)
 		} else if us, ok := hostlink.State.SteerPulseSet(); ok {
-			pulse = int32(us) * 1000
+			pulse = us
 		} else if ang, ok := hostlink.State.SteerAngleSet(); ok {
-			pulse = control.TurnPulseNs(int16(ang)-90, steerCfg)
+			pulse = control.TurnPulseUs(int16(ang)-90, steerCfg)
 		}
 		if ang, ok := hostlink.State.SonarAngleSet(); ok {
 			sonarAngle = int16(ang)
@@ -219,7 +219,7 @@ func main() {
 			exoled.Show(disp, armStr+" "+typ,
 				"thr="+textfmt.Itoa(int(throttle))+" turn="+textfmt.Itoa(int(turn)),
 				"RY="+textfmt.Itoa(int(ry))+" ang="+textfmt.Itoa(int(sonarAngle)),
-				"us="+textfmt.Itoa(int(pulse/1000)))
+				"us="+textfmt.Itoa(int(pulse)))
 		} else if pad.Down(ps2.PSB_CROSS) {
 			m.Brake()
 			exoled.Show(disp, armStr+" BRAKE",
@@ -231,7 +231,7 @@ func main() {
 			exoled.Show(disp, armStr+" run",
 				"thr="+textfmt.Itoa(int(throttle))+" turn="+textfmt.Itoa(int(turn)),
 				"L="+textfmt.Itoa(int(left))+" R="+textfmt.Itoa(int(right)),
-				"ang="+textfmt.Itoa(int(sonarAngle))+" us="+textfmt.Itoa(int(pulse/1000)))
+				"ang="+textfmt.Itoa(int(sonarAngle))+" us="+textfmt.Itoa(int(pulse)))
 		}
 
 		exoled.TryFlush(disp, &lastFlushMs, nowMs, flushIntervalMs)
@@ -262,7 +262,7 @@ func main() {
 
 func centerServos(ctrl *servo.Controller) {
 	i2cbus.RunControl(func() {
-		ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseNs(0, steerCfg))
+		ctrl.SetPulse(board.PCB.SteerServoChan, control.TurnPulseUs(0, steerCfg))
 		ctrl.SetAngle(board.PCB.SonarServoChan, int(control.SONAR_CENTER_DEG))
 	})
 }

@@ -130,14 +130,16 @@ func TestLineTurnClampsToLevelRange(t *testing.T) {
 // 当超拍（dt=50ms，为标称 10ms 的 5 倍）时，微分项按 10/dt 缩小，避免误放大。
 func TestUpdateLineUsesRealDtMs(t *testing.T) {
 	cfg := Config{
-		Caps:            CAP_LINE,
-		MaxLevel:        90,
-		LineKp:          0,
-		LineKi:          0,
-		LineKd:          500, // 纯微分：Δe=100, dt=10ms -> 50; dt=50ms -> 10
-		LineMaxIntegral: 100000,
-		LineLostMs:      200,
-		LostLinePolicy:  LOST_LINE_SEARCH_THEN_STOP,
+		Caps:     CAP_LINE,
+		MaxLevel: 90,
+		Line: LineConfig{
+			Kp:          0,
+			Ki:          0,
+			Kd:          500, // 纯微分：Δe=100, dt=10ms -> 50; dt=50ms -> 10
+			MaxIntegral: 100000,
+			LostMs:      200,
+			LostPolicy:  LOST_LINE_SEARCH_THEN_STOP,
+		},
 	}
 	st := NewState(cfg)
 	st.Mode = MODE_AUTO_LINE

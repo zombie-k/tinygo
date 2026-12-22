@@ -73,9 +73,9 @@ func DrawOLED(caps control.Caps, d *oled.Device, st *control.State, spec *AppSpe
 	line = p.oledBuf[:0]
 	if caps&control.CAP_GIMBAL != 0 {
 		line = append(line, "Gim P:"...)
-		line = textfmt.AppendItoa(line, st.Gimbal.CurPitch)
+		line = textfmt.AppendItoa(line, int(st.Gimbal.CurPitch))
 		line = append(line, " Y:"...)
-		line = textfmt.AppendItoa(line, st.Gimbal.CurYaw)
+		line = textfmt.AppendItoa(line, int(st.Gimbal.CurYaw))
 		line = append(line, " S:"...)
 	} else {
 		line = append(line, "Son:"...)

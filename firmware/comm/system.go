@@ -68,7 +68,7 @@ func (h *Handler) setMode(b *Batch, f *protocol.Frame, st *control.State, cfg co
 	}
 	control.SetMode(st, cfg, mode, nowMs)
 	if mode == control.MODE_OFFBOARD {
-		h.lastDriveMs = nowMs
+		h.drive.LastDriveMs = nowMs
 	}
 	b.stateChanged = true
 	h.clearBatchState(b)
@@ -92,14 +92,14 @@ func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs
 		}
 		control.Arm(st)
 		st.HostOK = true
-		h.lastDriveMs = nowMs
+		h.drive.LastDriveMs = nowMs
 		b.stateChanged = true
 		h.clearBatchState(b)
 		b.reply(f, protocol.RESULT_OK)
 	case 0:
 		control.Disarm(st)
 		if st.Mode == control.MODE_OFFBOARD {
-			h.lastDriveMs = nowMs
+			h.drive.LastDriveMs = nowMs
 		}
 		b.stateChanged = true
 		h.clearBatchState(b)

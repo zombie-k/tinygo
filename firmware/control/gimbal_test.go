@@ -4,12 +4,16 @@ import "testing"
 
 func testGimbalCfg() GimbalConfig {
 	return GimbalConfig{
-		PitchMin:        55,
-		PitchMax:        125,
-		PitchTrim:       -3,
-		YawMin:          30,
-		YawMax:          150,
-		YawTrim:         4,
+		Pitch: ServoConfig{
+			MinPulseUs: AngleToPulseUs(55),
+			MaxPulseUs: AngleToPulseUs(125),
+			TrimUs:     -33, // -3°
+		},
+		Yaw: ServoConfig{
+			MinPulseUs: AngleToPulseUs(30),
+			MaxPulseUs: AngleToPulseUs(150),
+			TrimUs:     44, // +4°
+		},
 		SlewDegPerTick:  1,
 		ManualStepTicks: 2,
 	}
@@ -26,16 +30,19 @@ func TestGimbalSlewAndTrim(t *testing.T) {
 	}
 
 	pOut, yOut := g.Step(cfg)
-	if g.CurPitch != 91 || g.CurYaw != 89 || pOut != 88 || yOut != 93 {
-		t.Fatalf("step 1 got cur=(%d,%d) out=(%d,%d), want cur=(91,89) out=(88,93)",
-			g.CurPitch, g.CurYaw, pOut, yOut)
+	if g.CurPitch != 91 || g.CurYaw != 89 || pOut != 1478 || yOut != 1533 ||
+		PulseUsToAngle(pOut) != 88 || PulseUsToAngle(yOut) != 93 {
+		t.Fatalf("step 1 got cur=(%d,%d) out=(%d,%d) deg=(%d,%d), want cur=(91,89) out=(1478,1533) deg=(88,93)",
+			g.CurPitch, g.CurYaw, pOut, yOut, PulseUsToAngle(pOut), PulseUsToAngle(yOut))
 	}
 
 	for i := 0; i < 80; i++ {
 		pOut, yOut = g.Step(cfg)
 	}
-	if g.CurPitch != 125 || g.CurYaw != 30 || pOut != 122 || yOut != 34 {
-		t.Fatalf("settled got cur=(%d,%d) out=(%d,%d)", g.CurPitch, g.CurYaw, pOut, yOut)
+	if g.CurPitch != 125 || g.CurYaw != 30 || pOut != 1856 || yOut != 877 ||
+		PulseUsToAngle(pOut) != 122 || PulseUsToAngle(yOut) != 34 {
+		t.Fatalf("settled got cur=(%d,%d) out=(%d,%d) deg=(%d,%d)",
+			g.CurPitch, g.CurYaw, pOut, yOut, PulseUsToAngle(pOut), PulseUsToAngle(yOut))
 	}
 
 	g.Center(cfg)
@@ -81,27 +88,29 @@ func TestGimbalManualPS2Control(t *testing.T) {
 
 func TestGimbalInvertHardwareOutput(t *testing.T) {
 	cfg := testGimbalCfg()
-	cfg.PitchTrim = 0
-	cfg.YawTrim = 0
-	cfg.YawInvert = true
+	cfg.Pitch.TrimUs = 0
+	cfg.Yaw.TrimUs = 0
+	cfg.Yaw.Invert = true
 	g := NewGimbalState(cfg)
 
 	g.SetTargetYaw(110, cfg)
-	var yOut int
+	var yOut uint16
 	for i := 0; i < 25; i++ {
 		_, yOut = g.Step(cfg)
 	}
-	if g.CurYaw != 110 || yOut != 70 {
-		t.Fatalf("inverted yaw got cur=%d out=%d, want cur=110 out=70", g.CurYaw, yOut)
+	wantUs := AngleToPulseUs(70)
+	if g.CurYaw != 110 || yOut != wantUs || PulseUsToAngle(yOut) != 70 {
+		t.Fatalf("inverted yaw got cur=%d out=%d(%d°), want cur=110 out=%d(70°)",
+			g.CurYaw, yOut, PulseUsToAngle(yOut), wantUs)
 	}
 }
 
 func TestGimbalCustomCenter(t *testing.T) {
 	cfg := testGimbalCfg()
-	cfg.PitchCenter = 80
-	cfg.YawCenter = 90
-	cfg.PitchTrim = 0
-	cfg.YawTrim = 0
+	cfg.Pitch.MidPulseUs = AngleToPulseUs(80)
+	cfg.Yaw.MidPulseUs = AngleToPulseUs(90)
+	cfg.Pitch.TrimUs = 0
+	cfg.Yaw.TrimUs = 0
 
 	g := NewGimbalState(cfg)
 	if g.CurPitch != 80 || g.TargetPitch != 80 || g.CurYaw != 90 || g.TargetYaw != 90 {
@@ -134,12 +143,8 @@ func TestGimbalInUpdateRateAndSelectPriority(t *testing.T) {
 		Caps:        CAP_GIMBAL | CAP_OFFBOARD,
 		MaxLevel:    90,
 		Gimbal: GimbalConfig{
-			PitchMin:        15,
-			PitchMax:        175,
-			PitchCenter:     80,
-			YawMin:          10,
-			YawMax:          170,
-			YawCenter:       90,
+			Pitch:           ServoConfig{MinPulseUs: AngleToPulseUs(15), MidPulseUs: AngleToPulseUs(80), MaxPulseUs: AngleToPulseUs(175)},
+			Yaw:             ServoConfig{MinPulseUs: AngleToPulseUs(10), MidPulseUs: AngleToPulseUs(90), MaxPulseUs: AngleToPulseUs(170)},
 			SlewDegPerTick:  2,
 			ManualStepTicks: 1,
 		},
@@ -160,7 +165,7 @@ func TestGimbalInUpdateRateAndSelectPriority(t *testing.T) {
 			in.PS2.Pressed = BTN_PAD_UP
 		}
 		f := Update(&st, in, cfg, int64(i*10))
-		if f.GimbalPitch < 0 || f.GimbalYaw < 0 {
+		if f.GimbalPitchUs == 0 || f.GimbalYawUs == 0 {
 			t.Fatalf("gimbal output missing: %+v", f)
 		}
 	}
@@ -186,20 +191,18 @@ func TestGimbalInUpdateRateAndSelectPriority(t *testing.T) {
 //   - MODE_AUTO_AVOID 声呐扫描时前轮回中、云台保持居中且不干扰 ch1 扫描角。
 func TestSteerServoAndGimbalCoexistence(t *testing.T) {
 	cfg := Config{
-		DefaultMode:             MODE_RC,
-		DefaultSteer:            STEER_ACKERMANN,
-		Caps:                    CAP_STEER_SERVO | CAP_GIMBAL | CAP_SONAR_SERVO | CAP_AUTO_AVOID | CAP_IMU | CAP_IR | CAP_LINE | CAP_ENCODERS | CAP_OFFBOARD,
-		MaxLevel:                90,
-		SteeringGainPct:         100,
-		ObstacleDistThresholdMM: 350,
-		ScanSettleMs:            250,
+		DefaultMode:     MODE_RC,
+		DefaultSteer:    STEER_ACKERMANN,
+		Caps:            CAP_STEER_SERVO | CAP_GIMBAL | CAP_SONAR_SERVO | CAP_AUTO_AVOID | CAP_IMU | CAP_IR | CAP_LINE | CAP_ENCODERS | CAP_OFFBOARD,
+		MaxLevel:        90,
+		SteeringGainPct: 100,
+		Avoid: AvoidConfig{
+			ObstacleDistThresholdMM: 350,
+			ScanSettleMs:            250,
+		},
 		Gimbal: GimbalConfig{
-			PitchMin:        15,
-			PitchMax:        175,
-			PitchCenter:     80,
-			YawMin:          10,
-			YawMax:          170,
-			YawCenter:       90,
+			Pitch:           ServoConfig{MinPulseUs: AngleToPulseUs(15), MidPulseUs: AngleToPulseUs(80), MaxPulseUs: AngleToPulseUs(175)},
+			Yaw:             ServoConfig{MinPulseUs: AngleToPulseUs(10), MidPulseUs: AngleToPulseUs(90), MaxPulseUs: AngleToPulseUs(170)},
 			SlewDegPerTick:  2,
 			ManualStepTicks: 1,
 		},

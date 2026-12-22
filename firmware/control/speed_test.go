@@ -6,19 +6,18 @@ import "testing"
 // setpoint 直接看成百分比），关闭积分与微分，先锁定纯比例/前馈行为。
 func speedTestConfig() SpeedConfig {
 	return SpeedConfig{
-		Enabled:         true,
-		MaxPulsesL:      100,
-		MaxPulsesR:      100,
-		EncoderSignL:    1,
-		EncoderSignR:    1,
-		MinPWM:          5,
-		Kp:              1000,
-		Ki:              0,
-		Kd:              0,
-		SlewLimit:       100,
-		StallPWM:        10,
-		StallCycles:     3,
-		ControlPeriodMs: 50,
+		Enabled:      true,
+		MaxPulsesL:   100,
+		MaxPulsesR:   100,
+		EncoderSignL: 1,
+		EncoderSignR: 1,
+		MinPWM:       5,
+		Kp:           1000,
+		Ki:           0,
+		Kd:           0,
+		SlewLimit:    100,
+		StallPWM:     10,
+		StallCycles:  3,
 	}
 }
 
@@ -142,19 +141,18 @@ func TestSpeedConditionalIntegrationDuringSlew(t *testing.T) {
 // 累加器饱和中毒与反向急刹，到达设定转速时平滑回到前馈 80%。
 func TestSpeedProductionParamsNoReverseBraking(t *testing.T) {
 	cfg := SpeedConfig{
-		Enabled:         true,
-		MaxPulsesL:      370,
-		MaxPulsesR:      370,
-		EncoderSignL:    1,
-		EncoderSignR:    1,
-		MinPWM:          5,
-		Kp:              500,
-		Ki:              800,
-		Kd:              0,
-		SlewLimit:       30,
-		StallPWM:        60,
-		StallCycles:     20,
-		ControlPeriodMs: 50,
+		Enabled:      true,
+		MaxPulsesL:   370,
+		MaxPulsesR:   370,
+		EncoderSignL: 1,
+		EncoderSignR: 1,
+		MinPWM:       5,
+		Kp:           500,
+		Ki:           800,
+		Kd:           0,
+		SlewLimit:    30,
+		StallPWM:     60,
+		StallCycles:  20,
 	}
 	s := NewSpeedState(cfg)
 	s.SetTarget(80, 80)

@@ -12,7 +12,6 @@ import (
 	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/encoder"
-	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/mpu6050"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
@@ -546,51 +545,36 @@ func ObstacleDetected(f control.DriveFrame, in control.Inputs, thresholdMM int32
 	return in.SonarValid && in.SonarMM >= 0 && in.SonarMM < thresholdMM
 }
 
-// SonarServo 统一管理双车固件的声呐舵机写入、I2C1 控制优先仲裁、防抖死区、
-// 累计 >=5° 跨角清空（防 2°–4° 连续微步绕过）及残留旧回波排空。
+// SonarServo 统一管理双车固件的声呐舵机写入（复用 servoChan I2C1 抢占原语）、防抖死区、
+// 累计 >=5° 跨角清空（防 2°–4° 连续微步绕过）及残留旧回波排空；HC-SR04 传感读取由 Peripherals.pollSonar 独立负责。
 type SonarServo struct {
-	Channel        uint8 // 声呐扫描舵机对应的 PCA9685 通道号（0..15）
-	Enabled        bool  // 是否实际连接了声呐扫描舵机；false 时 Set/SetPulse 成为空操作
-	TrimNs         int32 // 机械中位微调（ns，线性平移脉宽并夹在 0.5–2.5ms）
-	LastAngle      int16 // 最近一次成功写入 PCA9685 的声呐角（0..180°，初始 90°）
-	lastPulseNs    int32 // 最近一次成功写入 PCA9685 的脉宽（ns）
-	written        bool  // 是否已向硬件写入过至少一次
-	fromPulse      bool  // 上一次写入是否来自 SetPulse（切回 Set 时跳过 1° 死区确保对齐）
-	lastResetAngle int16 // 上一次清空超声中值滤波与设置静音窗时的角度（用于累计跨角判定）
-	MuteUntilMs    int64 // 静音窗截止时间戳（ms）；nowMs < MuteUntilMs 期间丢弃回波不入滤波器
+	ch             servoChan           // PCA9685 通道与 µs 脉宽写缓存
+	Enabled        bool                // 是否实际连接了声呐扫描舵机；false 时 Set/SetPulse 成为空操作
+	cfg            control.ServoConfig // 声呐扫描舵机 µs 标定（含 TrimUs 微调与软限位）
+	LastAngle      int16               // 最近一次成功写入 PCA9685 的声呐逻辑角（0..180°，初始 90°）
+	fromPulse      bool                // 上一次写入是否来自 SetPulse（切回 Set 时跳过 1° 死区确保对齐）
+	lastResetAngle int16               // 上一次清空超声中值滤波与设置静音窗时的角度（用于累计跨角判定）
+	MuteUntilMs    int64               // 静音窗截止时间戳（ms）；nowMs < MuteUntilMs 期间丢弃回波不入滤波器
 }
 
-// Init 初始化默认朝前 90°、通道使能状态与中位微调。
-func (s *SonarServo) Init(channel uint8, enabled bool, trimNs int32) {
-	s.Channel = channel
+// Init 初始化默认朝前 90°、通道使能状态与 µs 标定配置。
+func (s *SonarServo) Init(channel uint8, enabled bool, cfg control.ServoConfig) {
+	s.ch = servoChan{ch: channel}
 	s.Enabled = enabled
-	s.TrimNs = trimNs
+	s.cfg = cfg
 	s.LastAngle = control.SONAR_CENTER_DEG
 	s.lastResetAngle = control.SONAR_CENTER_DEG
-	s.written = false
 	s.fromPulse = false
-	s.lastPulseNs = 0
 	s.MuteUntilMs = 0
 }
 
-// AngleToPulseNs 把声呐逻辑角 0..180° 经线性平移 TrimNs 换算为脉宽（夹在 0.5–2.5ms）。
-func (s *SonarServo) AngleToPulseNs(angle int16) int32 {
-	return servo.ClampPulseNs(servo.AngleToPulseNs(int(angle)) + s.TrimNs)
+// Muted 报告当前时刻是否仍处于声呐舵机跨角静音窗内，供 Peripherals.pollSonar 解耦判定。
+func (s *SonarServo) Muted(nowMs int64) bool {
+	return s.Enabled && nowMs < s.MuteUntilMs
 }
 
-// Poll 读取超声波并在非静音窗推进三点中值滤波与新一轮 Trigger。
-func (s *SonarServo) Poll(flt *SonarFilter, nowMs int64) {
-	mm := sonar.TryRead()
-	if nowMs >= s.MuteUntilMs {
-		if mm >= 0 {
-			flt.Push(mm, nowMs)
-		}
-		sonar.Trigger()
-	}
-}
-
-// Set 按角度（0..180°）写入声呐舵机；保留 RC 摇杆 1° 防抖死区（回中 90° 除外），
-// 底层与 SetPulse 共享脉宽去重、I2C1 仲裁与跨角静音窗逻辑。
+// Set 按逻辑角（0..180°）写入声呐舵机；保留 RC 摇杆 1° 防抖死区（回中 90° 或刚从 SetPulse 切回除外），
+// 底层与 SetPulse 共享 servoChan 脉宽去重、I2C1 仲裁与跨角静音窗逻辑。
 func (s *SonarServo) Set(servos *servo.Controller, flt *SonarFilter, angle int16, nowMs int64) {
 	if angle < 0 {
 		angle = 0
@@ -601,41 +585,39 @@ func (s *SonarServo) Set(servos *servo.Controller, flt *SonarFilter, angle int16
 	if diff < 0 {
 		diff = -diff
 	}
-	if s.written && !s.fromPulse && diff == 1 && angle != control.SONAR_CENTER_DEG {
+	if s.ch.set && !s.fromPulse && diff == 1 && angle != control.SONAR_CENTER_DEG {
 		return
 	}
-	s.fromPulse = false
-	s.writePulse(servos, flt, s.AngleToPulseNs(angle), angle, nowMs)
+	pulseUs := control.AnglePulseUs(angle, s.cfg)
+	s.writePulse(servos, flt, pulseUs, angle, nowMs, false)
 }
 
-// SetPulse 按纳秒脉宽直写声呐舵机（500–2500µs），供上位机标定与角度覆盖复用。
-func (s *SonarServo) SetPulse(servos *servo.Controller, flt *SonarFilter, pulseNs int32, nowMs int64) {
-	pulseNs = servo.ClampPulseNs(pulseNs)
-	s.fromPulse = true
-	s.writePulse(servos, flt, pulseNs, servo.PulseNsToAngle(pulseNs-s.TrimNs), nowMs)
+// SetPulse 按微秒脉宽直写声呐舵机（500–2500µs），供上位机标定与角度覆盖复用。
+func (s *SonarServo) SetPulse(servos *servo.Controller, flt *SonarFilter, pulseUs uint16, nowMs int64) {
+	pulseUs = servo.ClampPulseUs(int32(pulseUs))
+	angle := control.PulseToLogicalAngle(pulseUs, s.cfg)
+	s.writePulse(servos, flt, pulseUs, angle, nowMs, true)
 }
 
 // writePulse 统一执行脉宽去重、I2C1 控制优先写入、累计 >=5° 跨角排空残留回波与静音窗更新。
-func (s *SonarServo) writePulse(servos *servo.Controller, flt *SonarFilter, pulseNs int32, angle int16, nowMs int64) {
+func (s *SonarServo) writePulse(servos *servo.Controller, flt *SonarFilter, pulseUs uint16, angle int16, nowMs int64, fromPulse bool) {
 	if !s.Enabled || servos == nil {
 		return
 	}
-	if s.written && pulseNs == s.lastPulseNs {
+	if s.ch.set && pulseUs == s.ch.lastUs {
+		s.fromPulse = fromPulse
 		return
 	}
-	if !i2cbus.EnterControl() {
+	if !s.ch.writePulse(servos, pulseUs) {
 		return
 	}
-	servos.SetPulse(s.Channel, pulseNs)
-	i2cbus.LeaveControl()
 
 	diff := angle - s.LastAngle
 	if diff < 0 {
 		diff = -diff
 	}
-	s.lastPulseNs = pulseNs
 	s.LastAngle = angle
-	s.written = true
+	s.fromPulse = fromPulse
 
 	cumDiff := angle - s.lastResetAngle
 	if cumDiff < 0 {
@@ -660,7 +642,7 @@ func (s *SonarServo) TelemetryAngle() uint8 {
 	if !s.Enabled {
 		return protocol.ANGLE_INVALID
 	}
-	if s.written && s.LastAngle >= 0 && s.LastAngle <= 180 {
+	if s.ch.set && s.LastAngle >= 0 && s.LastAngle <= 180 {
 		return uint8(s.LastAngle)
 	}
 	return uint8(control.SONAR_CENTER_DEG)

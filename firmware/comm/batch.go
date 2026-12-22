@@ -15,18 +15,18 @@ type ActionKind uint8
 const (
 	ACTION_NONE            ActionKind = iota // 无动作（零值）
 	ACTION_STEERING_ANGLE                    // ch0 前轮转向舵机角度，A=0..180 度
-	ACTION_STEERING_PULSE                    // ch0 前轮转向舵机脉宽，A=ns（线上 µs×1000）
+	ACTION_STEERING_PULSE                    // ch0 前轮转向舵机脉宽，A=µs（500..2500）
 	ACTION_STEERING_CENTER                   // ch0 前轮转向舵机回中
 	ACTION_GIMBAL_ANGLE                      // ch2/ch3 二维云台双轴原子角，A=pitch(0..180), B=yaw(0..180)
 	ACTION_SONAR_ANGLE                       // 声呐扫描舵机角度，A=0..180 度
-	ACTION_SONAR_PULSE                       // 声呐扫描舵机脉宽，A=ns（线上 µs×1000）
+	ACTION_SONAR_PULSE                       // 声呐扫描舵机脉宽，A=µs（500..2500）
 	ACTION_RESET_YAW                         // 清零 IMU yaw
 )
 
 // Action 是一条由命令处理器产出、交给应用层（Peripherals.ApplyAction）在安全门控后执行的延迟硬件请求。
 type Action struct {
 	Kind ActionKind // 动作类型，决定 A/B 各参数槽的物理语义
-	A, B int32      // 通用整数参数槽（角度 0..180° 或脉宽 ns，详见 ActionKind 常量说明）
+	A, B int32      // 通用整数参数槽（角度 0..180° 或脉宽 µs，详见 ActionKind 常量说明）
 }
 
 // Reply 是一个响应帧槽位；Valid=false 表示该槽未使用。
@@ -42,10 +42,16 @@ const (
 	MAX_REPLIES = MAX_BATCH + 1
 )
 
-// PID 增益允许范围（×1000，即 0..10）。
+// 循迹/速度环 PID 增益允许范围（×1000，即 0..10）。
 const (
 	MIN_PID_GAIN int32 = 0
 	MAX_PID_GAIN int32 = 10000
+)
+
+// 航向保持 PI 增益允许范围（独立量纲：Kp/Ki 为 /10000 缩放，非循迹/速度环的 ×1000）与死区上限（0.01°）。
+const (
+	MAX_HEADING_GAIN          int32 = 10000
+	MAX_HEADING_DEADBAND_CDEG int32 = 2000
 )
 
 // Batch 是一次 HandleBatch 调用的结果：至多 MAX_REPLIES 个响应槽、MAX_BATCH 个动作槽、
@@ -60,20 +66,9 @@ type Batch struct {
 	Host         control.HostInput  // 本拍送入 control.Update 的上位机驾驶输入（含最新/重放的锁存指令与心跳时间戳）
 }
 
-// latchedDrive 在 Offboard+Armed 期间锁存最近一条被接受的驾驶帧，供无新帧的 10ms 拍持续重放。
-type latchedDrive struct {
-	set      bool  // 是否存在有效锁存驾驶指令（急停/撤防/离 Offboard 时清零）
-	wheel    bool  // true=直接轮速模式（left/right 有效）；false=油门转向模式（throttle/turn 有效）
-	throttle int16 // 锁存的油门意图 [-100,100]
-	turn     int16 // 锁存的转向意图 [-100,100]
-	left     int16 // 锁存的左轮直控速度目标 [-100,100]
-	right    int16 // 锁存的右轮直控速度目标 [-100,100]
-}
-
-// Handler 保存跨批次的 Offboard 链路状态（最近驾驶时间戳与最后驾驶指令锁存）。
+// Handler 保存跨批次的 Offboard 链路状态（直接复用 control.HostInput，消除镜像结构体搬运）。
 type Handler struct {
-	lastDriveMs int64        // 最近一次收到格式正确驾驶帧（或进入 Offboard/SetReady）的时间戳（ms），供链路超时判定
-	drive       latchedDrive // 跨拍重放的最后一条被接受的驾驶命令
+	drive control.HostInput // 跨拍重放的最后一条被接受的驾驶命令及最近驾驶时间戳 LastDriveMs
 }
 
 // NewHandler 构造零值 Handler。
@@ -114,7 +109,7 @@ func (h *Handler) HandleBatchWithStopInto(
 	if hasExtraStop && extraStop.Type == protocol.TYPE_REQ {
 		h.dispatch(dst, &extraStop, st, cfg, nowMs)
 	}
-	dst.Host.LastDriveMs = h.lastDriveMs
+	dst.Host.LastDriveMs = h.drive.LastDriveMs
 	if dst.Stop {
 		control.Stop(st, nowMs)
 		h.clearBatchState(dst)
@@ -124,32 +119,31 @@ func (h *Handler) HandleBatchWithStopInto(
 }
 
 func (h *Handler) replayLatchedDrive(b *Batch, st *control.State) {
-	if !h.drive.set || st.Mode != control.MODE_OFFBOARD || !st.Armed {
+	if st.Mode != control.MODE_OFFBOARD || !st.Armed || (!h.drive.DriveSet && !h.drive.WheelSet) {
 		return
 	}
-	if h.drive.wheel {
-		b.Host.WheelSet = true
-		b.Host.Left, b.Host.Right = h.drive.left, h.drive.right
-		b.Host.DriveSet = false
-		b.Host.Throttle, b.Host.Turn = 0, 0
-		return
-	}
-	b.Host.DriveSet = true
-	b.Host.Throttle, b.Host.Turn = h.drive.throttle, h.drive.turn
-	b.Host.WheelSet = false
-	b.Host.Left, b.Host.Right = 0, 0
+	b.Host = h.drive
 }
 
 func (h *Handler) latchDrive(throttle, turn int16) {
-	h.drive = latchedDrive{set: true, throttle: throttle, turn: turn}
+	h.drive.DriveSet = true
+	h.drive.Throttle, h.drive.Turn = throttle, turn
+	h.drive.WheelSet = false
+	h.drive.Left, h.drive.Right = 0, 0
 }
 
 func (h *Handler) latchWheel(left, right int16) {
-	h.drive = latchedDrive{set: true, wheel: true, left: left, right: right}
+	h.drive.WheelSet = true
+	h.drive.Left, h.drive.Right = left, right
+	h.drive.DriveSet = false
+	h.drive.Throttle, h.drive.Turn = 0, 0
 }
 
 func (h *Handler) clearLatchedDrive() {
-	h.drive = latchedDrive{}
+	h.drive.DriveSet = false
+	h.drive.WheelSet = false
+	h.drive.Throttle, h.drive.Turn = 0, 0
+	h.drive.Left, h.drive.Right = 0, 0
 }
 
 func (h *Handler) dispatch(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
