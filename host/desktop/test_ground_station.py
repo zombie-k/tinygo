@@ -238,24 +238,33 @@ class GroundStationTest(unittest.TestCase):
         self.gs.set_line_pid(280, 10, 650)
         self.assertEqual(self.gs.snapshot()["heading_pi"], [160, 35, 120])
         snip = self.gs.build_go_config_snippet()
-        self.assertIn("HeadingHoldKp:               160,", snip)
-        self.assertIn("HeadingHoldKi:               35,", snip)
-        self.assertIn("LineKp:                      280,", snip)
-        self.assertIn("LineKd:                      650,", snip)
+        self.assertIn("Heading: control.HeadingHoldConfig{", snip)
+        self.assertIn("Kp:               160,", snip)
+        self.assertIn("Ki:               35,", snip)
+        self.assertIn("Line: control.LineConfig{", snip)
+        self.assertIn("Kp: 280,", snip)
+        self.assertIn("Kd: 650,", snip)
         # fw_caps=0x01FF 含 CAP_STEER_SERVO → akeman 冷字段
-        self.assertIn("HeadingHoldMaxTurn:          25,", snip)
+        self.assertIn("MaxTurn:          25,", snip)
         self.assertIn("SlewLimit:       25,", snip)
 
         self.gs.fw_caps = 0x01FE  # arcade：无 CAP_STEER_SERVO
         snip_ar = self.gs.build_go_config_snippet()
-        self.assertIn("HeadingHoldMaxTurn:          15,", snip_ar)
+        self.assertIn("MaxTurn:          15,", snip_ar)
         self.assertIn("SlewLimit:       30,", snip_ar)
 
     def test_steering_pulse_center_and_monotonic_log_seq(self):
+        # P0-1 修复：set_steering_pulse 只更新 steer_pulse，不得按 500..2500µs 假算污染 steer_angle；
+        # set_steering_angle 同样只更新 steer_angle，不得污染 steer_pulse。
         self.gs.set_steering_pulse(1850)
         snap = self.gs.snapshot()
         self.assertEqual(snap["steer_pulse"], 1850)
-        self.assertGreater(snap["steer_angle"], 100)
+        self.assertEqual(snap["steer_angle"], 90)
+
+        self.gs.set_steering_angle(120)
+        snap_ang = self.gs.snapshot()
+        self.assertEqual(snap_ang["steer_angle"], 120)
+        self.assertEqual(snap_ang["steer_pulse"], 1850)
 
         self.gs.center_steering()
         snap2 = self.gs.snapshot()

@@ -646,7 +646,6 @@ def format_speed_config(
         f"\tSlewLimit:       {slew},\n"
         "\tStallPWM:        60,\n"
         "\tStallCycles:     20,\n"
-        "\tControlPeriodMs: 50,\n"
         "},"
     )
 

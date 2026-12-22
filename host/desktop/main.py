@@ -50,8 +50,8 @@ def self_test() -> int:
         and t["mode"] == 3
         and t["throttle"] == 42
         and t["turn"] == -7
-        and t["distance"] == 1234
-        and t["yaw"] == -9000
+        and t["distance_mm"] == 1234
+        and t["yaw_cdeg"] == -9000
         and t["speed_l"] == 12
         and t["speed_r"] == -8,
     ))

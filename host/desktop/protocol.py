@@ -186,10 +186,10 @@ def decode_telemetry(payload: bytes):
         "flags": flags,
         "throttle": throttle,
         "turn": turn,
-        "distance": dist,
+        "distance_mm": dist,
         "ir": ir,
         "line": line,
-        "yaw": yaw,
+        "yaw_cdeg": yaw,
         "speed_l": speed_l,
         "speed_r": speed_r,
         "has_ext": False,
@@ -199,7 +199,7 @@ def decode_telemetry(payload: bytes):
         "pwm_l": 0,
         "pwm_r": 0,
         "pitch_deg": ANGLE_INVALID,
-        "gimbal_yaw": ANGLE_INVALID,
+        "gimbal_yaw_deg": ANGLE_INVALID,
         "sonar_deg": ANGLE_INVALID,
     }
     if len(payload) == TELEMETRY_LEN:
@@ -215,7 +215,7 @@ def decode_telemetry(payload: bytes):
                 "pwm_l": pwm_l,
                 "pwm_r": pwm_r,
                 "pitch_deg": pitch_deg,
-                "gimbal_yaw": gimbal_yaw,
+                "gimbal_yaw_deg": gimbal_yaw,
                 "sonar_deg": sonar_deg,
             }
         )

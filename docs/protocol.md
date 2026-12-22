@@ -110,12 +110,12 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x08` | `SetHeadingPI` | 6B (`>hhh`: Kp, Ki, DeadbandCentiDeg) | Auto 直行 IMU 航向保持 PI 热调（需 `CAP_IMU`） |
 | Chassis | `0x09` | `SetSteer` | u8 `0/1` | 切换转向策略：`0=STEER_ARCADE`（差速）、`1=STEER_ACKERMANN`（阿克曼）；需 `CAP_STEER_SERVO` 且武装行进中静止 |
 | Steering | `0x01` | SetAngle | u8 angle `0..180` | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：映射到标定转向范围，90=中位；Arcade 返回 `UNSUPPORTED` |
-| Steering | `0x02` | SetPulse | u16 pulse | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：**线单位 µs**，夹到 `MinPulseNs..MaxPulseNs` 转 ns；Arcade 返回 `UNSUPPORTED` |
-| Steering | `0x03` | Center | 无 | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：回到 `MidPulseNs+TrimNs`，不影响 ch2/ch3 云台；Arcade 返回 `UNSUPPORTED` |
-| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | **仅 ch2/ch3 二维云台**（需 `CAP_GIMBAL`）：两车共用，写入 PCA9685 ch3 俯仰 `[15°,175°]` 与 ch2 水平 `[10°,170°]`（`YAW_INVERT=true`），不影响 ch0 转向 |
+| Steering | `0x02` | SetPulse | u16 pulse | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：**单位 µs**，夹到 `SteerServo.Bounds()`（`MinPulseUs..MaxPulseUs`）；Arcade 返回 `UNSUPPORTED` |
+| Steering | `0x03` | Center | 无 | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：回到 `MidPulseUs+TrimUs`，不影响 ch2/ch3 云台；Arcade 返回 `UNSUPPORTED` |
+| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | **仅 ch2/ch3 二维云台**（需 `CAP_GIMBAL`）：两车共用，写入 PCA9685 ch3 俯仰 `[15°,175°]` 与 ch2 水平 `[10°,170°]`（`Yaw.Invert=true`），不影响 ch0 转向 |
 | Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
 | Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | **仅 ch1 超声扫描舵机** |
-| Sonar | `0x03` | SetPulse | u16 pulse | **仅 ch1 超声扫描舵机**：**线单位 µs**，夹到 500–2500µs 再换算 ns |
+| Sonar | `0x03` | SetPulse | u16 pulse | **仅 ch1 超声扫描舵机**：**单位 µs**，夹到 `SonarServo.Bounds()`（默认 500–2500µs） |
 | Line | `0x01` | Read | 无 | 只回结果码 |
 | IMU | `0x01` | ReadYaw | 无 | 只回结果码 |
 | IMU | `0x02` | ResetYaw | 无 | 两车共用（需 `CAP_IMU` 且 MPU 已校准健康） |
@@ -196,10 +196,9 @@ AA 55 01 01 01 01 05 02 28 0A 2F ED
 AA 55 01 01 02 02 07 02 05 DC B5 ED
 ```
 
-`0x05DC = 1500`（µs）。注意：**线上是微秒，不是纳秒**。固件
-`comm` 先把 µs 夹到本车 `MinPulseNs/1000..MaxPulseNs/1000`（AkeMan
-1.166–1.833ms），再 `×1000` 转 ns 交给舵机动作。Arcade 无转向舵机时该
-命令返回 `UNSUPPORTED`。
+`0x05DC = 1500`（µs）。线上与固件内部脉宽统一为 **微秒（µs）**：固件
+`comm` 直接将 µs 夹到本车 `SteerServo.Bounds()`（AkeMan 1167–1833µs）交给
+舵机动作。Arcade 无转向舵机时该命令返回 `UNSUPPORTED`。
 
 ### 4.4 Ping 响应（seq 0x2A）
 
@@ -232,10 +231,10 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 | 1 | u8 | flags | 见下 |
 | 2 | i8 | throttle | 最近驱动帧期望油门（-100..100） |
 | 3 | i8 | turn | 最近驱动帧期望转向（-100..100） |
-| 4–5 | u16 | distance mm | 无效/未就绪为 `0xFFFF` |
+| 4–5 | u16 | `distance_mm` | 超声距离（mm），无效/未就绪为 `0xFFFF` |
 | 6–7 | u16 | IR mask | bit0 左 IR、bit1 右 IR（两车均采集） |
 | 8–9 | u16 | line mask | bit0–4 对应 Tracking1..5（逻辑有效） |
-| 10–11 | i16 | yaw | 0.01° 单位（`10000` = 100.00°） |
+| 10–11 | i16 | `yaw_cdeg` | IMU 偏航角，0.01° 单位（`10000` = 100.00°） |
 | 12–13 | i16 | encL | 左轮 counts/s，饱和 |
 | 14–15 | i16 | encR | 右轮 counts/s，饱和 |
 | 16 | u8 | failsafe_reason | 0 NONE、1 DISARMED、2 PS2_LOST、3 LINK_LOST、4 MODE_CHANGE、5 PROTOCOL、6 STALL |
@@ -243,9 +242,9 @@ AA 55 01 03 00 20 10 10 00 01 28 0A 01 2C 00 01 00 10 27 10 00 64 00 32 82 ED
 | 18 | u8 | flags2 | 扩展标志：bit0 速度闭环开启、bit1 堵转锁存、bit2 具备水平云台轴、bit3 阿克曼转向策略 (`FLAG2_STEER_ACKERMANN`) |
 | 19 | i8 | pwmL | 实际输出到 TB6612 的左轮占空比（-100..100） |
 | 20 | i8 | pwmR | 实际输出到 TB6612 的右轮占空比（-100..100） |
-| 21 | u8 | pitch_deg | 俯仰/转向舵机当前角度（0..180°，`0xFF` 无此轴） |
-| 22 | u8 | yaw_deg | 水平云台当前角度（0..180°，`0xFF` 无此轴） |
-| 23 | u8 | sonar_deg | 声呐扫描舵机当前角度（0..180°，`0xFF` 无此轴） |
+| 21 | u8 | `pitch_deg` | 俯仰云台当前逻辑角（无云台但有转向舵机时经 `PulseToSteerAngle` 反算为 0..180° 转向等效角，`0xFF` 无此轴） |
+| 22 | u8 | `gimbal_yaw_deg` | 水平云台当前角度（0..180°，`0xFF` 无此轴；Go `Telemetry.YawDeg` JSON tag 与 Python 解码字典均统一为 `"gimbal_yaw_deg"`，与 IMU 偏航 `"yaw_cdeg"` / `"yaw_deg"` 严格区分） |
+| 23 | u8 | `sonar_deg` | 声呐扫描舵机当前角度（0..180°，`0xFF` 无此轴） |
 
 `flags`：
 

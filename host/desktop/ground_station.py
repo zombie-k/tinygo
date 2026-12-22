@@ -70,9 +70,9 @@ _FLAG_BITS = (
 )
 _FLAG_MAP = {name: (attr, mask) for name, attr, mask in _FLAG_BITS}
 _PROTO_SAME_KEYS = (
-    "mode", "flags", "throttle", "turn", "speed_l", "speed_r",
+    "mode", "flags", "throttle", "turn", "distance_mm", "speed_l", "speed_r",
     "has_ext", "failsafe_reason", "level", "flags2",
-    "pwm_l", "pwm_r", "pitch_deg", "sonar_deg",
+    "pwm_l", "pwm_r", "pitch_deg", "gimbal_yaw_deg", "sonar_deg",
 )
 
 
@@ -119,11 +119,9 @@ class TelemetrySnapshot:
     def from_proto(cls, tel: Dict, ts: float) -> "TelemetrySnapshot":
         return cls(
             ts=ts,
-            distance_mm=tel["distance"],
             ir_mask=tel["ir"],
             line_mask=tel["line"],
-            yaw_deg=tel["yaw"] / 100.0,
-            gimbal_yaw_deg=tel["gimbal_yaw"],
+            yaw_deg=tel["yaw_cdeg"] / 100.0,
             **{k: tel[k] for k in _PROTO_SAME_KEYS},
         )
 
@@ -557,14 +555,12 @@ class GroundStation:
         self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, struct.pack(">B", ang), f"SteerAngle({ang})")
         with self._lock:
             self.steer_angle = ang
-            self.steer_pulse = int(round(500 + ang * 2000.0 / 180.0))
 
     def set_steering_pulse(self, us: int) -> None:
         pulse = _clamp(us, 500, 2500)
         self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_PULSE, struct.pack(">H", pulse), f"SteerPulse({pulse}us)")
         with self._lock:
             self.steer_pulse = pulse
-            self.steer_angle = int(round((pulse - 500) * 180.0 / 2000.0))
 
     def center_steering(self) -> None:
         self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_CENTER, b"", "SteerCenter(90)")
@@ -703,13 +699,17 @@ class GroundStation:
             auto_snip = self.autotune_result.get("go_snippet") if self.autotune_result else None
             max_turn, slew = self._export_cold_fields()
         header = (
-            f"HeadingHoldKp:               {hkp},\n"
-            f"HeadingHoldKi:               {hki},\n"
-            f"HeadingHoldDeadbandCentiDeg: {hdb},\n"
-            f"HeadingHoldMaxTurn:          {max_turn},\n\n"
-            f"LineKp:                      {lkp},\n"
-            f"LineKi:                      {lki},\n"
-            f"LineKd:                      {lkd},\n\n"
+            "Heading: control.HeadingHoldConfig{\n"
+            f"\tKp:               {hkp},\n"
+            f"\tKi:               {hki},\n"
+            f"\tDeadbandCentiDeg: {hdb},\n"
+            f"\tMaxTurn:          {max_turn},\n"
+            "},\n\n"
+            "Line: control.LineConfig{\n"
+            f"\tKp: {lkp},\n"
+            f"\tKi: {lki},\n"
+            f"\tKd: {lkd},\n"
+            "},\n\n"
         )
         speed = auto_snip or autotune.format_speed_config(
             ml, mr, kp, ki, kd, enabled=cl_enabled, slew_limit=slew

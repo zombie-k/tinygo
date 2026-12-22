@@ -114,6 +114,10 @@ func TestMediaFrameRoundtrip(t *testing.T) {
 	if !bytes.Equal(out.JPEG, jpeg) {
 		t.Fatalf("jpeg mismatch: got %x want %x", out.JPEG, jpeg)
 	}
+	// 防止回归 P0-2：JSON 线缆中水平云台角固定为 "gimbal_yaw_deg"，不得出现歧义键 "yaw_deg"。
+	if !bytes.Contains(raw, []byte(`"gimbal_yaw_deg":104`)) || bytes.Contains(raw, []byte(`"yaw_deg"`)) {
+		t.Fatalf("unexpected telemetry JSON key in media frame: %s", raw)
+	}
 }
 
 func TestJSONWireContract(t *testing.T) {

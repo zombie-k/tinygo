@@ -61,7 +61,7 @@ type Telemetry struct {
 	PWML           int8           `json:"pwm_l"`
 	PWMR           int8           `json:"pwm_r"`
 	PitchDeg       uint8          `json:"pitch_deg"`
-	YawDeg         uint8          `json:"yaw_deg"`
+	YawDeg         uint8          `json:"gimbal_yaw_deg"`
 	SonarDeg       uint8          `json:"sonar_deg"`
 }
 

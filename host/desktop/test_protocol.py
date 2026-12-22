@@ -66,7 +66,8 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(t["mode"], 3)
         self.assertTrue(t["flags"] & proto.FLAG_ARMED)
         self.assertTrue(t["flags"] & proto.FLAG_LINK)
-        self.assertEqual(t["distance"], 1234)
+        self.assertEqual(t["distance_mm"], 1234)
+        self.assertEqual(t["yaw_cdeg"], -9000)
         self.assertEqual(t["speed_l"], 12)
         self.assertEqual(t["speed_r"], -8)
 
@@ -90,9 +91,9 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(t["pwm_l"], 32)
         self.assertEqual(t["pwm_r"], -28)
         self.assertEqual(t["pitch_deg"], 85)
-        self.assertEqual(t["gimbal_yaw"], 105)
+        self.assertEqual(t["gimbal_yaw_deg"], 105)
         self.assertNotIn("yaw_deg", t)
-        self.assertEqual(t["yaw"], 1500)
+        self.assertEqual(t["yaw_cdeg"], 1500)
         self.assertEqual(t["sonar_deg"], 90)
 
         p16 = proto.encode_telemetry_payload(3, 1, 10, 0, 500, 0, 0, 0, 0, 0, v1_only=True)
@@ -101,7 +102,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertIsNotNone(t16)
         self.assertFalse(t16["has_ext"])
         self.assertEqual(t16["pitch_deg"], proto.ANGLE_INVALID)
-        self.assertEqual(t16["gimbal_yaw"], proto.ANGLE_INVALID)
+        self.assertEqual(t16["gimbal_yaw_deg"], proto.ANGLE_INVALID)
         self.assertNotIn("yaw_deg", t16)
         self.assertEqual(t16["sonar_deg"], proto.ANGLE_INVALID)
 
