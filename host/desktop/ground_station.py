@@ -416,11 +416,6 @@ class GroundStation:
                 self._append_log("WARN", "Offboard+Arm 被拦：固件未启用 Offboard (CAP_OFFBOARD=0)")
                 self._record_cmd_reject_locked("Offboard+Arm", "UNSUPPORTED", detail="固件未启用 Offboard (CAP_OFFBOARD=0)")
                 return False
-            if self.telemetry.mode != 3 and self.telemetry.armed:
-                mname = MODE_NAMES.get(self.telemetry.mode, f"M{self.telemetry.mode}")
-                self._append_log("WARN", f"Offboard+Arm 被拦：{mname} 已武装（PS2/板载控制中），请先 DISARM")
-                self._record_cmd_reject_locked("Offboard+Arm", "BUSY", detail=f"{mname} 已武装，请先 DISARM 再切 Offboard")
-                return False
             gen = self._stop_gen
         self.set_mode(3)
         with self._lock:

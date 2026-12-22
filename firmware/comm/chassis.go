@@ -33,7 +33,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		h.latchWheel(left, right)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_PID:
-		if !b.requireTune(f, 6, cfg.Caps&control.CAP_LINE != 0, st) {
+		if !b.requireTune(f, 6, cfg.Caps&control.CAP_LINE != 0) {
 			return
 		}
 		kp, ki, kd, ok := parsePIDGains(b, f)
@@ -43,7 +43,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		control.SetPID(&st.PID, kp, ki, kd)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_LEVEL:
-		if !b.requireTune(f, 1, true, st) {
+		if !b.requireTune(f, 1, true) {
 			return
 		}
 		level := int16(f.Payload[0])
@@ -53,7 +53,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		st.Level = level
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_SPEED_PID:
-		if !b.requireTune(f, 6, cfg.Caps&control.CAP_ENCODERS != 0, st) {
+		if !b.requireTune(f, 6, cfg.Caps&control.CAP_ENCODERS != 0) {
 			return
 		}
 		kp, ki, kd, ok := parsePIDGains(b, f)
@@ -67,7 +67,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 			b.reply(f, protocol.RESULT_BAD_PARAM)
 			return
 		}
-		if !b.requireTune(f, 1, f.Payload[0] != 1 || cfg.Caps&control.CAP_ENCODERS != 0, st) {
+		if !b.requireTune(f, 1, f.Payload[0] != 1 || cfg.Caps&control.CAP_ENCODERS != 0) {
 			return
 		}
 		switch f.Payload[0] {
@@ -81,7 +81,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		}
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_HEADING_PI:
-		if !b.requireTune(f, 6, cfg.Caps&control.CAP_IMU != 0, st) {
+		if !b.requireTune(f, 6, cfg.Caps&control.CAP_IMU != 0) {
 			return
 		}
 		kp := int32(be16(f.Payload[0:2]))
@@ -94,7 +94,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		st.SetHeadingHold(kp, ki, db)
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_MAX_PULSES:
-		if !b.requireTune(f, 4, cfg.Caps&control.CAP_ENCODERS != 0, st) {
+		if !b.requireTune(f, 4, cfg.Caps&control.CAP_ENCODERS != 0) {
 			return
 		}
 		left := uint16(f.Payload[0])<<8 | uint16(f.Payload[1])
@@ -106,7 +106,7 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		st.Speed.SetMaxPulses(int32(left), int32(right))
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_CHASSIS_SET_STEER:
-		if !b.requireTune(f, 1, cfg.Caps&control.CAP_STEER_SERVO != 0, st) {
+		if !b.requireTune(f, 1, cfg.Caps&control.CAP_STEER_SERVO != 0) {
 			return
 		}
 		var steer control.SteerStrategy
@@ -119,9 +119,8 @@ func (h *Handler) chassis(b *Batch, f *protocol.Frame, st *control.State, cfg co
 			b.reply(f, protocol.RESULT_BAD_PARAM)
 			return
 		}
-		// 武装行进中（含速度环仍有非零输出 PWM）禁止切换转向策略，对齐 PS2 R2 静止门控，避免高速混控突变。
-		pwmL, pwmR := st.Speed.PWM()
-		if st.Armed && (pwmL != 0 || pwmR != 0 || (h.drive.set && (h.drive.throttle != 0 || h.drive.turn != 0 || h.drive.left != 0 || h.drive.right != 0))) {
+		// 武装行进中（含任一轮速目标或速度环输出 PWM 非零）禁止切换转向策略，对齐 PS2 R2 静止门控，避免高速混控突变。
+		if st.Armed && (st.Speed.Moving() || (h.drive.set && (h.drive.throttle != 0 || h.drive.turn != 0 || h.drive.left != 0 || h.drive.right != 0))) {
 			b.reply(f, protocol.RESULT_BUSY)
 			return
 		}

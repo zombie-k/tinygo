@@ -187,15 +187,12 @@ func resetControllers(st *State) {
 	st.OffboardObstacleLatched = false
 }
 
-// HostAllows 判断上位机能否执行某权限级别的命令（设计 §10.4）。
-// 读取与停车总是允许；调参/执行器测试只在未武装或 Offboard 模式下允许；
-// 驾驶只允许在 Offboard 模式，且命令处理器还要求车辆已武装。
+// HostAllows 判断上位机能否执行某权限级别的命令。
+// 读取与停车总是允许；驾驶只允许在 Offboard 模式，且命令处理器还要求车辆已武装。
 func HostAllows(st *State, p HostPermission) bool {
 	switch p {
 	case PERM_READ, PERM_STOP:
 		return true
-	case PERM_TUNE:
-		return !st.Armed || st.Mode == MODE_OFFBOARD
 	case PERM_DRIVE:
 		return st.Mode == MODE_OFFBOARD
 	default:

@@ -74,14 +74,14 @@ type Peripherals struct {
 	// 阿克曼前轮转向舵机缓存（PCA9685 ch0，仅 CAP_STEER_SERVO 生效）
 	lastSteerPulse   int32 // 最近一次实际写入 PCA9685 ch0 的转向脉宽（ns），用于去重避免无意义 I2C 写入
 	steerPulseSet    bool  // lastSteerPulse 是否已初始化
-	hostSteerPulseNs int32 // 上位机 PERM_TUNE 下发的持久转向脉宽覆盖值（ns）
+	hostSteerPulseNs int32 // 上位机下发的持久转向脉宽覆盖值（ns）
 	hostSteerActive  bool  // 是否处于上位机转向舵机覆盖态（安全边沿或回中时自动清除）
 
 	// 二维相机云台缓存（PCA9685 ch2 Yaw / ch3 Pitch，仅 CAP_GIMBAL 生效）
 	pitchServo cachedServo // 云台俯仰轴写缓存（ch3）
 	yawServo   cachedServo // 云台水平轴写缓存（ch2）
 
-	hostSonarPulseNs int32 // 上位机 PERM_TUNE 下发的持久声呐脉宽覆盖值（ns）
+	hostSonarPulseNs int32 // 上位机下发的持久声呐脉宽覆盖值（ns）
 	hostSonarActive  bool  // 是否处于上位机声呐舵机覆盖态（角度/脉宽统一转脉宽）
 
 	LastInputs control.Inputs     // 本拍采集的传感器快照（供遥测与 OLED 复用）
@@ -301,13 +301,11 @@ func (p *Peripherals) ApplyDrive(caps control.Caps, spec *AppSpec, st *control.S
 		p.ClearHostOverrides(caps, spec, st)
 	}
 
-	hostTune := control.HostAllows(st, control.PERM_TUNE)
-
 	if caps&control.CAP_STEER_SERVO != 0 {
-		p.applySteer(spec, f, hostTune)
+		p.applySteer(spec, f)
 	}
 	if caps&control.CAP_SONAR_SERVO != 0 {
-		if hostTune && p.hostSonarActive {
+		if p.hostSonarActive {
 			p.SonarSrv.SetPulse(p.Servos, &p.SonarFlt, p.hostSonarPulseNs, p.LastInputs.NowMs)
 		} else if f.SonarAngle >= 0 {
 			p.SonarSrv.Set(p.Servos, &p.SonarFlt, f.SonarAngle, p.LastInputs.NowMs)
@@ -319,9 +317,9 @@ func (p *Peripherals) ApplyDrive(caps control.Caps, spec *AppSpec, st *control.S
 }
 
 //go:noinline
-func (p *Peripherals) applySteer(spec *AppSpec, f control.DriveFrame, hostTune bool) {
+func (p *Peripherals) applySteer(spec *AppSpec, f control.DriveFrame) {
 	steer := control.TurnPulseNs(f.Steering, spec.Config.Servo)
-	if hostTune && p.hostSteerActive {
+	if p.hostSteerActive {
 		steer = p.hostSteerPulseNs
 	}
 	p.setSteering(spec.Pins.SteerServoChan, steer)

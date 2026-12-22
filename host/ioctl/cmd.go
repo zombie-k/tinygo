@@ -2,8 +2,8 @@
 //
 // 串口默认 /dev/rfcomm0 @115200，响应超时 1.5s；帧格式与固件完全一致
 // （AA 55 ... CRC-8 0xED，整帧最多 42 字节，响应首字节为结果码）。子命令
-// 与参数范围见 USAGE；命令权限由固件裁决（非 Offboard 只读+Stop；调参需
-// disarmed 或 Offboard；驱动需 Link+armed）。
+// 与参数范围见 USAGE；命令权限由固件裁决（调参与切模式连车即允许，
+// 切模式自动撤防；驱动需 Offboard+armed）。
 // 退出码：0 结果 OK；1 固件返回非 OK；2 命令行/参数错误；3 串口打开失败或
 // 响应超时。
 package main

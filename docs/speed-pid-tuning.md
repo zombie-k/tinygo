@@ -19,7 +19,7 @@
 
 - **作用**：解决差速小车（尤其未装编码器或切开环运行时）在 Auto 巡航时因左右电机固有转速差导致的直行跑偏。
 - **固件静态默认值（`firmware/app/arcade/config.go`）**：`HeadingHoldKp: 85`、`HeadingHoldKi: 15`、`HeadingHoldKd: 90`（角速度阻尼，抑制甩尾）、`HeadingHoldDeadbandCentiDeg: 150`（1.5°）、`HeadingHoldMaxTurn: 15`。
-- **上位机在线热调（免重烧）**：协议命令 `Chassis.SetHeadingPI (0x08)`（`PERM_TUNE`，未武装或 Offboard 下可用），可在原生 Qt 地面站 `host/desktop/main.py`（`dashboard_qt.py` Tab 3「调参与标定」）或 `host/ioctl headingpi <kp> <ki> <db>` 实时下发。
+- **上位机在线热调（免重烧）**：协议命令 `Chassis.SetHeadingPI (0x08)`（连车即用，支持热调），可在原生 Qt 地面站 `host/desktop/main.py`（`dashboard_qt.py` Tab 3「调参与标定」）或 `host/ioctl headingpi <kp> <ki> <db>` 实时下发。
 
 ### 实车步骤
 1. **先确认 IMU 偏航符号（只做一次）**：上电静止 2s 校准后，顺时针右转 90°，确认 OLED 第 1 行 `Y:` 约为 `+90` 且 `I:1`（未接 IMU 时航向保持自动关闭）。

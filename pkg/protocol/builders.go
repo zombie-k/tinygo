@@ -106,13 +106,13 @@ func SpeedPIDFrame(seq uint8, kp, ki, kd int16) Frame {
 }
 
 // ClosedLoopFrame 构造 Chassis.SetClosedLoop：1=启用编码器速度环，
-// 0=关闭并退回目标直通 PWM。仅 PERM_TUNE（未武装或 Offboard）受理。
+// 0=关闭并退回目标直通 PWM。
 func ClosedLoopFrame(seq uint8, enabled bool) Frame {
 	return boolFrame(DEV_CHASSIS, CMD_CHASSIS_SET_CLOSED_LOOP, seq, enabled)
 }
 
 // MaxPulsesFrame 构造 Chassis.SetMaxPulses：左右轮满速 50ms 编码器脉冲数，
-// 各为大端 u16，必须 >0。仅 PERM_TUNE 受理。
+// 各为大端 u16，必须 >0。
 func MaxPulsesFrame(seq uint8, left, right uint16) Frame {
 	var p [4]byte
 	putBEU16(p[0:], left)
@@ -130,7 +130,7 @@ func HeadingPIFrame(seq uint8, kp, ki, deadbandCentiDeg int16) Frame {
 }
 
 // SteerStrategyFrame 构造 Chassis.SetSteer：false=差速(AR)，true=阿克曼(AK)。
-// 仅 CAP_STEER_SERVO 车型且 PERM_TUNE 静止态受理。
+// 仅 CAP_STEER_SERVO 车型且静止态受理。
 func SteerStrategyFrame(seq uint8, ackermann bool) Frame {
 	return boolFrame(DEV_CHASSIS, CMD_CHASSIS_SET_STEER, seq, ackermann)
 }

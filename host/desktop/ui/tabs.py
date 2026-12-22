@@ -300,7 +300,7 @@ class TabsBuilderMixin:
         lay.addWidget(self.grp_drive)
 
         # 舵机与二维云台（PCA9685 ch0~ch3）
-        self.grp_actuators = QtWidgets.QGroupBox("舵机与二维云台（PCA9685 ch0~ch3 · PERM_TUNE）")
+        self.grp_actuators = QtWidgets.QGroupBox("舵机与二维云台（PCA9685 ch0~ch3）")
         va = QtWidgets.QVBoxLayout(self.grp_actuators)
         va.setContentsMargins(8, 6, 8, 6)
         va.setSpacing(6)

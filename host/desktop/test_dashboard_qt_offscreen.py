@@ -241,20 +241,17 @@ class DashboardQtOffscreenTest(unittest.TestCase):
             self.assertFalse(w.isEnabled())
         self.assertTrue(all(not b.isEnabled() for b in self.win._mode_btns.values()))
 
-        # 2. RC 已武装（PS2 控制中）：所有 PERM_TUNE + 模式 + Offboard+Arm + TRACK 置灰；DISARM/STOP/Ping/遥测开关保留
+        # 2. RC 已武装（静止）：调参 + 模式 + Offboard+Arm + TRACK + AK/AR 均可用，DISARM/STOP/Ping/遥测开关保留
         snap_rc_arm = self._make_snap(
-            {"mode": 0, "mode_name": "RC", "armed": True, "failsafe": False},
+            {"mode": 0, "mode_name": "RC", "armed": True, "failsafe": False, "pwm_l": 0, "pwm_r": 0},
             is_udp=True,
             agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
             last_cmd_reject={"seq": 7, "cmd": "SetReady(1)", "result": "NOT_ARMED", "msg": "SetReady(1) -> NOT_ARMED", "age_s": 0.2},
         )
         self.gs.snapshot = lambda: snap_rc_arm
         self.win._refresh()
-        self.assertTrue(self.win.btn_disarm.isEnabled())
-        self.assertTrue(self.win.btn_stop.isEnabled())
-        self.assertTrue(self.win.btn_ping.isEnabled())
-        self.assertTrue(self.win.chk_tel.isEnabled())
         for w in (
+            self.win.btn_disarm, self.win.btn_stop, self.win.btn_ping, self.win.chk_tel,
             self.win.btn_link, self.win.steer_controls, self.win.gimbal_controls,
             self.win.sonar_controls, self.win.sl_lvl, self.win.sp_lvl, self.win.chk_cl,
             self.win.btn_yaw, self.win.btn_pid_heading, self.win.btn_pid_line,
@@ -262,9 +259,18 @@ class DashboardQtOffscreenTest(unittest.TestCase):
             self.win.btn_at, self.win.btn_steer_ak, self.win.btn_steer_ar,
             self.win._vision_mode_btns["track"],
         ):
-            self.assertFalse(w.isEnabled())
-        self.assertTrue(all(not b.isEnabled() for b in self.win._mode_btns.values()))
+            self.assertTrue(w.isEnabled())
+        self.assertTrue(all(b.isEnabled() for b in self.win._mode_btns.values()))
         self.assertIn("SetReady(1) -> NOT_ARMED", self.win.banner_perm.text())
+
+        # 2b. RC 已武装行进中：仍禁切 AK/AR，但调参与切模式保持开放
+        snap_rc_moving = self._make_snap({"mode": 0, "mode_name": "RC", "armed": True, "pwm_l": 30, "pwm_r": 30})
+        self.gs.snapshot = lambda: snap_rc_moving
+        self.win._refresh()
+        self.assertFalse(self.win.btn_steer_ak.isEnabled())
+        self.assertFalse(self.win.btn_steer_ar.isEnabled())
+        self.assertIn("静止", self.win.btn_steer_ak.toolTip())
+        self.assertTrue(all(b.isEnabled() for b in self.win._mode_btns.values()))
 
         # 3. Offboard + Armed 行进中禁切 AK/AR，静止恢复可切换
         snap_moving = self._make_snap({"mode": 3, "mode_name": "Offboard", "armed": True, "pwm_l": 30, "pwm_r": 30})

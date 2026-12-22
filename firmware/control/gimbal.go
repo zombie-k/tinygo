@@ -89,7 +89,7 @@ func (g *GimbalState) Center(cfg GimbalConfig) {
 //   - 十字键 Left / Right：左转（Yaw-）   / 右转（Yaw+）
 //   - Circle 边沿        ：双轴目标一键回中（实机无 L3/R3）
 //
-// 未按下任何云台相关键时不改写 Target，确保未武装时上位机调参帧（PERM_TUNE）不被覆盖。
+// 未按下任何云台相关键时不改写 Target，确保上位机云台控制帧不被覆盖。
 func (g *GimbalState) UpdateManual(buttons, pressed uint16, cfg GimbalConfig) {
 	if pressed&BTN_CIRCLE != 0 {
 		g.Center(cfg)

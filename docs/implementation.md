@@ -351,8 +351,7 @@ comm.HandleBatch(frames, &st, cfg, nowMs) │
 ### 5.6 主机舵机覆盖（AkeMan 特有）
 
 `ApplyAction` 写入的转向/声呐位置会保存为 `hostSteerActive` /
-`hostSonarActive` 覆盖。`control.HostAllows(st, PermTune)` 为真的拍
-（`!Armed` 或 Link）覆盖优先于驱动帧；`ApplyDrive` 在以下状态转换的
+`hostSonarActive` 覆盖，激活时优先于驱动帧；`ApplyDrive` 在以下状态转换的
 那一拍清除覆盖一次：
 
 - 模式变化（`st.Mode != lastMode`，含进出 Link）；
@@ -985,7 +984,7 @@ speedpid` 变更后重做 A7–A9（旧称 HW-13..HW-16）。未标定前不得�
 3. `firmware/comm/{batch,system,chassis,actuators}.go`：
    - 在对应域文件的 `switch` 分支加 `case`；
    - 检查 `f.Len` 和取值范围，错误用 `RESULT_BAD_PARAM`；
-   - 权限用 `control.HostAllows(st, PERM_READ/PERM_STOP/PERM_TUNE/PERM_DRIVE)`；
+   - 权限用 `control.HostAllows(st, PERM_READ/PERM_STOP/PERM_DRIVE)`（调参与切模式全态允许，切模式自动撤防）；
    - 只改 `control.State` 或生成 `Action`；应答用 `b.reply(f, result)`。
 4. 若需要硬件动作：在 `comm.Action` 加 `ActionKind`，在
    `firmware/internal/apprun/peripherals.go` 的 `ApplyAction`（或 `follow` 专属钩子）加 case；注意 action 在驱动帧之后执行，且各车能力不同。

@@ -159,9 +159,9 @@ func (h *Handler) dispatch(b *Batch, f *protocol.Frame, st *control.State, cfg c
 	case protocol.DEV_CHASSIS:
 		h.chassis(b, f, st, cfg, nowMs)
 	case protocol.DEV_STEERING:
-		h.steering(b, f, st, cfg)
+		h.steering(b, f, cfg)
 	case protocol.DEV_SONAR:
-		h.sonar(b, f, st, cfg)
+		h.sonar(b, f, cfg)
 	case protocol.DEV_LINE:
 		if f.Cmd != protocol.CMD_LINE_READ {
 			b.reply(f, protocol.RESULT_UNKNOWN_CMD)
@@ -169,7 +169,7 @@ func (h *Handler) dispatch(b *Batch, f *protocol.Frame, st *control.State, cfg c
 		}
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.DEV_IMU:
-		h.imu(b, f, st, cfg)
+		h.imu(b, f, cfg)
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}
@@ -213,7 +213,7 @@ func (h *Handler) execStop(b *Batch, f *protocol.Frame, st *control.State, nowMs
 	b.reply(f, protocol.RESULT_OK)
 }
 
-func (b *Batch) requireTune(f *protocol.Frame, minLen uint8, supported bool, st *control.State) bool {
+func (b *Batch) requireTune(f *protocol.Frame, minLen uint8, supported bool) bool {
 	if f.Len < minLen {
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return false
@@ -222,17 +222,17 @@ func (b *Batch) requireTune(f *protocol.Frame, minLen uint8, supported bool, st 
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return false
 	}
-	if b.Stop || !control.HostAllows(st, control.PERM_TUNE) {
+	if b.Stop {
 		b.reply(f, protocol.RESULT_BUSY)
 		return false
 	}
 	return true
 }
 
-// requireAction 校验延迟硬件动作类 PERM_TUNE 命令：若本批已发生 SetMode/SetReady 跳变，
+// requireAction 校验延迟硬件动作类命令：若本批已发生 Stop 或 SetMode/SetReady 跳变，
 // 拒绝同批后续 Action（返回 RESULT_BUSY），避免回 OK 却在应用层安全边沿被丢弃。
-func (b *Batch) requireAction(f *protocol.Frame, minLen uint8, supported bool, st *control.State) bool {
-	if !b.requireTune(f, minLen, supported, st) {
+func (b *Batch) requireAction(f *protocol.Frame, minLen uint8, supported bool) bool {
+	if !b.requireTune(f, minLen, supported) {
 		return false
 	}
 	if b.stateChanged {

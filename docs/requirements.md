@@ -371,7 +371,7 @@
 | FR-COMM-01 | 帧格式/CRC/尾字节按 IF-UART-02；`Encode` 写调用方固定数组，容量不足返回 0；`NewFrame` 截断 >32B payload | `TestEncodeGoldenPing`、`TestEncodeTooSmall`、`TestMaxFrameSize`、`TestNewFrameCopiesPayload` |
 | FR-COMM-02 | 解码器逐字节状态机；VER 不符、LEN>32、CRC 错、TAIL 错均重同步到 `AA 55`；截断/噪声不得 panic；坏帧直接丢弃，不产生 BAD_FRAME 响应（该结果码预留给未来显式校验） | `TestDecoderBadCRCResync`、`TestDecoderTruncatedFrameDoesNotEmit`、`TestDecoderNeverPanicsOnArbitraryBytes` |
 | FR-COMM-03 | 响应首字节结果码：0 OK、1 BAD_FRAME、2 UNKNOWN_CMD、3 BAD_PARAM、4 BUSY、5 NOT_ARMED、6 UNSUPPORTED；响应回填 DEV/CMD/SEQ | `TestReplyEchoesRequest`、`TestUnknownCommands`、`TestBadPayloadLengthsAndValues` |
-| FR-COMM-04 | 权限表：只读/急停总接受；调参仅 `!Armed 或 Link`；驱动仅 Link+armed；`SetReady(true)` 仅 Link；非 Link `SetMode` 仅 disarmed；Auto/Link 受 Allow 配置限制；`System.Reset` 不支持。车型能力检查先于权限/武装（FR-COMM-12）。被拒绝的请求不改变 `control.State` | `TestHostAllowsTable`、`TestDriveOnlyInLink`、`TestPIDTuningWhileArmedRejected`、`TestSetModeRequiresDisarmOutsideLink` |
+| FR-COMM-04 | 权限表：只读/急停/调参/切模式连车即接受（切模式一律自动撤防；`SetSteer` 保留武装行进静止锁）；驱动仅 Offboard+armed；`SetReady(true)` 仅 Offboard；Auto/Offboard 受 `CAP_*` 能力位限制；`System.Reset` 不支持。车型能力检查先于权限/武装（FR-COMM-12）。被拒绝的请求不改变 `control.State` | `TestHostAllowsTable`、`TestDriveOnlyInLink`、`TestPIDTuningWhileArmedAllowed`、`TestSetModeWhileArmedOutsideLinkDisarms` |
 | FR-COMM-05 | Mailbox：8 槽 SPSC，`head/tail` 原子；满时丢新帧并置 overflow；零值可用；不阻塞 | `TestMailboxFIFOAndOverflow`、`TestMailboxConcurrentSPSC`、`TestMailboxClearOverflow` |
 | FR-COMM-06 | 主环每 10ms 最多 drain 4 帧；每批最多 4 应答/4 动作；应答只在主环写 | `TestBatchCapsAtFourFrames`；代码审查 |
 | FR-COMM-07 | 命令只修改 `control.State` 或产生 `Action`；应用层在 `ApplyDrive` 后执行动作；SetPID/SetLevel 立即生效并附 Action；不分配 | `TestHandleBatchDoesNotAllocate`、`TestActuatorActionsWhileDisarmed` |
@@ -381,7 +381,7 @@
 | FR-COMM-11 | 同批 Stop/模式/arm 转换必须清除本批更早接受的 Drive/Wheel，防止 pre-stop 驱动在重新 arm 后残留 | `TestStopClearsEarlierDriveInSameBatch`、`TestModeAndArmTransitionsClearEarlierDriveInSameBatch` |
 | FR-COMM-12 | 车型能力检查先于权限/武装：载荷长度合法时，无 `CAP_STEER_SERVO` 车型的 `Steering.SetAngle/SetPulse/Center` 与 `Chassis.SetSteer`、无 `CAP_IMU` 车型的 `IMU.ResetYaw` 返回 `UNSUPPORTED`，不得回 `OK` 假成功；`SetPulse` 线上 µs 夹到标定舵机范围 | `TestSteeringUnsupportedWithoutServo`、`TestIMUResetUnsupportedWithoutIMU`、`TestSteeringPulseClampsToServoRange` |
 | FR-COMM-13 | **Stop 赢过整批（stop-wins）**：一批中只要含被接受的 `System.Stop`/`Chassis.Stop`，本批所有动作全部丢弃（包括 Stop 之后到达帧追加的动作）；重复 Stop/重复 SELECT（无状态迁移）同样跳过动作批；本拍任一方向的 arm/模式变化也丢弃整批动作——`prevArmed/prevMode` 在 `comm.HandleBatch` 之前捕获，因此同拍 host `SetMode/SetReady` 与 PS2 状态变化都计入；应用层置 `SuppressStart`，同拍非 Link 的 PS2 START 不得重新武装。保证 `[SteeringAngle, Stop]` 任何顺序都不会在安全中位后移动舵机 | `TestStopClearsEarlierActions`、`TestActionAfterStopDiscarded`、`TestModeAndArmTransitionsClearEarlierActions`、`TestBatchStopFlag`、`TestSuppressStartKeepsDisarmed` |
-| FR-COMM-14 | 速度环命令 `Chassis.SetSpeedPID(0x05)`（3×i16，增益 ×1000，0..10000）、`SetClosedLoop(0x06)`（u8 0/1）、`SetMaxPulses(0x07)`（2×u16，>0）；权限 PermTune（未武装或 Link），非 Link armed 返回 `BUSY`；直接修改 `State.Speed`，不产生硬件 Action；长度/取值非法 `BAD_PARAM` 且不改状态 | `TestSpeedLoopTuningCommands`、`TestSpeedLoopTuningRequiresPermTune`、`TestSpeedLoopTuningAllowedInLinkArmed`、`TestSpeedLoopBadParams` |
+| FR-COMM-14 | 速度环命令 `Chassis.SetSpeedPID(0x05)`（3×i16，增益 ×1000，0..10000）、`SetClosedLoop(0x06)`（u8 0/1）、`SetMaxPulses(0x07)`（2×u16，>0）；全态可调（需 `CAP_ENCODERS` 门控）；直接修改 `State.Speed`，不产生硬件 Action；长度/取值非法 `BAD_PARAM` 且不改状态 | `TestSpeedLoopTuningCommands`、`TestSpeedLoopTuningAllowedWhileArmedOutsideLink`、`TestSpeedLoopTuningAllowedInLinkArmed`、`TestSpeedLoopBadParams` |
 
 ### 6.10 FR-TELE：遥测
 
@@ -586,13 +586,13 @@
 |------|-------------------|----------------|----------------|-------------|
 | `System.Stop`、`Chassis.Stop` | OK（停车 disarm） | OK（停车 disarm） | OK（停车 disarm，仍 Link） | OK（停车 disarm，仍 Link） |
 | `Ping`、`GetStatus`、`SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
-| `SetPID`、`SetLevel` | OK | BUSY | OK | OK |
-| `Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | OK | BUSY | OK | OK |
+| `SetPID`、`SetLevel` | OK | OK | OK | OK |
+| `Steering.*`、`Sonar.SetServo`、`IMU.ResetYaw` | OK | OK | OK | OK |
 | `SetReady(true)` | NOT_ARMED | NOT_ARMED | OK（arm） | OK |
 | `SetReady(false)` | OK | OK | OK | OK |
-| `SetMode(0/1/2)` | OK | BUSY | OK（退出 Link） | OK（退出 Link） |
-| `SetMode(Link)` | OK（需 AllowLink） | OK（需 AllowLink，进入即 disarm） | OK（重置 Link grace） | OK（重置 Link grace，disarm） |
-| `SetMode(Auto)` | 需 AllowAuto | 需 AllowAuto + BUSY | 需 AllowAuto + 退出 Link | 需 AllowAuto + 退出 Link |
+| `SetMode(0/1/2)` | OK | OK（自动 disarm） | OK（退出 Link） | OK（退出 Link） |
+| `SetMode(Link)` | OK（需 `CAP_OFFBOARD`） | OK（需 `CAP_OFFBOARD`，进入即 disarm） | OK（重置 Link grace） | OK（重置 Link grace，disarm） |
+| `SetMode(Auto)` | 需 `CAP_AUTO_AVOID` | 需 `CAP_AUTO_AVOID` + disarm | 需 `CAP_AUTO_AVOID` + 退出 Link | 需 `CAP_AUTO_AVOID` + 退出 Link |
 | `Chassis.SetDrive/SetWheel` | UNSUPPORTED | UNSUPPORTED | NOT_ARMED | OK（500ms 超时） |
 | `System.Reset` | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |
 | 未知 DEV/CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD |

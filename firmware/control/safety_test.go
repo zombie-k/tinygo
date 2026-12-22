@@ -36,21 +36,21 @@ func TestBootNoPS2IsNotFailsafe(t *testing.T) {
 	}
 }
 
-// 验证权限表：读写/停车总是允许，驾驶仅 Offboard，调参仅未武装或 Offboard。
+// 验证权限表：读写/停车总是允许，驾驶仅 Offboard。
 func TestHostAllows(t *testing.T) {
 	st := NewState(Config{MaxLevel: 90})
 	if !HostAllows(&st, PERM_READ) || !HostAllows(&st, PERM_STOP) {
 		t.Fatal("read/stop")
 	}
 	if HostAllows(&st, PERM_DRIVE) {
-		t.Fatal("drive disarmed")
+		t.Fatal("drive outside Offboard")
 	}
 	st.Armed = true
-	if HostAllows(&st, PERM_TUNE) {
-		t.Fatal("tune armed")
+	if HostAllows(&st, PERM_DRIVE) {
+		t.Fatal("drive armed outside Offboard")
 	}
 	st.Mode = MODE_OFFBOARD
-	if !HostAllows(&st, PERM_DRIVE) || !HostAllows(&st, PERM_TUNE) {
+	if !HostAllows(&st, PERM_DRIVE) {
 		t.Fatal("link")
 	}
 }
@@ -319,16 +319,9 @@ func TestHostAllowsTable(t *testing.T) {
 	cfg := Config{MaxLevel: 90}
 
 	st := NewState(cfg)
-	if !HostAllows(&st, PERM_TUNE) {
-		t.Fatal("tune disarmed non-Link should be allowed")
-	}
-
 	st.Armed = true
 	if !HostAllows(&st, PERM_READ) || !HostAllows(&st, PERM_STOP) {
 		t.Fatal("read/stop must always be allowed")
-	}
-	if HostAllows(&st, PERM_TUNE) {
-		t.Fatal("tune armed non-Link must be rejected")
 	}
 	if HostAllows(&st, PERM_DRIVE) {
 		t.Fatal("drive outside Link must be rejected")
@@ -340,8 +333,8 @@ func TestHostAllowsTable(t *testing.T) {
 	}
 
 	st.Mode = MODE_OFFBOARD
-	if !HostAllows(&st, PERM_DRIVE) || !HostAllows(&st, PERM_TUNE) {
-		t.Fatal("Link must allow drive and tune")
+	if !HostAllows(&st, PERM_DRIVE) {
+		t.Fatal("Link must allow drive")
 	}
 
 	if HostAllows(&st, HostPermission(99)) {

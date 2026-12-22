@@ -474,7 +474,7 @@ class TestDesktopUIHelpers(unittest.TestCase):
         self.assertTrue(m_ok["vision_detect"][0])
         self.assertTrue(m_ok["vision_track"][0])
 
-        # 有模型 + RC 已武装：STREAM/DETECT 可用，TRACK 禁用（需先 DISARM）
+        # 有模型 + RC 已武装：STREAM/DETECT/TRACK 均可用（固件 SetMode(Offboard) 自动先撤防）
         m_rc_arm = ui_control_matrix({
             **base,
             "telemetry": {**base["telemetry"], "armed": True},
@@ -482,8 +482,7 @@ class TestDesktopUIHelpers(unittest.TestCase):
         })
         self.assertTrue(m_rc_arm["vision_stream"][0])
         self.assertTrue(m_rc_arm["vision_detect"][0])
-        self.assertFalse(m_rc_arm["vision_track"][0])
-        self.assertIn("DISARM", m_rc_arm["vision_track"][1])
+        self.assertTrue(m_rc_arm["vision_track"][0])
 
         # OwnerVision / TRACK：DISARM 必须保持可用（BUG-01）
         m_track = ui_control_matrix({

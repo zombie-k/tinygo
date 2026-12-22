@@ -102,32 +102,32 @@ AA 55 01 01 00 01 2A 00 0C ED
 | Chassis | `0x00` | Stop | 无 | 同 System.Stop |
 | Chassis | `0x01` | SetDrive | i8 throttle, i8 turn | -100..100；Link + armed 才接受 |
 | Chassis | `0x02` | SetWheel | i8 left, i8 right | -100..100；Link + armed 才接受 |
-| Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 循迹 PID，增益 ×1000，每项须 `0..10000`，越界 `BAD_PARAM`；仅可调时接受 |
-| Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)`；仅可调时接受 |
-| Chassis | `0x05` | SetSpeedPID | i16 Kp, i16 Ki, i16 Kd | 编码器速度环增益 ×1000，每项须 `0..10000`；仅可调时接受 |
-| Chassis | `0x06` | SetClosedLoop | u8 `0/1` | 1=闭环（需 `CAP_ENCODERS`），0=开环斜坡；仅可调时接受 |
-| Chassis | `0x07` | SetMaxPulses | u16 left, u16 right | 左右满速 50ms 编码器脉冲数，必须 >0；仅可调时接受 |
-| Chassis | `0x08` | `SetHeadingPI` | 6B (`>hhh`: Kp, Ki, DeadbandCentiDeg) | Auto 直行 IMU 航向保持 PI 热调（需 `CAP_IMU`、`PERM_TUNE`） |
-| Chassis | `0x09` | `SetSteer` | u8 `0/1` | 切换转向策略：`0=STEER_ARCADE`（差速）、`1=STEER_ACKERMANN`（阿克曼）；需 `CAP_STEER_SERVO` + `PERM_TUNE` 且武装行进中静止 |
+| Chassis | `0x03` | SetPID | i16 Kp, i16 Ki, i16 Kd | 循迹 PID，增益 ×1000，每项须 `0..10000`，越界 `BAD_PARAM`（需 `CAP_LINE`） |
+| Chassis | `0x04` | SetLevel | u8 level | 夹到 `0..MaxLevel(90)` |
+| Chassis | `0x05` | SetSpeedPID | i16 Kp, i16 Ki, i16 Kd | 编码器速度环增益 ×1000，每项须 `0..10000`（需 `CAP_ENCODERS`） |
+| Chassis | `0x06` | SetClosedLoop | u8 `0/1` | 1=闭环（需 `CAP_ENCODERS`），0=开环斜坡 |
+| Chassis | `0x07` | SetMaxPulses | u16 left, u16 right | 左右满速 50ms 编码器脉冲数，必须 >0（需 `CAP_ENCODERS`） |
+| Chassis | `0x08` | `SetHeadingPI` | 6B (`>hhh`: Kp, Ki, DeadbandCentiDeg) | Auto 直行 IMU 航向保持 PI 热调（需 `CAP_IMU`） |
+| Chassis | `0x09` | `SetSteer` | u8 `0/1` | 切换转向策略：`0=STEER_ARCADE`（差速）、`1=STEER_ACKERMANN`（阿克曼）；需 `CAP_STEER_SERVO` 且武装行进中静止 |
 | Steering | `0x01` | SetAngle | u8 angle `0..180` | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：映射到标定转向范围，90=中位；Arcade 返回 `UNSUPPORTED` |
 | Steering | `0x02` | SetPulse | u16 pulse | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：**线单位 µs**，夹到 `MinPulseNs..MaxPulseNs` 转 ns；Arcade 返回 `UNSUPPORTED` |
 | Steering | `0x03` | Center | 无 | **仅 ch0 前轮转向舵机**（需 `CAP_STEER_SERVO`）：回到 `MidPulseNs+TrimNs`，不影响 ch2/ch3 云台；Arcade 返回 `UNSUPPORTED` |
-| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | **仅 ch2/ch3 二维云台**（需 `CAP_GIMBAL` 与 `PERM_TUNE`）：两车共用，写入 PCA9685 ch3 俯仰 `[15°,175°]` 与 ch2 水平 `[10°,170°]`（`YAW_INVERT=true`），不影响 ch0 转向 |
+| Steering | `0x04` | `SetGimbal` | 2B (`u8 pitch, u8 yaw`, `0..180`) | **仅 ch2/ch3 二维云台**（需 `CAP_GIMBAL`）：两车共用，写入 PCA9685 ch3 俯仰 `[15°,175°]` 与 ch2 水平 `[10°,170°]`（`YAW_INVERT=true`），不影响 ch0 转向 |
 | Sonar | `0x01` | Read | 无 | 只回结果码；实时数据看遥测 |
 | Sonar | `0x02` | SetServoAngle | u8 angle `0..180` | **仅 ch1 超声扫描舵机** |
 | Sonar | `0x03` | SetPulse | u16 pulse | **仅 ch1 超声扫描舵机**：**线单位 µs**，夹到 500–2500µs 再换算 ns |
 | Line | `0x01` | Read | 无 | 只回结果码 |
 | IMU | `0x01` | ReadYaw | 无 | 只回结果码 |
-| IMU | `0x02` | ResetYaw | 无 | 两车共用（需 `CAP_IMU` 且 MPU 已校准健康，仅 `PERM_TUNE` 接受） |
+| IMU | `0x02` | ResetYaw | 无 | 两车共用（需 `CAP_IMU` 且 MPU 已校准健康） |
 
 **PCA9685 舵机通道映射表（单一真相源：`firmware/board/board.go` `board.PCB`）**：
 
-| PCA9685 通道 | `board.PCB` 字段 | 物理执行器 | 控制命令与权限 | 适用固件 |
+| PCA9685 通道 | `board.PCB` 字段 | 物理执行器 | 控制命令与能力门控 | 适用固件 |
 |---:|---|---|---|---|
-| `ch0` | `SteerServoChan` | 前轮转向舵机 | `DEV_STEERING` `0x01/0x02/0x03`（`PERM_TUNE`） | 仅 `akeman`（`CAP_STEER_SERVO`） |
-| `ch1` | `SonarServoChan` | 超声扫描舵机 | `DEV_SONAR` `0x02/0x03`（`PERM_TUNE`） | `akeman` + `arcade` |
-| `ch2` | `GimbalYawChan` | 云台水平轴 Yaw | `DEV_STEERING` `0x04` `SetGimbal`（`PERM_TUNE`） | `akeman` + `arcade` |
-| `ch3` | `GimbalPitchChan` | 云台俯仰轴 Pitch | `DEV_STEERING` `0x04` `SetGimbal`（`PERM_TUNE`） | `akeman` + `arcade` |
+| `ch0` | `SteerServoChan` | 前轮转向舵机 | `DEV_STEERING` `0x01/0x02/0x03` | 仅 `akeman`（`CAP_STEER_SERVO`） |
+| `ch1` | `SonarServoChan` | 超声扫描舵机 | `DEV_SONAR` `0x02/0x03` | `akeman` + `arcade` |
+| `ch2` | `GimbalYawChan` | 云台水平轴 Yaw | `DEV_STEERING` `0x04` `SetGimbal` | `akeman` + `arcade` |
+| `ch3` | `GimbalPitchChan` | 云台俯仰轴 Pitch | `DEV_STEERING` `0x04` `SetGimbal` | `akeman` + `arcade` |
 
 **只读命令的数据返回限制**：`Sonar.Read`、`Line.Read`、`IMU.ReadYaw`
 当前应答载荷只有结果码 `OK`，不携带测量值；实时数据通过 `System.Telemetry`
@@ -345,20 +345,21 @@ ioctl mode manual        -> OK；退出 Link + disarm
 
 ## 7. 主机命令权限矩阵（实现版，§10.4）
 
-“可调”指 `HostAllows(PermTune)`：`!Armed || Mode==Link`。
-“驱动”指 `HostAllows(PermDrive)`：仅 `Mode==Link`，且还需 `Armed=true`。
+固件已移除 `PERM_TUNE` 束缚：只要上位机已连接（且未被 `edge/agent` 的 `OwnerVision` 拦截），调参、舵机/云台与模式切换全态允许；切换模式始终自动撤防并复位控制器，转向策略切换保留全模式武装行进静止锁。
+“驱动”指 `HostAllows(PERM_DRIVE)`：仅 `Mode==Offboard`，且还需 `Armed=true`。
 
 | 命令 | 非 Link、disarmed | 非 Link、armed | Link、disarmed | Link、armed |
 |------|-------------------|----------------|----------------|-------------|
 | `System.Stop`、`Chassis.Stop` | OK：停车 + disarm | OK：停车 + disarm | OK：停车 + disarm，仍在 Link | OK：停车 + disarm，仍在 Link |
 | `System.Ping`、`System.GetStatus`、`System.SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | OK | OK | OK | OK |
-| `Chassis.SetPID`、`Chassis.SetLevel`、`Chassis.SetSpeedPID`、`Chassis.SetClosedLoop`、`Chassis.SetMaxPulses` | OK | BUSY | OK | OK |
-| `Steering.SetAngle/SetPulse/Center`、`Sonar.SetServoAngle`、`IMU.ResetYaw` | OK | BUSY | OK | OK |
+| `Chassis.SetPID`、`Chassis.SetLevel`、`Chassis.SetSpeedPID`、`Chassis.SetClosedLoop`、`Chassis.SetMaxPulses`、`Chassis.SetHeadingPI` | OK | OK | OK | OK |
+| `Chassis.SetSteer` | OK | 静止 OK / 行进 BUSY | OK | 静止 OK / 行进 BUSY |
+| `Steering.SetAngle/SetPulse/Center/SetGimbal`、`Sonar.SetServoAngle/SetPulse`、`IMU.ResetYaw` | OK | OK | OK | OK |
 | `System.SetReady(true)` | NOT_ARMED | NOT_ARMED | OK（arm） | OK |
 | `System.SetReady(false)` | OK（disarm） | OK（disarm） | OK（disarm） | OK（disarm） |
-| `System.SetMode(0/1/2)` | OK（只切模式，不 arm） | BUSY | OK（退出 Link + disarm） | OK（退出 Link + disarm） |
-| `System.SetMode(Link)` | OK（需 `AllowLink`；进入即 disarm） | **BUSY**（禁止劫持本地已武装车辆） | OK（重置 grace） | OK（重置 grace + disarm） |
-| `System.SetMode(Auto)` | 需 `AllowAuto` | 需 `AllowAuto` + BUSY | 需 `AllowAuto` + 退出 Link | 需 `AllowAuto` + 退出 Link |
+| `System.SetMode(0/1/2)` | OK（只切模式，不 arm） | OK（切模式 + disarm） | OK（退出 Link + disarm） | OK（退出 Link + disarm） |
+| `System.SetMode(Link)` | OK（需 `CAP_OFFBOARD`；进入即 disarm） | OK（需 `CAP_OFFBOARD`；进入即 disarm） | OK（重置 grace） | OK（重置 grace + disarm） |
+| `System.SetMode(Auto)` | 需 `CAP_AUTO_AVOID` | 需 `CAP_AUTO_AVOID` + disarm | 需 `CAP_AUTO_AVOID` + 退出 Link | 需 `CAP_AUTO_AVOID` + 退出 Link |
 | `Chassis.SetDrive/SetWheel` | UNSUPPORTED | UNSUPPORTED | NOT_ARMED | OK（超过 `LinkTimeoutMs` 超时） |
 | `System.Reset` | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |
 | 未知 DEV/CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD | UNKNOWN_CMD |
@@ -371,12 +372,11 @@ ioctl mode manual        -> OK；退出 Link + disarm
 - `SetPID`/`SetSpeedPID` 每个增益必须在 `0..10000`（×1000），越界
   `BAD_PARAM` 且不改状态；`SetMaxPulses` 任一侧为 0 返回 `BAD_PARAM`；
   `SetPulse` 线上 µs 在 `comm` 夹到标定范围后才转 ns。
-- `SetClosedLoop(1)` 会清空速度环历史/锁存并从静止 PWM 开始；`SetClosedLoop(0)` 切换为开环斜坡（兼容无编码器底盘）。三条速度环命令可在 Link+armed 下调参（PermTune）。
+- `SetClosedLoop(1)` 会清空速度环历史/锁存并从静止 PWM 开始；`SetClosedLoop(0)` 切换为开环斜坡（兼容无编码器底盘）。三条速度环命令全态支持热调。
 - `GetStatus` flags bit4 反映实时 `st.IMUOK`（与遥测 bit4 同口径），bit3 恒 0。
 - 被拒绝的请求不改变 `control.State`；只有 `control.SetMode`（PS2 按键/
   控制层兜底）会回退 Manual。
-- 非 Link armed 时 `SetPID/SetLevel/速度环/舵机` 返回 `BUSY`（不是“PS2
-  优先”，而是行驶中不允许改执行器/参数）。
+- 同批出现 `Stop` 时，后续非急停写命令返回 `BUSY`；同批发生 `SetMode`/`SetReady` 状态跳变时，后续延迟 Action 返回 `BUSY`；武装行进中 `Chassis.SetSteer` 返回 `BUSY`。
 - 急停 `System.Stop`/`Chassis.Stop` 永远 `OK`，即使其他命令被拒绝。
 
 ## 8. 上位机 CLI 映射

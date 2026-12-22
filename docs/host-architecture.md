@@ -244,7 +244,8 @@ go run ./host/gamepad -port udp://<树莓派IP>:9000
 | :--- | :--- | :--- |
 | `System.Stop`、`Chassis.Stop` | 接受；停车并 disarm | 接受；停车并 disarm（留在 Offboard） |
 | `Ping/Status/SetTelemetry`、`Sonar.Read`、`Line.Read`、`IMU.ReadYaw` | 接受（只读） | 接受 |
-| `SetPID/SetLevel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses`、`Steering.*`（含 `0x04 Gimbal`）、`Sonar.SetServo`、`IMU.ResetYaw` | 仅 `Armed=false`；否则 `BUSY` | 接受 |
+| `SetPID/SetLevel`、`SetSpeedPID/SetClosedLoop/SetMaxPulses/SetHeadingPI`、`Steering.*`（含 `0x04 Gimbal`）、`Sonar.SetServo`、`IMU.ResetYaw` | 接受 | 接受 |
+| `Chassis.SetSteer` | 静止接受，武装行进中 `BUSY` | 静止接受，武装行进中 `BUSY` |
 | `SetReady(true)` (arm) | 拒绝 `NOT_ARMED` | 接受 |
-| `SetMode(rc/auto-line/auto-avoid)` | 仅 `Armed=false`；否则 `BUSY` | 接受并退出 Offboard + disarm |
+| `SetMode(rc/auto-line/auto-avoid/offboard)` | 接受并自动 disarm | 接受并退出 Offboard + disarm |
 | `Chassis.SetDrive/SetWheel` | 拒绝 `UNSUPPORTED` | 接受并锁存；超 `LinkTimeoutMs`（500ms）无新帧自动停车 |

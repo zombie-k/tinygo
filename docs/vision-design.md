@@ -167,7 +167,7 @@ flowchart LR
 
 ## 6. `CMD_STEERING_GIMBAL` 协议与 STM32 固件映射
 
-`pkg/protocol/schema.json` 在 `DEV_STEERING (0x02)` 下定义原子双轴命令 `CMD_STEERING_GIMBAL = 0x04`：载荷 2 字节 `[pitch_u8, yaw_u8]`（`0..180°`），权限 `PERM_TUNE` + `CAP_GIMBAL`（与 ch0 前轮转向 `0x01/0x02/0x03` 严格隔离）。`edge/agent` 在 `chassis` 模式下同样发 `CMD_STEERING_GIMBAL(pitch, 90)` 避免误触 `akeman` ch0。
+`pkg/protocol/schema.json` 在 `DEV_STEERING (0x02)` 下定义原子双轴命令 `CMD_STEERING_GIMBAL = 0x04`：载荷 2 字节 `[pitch_u8, yaw_u8]`（`0..180°`），能力门控 `CAP_GIMBAL`（与 ch0 前轮转向 `0x01/0x02/0x03` 严格隔离）。`edge/agent` 在 `chassis` 模式下同样发 `CMD_STEERING_GIMBAL(pitch, 90)` 避免误触 `akeman` ch0。
 
 STM32 执行器统一收口在 [`firmware/control/gimbal.go`](../firmware/control/gimbal.go) 与 [`firmware/internal/apprun/peripherals.go`](../firmware/internal/apprun/peripherals.go)，`firmware/app/arcade` 与 `firmware/app/akeman` 两套固件均默认启用：
 

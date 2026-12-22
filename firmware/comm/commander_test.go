@@ -209,20 +209,20 @@ func TestSetReadyFalseDisarms(t *testing.T) {
 	}
 }
 
-// 验证武装中 SetPID 返回 Busy，PID 不被修改，也不产生动作。
-func TestPIDTuningWhileArmedRejected(t *testing.T) {
+// 验证非 Offboard 已武装时 SetPID 同样直接生效且不额外占用 Action 槽位。
+func TestPIDTuningWhileArmedAllowed(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
 	st.PID = control.NewPID(1, 2, 3, 100)
 	b := NewHandler().HandleBatch([]protocol.Frame{
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_PID, 1, 0x03, 0xE8, 0, 2, 0, 3),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.RESULT_BUSY)
-	if st.PID.Kp != 1 || st.PID.Ki != 2 || st.PID.Kd != 3 {
-		t.Fatalf("PID changed while armed: %+v", st.PID)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	if st.PID.Kp != 1000 || st.PID.Ki != 2 || st.PID.Kd != 3 {
+		t.Fatalf("PID not updated while armed: %+v", st.PID)
 	}
 	if b.ActionN != 0 {
-		t.Fatalf("rejected PID emitted %d actions", b.ActionN)
+		t.Fatalf("unexpected actions = %+v", b.Actions[:b.ActionN])
 	}
 }
 
@@ -256,9 +256,8 @@ func TestLevelClampAndAction(t *testing.T) {
 	}
 }
 
-// TestActuatorTuningWhileArmedRejected 覆盖前面未涉及的 PERM_TUNE 命令：
-// 转向、声呐舵机、IMU yaw 复位；武装中一律 Busy 且零动作。
-func TestActuatorTuningWhileArmedRejected(t *testing.T) {
+// TestActuatorTuningWhileArmedAllowed 验证非 Offboard 已武装时舵机、声呐与 IMU 复位同样受理。
+func TestActuatorTuningWhileArmedAllowed(t *testing.T) {
 	st := control.NewState(cfg())
 	st.Armed = true
 	h := NewHandler()
@@ -269,21 +268,20 @@ func TestActuatorTuningWhileArmedRejected(t *testing.T) {
 		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_SERVO, 4, 45),
 	}, &st, cfg(), 0)
 	for i := 0; i < 4; i++ {
-		wantResult(t, b, i, protocol.RESULT_BUSY)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
-	if b.ActionN != 0 {
-		t.Fatalf("rejected tuning emitted %d actions", b.ActionN)
+	if b.ActionN != 4 {
+		t.Fatalf("ActionN = %d, want 4", b.ActionN)
 	}
 
-	// 第二个更短的批次单独覆盖 IMU.ResetYaw 与声呐脉宽。
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_IMU, protocol.CMD_IMU_RESET_YAW, 5),
 		req(protocol.DEV_SONAR, protocol.CMD_SONAR_SET_PULSE, 6, 0x05, 0xDC),
 	}, &st, cfg(), 0)
-	wantResult(t, b, 0, protocol.RESULT_BUSY)
-	wantResult(t, b, 1, protocol.RESULT_BUSY)
-	if b.ActionN != 0 {
-		t.Fatalf("rejected yaw reset emitted %d actions", b.ActionN)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	wantResult(t, b, 1, protocol.RESULT_OK)
+	if b.ActionN != 2 {
+		t.Fatalf("ActionN = %d, want 2", b.ActionN)
 	}
 }
 
@@ -405,18 +403,22 @@ func TestSetModeExitsLinkAndDisarms(t *testing.T) {
 	}
 }
 
-// TestSetModeRequiresDisarmOutsideLink：Link 之外已武装的车辆不允许切换
-// 模式（包括切入 MODE_OFFBOARD，防止外部单批劫持本地已武装车辆），返回 Busy 且模式不变。
-func TestSetModeRequiresDisarmOutsideLink(t *testing.T) {
+// TestSetModeWhileArmedOutsideLinkDisarms：非 Offboard 已武装时允许切模式，
+// 且切换后一律自动撤防并复位控制器（防止切入新模式瞬间窜车）。
+func TestSetModeWhileArmedOutsideLinkDisarms(t *testing.T) {
 	for _, target := range []control.Mode{control.MODE_AUTO_LINE, control.MODE_OFFBOARD} {
 		st := control.NewState(cfg())
 		st.Armed = true
+		st.Speed.SetTarget(50, 50)
 		b := NewHandler().HandleBatch([]protocol.Frame{
 			req(protocol.DEV_SYSTEM, protocol.CMD_SYSTEM_SET_MODE, 1, byte(target)),
-		}, &st, cfg(), 0)
-		wantResult(t, b, 0, protocol.RESULT_BUSY)
-		if st.Mode != control.MODE_RC || !st.Armed {
-			t.Fatalf("target=%v: mode=%v armed=%v", target, st.Mode, st.Armed)
+		}, &st, cfg(), 100)
+		wantResult(t, b, 0, protocol.RESULT_OK)
+		if st.Mode != target || st.Armed {
+			t.Fatalf("target=%v: mode=%v armed=%v, want disarmed in target mode", target, st.Mode, st.Armed)
+		}
+		if st.Speed.Moving() {
+			t.Fatalf("target=%v: SpeedState must be reset on SetMode", target)
 		}
 	}
 }
@@ -1336,30 +1338,28 @@ func TestSpeedLoopTuningCommands(t *testing.T) {
 	}
 }
 
-// TestSpeedLoopTuningRequiresPermTune 验证武装中（Link 之外）三条速度环
-// 命令都返回 Busy，且状态不被修改。
-func TestSpeedLoopTuningRequiresPermTune(t *testing.T) {
+// TestSpeedLoopTuningAllowedWhileArmedOutsideLink 验证非 Offboard 已武装时三条速度环命令均直接生效。
+func TestSpeedLoopTuningAllowedWhileArmedOutsideLink(t *testing.T) {
 	c := cfg()
 	st := control.NewState(c)
 	st.Armed = true
 	h := NewHandler()
 	b := h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_SPEED_PID, 1, 0, 1, 0, 2, 0, 3),
-		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 2, 0),
-		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 3, 0, 1, 0, 2),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_CLOSED_LOOP, 2, 1),
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_MAX_PULSES, 3, 0, 10, 0, 20),
 	}, &st, c, 0)
 	for i := 0; i < 3; i++ {
-		wantResult(t, b, i, protocol.RESULT_BUSY)
+		wantResult(t, b, i, protocol.RESULT_OK)
 	}
-	if !st.Speed.Enabled() == false {
-		// 默认 Enabled=false；Busy 分支不得把它改成 true。
-		t.Fatal("rejected SetClosedLoop changed state")
+	if !st.Speed.Enabled() {
+		t.Fatal("SetClosedLoop(1) did not enable speed loop")
 	}
-	if kp, ki, kd := st.Speed.PID(); kp != 0 || ki != 0 || kd != 0 {
-		t.Fatalf("rejected speed PID changed state: (%d,%d,%d)", kp, ki, kd)
+	if kp, ki, kd := st.Speed.PID(); kp != 1 || ki != 2 || kd != 3 {
+		t.Fatalf("speed PID = (%d,%d,%d), want (1,2,3)", kp, ki, kd)
 	}
-	if l, r := st.Speed.MaxPulses(); l != 370 || r != 370 {
-		t.Fatalf("rejected max pulses changed state: (%d,%d)", l, r)
+	if l, r := st.Speed.MaxPulses(); l != 10 || r != 20 {
+		t.Fatalf("max pulses = (%d,%d), want (10,20)", l, r)
 	}
 }
 
@@ -1530,7 +1530,7 @@ func TestSteeringAndGimbalStrictSeparation(t *testing.T) {
 	}
 }
 
-// 验证 CMD_CHASSIS_SET_STEER 的四重门控：CAP_STEER_SERVO、PERM_TUNE、参数范围与武装行进静止锁。
+// 验证 CMD_CHASSIS_SET_STEER 的三重门控：CAP_STEER_SERVO、参数范围与全模式武装行进静止锁。
 func TestSetSteerStrategy(t *testing.T) {
 	akCfg := cfg()
 	st := control.NewState(akCfg)
@@ -1551,12 +1551,26 @@ func TestSetSteerStrategy(t *testing.T) {
 		t.Fatalf("Steer = %d, want STEER_ACKERMANN", st.Steer)
 	}
 
-	// 2. RC 已武装受 PERM_TUNE 拒收（RESULT_BUSY）
+	// 2. RC 已武装：静止时允许切换；行进中（即使纯开环未推进 PWM，只要轮速目标非零）仍拒收（RESULT_BUSY）
 	st.Armed = true
 	b = h.HandleBatch([]protocol.Frame{
 		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 5, 0),
 	}, &st, akCfg, 10)
+	wantResult(t, b, 0, protocol.RESULT_OK)
+	if st.Steer != control.STEER_ARCADE {
+		t.Fatalf("stationary RC switch failed: Steer = %d, want STEER_ARCADE", st.Steer)
+	}
+
+	st.Speed.SetTarget(35, 35)
+	b = h.HandleBatch([]protocol.Frame{
+		req(protocol.DEV_CHASSIS, protocol.CMD_CHASSIS_SET_STEER, 6, 1),
+	}, &st, akCfg, 15)
 	wantResult(t, b, 0, protocol.RESULT_BUSY)
+	if st.Steer != control.STEER_ARCADE {
+		t.Fatalf("moving RC must reject switch: Steer = %d, want STEER_ARCADE", st.Steer)
+	}
+	st.Speed.Reset()
+	st.Steer = control.STEER_ACKERMANN
 
 	// 3. Offboard 已武装：静止允许切换，行进（非零 Drive/Wheel）拒绝
 	st.Armed = false

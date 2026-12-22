@@ -137,7 +137,7 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(tel["speed_r"], 1750)
 
     def test_get_status_rsp_and_link_grace_window(self):
-        # 1. GetStatus 响应同步 level/mode/armed（AutoLine 已武装时，enter_link_and_arm 必须被本地护栏拒绝）
+        # 1. GetStatus 响应同步 level/mode/armed；非 Offboard 已武装时允许直接切入 Offboard+Arm（固件 SetMode 自动先撤防）
         rsp_payload = bytes([proto.RESULT_OK, 1, 1, 65, 0x13])
         pkt = {"type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS, "seq": 2, "payload": rsp_payload}
         self.gs.client.events.put(FrameEvent("rx", pkt, time.time()))
@@ -146,17 +146,9 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(snap["level"], 65)
         self.assertEqual(snap["telemetry"]["mode"], 1)
         self.assertTrue(snap["telemetry"]["armed"])
-        self.assertFalse(self.gs.enter_link_and_arm())
-        self.assertFalse(self.gs.snapshot()["uart_drive"])
-        self.assertEqual(self.sent, [])
-
-        # 2. 撤防后（mode=1, armed=0）允许进入 Offboard+Arm，且 1.0s 宽限期内在途旧遥测帧（mode=0）不应误关 uart_drive
-        rsp_disarmed = bytes([proto.RESULT_OK, 1, 0, 65, 0x12])
-        self.gs.client.events.put(FrameEvent("rx", {
-            "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS, "seq": 3, "payload": rsp_disarmed,
-        }, time.time()))
-        self.gs._drain_serial()
         self.assertTrue(self.gs.enter_link_and_arm())
+
+        # 2. 1.0s 宽限期内在途旧遥测帧（mode=0）不应误关 uart_drive
         stale_tel = proto.encode_telemetry_payload(0, 0x02, 0, 0, 500, 0, 0, 0, 0, 0)
         tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 4, "payload": stale_tel}
         self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
@@ -411,13 +403,20 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(st_ak["steer_pill"][0], "转向 AK")
         self.assertTrue(all(st_ak["mode_enabled"].values()))
 
-        # 2. AkeMan 切 AR + 已武装 RC 不允许切换
-        st_ar_busy = caps_ui_state({
+        # 2. AkeMan 切 AR + 已武装 RC：静止允许切换，行进中（pwm 非零）禁止切换
+        st_ar_still = caps_ui_state({
             "connected": True, "fw_caps": 0x01FF,
             "telemetry": {**base_tel, "armed": True, "flags2": proto.FLAG2_HAS_GIMBAL_YAW},
         })
-        self.assertEqual(st_ar_busy["steer_pill"][0], "转向 AR")
-        self.assertFalse(st_ar_busy["can_switch_steer"])
+        self.assertEqual(st_ar_still["steer_pill"][0], "转向 AR")
+        self.assertTrue(st_ar_still["can_switch_steer"])
+
+        st_ar_moving = caps_ui_state({
+            "connected": True, "fw_caps": 0x01FF,
+            "telemetry": {**base_tel, "armed": True, "pwm_l": 20, "pwm_r": 20, "flags2": proto.FLAG2_HAS_GIMBAL_YAW},
+        })
+        self.assertEqual(st_ar_moving["steer_pill"][0], "转向 AR")
+        self.assertFalse(st_ar_moving["can_switch_steer"])
 
         # 3. Arcade (0x01FE): 无 ch0 转向舵机，云台与声呐保持开启
         st_arcade = caps_ui_state({"connected": True, "fw_caps": 0x01FE, "telemetry": base_tel})
@@ -491,13 +490,19 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual((lvl, drive_ok, tune_ok), ("bad", False, False))
         self.assertIn("切回 PC", txt)
 
-        # 3. OwnerVision + RC + Armed：tune_ok 必须为 False（遵循 !armed || offboard）
+        # 3. OwnerVision + RC + Armed：视觉接管期间 write_ok 必须为 False；PC 接管下 RC + Armed 允许调参/切模式
         lvl, _, drive_ok, tune_ok = permission_state(snap(
             {"mode": 0, "mode_name": "RC", "armed": True, "failsafe": False},
             is_udp=True,
             agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
         ))
         self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, False))
+
+        lvl, txt, drive_ok, tune_ok = permission_state(snap(
+            {"mode": 0, "mode_name": "RC", "armed": True, "failsafe": False},
+        ))
+        self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, True))
+        self.assertIn("已武装", txt)
 
         # 4. CAP_OFFBOARD=0 裁剪固件：offboard=False、模式 3 禁用、横幅不误导
         s_no_off = snap({"mode": 0, "mode_name": "RC", "armed": False}, fw_caps=0x00FF)
@@ -541,7 +546,7 @@ class GroundStationTest(unittest.TestCase):
         self.assertTrue(m_disc["autotune"][0])
         self.assertFalse(ui_control_matrix(make_snap(connected=False, autotune={"running": True}))["autotune"][0])
 
-        # 2. RC 未武装：全量 PERM_TUNE + 四模式 + Offboard+Arm 开放；已未武装故 DISARM 禁用
+        # 2. RC 未武装：全量调参 + 四模式 + Offboard+Arm 开放；已未武装故 DISARM 禁用
         m_rc_dis = ui_control_matrix(make_snap({"mode": 0, "armed": False}))
         self.assertTrue(m_rc_dis["stop"][0])
         self.assertTrue(m_rc_dis["read"][0])
@@ -553,25 +558,26 @@ class GroundStationTest(unittest.TestCase):
         self.assertTrue(m_rc_dis["telemetry_toggle"][0])
         self.assertTrue(m_rc_dis["autotune"][0])
 
-        # 3. RC 已武装（PS2 驾驶中）：仅 STOP / Ping / DISARM / 10Hz遥测 开放；所有 PERM_TUNE / 模式 / Offboard+Arm / TRACK 必须置灰
+        # 3. RC 已武装（静止）：调参 / 模式 / Offboard+Arm / TRACK / AK-AR 均开放；行进中（pwm 非零）仅禁切 AK/AR
         m_rc_arm = ui_control_matrix(make_snap(
-            {"mode": 0, "armed": True},
+            {"mode": 0, "armed": True, "pwm_l": 0, "pwm_r": 0},
             is_udp=True,
             agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
         ))
-        self.assertTrue(m_rc_arm["stop"][0])
-        self.assertTrue(m_rc_arm["read"][0])
-        self.assertTrue(m_rc_arm["disarm"][0])
-        self.assertTrue(m_rc_arm["telemetry_toggle"][0])
-        self.assertTrue(m_rc_arm["vision_stream"][0])
-        self.assertTrue(m_rc_arm["vision_detect"][0])
         for k in (
+            "stop", "read", "disarm", "telemetry_toggle", "vision_stream", "vision_detect",
             "offboard_arm", "steer_switch", "tune", "steer_controls",
             "gimbal_controls", "sonar_controls", "imu_controls",
             "line_controls", "encoder_controls", "autotune", "vision_track",
         ):
-            self.assertFalse(m_rc_arm[k][0], f"RC+Armed should disable {k}")
-        self.assertTrue(all(not m_rc_arm["mode"][i][0] for i in range(4)))
+            self.assertTrue(m_rc_arm[k][0], f"RC+Armed (stationary) should enable {k}")
+        self.assertTrue(all(m_rc_arm["mode"][i][0] for i in range(4)))
+
+        m_rc_moving = ui_control_matrix(make_snap({"mode": 0, "armed": True, "pwm_l": 25, "pwm_r": 25}))
+        self.assertFalse(m_rc_moving["steer_switch"][0])
+        self.assertIn("静止", m_rc_moving["steer_switch"][1])
+        self.assertTrue(m_rc_moving["tune"][0])
+        self.assertTrue(all(m_rc_moving["mode"][i][0] for i in range(4)))
 
         # 4. Offboard 已武装：静止可切 AK/AR，行进中（pwm 或 cmd 非零）禁切 AK/AR
         m_off_still = ui_control_matrix(make_snap({"mode": 3, "armed": True, "pwm_l": 0, "pwm_r": 0}))

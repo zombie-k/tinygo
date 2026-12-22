@@ -44,7 +44,7 @@ python3 -m unittest discover -s host/desktop -p 'test_*.py'
 | **左栏（自适应主视口 + 3×2 遥测卡）** | 支持 `FPV 图传` / `底盘态势` / `上下分屏` 与 `◀ 收起`；纯串口自动显示 2D 底盘态势并隐藏三态条；UDP 有视觉时自动切至 FPV（叠加 5 点人脸 / COCO-17 骨架）并停靠 `STREAM / DETECT / TRACK` 三态条 | `EVT System.Telemetry` (10Hz)、`relay` `MEDIA_FRAME`、`AGENT_CMD/RSP` |
 | **Tab 1：驾驶与云台** | 四模式切换 + 固件能力微徽章、AK/AR 转向策略切换、弹簧回中虚拟摇杆 + 全 Tab 生效的 WASD/方向键（`Esc` 退输入框焦点）、Wheel 双轮直控、Level、PCA9685 `ch0~ch3`（二维云台 Yaw/Pitch、Akeman 转向、声呐扫描与预设）、闭环/遥测、IMU 清零（外层 `QScrollArea` 兜底，`OwnerVision` 自动锁定底盘与云台） | `0x01 SetDrive`、`0x02 SetWheel`、`0x04 SetLevel`、`0x09 SetSteer`、`Steering 0x01/0x02/0x03/0x04`、`Sonar 0x02` |
 | **Tab 2：实时示波器** | 轮速 L/R、超声（350mm 参考线）、IMU 偏航波形；暂停与导出 CSV（可配合左栏收起全宽查看） | 10Hz 遥测 60s 缓冲 |
-| **Tab 3：调参与标定** | 子页切换：「固件 PID 与 Auto-Tune」（航向 PI/循迹 PID/速度 PID、`MaxPulses`、一键 Auto-Tune、导出 `config.go`）与「视觉追踪 PD (UDP)」（`track-mode`、`Yaw/Pitch Kp/Kd`、复位跟踪器） | `PERM_TUNE`（未武装或 Offboard）、`OP_SET_VISION` / `OP_RESET_TRACKER` |
+| **Tab 3：调参与标定** | 子页切换：「固件 PID 与 Auto-Tune」（航向 PI/循迹 PID/速度 PID、`MaxPulses`、一键 Auto-Tune、导出 `config.go`）与「视觉追踪 PD (UDP)」（`track-mode`、`Yaw/Pitch Kp/Kd`、复位跟踪器） | 全态调参（`OwnerVision` 下锁定）、`OP_SET_VISION` / `OP_RESET_TRACKER` |
 | **Tab 4：协议日志** | 单调 `log_seq` 驱动 + 标签过滤（TX/RX/ERR/WARN/TUNE/SYS/RAW） | 全链路事件流 |
 
 ## 命令行自动 PID 调参（`autotune.py`）

@@ -197,6 +197,11 @@ func (s *SpeedState) Speeds() (int32, int32) { return s.speedL, s.speedR }
 // PWM 返回最近一次 Update 计算出的左右 PWM 百分比。
 func (s *SpeedState) PWM() (int16, int16) { return s.pwmL, s.pwmR }
 
+// Moving 报告当前是否存在非零轮速目标或非零输出 PWM（全模式通用的静止判定）。
+func (s *SpeedState) Moving() bool {
+	return s.pwmL != 0 || s.pwmR != 0 || s.targetL != 0 || s.targetR != 0
+}
+
 // Locked 返回是否处于堵转锁存。锁存后输出为 0，直到目标清零、重新启用、
 // 更新 PID/量程或显式 Reset。
 func (s *SpeedState) Locked() bool { return s.locked }

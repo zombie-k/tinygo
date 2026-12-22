@@ -382,8 +382,6 @@ const (
 	PERM_READ HostPermission = iota
 	// PERM_STOP 停车/急停，总是允许。
 	PERM_STOP
-	// PERM_TUNE 调参与执行器测试，仅未武装或 Offboard 模式允许。
-	PERM_TUNE
 	// PERM_DRIVE 驾驶命令，仅 Offboard 模式允许（且还需已武装）。
 	PERM_DRIVE
 )

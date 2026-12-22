@@ -200,10 +200,10 @@ def vision_ui_state(snap: dict) -> dict:
 def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     """按固件 control.HostAllows 与树莓派控制权规则推导当前权限。
 
-    返回 (level, text, drive_ok, tune_ok)：
+    返回 (level, text, drive_ok, write_ok)：
       PERM_DRIVE：mode==Offboard 且 armed 且非 OwnerVision 且无 failsafe
-      PERM_TUNE ：(!armed 或 mode==Offboard) 且非 OwnerVision
-                  （OwnerVision 时 Hub 仅放行 isReadOnlyFrame 白名单，写命令回 BUSY）
+      write_ok  ：已连接且非 OwnerVision（固件已移除 PERM_TUNE，连车即可调参/切模式；
+                  OwnerVision 时 Hub 仅放行 isReadOnlyFrame 白名单，写命令回 BUSY）
     """
     if not snap.get("connected"):
         return "off", "未连接：已禁用全部设备控制与写命令按钮，请先连接串口或 udp:// 端点。", False, False
@@ -211,7 +211,6 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     offboard = tel["mode"] == 3
     armed = tel["armed"]
     vision_owned = vision_ui_state(snap)["vision_owned"]
-    tune_ok = ((not armed) or offboard) and not vision_owned
     raw_caps = snap.get("fw_caps")
     can_offboard = True if raw_caps is None else bool(int(raw_caps) & _pgen.CAP_OFFBOARD)
 
@@ -221,20 +220,20 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
                 "bad",
                 "FAILSAFE：固件已触发故障锁存，且当前由视觉追踪接管。请先点击「一键切回 PC 接管」，确认安全后再重新进入 Offboard + Arm。",
                 False,
-                tune_ok,
+                False,
             )
         return (
             "bad",
             "FAILSAFE：固件已因超时/急停/堵转触发故障锁存。确认安全后点击「Offboard + Arm」重新进入。",
             False,
-            tune_ok,
+            True,
         )
     if vision_owned:
         return (
             "info",
             "视觉追踪接管中 (Owner: VISION · TRACK)：PC 底盘、云台与调参/舵机写命令已锁定，Space 急停随时有效。",
             False,
-            tune_ok,
+            False,
         )
     if offboard and armed:
         if snap.get("uart_drive"):
@@ -242,19 +241,22 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
                     "调参与舵机标定同样允许。", True, True)
         return "warn", "Offboard+Armed，但上位机驾驶保活未开启：点击「Offboard + Arm」开启 150ms 续期。", False, True
     if offboard:
-        return "warn", "Offboard 但未武装：驾驶命令将返回 NOT_ARMED；调参/舵机允许。点击「Offboard + Arm」开始驾驶。", False, True
-    if not armed:
-        if not can_offboard:
-            return (
-                "info",
-                f"{tel['mode_name']} 未武装：PERM_TUNE ✔ 可调参、舵机/云台标定、Level；当前固件未启用 Offboard (CAP_OFFBOARD=0)。",
-                False,
-                True,
-            )
-        return ("info", f"{tel['mode_name']} 未武装：PERM_TUNE ✔ 可调参、舵机/云台标定、Level；"
-                "驾驶需切到 Offboard 并武装。", False, True)
-    return ("bad", f"{tel['mode_name']} 已武装（PS2/板载控制中）：调参/舵机返回 BUSY，驾驶返回 UNSUPPORTED。"
-            "先解除武装或切到 Offboard。", False, tune_ok)
+        return "warn", "Offboard 但未武装：驾驶命令将返回 NOT_ARMED；调参、舵机与切模式可用。点击「Offboard + Arm」开始驾驶。", False, True
+    state_desc = "已武装（PS2/板载控制中）" if armed else "未武装"
+    if not can_offboard:
+        return (
+            "info",
+            f"{tel['mode_name']} {state_desc}：可随时调参、舵机/云台标定与切模式；当前固件未启用 Offboard (CAP_OFFBOARD=0)。",
+            False,
+            True,
+        )
+    tail = "切模式将自动撤防，直控驾驶需切至 Offboard + Arm。" if armed else "驾驶需切到 Offboard 并武装。"
+    return (
+        "info",
+        f"{tel['mode_name']} {state_desc}：可随时调参、舵机/云台标定与切模式；{tail}",
+        False,
+        True,
+    )
 
 
 def _is_stationary(snap: dict) -> bool:
@@ -297,7 +299,6 @@ def caps_ui_state(snap: dict) -> dict:
     has_ext = bool(tel.get("has_ext"))
     armed = bool(tel.get("armed", False))
     steer_ak = bool(int(tel.get("flags2", 0)) & _pgen.FLAG2_STEER_ACKERMANN)
-    _, _, _, tune_ok = permission_state(snap)
     vision_owned = vision_ui_state(snap)["vision_owned"]
     stationary = _is_stationary(snap)
 
@@ -337,7 +338,7 @@ def caps_ui_state(snap: dict) -> dict:
         "steer_pill": steer_pill,
         "steer_strategy": steer_strategy,
         "stationary": stationary,
-        "can_switch_steer": bool(connected and steer_servo and tune_ok and not vision_owned and (not armed or stationary)),
+        "can_switch_steer": bool(connected and steer_servo and not vision_owned and (not armed or stationary)),
         "summary_tip": summary_tip,
     }
 
@@ -352,20 +353,18 @@ def ui_control_matrix(snap: dict) -> dict:
     connected = bool(snap.get("connected"))
     tel = snap.get("telemetry") or {}
     mode_id = int(tel.get("mode", 0))
-    offboard = mode_id == 3
     armed = bool(tel.get("armed", False))
     failsafe = bool(tel.get("failsafe", False))
     at_running = bool((snap.get("autotune") or {}).get("running", False))
 
     vis = vision_ui_state(snap)
     caps = caps_ui_state(snap)
-    _level, _perm_text, _drive_ok, tune_ok = permission_state(snap)
     vision_owned = vis["vision_owned"]
     can_stream = vis["can_stream"]
     can_detect = vis["can_detect"]
     stationary = caps["stationary"]
 
-    def _tune_gate(cap_ok: bool, cap_reason: str, ok_tip: str = "", extra_tip: str = "") -> Tuple[bool, str]:
+    def _write_gate(cap_ok: bool, cap_reason: str, ok_tip: str = "", extra_tip: str = "") -> Tuple[bool, str]:
         suffix = f"。{extra_tip}" if extra_tip else ""
         if not connected:
             return False, f"尚未连接设备{suffix}"
@@ -373,8 +372,6 @@ def ui_control_matrix(snap: dict) -> dict:
             return False, cap_reason
         if vision_owned:
             return False, f"视觉追踪接管中，写命令已锁定{suffix}"
-        if not tune_ok:
-            return False, f"非 Offboard 已武装期间（PERM_TUNE 禁止），请先 DISARM 或切至 Offboard{suffix}"
         return True, (extra_tip or ok_tip)
 
     # 1. 顶栏与只读命令
@@ -391,11 +388,11 @@ def ui_control_matrix(snap: dict) -> dict:
     elif vision_owned:
         disarm_ctrl = (True, "System.SetReady(0)：立即退出视觉追踪并安全撤防（不锁存 Failsafe）")
     elif armed:
-        disarm_ctrl = (True, "System.SetReady(0)：安全撤防并停止保活（不锁存 Failsafe，撤防后允许调参）")
+        disarm_ctrl = (True, "System.SetReady(0)：安全撤防并停止保活（不锁存 Failsafe）")
     else:
         disarm_ctrl = (False, "当前已处于未武装状态 (DISARMED)")
 
-    offboard_arm_ctrl = _tune_gate(
+    offboard_arm_ctrl = _write_gate(
         caps["offboard"],
         "固件未启用 Offboard (CAP_OFFBOARD=0)",
         "SetMode(Offboard) → SetReady(1) → 开启 150ms SetDrive 保活（可清除 Failsafe 锁存）",
@@ -412,9 +409,9 @@ def ui_control_matrix(snap: dict) -> dict:
     for mid in (0, 1, 2, 3):
         ok_tip = (
             "进入 Offboard 并武装，同时开启 150ms 驾驶保活（等同 Offboard + Arm）"
-            if mid == 3 else f"切换固件模式至 {MODE_LABELS[mid]}（System.SetMode 0x10）"
+            if mid == 3 else f"切换固件模式至 {MODE_LABELS[mid]}（System.SetMode 0x10，切换将自动撤防）"
         )
-        mode_ctrls[mid] = _tune_gate(caps["mode_enabled"][mid], mode_cap_reasons[mid], ok_tip)
+        mode_ctrls[mid] = _write_gate(caps["mode_enabled"][mid], mode_cap_reasons[mid], ok_tip)
 
     # 3. 转向策略 AK/AR（叠加静止门控）
     if not connected:
@@ -423,37 +420,35 @@ def ui_control_matrix(snap: dict) -> dict:
         steer_switch_ctrl = (False, "固件无 ch0 前轮舵机 (CAP_STEER_SERVO=0)，固定差速")
     elif vision_owned:
         steer_switch_ctrl = (False, "视觉追踪接管中，转向策略切换已锁定")
-    elif not tune_ok:
-        steer_switch_ctrl = (False, "非 Offboard 已武装期间禁止切换转向策略，请先 DISARM")
     elif armed and not stationary:
         steer_switch_ctrl = (False, "武装行进中禁止切换转向策略，请先归零停车至静止")
     else:
         steer_switch_ctrl = (True, "切换底盘转向策略（CMD_CHASSIS_SET_STEER 0x09，静止态可切换 AK/AR）")
 
-    # 4. 底盘与执行器 / 调参控件（全部受 PERM_TUNE 约束）
+    # 4. 底盘与执行器 / 调参控件（连车且非 OwnerVision 即开放）
     drive_controls_ctrl = (
         (False, "视觉追踪接管中，PC 底盘直控已锁定") if vision_owned else (True, "")
     )
-    tune_ctrl = _tune_gate(True, "", "PERM_TUNE 写命令（未武装或 Offboard 模式允许）")
+    tune_ctrl = _write_gate(True, "", "调整速度档（Chassis.SetLevel 0x04）")
     steer_cmd_tip = "最近下发命令（24B 遥测无独立 ch0 回读）"
-    steer_controls_ctrl = _tune_gate(
+    steer_controls_ctrl = _write_gate(
         caps["steer_servo"],
         "固件未装配 ch0 前轮舵机 (CAP_STEER_SERVO=0)",
         extra_tip=steer_cmd_tip,
     )
-    gimbal_controls_ctrl = _tune_gate(
+    gimbal_controls_ctrl = _write_gate(
         caps["gimbal"],
         "固件未装配二维云台 (CAP_GIMBAL=0)",
         "二维云台直控（PCA9685 ch2 Yaw / ch3 Pitch）",
     )
-    sonar_controls_ctrl = _tune_gate(
+    sonar_controls_ctrl = _write_gate(
         caps["sonar_servo"],
         "固件未装配声呐扫描舵机 (CAP_SONAR_SERVO=0)",
         "声呐扫描舵机控制（PCA9685 ch1）",
     )
-    imu_ctrl = _tune_gate(caps["imu"], "固件未装配 IMU (CAP_IMU=0)")
-    line_ctrl = _tune_gate(caps["line"], "固件未装配循迹传感器 (CAP_LINE=0)")
-    encoders_ctrl = _tune_gate(caps["encoders"], "固件未装配编码器 (CAP_ENCODERS=0)")
+    imu_ctrl = _write_gate(caps["imu"], "固件未装配 IMU (CAP_IMU=0)")
+    line_ctrl = _write_gate(caps["line"], "固件未装配循迹传感器 (CAP_LINE=0)")
+    encoders_ctrl = _write_gate(caps["encoders"], "固件未装配编码器 (CAP_ENCODERS=0)")
 
     # 5. 10Hz 遥测开关（固件全态允许，仅受连接与 OwnerVision 限制）
     if not connected:
@@ -463,7 +458,7 @@ def ui_control_matrix(snap: dict) -> dict:
     else:
         tel_toggle_ctrl = (True, "开关 STM32 10Hz 遥测推送（System.SetTelemetry 0x12）")
 
-    # 6. Auto-Tune（未连接允许离线仿真整定；已连接需编码器 + PERM_TUNE）
+    # 6. Auto-Tune（未连接允许离线仿真整定；已连接需编码器且非 OwnerVision）
     if at_running:
         autotune_ctrl = (False, "Auto-Tune 正在运行中")
     elif not connected:
@@ -472,8 +467,6 @@ def ui_control_matrix(snap: dict) -> dict:
         autotune_ctrl = (False, "固件未装配编码器 (CAP_ENCODERS=0)")
     elif vision_owned:
         autotune_ctrl = (False, "视觉追踪接管中，请先切回 PC 接管")
-    elif not tune_ok:
-        autotune_ctrl = (False, "非 Offboard 已武装期间禁止启动实机 Auto-Tune，请先 DISARM")
     else:
         autotune_ctrl = (True, "运行速度环 FOPDT + IMC 自动整定（请把车轮架空）")
 
@@ -492,8 +485,6 @@ def ui_control_matrix(snap: dict) -> dict:
         vision_track_ctrl = (False, no_det_tip)
     elif not caps["offboard"]:
         vision_track_ctrl = (False, "固件未启用 Offboard (CAP_OFFBOARD=0)，无法进入视觉追踪控车")
-    elif armed and not offboard:
-        vision_track_ctrl = (False, "非 Offboard 已武装（PS2/板载控制中），请先 DISARM 再进入 TRACK 追踪")
     else:
         vision_track_ctrl = (True, "进入视觉追踪控车（Owner: VISION · 自动进入 Offboard + Arm）")
 
