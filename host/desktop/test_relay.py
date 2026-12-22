@@ -20,6 +20,7 @@ from ui.styles import (  # noqa: E402
     build_port_options,
     filter_keypoints,
     permission_state,
+    ui_control_matrix,
     vision_ui_state,
 )
 
@@ -446,6 +447,54 @@ class TestDesktopUIHelpers(unittest.TestCase):
             agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
         ))
         self.assertEqual((lvl, drive_ok, tune_ok), ("ok", True, True))
+
+    def test_ui_control_matrix_udp_vision_states(self) -> None:
+        base = {
+            "connected": True,
+            "is_udp": True,
+            "uart_drive": False,
+            "fw_caps": 0x01FF,
+            "telemetry": {"mode": 0, "mode_name": "RC", "armed": False, "failsafe": False, "pwm_l": 0, "pwm_r": 0},
+        }
+        # 纯中继：三态按钮全禁用
+        m_relay = ui_control_matrix({**base, "agent": {"owner": "pc", "has_vision": False, "has_detector": False}})
+        self.assertFalse(m_relay["vision_stream"][0])
+        self.assertFalse(m_relay["vision_detect"][0])
+        self.assertFalse(m_relay["vision_track"][0])
+
+        # 无模型：仅 STREAM 可用
+        m_nodet = ui_control_matrix({**base, "agent": {"owner": "pc", "has_vision": True, "has_detector": False}})
+        self.assertTrue(m_nodet["vision_stream"][0])
+        self.assertFalse(m_nodet["vision_detect"][0])
+        self.assertFalse(m_nodet["vision_track"][0])
+
+        # 有模型 + RC 未武装：三态全可用
+        m_ok = ui_control_matrix({**base, "agent": {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"}})
+        self.assertTrue(m_ok["vision_stream"][0])
+        self.assertTrue(m_ok["vision_detect"][0])
+        self.assertTrue(m_ok["vision_track"][0])
+
+        # 有模型 + RC 已武装：STREAM/DETECT 可用，TRACK 禁用（需先 DISARM）
+        m_rc_arm = ui_control_matrix({
+            **base,
+            "telemetry": {**base["telemetry"], "armed": True},
+            "agent": {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
+        })
+        self.assertTrue(m_rc_arm["vision_stream"][0])
+        self.assertTrue(m_rc_arm["vision_detect"][0])
+        self.assertFalse(m_rc_arm["vision_track"][0])
+        self.assertIn("DISARM", m_rc_arm["vision_track"][1])
+
+        # OwnerVision / TRACK：DISARM 必须保持可用（BUG-01）
+        m_track = ui_control_matrix({
+            **base,
+            "telemetry": {**base["telemetry"], "mode": 3, "mode_name": "Offboard", "armed": True},
+            "agent": {"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
+        })
+        self.assertTrue(m_track["disarm"][0])
+        self.assertTrue(m_track["stop"][0])
+        self.assertTrue(m_track["read"][0])
+        self.assertFalse(m_track["offboard_arm"][0])
 
 
 if __name__ == "__main__":

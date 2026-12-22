@@ -23,7 +23,7 @@ firmware/driver/*            motor ps2 oled dwt servo sonar line encoder mpu6050
 firmware/examples/*          单外设实机冒烟（含 watchdog_dma / motor_calib / speed_pid_tune）
 pkg/{protocol,relay,transport} 跨端共享库：schema.json 代码生成（commands_gen.go / protocol_gen.py）、中继 UDP（槽位复用平铺重组器）、纯 Go 统一传输层
 edge/agent                   树莓派边缘车端中枢（模式 C 独立运行 / 模式 B 中继 + 白名单仲裁 + Fail-Closed 遥测看门狗 + 可选 `-tags ort` 视觉插件）
-host/{desktop,ioctl,gamepad,bluetooth}  PC 上位机：唯一原生 Qt 地面站（dashboard_qt.py + demo_sim.py + ui/，异步写队列与急停优先通道）、CLI、手柄与蓝牙工具
+host/{desktop,ioctl,gamepad,bluetooth}  PC 上位机：唯一原生 Qt 地面站（dashboard_qt.py + ui/，异步写队列与急停优先通道）、CLI、手柄与蓝牙工具
 vision/follow                视觉跟踪算法库 + cmd/preview（PC 可视化调试）+ cmd/simstep（纯 Go NDJSON 真相源步进器）
 vision/sim/{sim3d.py,sim3d.html}  Python 版（直连 Go simstep，零重复控制律）+ 浏览器版 3D 闭环仿真器
 legacy/                      旧 app/pkg/sensor 快照

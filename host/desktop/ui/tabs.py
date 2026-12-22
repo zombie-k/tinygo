@@ -78,7 +78,7 @@ class TabsBuilderMixin:
         self.vision_canvas.setVisible(False)
         lv.addWidget(self.viewport_split, 1)
 
-        # 停靠视觉三态条（仅 UDP 有视觉插件时显示，串口/Demo/纯中继彻底隐藏）
+        # 停靠视觉三态条（仅 UDP 有视觉插件时显示，串口/纯中继彻底隐藏）
         self.vision_bar = QtWidgets.QWidget()
         vb = QtWidgets.QHBoxLayout(self.vision_bar)
         vb.setContentsMargins(0, 0, 0, 0)
@@ -135,7 +135,10 @@ class TabsBuilderMixin:
             b = QtWidgets.QPushButton(label)
             b.setMinimumHeight(30)
             b.setFocusPolicy(NoFocus)
-            b.clicked.connect(lambda _=False, m=mid: self._safe(lambda: self.gs.set_mode(m)))
+            if mid == 3:
+                b.clicked.connect(lambda _=False: self._safe(self.gs.enter_link_and_arm))
+            else:
+                b.clicked.connect(lambda _=False, m=mid: self._safe(lambda m=m: self.gs.set_mode(m)))
             hm.addWidget(b)
             self._mode_btns[mid] = b
         vm.addLayout(hm)
@@ -387,11 +390,11 @@ class TabsBuilderMixin:
         self.chk_tel.setChecked(self.gs.telemetry_enabled)
         self.chk_tel.toggled.connect(lambda on: self._safe(lambda: self.gs.set_telemetry(on)))
         self.btn_yaw = self._make_btn("IMU 偏航清零", lambda: self._safe(self.gs.reset_yaw), no_focus=True)
-        btn_ping = self._make_btn("Ping + 同步", lambda: self._safe(lambda: (self.gs.ping(), self.gs.request_status())), no_focus=True)
+        self.btn_ping = self._make_btn("Ping + 同步", lambda: self._safe(lambda: (self.gs.ping(), self.gs.request_status())), no_focus=True)
         for w in (self.chk_cl, self.chk_tel):
             act.addWidget(w)
         act.addStretch(1)
-        for w in (self.btn_yaw, btn_ping):
+        for w in (self.btn_yaw, self.btn_ping):
             act.addWidget(w)
         lay.addLayout(act)
         lay.addStretch(1)
@@ -520,7 +523,7 @@ class TabsBuilderMixin:
         self.lbl_tune.setStyleSheet("color: #34d399; font-family: monospace;")
         self.lbl_tune.setWordWrap(True)
         vat.addWidget(self.lbl_tune)
-        vat.addWidget(self._hint("实机整定会临时独占串口并自动重连；请把车轮架空。Demo/未连接时使用仿真电机模型。"))
+        vat.addWidget(self._hint("实机整定会临时独占串口并自动重连；请把车轮架空。未连接时使用仿真电机模型。"))
         self.sc_tune = ScopeCanvas("Auto-Tune 闭环阶跃响应", 0, 200)
         vat.addWidget(self.sc_tune, 1)
         flay.addWidget(grp_at, 1)

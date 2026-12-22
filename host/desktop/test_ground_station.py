@@ -2,34 +2,92 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import protocol as proto
+from client import FrameEvent
 from ground_station import GroundStation
+from ui.styles import DARK_QSS, caps_ui_state, permission_state, ui_control_matrix
 
 
 class GroundStationTest(unittest.TestCase):
     def setUp(self):
         self.gs = GroundStation()
-        self.gs.connect_demo()
+        self.sent = []
+        self._is_connected = True
+        self._is_udp = False
+        self._agent_state = None
+        self.gs.port = "/dev/ttyUSB0"
+        self.gs.fw_caps = 0x01FF
+        self._patches = [
+            mock.patch.object(
+                type(self.gs.client),
+                "connected",
+                new_callable=mock.PropertyMock,
+                side_effect=lambda: self._is_connected,
+            ),
+            mock.patch.object(
+                type(self.gs.client),
+                "is_udp",
+                new_callable=mock.PropertyMock,
+                side_effect=lambda: self._is_udp,
+            ),
+            mock.patch.object(
+                self.gs.client,
+                "latest_agent_state",
+                side_effect=lambda: self._agent_state,
+            ),
+            mock.patch.object(
+                self.gs.client,
+                "send",
+                side_effect=self._fake_send,
+            ),
+            mock.patch.object(
+                self.gs.client,
+                "disconnect",
+                side_effect=self._fake_disconnect,
+            ),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def _fake_send(self, dev: int, cmd: int, payload: bytes = b"") -> int:
+        self.sent.append((dev, cmd, payload))
+        return len(self.sent)
+
+    def _fake_disconnect(self) -> None:
+        self._is_connected = False
 
     def tearDown(self):
         self.gs.close()
+        for p in reversed(self._patches):
+            p.stop()
 
-    def test_demo_link_arm_drive_and_emergency_stop(self):
-        self.gs.enter_link_and_arm()
+    def test_link_arm_drive_and_emergency_stop(self):
+        ok = self.gs.enter_link_and_arm()
+        self.assertTrue(ok)
         self.gs.set_drive_target(50, 20)
-        time.sleep(0.28)
         snap = self.gs.snapshot()
         self.assertTrue(snap["connected"])
         self.assertTrue(snap["uart_drive"])
-        self.assertTrue(snap["telemetry"]["armed"])
-        self.assertGreater(snap["telemetry"]["speed_l"], 500)
+        self.assertEqual(snap["cmd_throttle"], 50)
+        self.assertEqual(snap["cmd_turn"], 20)
+        self.assertEqual(
+            self.sent[:3],
+            [
+                (proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, b"\x03"),
+                (proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, b"\x01"),
+                (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_DRIVE, b"\x00\x00"),
+            ],
+        )
+        self.assertIn((proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_DRIVE, bytes([50, 20])), self.sent)
 
         self.gs.emergency_stop()
-        time.sleep(0.15)
         snap2 = self.gs.snapshot()
         self.assertFalse(snap2["uart_drive"])
-        self.assertFalse(snap2["telemetry"]["armed"])
-        self.assertTrue(snap2["telemetry"]["failsafe"])
+        self.assertEqual(snap2["cmd_throttle"], 0)
+        self.assertEqual(snap2["cmd_turn"], 0)
+        self.assertEqual(self.sent[-1], (proto.DEV_CHASSIS, proto.CMD_CHASSIS_STOP, b""))
 
     def test_autotune_and_export_go_and_csv(self):
         self.assertTrue(self.gs.start_autotune(simulate=True))
@@ -46,18 +104,22 @@ class GroundStationTest(unittest.TestCase):
         self.assertIn("Speed: control.SpeedConfig{", snippet)
         self.assertIn("MaxPulsesL:", snippet)
 
-        time.sleep(0.15)
+        payload = proto.encode_telemetry_payload(
+            mode=3, flags=proto.FLAG_ARMED | proto.FLAG_LINK, throttle=10, turn=0,
+            dist=600, ir=0, line=0, yaw=150, speed_l=400, speed_r=410,
+        )
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 1, "payload": payload,
+        }, time.time()))
+        self.gs._drain_serial()
+
         with tempfile.TemporaryDirectory() as td:
             out_csv = Path(td) / "tel.csv"
             rows = self.gs.export_csv(str(out_csv))
             self.assertGreaterEqual(rows, 1)
             self.assertTrue(out_csv.exists())
 
-
     def test_drain_real_protocol_telemetry_frame(self):
-        import protocol as proto
-        from client import FrameEvent
-
         payload = proto.encode_telemetry_payload(
             mode=3, flags=0x53, throttle=25, turn=-10,
             dist=420, ir=0x01, line=0x04, yaw=1234, speed_l=1800, speed_r=1750,
@@ -75,10 +137,7 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(tel["speed_r"], 1750)
 
     def test_get_status_rsp_and_link_grace_window(self):
-        import protocol as proto
-        from client import FrameEvent
-
-        # 1. GetStatus 响应同步 level/mode/armed
+        # 1. GetStatus 响应同步 level/mode/armed（AutoLine 已武装时，enter_link_and_arm 必须被本地护栏拒绝）
         rsp_payload = bytes([proto.RESULT_OK, 1, 1, 65, 0x13])
         pkt = {"type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS, "seq": 2, "payload": rsp_payload}
         self.gs.client.events.put(FrameEvent("rx", pkt, time.time()))
@@ -87,14 +146,100 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(snap["level"], 65)
         self.assertEqual(snap["telemetry"]["mode"], 1)
         self.assertTrue(snap["telemetry"]["armed"])
+        self.assertFalse(self.gs.enter_link_and_arm())
+        self.assertFalse(self.gs.snapshot()["uart_drive"])
+        self.assertEqual(self.sent, [])
 
-        # 2. Offboard+Arm 刚开启的 1.0s 宽限期内，在途旧遥测帧（mode=0）不应误关 uart_drive
-        self.gs.enter_link_and_arm()
+        # 2. 撤防后（mode=1, armed=0）允许进入 Offboard+Arm，且 1.0s 宽限期内在途旧遥测帧（mode=0）不应误关 uart_drive
+        rsp_disarmed = bytes([proto.RESULT_OK, 1, 0, 65, 0x12])
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS, "seq": 3, "payload": rsp_disarmed,
+        }, time.time()))
+        self.gs._drain_serial()
+        self.assertTrue(self.gs.enter_link_and_arm())
         stale_tel = proto.encode_telemetry_payload(0, 0x02, 0, 0, 500, 0, 0, 0, 0, 0)
-        tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 3, "payload": stale_tel}
+        tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 4, "payload": stale_tel}
         self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
         self.gs._drain_serial()
         self.assertTrue(self.gs.snapshot()["uart_drive"])
+
+    def test_enter_link_and_arm_guardrails(self):
+        # 1. 未连接
+        self._is_connected = False
+        self.assertFalse(self.gs.enter_link_and_arm())
+        self.assertFalse(self.gs.snapshot()["uart_drive"])
+        self.assertEqual(self.gs.snapshot()["last_cmd_reject"]["result"], "NOT_CONNECTED")
+        self.assertEqual(self.sent, [])
+
+        # 2. OwnerVision 接管期间
+        self._is_connected = True
+        self._is_udp = True
+        self._agent_state = {"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"}
+        self.assertFalse(self.gs.enter_link_and_arm())
+        self.assertFalse(self.gs.snapshot()["uart_drive"])
+        self.assertEqual(self.gs.snapshot()["last_cmd_reject"]["result"], "BUSY")
+        self.assertEqual(self.sent, [])
+
+        # 3. CAP_OFFBOARD=0 裁剪固件
+        self._is_udp = False
+        self._agent_state = None
+        self.gs.fw_caps = 0x00FF
+        self.assertFalse(self.gs.enter_link_and_arm())
+        self.assertFalse(self.gs.snapshot()["uart_drive"])
+        self.assertEqual(self.gs.snapshot()["last_cmd_reject"]["result"], "UNSUPPORTED")
+        self.assertEqual(self.sent, [])
+
+    def test_non_ok_rsp_logged_as_warn_with_readable_cmd_and_last_cmd_reject(self):
+        self.gs.set_ready(True)
+        seq = len(self.sent)
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP,
+            "dev": proto.DEV_SYSTEM,
+            "cmd": proto.CMD_SYSTEM_SET_READY,
+            "seq": seq,
+            "payload": bytes([proto.RESULT_NOT_ARMED]),
+        }, time.time()))
+        self.gs._drain_serial()
+        snap = self.gs.snapshot()
+        self.assertFalse(snap["uart_drive"])
+        self.assertIsNotNone(snap["last_cmd_reject"])
+        self.assertEqual(snap["last_cmd_reject"]["cmd"], "SetReady(1)")
+        self.assertEqual(snap["last_cmd_reject"]["result"], "NOT_ARMED")
+        self.assertTrue(any(
+            x["tag"] == "WARN" and "SetReady(1)" in x["msg"] and "NOT_ARMED" in x["msg"]
+            for x in snap["logs"]
+        ))
+
+    def test_write_methods_require_connection_without_cache_pollution(self):
+        self._is_connected = False
+        orig_level = self.gs.level
+        orig_pid = list(self.gs.speed_pid)
+        orig_cl = self.gs.closed_loop
+        orig_steer = self.gs.steer_angle
+        orig_sonar = self.gs.sonar_angle
+        orig_tel = self.gs.telemetry_enabled
+
+        for fn in (
+            lambda: self.gs.set_level(77),
+            lambda: self.gs.set_speed_pid(333, 44, 5),
+            lambda: self.gs.set_closed_loop(not orig_cl),
+            lambda: self.gs.set_steering_angle(120),
+            lambda: self.gs.set_steering_pulse(1700),
+            lambda: self.gs.center_steering(),
+            lambda: self.gs.set_sonar_angle(45),
+            lambda: self.gs.set_telemetry(not orig_tel),
+            lambda: self.gs.reset_yaw(),
+            lambda: self.gs.ping(),
+        ):
+            with self.assertRaises(RuntimeError):
+                fn()
+
+        self.assertEqual(self.gs.level, orig_level)
+        self.assertEqual(self.gs.speed_pid, orig_pid)
+        self.assertEqual(self.gs.closed_loop, orig_cl)
+        self.assertEqual(self.gs.steer_angle, orig_steer)
+        self.assertEqual(self.gs.sonar_angle, orig_sonar)
+        self.assertEqual(self.gs.telemetry_enabled, orig_tel)
 
     def test_set_heading_pi_updates_snapshot_and_snippet(self):
         self.gs.set_heading_pi(160, 35, 120)
@@ -105,7 +250,7 @@ class GroundStationTest(unittest.TestCase):
         self.assertIn("HeadingHoldKi:               35,", snip)
         self.assertIn("LineKp:                      280,", snip)
         self.assertIn("LineKd:                      650,", snip)
-        # Demo fw_caps=0x01FF 含 CAP_STEER_SERVO → akeman 冷字段
+        # fw_caps=0x01FF 含 CAP_STEER_SERVO → akeman 冷字段
         self.assertIn("HeadingHoldMaxTurn:          25,", snip)
         self.assertIn("SlewLimit:       25,", snip)
 
@@ -142,16 +287,15 @@ class GroundStationTest(unittest.TestCase):
     def test_set_gimbal_angle_and_arm_clears_stale_wheels(self):
         # 回归：set_gimbal_angle 必须使用 CMD_STEERING_SET_GIMBAL，不得抛出 AttributeError
         self.gs.set_gimbal_angle(80, 110)
+        self.assertEqual(self.sent[-1], (proto.DEV_STEERING, proto.CMD_STEERING_SET_GIMBAL, bytes([80, 110])))
         # 回归：enter_link_and_arm 必须清零残留轮速与 wheel_mode，防止解锁后意外蹿车
         self.gs.set_wheel_target(40, -40)
-        self.gs.enter_link_and_arm()
+        self.assertTrue(self.gs.enter_link_and_arm())
         self.assertFalse(self.gs.wheel_mode)
         self.assertEqual(self.gs.cmd_wheel_l, 0)
         self.assertEqual(self.gs.cmd_wheel_r, 0)
 
     def test_set_agent_vision_payload_and_agent_error_event(self):
-        from client import FrameEvent
-
         sent = []
         self.gs.client.send_agent_cmd = lambda cmd: sent.append(cmd)
         self.gs.set_agent_vision(vision_mode="detect")
@@ -162,18 +306,17 @@ class GroundStationTest(unittest.TestCase):
             {"op": "set_vision", "vision_mode": "track", "track_mode": "cascade", "yaw_kp": 72.5},
         )
 
-        # AgentRsp{ok:false} 推送的错误事件应记入 ERR 日志，但不得误关已开启的 uart_drive
-        self.gs.enter_link_and_arm()
+        # AgentRsp{ok:false} 推送的错误事件应记入 ERR 日志与 last_cmd_reject，但不得误关已开启的 uart_drive
+        self.assertTrue(self.gs.enter_link_and_arm())
         self.gs.client.events.put(FrameEvent("err", {"error": "Agent: detector not loaded", "agent_rsp": True}, time.time()))
         self.gs._drain_serial()
         snap = self.gs.snapshot()
         self.assertTrue(snap["uart_drive"])
         self.assertTrue(any(x["tag"] == "ERR" and "detector not loaded" in x["msg"] for x in snap["logs"]))
+        self.assertIsNotNone(snap["last_cmd_reject"])
+        self.assertIn("detector not loaded", snap["last_cmd_reject"]["msg"])
 
     def test_pitch_with_gimbal_does_not_pollute_steer_angle_and_maps_flags2(self):
-        import protocol as proto
-        from client import FrameEvent
-
         self.gs.set_steering_angle(95)
         # 带二维云台时 pitch_deg=72 是云台俯仰角，绝不能覆盖 ch0 steer_angle
         p_gimbal = proto.encode_telemetry_payload(
@@ -205,10 +348,6 @@ class GroundStationTest(unittest.TestCase):
         self.assertFalse(snap2["telemetry"]["steer_ackermann"])
 
     def test_status_7b_caps_5b_legacy_compat_and_live_imu_bit(self):
-        import protocol as proto
-        from client import FrameEvent
-
-        # 退出 Demo 模拟串口态，测试 5B 老固件与 7B 新固件响应解析
         self.gs.disconnect()
         self.gs.telemetry.flags = proto.FLAG_OBSTACLE  # bit3=1, bit4=0
         rsp5 = bytes([proto.RESULT_OK, 0, 0, 45, proto.FLAG_PS2_OK | proto.FLAG_IMU_OK])
@@ -235,57 +374,34 @@ class GroundStationTest(unittest.TestCase):
         self.assertTrue(snap7["telemetry"]["armed"])
 
     def test_auto_status_probe_triggers_once_after_first_telemetry_and_stops_on_5b(self):
-        from unittest import mock
-        import protocol as proto
-        from client import FrameEvent
-
         self.gs.disconnect()
-        sent = []
-        self.gs.client.send = lambda dev, cmd, payload=b"": (sent.append((dev, cmd, payload)), len(sent))[1]
-        with mock.patch.object(type(self.gs.client), "connected", new_callable=mock.PropertyMock, return_value=True):
-            tel_payload = proto.encode_telemetry_payload(0, proto.FLAG_PS2_OK, 0, 0, 500, 0, 0, 0, 0, 0)
-            tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 1, "payload": tel_payload}
-            self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
-            self.gs._drain_serial()
-            self.assertEqual(sent, [(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS, b"")])
+        self._is_connected = True
+        self.sent.clear()
+        tel_payload = proto.encode_telemetry_payload(0, proto.FLAG_PS2_OK, 0, 0, 500, 0, 0, 0, 0, 0)
+        tel_pkt = {"type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 1, "payload": tel_payload}
+        self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
+        self.gs._drain_serial()
+        self.assertEqual(self.sent, [(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS, b"")])
 
-            # 收到老固件 5B GetStatus RSP 后，即使时间过去也不再重发自动探测
-            rsp5 = bytes([proto.RESULT_OK, 0, 0, 40, proto.FLAG_PS2_OK])
-            self.gs.client.events.put(FrameEvent("rx", {
-                "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS,
-                "seq": 1, "payload": rsp5,
-            }, time.time()))
-            self.gs._drain_serial()
-            self.gs._last_status_probe_mono -= 10.0
-            self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
-            self.gs._drain_serial()
-            self.assertEqual(len(sent), 1)
-
-    def test_demo_24b_caps_and_steer_strategy_switch(self):
-        snap = self.gs.snapshot()
-        self.assertEqual(snap["fw_caps"], 0x01FF)
-        time.sleep(0.15)
-        snap = self.gs.snapshot()
-        self.assertTrue(snap["telemetry"]["has_ext"])
-        self.assertTrue(snap["telemetry"]["steer_ackermann"])
-        self.assertTrue(snap["telemetry"]["has_gimbal_yaw"])
-
-        self.gs.set_steer_strategy(False)
-        time.sleep(0.15)
-        self.assertFalse(self.gs.snapshot()["telemetry"]["steer_ackermann"])
-        self.gs.set_steer_strategy(True)
-        time.sleep(0.15)
-        self.assertTrue(self.gs.snapshot()["telemetry"]["steer_ackermann"])
+        # 收到老固件 5B GetStatus RSP 后，即使时间过去也不再重发自动探测
+        rsp5 = bytes([proto.RESULT_OK, 0, 0, 40, proto.FLAG_PS2_OK])
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_STATUS,
+            "seq": 1, "payload": rsp5,
+        }, time.time()))
+        self.gs._drain_serial()
+        self.gs._last_status_probe_mono -= 10.0
+        self.gs.client.events.put(FrameEvent("rx", tel_pkt, time.time()))
+        self.gs._drain_serial()
+        self.assertEqual(len(self.sent), 1)
 
     def test_caps_ui_state_matrix_and_checkbox_qss_zero_qt(self):
-        import protocol as proto
-        from ui.styles import DARK_QSS, caps_ui_state
-
         self.assertIn("QCheckBox::indicator", DARK_QSS)
 
         base_tel = {
             "mode": 0, "mode_name": "RC", "armed": False, "failsafe": False,
             "has_ext": True, "flags2": proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_HAS_GIMBAL_YAW,
+            "pwm_l": 0, "pwm_r": 0,
         }
         # 1. AkeMan (0x01FF): 全外设 + AK 胶囊 + 未武装可切换
         st_ak = caps_ui_state({"connected": True, "fw_caps": 0x01FF, "telemetry": base_tel})
@@ -321,22 +437,24 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(st_legacy["steer_pill"][0], "转向 --")
         self.assertTrue(all(st_legacy["mode_enabled"].values()))
 
-    def test_disconnect_resets_stale_telemetry_and_demo_arm_requires_offboard(self):
-        # 1. Demo 下在 RC 模式直接 SetReady(1) 必须被拒（与真实固件一致）
-        self.gs.set_mode(0)
-        self.gs.set_ready(True)
-        time.sleep(0.15)
-        self.assertFalse(self.gs.snapshot()["telemetry"]["armed"])
-
-        # 2. 进入 Offboard+Arm 产生遥测历史与急停 failsafe，断开后旧状态与曲线必须清零
-        self.gs.enter_link_and_arm()
-        self.gs.set_drive_target(50, 0)
-        time.sleep(0.22)
-        self.gs.emergency_stop()
-        time.sleep(0.15)
+    def test_disconnect_resets_stale_telemetry_and_reject_state(self):
+        # 1. 写入遥测历史与故障态、以及拒收告警
+        tel_payload = proto.encode_telemetry_payload(
+            3, proto.FLAG_ARMED | proto.FLAG_FAILSAFE, 40, 0, 500, 0, 0, 0, 100, 100,
+        )
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY, "seq": 1, "payload": tel_payload,
+        }, time.time()))
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP, "dev": proto.DEV_SYSTEM, "cmd": proto.CMD_SYSTEM_SET_READY, "seq": 2,
+            "payload": bytes([proto.RESULT_NOT_ARMED]),
+        }, time.time()))
+        self.gs._drain_serial()
         self.assertTrue(self.gs.snapshot()["telemetry"]["failsafe"])
         self.assertGreater(len(self.gs.snapshot()["history"]["t"]), 0)
+        self.assertIsNotNone(self.gs.snapshot()["last_cmd_reject"])
 
+        # 2. 断开后所有旧遥测、历史、fw_caps 与拒收状态必须彻底清零
         self.gs.disconnect()
         snap = self.gs.snapshot()
         self.assertFalse(snap["connected"])
@@ -345,11 +463,9 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual(snap["telemetry_rx_count"], 0)
         self.assertEqual(snap["history"]["t"], [])
         self.assertIsNone(snap["fw_caps"])
+        self.assertIsNone(snap["last_cmd_reject"])
 
     def test_permission_and_caps_conflict_truth_table(self):
-        import protocol as proto
-        from ui.styles import caps_ui_state, permission_state
-
         def snap(tel_ov=None, **kw):
             tel = {
                 "mode": 3, "mode_name": "Offboard", "armed": True, "failsafe": False,
@@ -392,6 +508,114 @@ class GroundStationTest(unittest.TestCase):
         self.assertEqual((lvl, drive_ok, tune_ok), ("info", False, True))
         self.assertIn("CAP_OFFBOARD=0", txt)
 
+    def test_ui_control_matrix_full_truth_table(self):
+        def make_snap(tel_ov=None, **kw):
+            tel = {
+                "mode": 0, "mode_name": "RC", "armed": False, "failsafe": False,
+                "has_ext": True, "flags2": proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_HAS_GIMBAL_YAW,
+                "pwm_l": 0, "pwm_r": 0,
+            }
+            if tel_ov:
+                tel.update(tel_ov)
+            base = {
+                "connected": True, "is_udp": False, "uart_drive": False, "agent": None,
+                "fw_caps": 0x01FF, "cmd_throttle": 0, "cmd_turn": 0,
+                "cmd_wheel_l": 0, "cmd_wheel_r": 0,
+                "autotune": {"running": False},
+                "telemetry": tel,
+            }
+            base.update(kw)
+            return base
+
+        # 1. 未连接：全部设备写/读/急停按钮禁用，仅离线仿真 Auto-Tune 可用
+        m_disc = ui_control_matrix(make_snap(connected=False))
+        for k in (
+            "stop", "read", "disarm", "offboard_arm", "steer_switch", "tune",
+            "steer_controls", "gimbal_controls", "sonar_controls",
+            "imu_controls", "line_controls", "encoder_controls",
+            "telemetry_toggle", "vision_stream", "vision_detect", "vision_track",
+        ):
+            self.assertFalse(m_disc[k][0], f"disconnected should disable {k}")
+            self.assertTrue(m_disc[k][1], f"disconnected {k} must have reason")
+        self.assertTrue(all(not m_disc["mode"][i][0] for i in range(4)))
+        self.assertTrue(m_disc["autotune"][0])
+        self.assertFalse(ui_control_matrix(make_snap(connected=False, autotune={"running": True}))["autotune"][0])
+
+        # 2. RC 未武装：全量 PERM_TUNE + 四模式 + Offboard+Arm 开放；已未武装故 DISARM 禁用
+        m_rc_dis = ui_control_matrix(make_snap({"mode": 0, "armed": False}))
+        self.assertTrue(m_rc_dis["stop"][0])
+        self.assertTrue(m_rc_dis["read"][0])
+        self.assertFalse(m_rc_dis["disarm"][0])
+        self.assertTrue(m_rc_dis["offboard_arm"][0])
+        self.assertTrue(all(m_rc_dis["mode"][i][0] for i in range(4)))
+        self.assertTrue(m_rc_dis["steer_switch"][0])
+        self.assertTrue(m_rc_dis["tune"][0])
+        self.assertTrue(m_rc_dis["telemetry_toggle"][0])
+        self.assertTrue(m_rc_dis["autotune"][0])
+
+        # 3. RC 已武装（PS2 驾驶中）：仅 STOP / Ping / DISARM / 10Hz遥测 开放；所有 PERM_TUNE / 模式 / Offboard+Arm / TRACK 必须置灰
+        m_rc_arm = ui_control_matrix(make_snap(
+            {"mode": 0, "armed": True},
+            is_udp=True,
+            agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
+        ))
+        self.assertTrue(m_rc_arm["stop"][0])
+        self.assertTrue(m_rc_arm["read"][0])
+        self.assertTrue(m_rc_arm["disarm"][0])
+        self.assertTrue(m_rc_arm["telemetry_toggle"][0])
+        self.assertTrue(m_rc_arm["vision_stream"][0])
+        self.assertTrue(m_rc_arm["vision_detect"][0])
+        for k in (
+            "offboard_arm", "steer_switch", "tune", "steer_controls",
+            "gimbal_controls", "sonar_controls", "imu_controls",
+            "line_controls", "encoder_controls", "autotune", "vision_track",
+        ):
+            self.assertFalse(m_rc_arm[k][0], f"RC+Armed should disable {k}")
+        self.assertTrue(all(not m_rc_arm["mode"][i][0] for i in range(4)))
+
+        # 4. Offboard 已武装：静止可切 AK/AR，行进中（pwm 或 cmd 非零）禁切 AK/AR
+        m_off_still = ui_control_matrix(make_snap({"mode": 3, "armed": True, "pwm_l": 0, "pwm_r": 0}))
+        self.assertTrue(m_off_still["steer_switch"][0])
+        self.assertTrue(m_off_still["disarm"][0])
+        self.assertTrue(m_off_still["tune"][0])
+
+        m_off_pwm = ui_control_matrix(make_snap({"mode": 3, "armed": True, "pwm_l": 25, "pwm_r": 25}))
+        self.assertFalse(m_off_pwm["steer_switch"][0])
+        self.assertIn("静止", m_off_pwm["steer_switch"][1])
+        self.assertNotEqual(m_off_still["flat_key"], m_off_pwm["flat_key"])
+
+        m_off_cmd = ui_control_matrix(make_snap({"mode": 3, "armed": True}, cmd_throttle=15))
+        self.assertFalse(m_off_cmd["steer_switch"][0])
+
+        # 5. OwnerVision / TRACK：STOP / Ping / DISARM 保持可用，其余底盘/云台/调参/遥测开关全部锁定
+        m_vis = ui_control_matrix(make_snap(
+            {"mode": 3, "armed": True},
+            is_udp=True,
+            agent={"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"},
+        ))
+        self.assertTrue(m_vis["stop"][0])
+        self.assertTrue(m_vis["read"][0])
+        self.assertTrue(m_vis["disarm"][0])
+        self.assertFalse(m_vis["drive_controls"][0])
+        for k in (
+            "offboard_arm", "steer_switch", "tune", "steer_controls",
+            "gimbal_controls", "sonar_controls", "telemetry_toggle", "autotune",
+        ):
+            self.assertFalse(m_vis[k][0], f"OwnerVision should disable {k}")
+        self.assertTrue(all(not m_vis["mode"][i][0] for i in range(4)))
+
+        # 6. CAP_OFFBOARD=0：Offboard+Arm、模式3、TRACK 均禁用
+        m_no_off = ui_control_matrix(make_snap(
+            {"mode": 0, "armed": False},
+            fw_caps=0x00FF,
+            is_udp=True,
+            agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
+        ))
+        self.assertFalse(m_no_off["offboard_arm"][0])
+        self.assertFalse(m_no_off["mode"][3][0])
+        self.assertFalse(m_no_off["vision_track"][0])
+        self.assertIn("CAP_OFFBOARD=0", m_no_off["vision_track"][1])
+
     def test_emergency_stop_prevents_in_flight_enter_link_and_arm(self):
         orig_set_ready = self.gs.set_ready
 
@@ -406,6 +630,7 @@ class GroundStationTest(unittest.TestCase):
         finally:
             self.gs.set_ready = orig_set_ready
         self.assertFalse(self.gs.snapshot()["uart_drive"])
+
 
 if __name__ == "__main__":
     unittest.main()

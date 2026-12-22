@@ -3,7 +3,6 @@
 
 用法：
   python3 host/desktop/main.py                                    # 打开 Qt 地面站
-  python3 host/desktop/main.py --demo                             # 离线仿真模式
   python3 host/desktop/main.py --port /dev/ttyUSB0 --baud 115200  # 模式 A：PC 直连 STM32
   python3 host/desktop/main.py --port udp://192.168.1.50:9000     # 模式 B：经树莓派 car-agent
   python3 host/desktop/main.py --list-ports                       # 列出本地串口
@@ -82,7 +81,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="TinyGo 原生 Qt 桌面上位机（支持串口直连与树莓派 UDP）")
     parser.add_argument("--port", default="", help="端点：/dev/ttyUSB0、/dev/rfcomm0 或 udp://<树莓派IP>:9000")
     parser.add_argument("--baud", type=int, default=115200, help="串口波特率（默认 115200）")
-    parser.add_argument("--demo", action="store_true", help="启动即进入离线 Demo 仿真模式")
     parser.add_argument("--list-ports", action="store_true", help="列出串口后退出")
     parser.add_argument("--self-test", action="store_true", help="运行协议自检后退出")
     args = parser.parse_args()
@@ -100,8 +98,6 @@ def main() -> int:
     import dashboard_qt
 
     sys.argv = [sys.argv[0]]
-    if args.demo:
-        sys.argv.append("--demo")
     if args.port:
         sys.argv.extend(["--port", args.port])
     if args.baud != 115200:

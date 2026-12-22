@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -14,6 +15,7 @@ if str(_HERE) not in sys.path:
 
 try:
     import dashboard_qt
+    import protocol as proto
     from ground_station import GroundStation
     from ui.qt_compat import EV_KEY_PRESS, EV_KEY_RELEASE, KEY, Qt, QtCore, QtGui, QtWidgets
     _HAS_QT = True
@@ -39,7 +41,25 @@ class DashboardQtOffscreenTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.gs = GroundStation()
-        self.gs.connect_demo()
+        self._sent = []
+        self._connected = True
+        self.gs.port = "/dev/ttyUSB0"
+        self.gs.fw_caps = 0x01FF
+        self._patches = [
+            mock.patch.object(
+                type(self.gs.client),
+                "connected",
+                new_callable=mock.PropertyMock,
+                side_effect=lambda: self._connected,
+            ),
+            mock.patch.object(
+                self.gs.client,
+                "send",
+                side_effect=lambda dev, cmd, payload=b"": (self._sent.append((dev, cmd, payload)), len(self._sent))[1],
+            ),
+        ]
+        for p in self._patches:
+            p.start()
         self.win = dashboard_qt.QtGroundStationWindow(
             self.gs,
             persist_settings=True,
@@ -54,6 +74,40 @@ class DashboardQtOffscreenTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.win.close()
         self._app.processEvents()
+        for p in reversed(self._patches):
+            p.stop()
+
+    def _make_snap(self, tel_ov=None, **kw):
+        snap = self.gs.snapshot()
+        snap["connected"] = True
+        snap["fw_caps"] = 0x01FF
+        snap["telemetry"]["has_ext"] = True
+        snap["telemetry"]["flags2"] = proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_HAS_GIMBAL_YAW
+        snap["telemetry"]["pwm_l"] = 0
+        snap["telemetry"]["pwm_r"] = 0
+        if tel_ov:
+            snap["telemetry"].update(tel_ov)
+        snap.update(kw)
+        return snap
+
+    def test_scheme_a_topbar_and_offboard_mode_button_uses_enter_link_and_arm(self) -> None:
+        self.assertFalse(hasattr(self.win, "btn_arm"))
+        self.assertTrue(hasattr(self.win, "btn_link"))
+        self.assertTrue(hasattr(self.win, "btn_disarm"))
+        self.assertTrue(hasattr(self.win, "btn_stop"))
+        self.assertTrue(hasattr(self.win, "btn_ping"))
+
+        queued = []
+        self.win._safe = lambda fn, urgent=False: queued.append(fn)
+        called = []
+        self.gs.enter_link_and_arm = lambda: called.append("enter_link_and_arm")
+        self.gs.set_mode = lambda m: called.append(("set_mode", m))
+
+        self.win._refresh()
+        self.win._mode_btns[3].click()
+        self.assertEqual(len(queued), 1)
+        queued[0]()
+        self.assertEqual(called, ["enter_link_and_arm"])
 
     def test_closures_capture_scalars_not_qt_widgets(self) -> None:
         captured = []
@@ -85,7 +139,6 @@ class DashboardQtOffscreenTest(unittest.TestCase):
         self.win.btn_apply_vis.click()
 
         # 2. 在后台闭包执行前大幅篡改所有控件，验证闭包已提前捕获旧标量值（不跨线程读 Qt 控件）
-        # 仅保留点击/变更前入队的 3 个目标闭包（排除后续篡改 sp_gm_p 产生的新闭包）
         to_run = list(captured)
         self.win.sp_gm_p.setValue(10)
         self.win.sp_gm_y.setValue(10)
@@ -135,40 +188,97 @@ class DashboardQtOffscreenTest(unittest.TestCase):
         self.assertEqual(self.win._keys, set())
         self.assertEqual(sent[-1], (0, 0, True))
 
-    def test_owner_vision_locks_arm_and_corrupt_agent_json_does_not_crash(self) -> None:
-        snap = self.gs.snapshot()
-        snap["is_udp"] = True
-        snap["demo_mode"] = False
-        snap["agent"] = {
-            "ok": True,
-            "owner": "vision",
-            "has_vision": True,
-            "has_detector": True,
-            "vision_mode": "track",
-            "track_mode": "cascade",
-            "yaw_kp": "not-a-number",
-            "yaw_kd": float("nan"),
-        }
-        snap["telemetry"]["failsafe"] = True
-        snap["telemetry"]["armed"] = False
+    def test_owner_vision_locks_writes_but_keeps_disarm_stop_ping_enabled(self) -> None:
+        snap = self._make_snap(
+            {"failsafe": True, "armed": False},
+            is_udp=True,
+            agent={
+                "ok": True,
+                "owner": "vision",
+                "has_vision": True,
+                "has_detector": True,
+                "vision_mode": "track",
+                "track_mode": "cascade",
+                "yaw_kp": "not-a-number",
+                "yaw_kd": float("nan"),
+            },
+        )
         self.gs.snapshot = lambda: snap
 
-        # _refresh 不得因非法 yaw_kp/NaN 崩溃，且必须锁定 btn_link/btn_arm/drive_controls/gimbal_controls
+        # _refresh 不得因非法 yaw_kp/NaN 崩溃，且必须放行 DISARM/STOP/Ping，同时锁定写控件
         self.win._refresh()
+        self.assertTrue(self.win.btn_disarm.isEnabled())
+        self.assertTrue(self.win.btn_stop.isEnabled())
+        self.assertTrue(self.win.btn_ping.isEnabled())
         self.assertFalse(self.win.drive_controls.isEnabled())
         self.assertFalse(self.win.gimbal_controls.isEnabled())
         self.assertFalse(self.win.steer_controls.isEnabled())
         self.assertFalse(self.win.sonar_controls.isEnabled())
         self.assertFalse(self.win.sl_lvl.isEnabled())
         self.assertFalse(self.win.sp_lvl.isEnabled())
+        self.assertFalse(self.win.chk_tel.isEnabled())
         self.assertFalse(self.win.btn_pid_heading.isEnabled())
         self.assertFalse(self.win.btn_pid_line.isEnabled())
         self.assertFalse(self.win.btn_pid_speed.isEnabled())
         self.assertFalse(self.win.grp_enc.isEnabled())
         self.assertFalse(self.win.btn_link.isEnabled())
-        self.assertFalse(self.win.btn_arm.isEnabled())
         self.assertTrue(all(not b.isEnabled() for b in self.win._mode_btns.values()))
         self.assertIn("视觉追踪接管", self.win.gimbal_controls.toolTip())
+
+    def test_disconnected_rc_armed_moving_and_reject_banner_gating(self) -> None:
+        # 1. 未连接：所有设备写/读/急停按钮统一置灰
+        snap_disc = self._make_snap(connected=False)
+        self.gs.snapshot = lambda: snap_disc
+        self.win._refresh()
+        for w in (
+            self.win.btn_link, self.win.btn_disarm, self.win.btn_stop, self.win.btn_ping,
+            self.win.steer_controls, self.win.gimbal_controls, self.win.sonar_controls,
+            self.win.sl_lvl, self.win.sp_lvl, self.win.chk_cl, self.win.chk_tel,
+            self.win.btn_yaw, self.win.btn_pid_heading, self.win.btn_pid_line,
+            self.win.btn_pid_speed, self.win.grp_enc, self.win.btn_ap_at,
+            self.win.btn_steer_ak, self.win.btn_steer_ar,
+        ):
+            self.assertFalse(w.isEnabled())
+        self.assertTrue(all(not b.isEnabled() for b in self.win._mode_btns.values()))
+
+        # 2. RC 已武装（PS2 控制中）：所有 PERM_TUNE + 模式 + Offboard+Arm + TRACK 置灰；DISARM/STOP/Ping/遥测开关保留
+        snap_rc_arm = self._make_snap(
+            {"mode": 0, "mode_name": "RC", "armed": True, "failsafe": False},
+            is_udp=True,
+            agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
+            last_cmd_reject={"seq": 7, "cmd": "SetReady(1)", "result": "NOT_ARMED", "msg": "SetReady(1) -> NOT_ARMED", "age_s": 0.2},
+        )
+        self.gs.snapshot = lambda: snap_rc_arm
+        self.win._refresh()
+        self.assertTrue(self.win.btn_disarm.isEnabled())
+        self.assertTrue(self.win.btn_stop.isEnabled())
+        self.assertTrue(self.win.btn_ping.isEnabled())
+        self.assertTrue(self.win.chk_tel.isEnabled())
+        for w in (
+            self.win.btn_link, self.win.steer_controls, self.win.gimbal_controls,
+            self.win.sonar_controls, self.win.sl_lvl, self.win.sp_lvl, self.win.chk_cl,
+            self.win.btn_yaw, self.win.btn_pid_heading, self.win.btn_pid_line,
+            self.win.btn_pid_speed, self.win.grp_enc, self.win.btn_ap_at,
+            self.win.btn_at, self.win.btn_steer_ak, self.win.btn_steer_ar,
+            self.win._vision_mode_btns["track"],
+        ):
+            self.assertFalse(w.isEnabled())
+        self.assertTrue(all(not b.isEnabled() for b in self.win._mode_btns.values()))
+        self.assertIn("SetReady(1) -> NOT_ARMED", self.win.banner_perm.text())
+
+        # 3. Offboard + Armed 行进中禁切 AK/AR，静止恢复可切换
+        snap_moving = self._make_snap({"mode": 3, "mode_name": "Offboard", "armed": True, "pwm_l": 30, "pwm_r": 30})
+        self.gs.snapshot = lambda: snap_moving
+        self.win._refresh()
+        self.assertFalse(self.win.btn_steer_ak.isEnabled())
+        self.assertFalse(self.win.btn_steer_ar.isEnabled())
+        self.assertIn("静止", self.win.btn_steer_ak.toolTip())
+
+        snap_still = self._make_snap({"mode": 3, "mode_name": "Offboard", "armed": True, "pwm_l": 0, "pwm_r": 0})
+        self.gs.snapshot = lambda: snap_still
+        self.win._refresh()
+        self.assertTrue(self.win.btn_steer_ak.isEnabled())
+        self.assertTrue(self.win.btn_steer_ar.isEnabled())
 
     def test_chassis_track_mode_disables_yaw_pd_knobs(self) -> None:
         self.assertTrue(self.win.sp_ykp.isEnabled())

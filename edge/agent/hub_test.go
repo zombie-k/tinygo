@@ -918,6 +918,165 @@ func TestHubSubmitVisionCommandRejectsStaleGen(t *testing.T) {
 	}
 }
 
+func TestHubDisarmPreemptsVisionOwnerWithoutFailsafe(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal", yawKp: 65, yawKd: 14, pitchKp: 50, pitchKd: 10}
+	hub, err := newHubWithMode(car, "127.0.0.1:0", vh, relay.VisionTrack)
+	if err != nil {
+		t.Fatalf("newHubWithMode: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+	if err != nil {
+		t.Fatalf("transport.Open: %v", err)
+	}
+	defer pc.Close()
+
+	rspCh := make(chan relay.AgentRsp, 4)
+	pc.SetAgentStatusHandler(func(ar relay.AgentRsp) {
+		select {
+		case rspCh <- ar:
+		default:
+		}
+	})
+	_, _, _ = pc.Poll(50 * time.Millisecond)
+	for len(rspCh) > 0 {
+		<-rspCh
+	}
+
+	// 1. 视觉接管期间 SetReady(1) 仍被拦截回 RESULT_BUSY
+	rsp, err := pc.Request(protocol.ArmFrame(pc.NextSeq(), true))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_BUSY {
+		t.Fatalf("SetReady(1) under OwnerVision want RESULT_BUSY, got rsp=%+v err=%v", rsp, err)
+	}
+	if hub.Owner() != relay.OwnerVision || hub.VisionMode() != relay.VisionTrack {
+		t.Fatalf("SetReady(1) must not change owner/mode, got owner=%s mode=%s", hub.Owner(), hub.VisionMode())
+	}
+
+	// 2. 视觉接管期间 SetReady(0)（DISARM）必须安全抢占：原子切回 PC、降级 DETECT、先发 Drive(0,0) 再透传 SetReady(0)，绝不发 Stop
+	mark := len(car.sentSnapshot())
+	disarmSeq := pc.NextSeq()
+	rsp, err = pc.Request(protocol.ArmFrame(disarmSeq, false))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("SetReady(0) under OwnerVision want RESULT_OK, got rsp=%+v err=%v", rsp, err)
+	}
+	if hub.Owner() != relay.OwnerPC || hub.VisionMode() != relay.VisionDetect {
+		t.Fatalf("expected owner=pc mode=detect after DISARM, got owner=%s mode=%s", hub.Owner(), hub.VisionMode())
+	}
+
+	// 校验 AgentRsp 广播通知 PC
+	deadline := time.Now().Add(time.Second)
+	gotBroadcast := false
+	for time.Now().Before(deadline) {
+		_, _, _ = pc.Poll(20 * time.Millisecond)
+		select {
+		case ar := <-rspCh:
+			if ar.OK && ar.Owner == relay.OwnerPC && ar.VisionMode == relay.VisionDetect {
+				gotBroadcast = true
+			}
+		default:
+		}
+		if gotBroadcast {
+			break
+		}
+	}
+	if !gotBroadcast {
+		t.Fatal("timed out waiting for AgentRsp broadcast after OwnerVision DISARM")
+	}
+
+	// 校验串口帧序列：Drive(0,0) 在 SetReady(0) 之前，且不含任何 STOP 帧（不锁存 Failsafe）
+	tail := car.sentSnapshot()[mark:]
+	driveZeroIdx, disarmIdx := -1, -1
+	for i, f := range tail {
+		if (f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_STOP) ||
+			(f.Dev == protocol.DEV_CHASSIS && f.Cmd == protocol.CMD_CHASSIS_STOP) {
+			t.Fatalf("DISARM preempt must not emit STOP (would latch failsafe): %+v", tail)
+		}
+		if driveZeroIdx < 0 && f.Dev == protocol.DEV_CHASSIS && f.Cmd == protocol.CMD_CHASSIS_DRIVE && f.Len == 2 && f.Payload[0] == 0 && f.Payload[1] == 0 {
+			driveZeroIdx = i
+		}
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_READY && f.Len == 1 && f.Payload[0] == 0 && f.Seq == disarmSeq {
+			disarmIdx = i
+		}
+	}
+	if driveZeroIdx < 0 || disarmIdx < 0 || driveZeroIdx >= disarmIdx {
+		t.Fatalf("expected Drive(0,0) before SetReady(0) seq=%d, got driveZeroIdx=%d disarmIdx=%d tail=%+v", disarmSeq, driveZeroIdx, disarmIdx, tail)
+	}
+}
+
+func TestHubPCWriteCancelsPendingReleaseRace(t *testing.T) {
+	car := newFakeCarPort()
+	vh := &fakeVisionHooks{trackMode: "gimbal"}
+	hub, err := newHubWithMode(car, "127.0.0.1:0", vh, relay.VisionTrack)
+	if err != nil {
+		t.Fatalf("newHubWithMode: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		_ = hub.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	pc, err := transport.Open("udp://"+hub.LocalUDPAddr(), 115200, time.Second)
+	if err != nil {
+		t.Fatalf("transport.Open: %v", err)
+	}
+	defer pc.Close()
+
+	// 1. 触发主动退权（开启 30ms 异步三帧窗口），随后在 30ms 内立刻以 PC 身份发送 Offboard + Arm
+	if err := hub.SetOwner(relay.OwnerPC); err != nil {
+		t.Fatalf("SetOwner(pc): %v", err)
+	}
+	modeSeq := pc.NextSeq()
+	rsp, err := pc.Request(protocol.ModeFrame(modeSeq, protocol.MODE_OFFBOARD))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("SetMode(Offboard) failed: rsp=%+v err=%v", rsp, err)
+	}
+	armSeq := pc.NextSeq()
+	rsp, err = pc.Request(protocol.ArmFrame(armSeq, true))
+	if err != nil || rsp.Payload[0] != protocol.RESULT_OK {
+		t.Fatalf("SetReady(1) failed: rsp=%+v err=%v", rsp, err)
+	}
+
+	// 2. 等待超过 30ms 退权窗口，确保迟到的旧 Arm(false)/Mode(RC) 已被 ownerGen 递增作废，绝不覆写 PC 新会话
+	time.Sleep(80 * time.Millisecond)
+
+	sent := car.sentSnapshot()
+	modeIdx := -1
+	for i, f := range sent {
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_MODE && f.Seq == modeSeq && f.Len == 1 && f.Payload[0] == byte(protocol.MODE_OFFBOARD) {
+			modeIdx = i
+			break
+		}
+	}
+	if modeIdx < 0 {
+		t.Fatalf("PC SetMode(Offboard) frame seq=%d not found in %+v", modeSeq, sent)
+	}
+	for _, f := range sent[modeIdx+1:] {
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_READY && f.Len == 1 && f.Payload[0] == 0 {
+			t.Fatalf("stale release Arm(false) fired after PC SetMode(Offboard): %+v", sent[modeIdx:])
+		}
+		if f.Dev == protocol.DEV_SYSTEM && f.Cmd == protocol.CMD_SYSTEM_SET_MODE && f.Len == 1 && f.Payload[0] == byte(protocol.MODE_RC) {
+			t.Fatalf("stale release Mode(RC) fired after PC SetMode(Offboard): %+v", sent[modeIdx:])
+		}
+	}
+}
+
 func TestBuildRpicamOptionsFromVisionConfig(t *testing.T) {
 	opts, err := buildRpicamOptions(visionConfig{
 		Camera:       "0",

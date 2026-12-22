@@ -6,9 +6,8 @@ host/desktop/ground_station.py — STM32 智能小车上位机核心引擎（纯
   - client.py   : SerialClient 串口读线程与事件队列
   - autotune.py : FOPDT 辨识 + IMC + 闭环坐标下降自动 PID 整定
 
-本模块同时服务于：
-  1. Python Qt 原生可视化上位机（host/desktop/dashboard_qt.py）
-  2. 离线 --demo 仿真模式（无需连接真机即可完整体验驾驶、传感可视化与自动调参）
+本模块服务于：
+  - Python Qt 原生可视化上位机（host/desktop/dashboard_qt.py），支持直连串口（serial://）与树莓派中继（udp://）
 """
 
 from __future__ import annotations
@@ -25,10 +24,35 @@ from typing import Deque, Dict, List, Optional, Tuple
 import autotune
 import protocol as proto
 from client import SerialClient
-from demo_sim import DemoSimulator
 
 MODE_NAMES = proto.MODE_NAMES
 RESULT_NAMES = proto.RESULT_NAMES
+
+_CMD_NAMES: Dict[Tuple[int, int], str] = {
+    (proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING): "System.Ping",
+    (proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS): "System.GetStatus",
+    (proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP): "System.Stop",
+    (proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE): "System.SetMode",
+    (proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY): "System.SetReady",
+    (proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY): "System.SetTelemetry",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_DRIVE): "Chassis.SetDrive",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL): "Chassis.SetWheel",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_STOP): "Chassis.Stop",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_PID): "Chassis.SetLinePID",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL): "Chassis.SetLevel",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID): "Chassis.SetSpeedPID",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP): "Chassis.SetClosedLoop",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES): "Chassis.SetMaxPulses",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_HEADING_PI): "Chassis.SetHeadingPI",
+    (proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_STEER): "Chassis.SetSteer",
+    (proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE): "Steering.SetAngle",
+    (proto.DEV_STEERING, proto.CMD_STEERING_SET_PULSE): "Steering.SetPulse",
+    (proto.DEV_STEERING, proto.CMD_STEERING_CENTER): "Steering.Center",
+    (proto.DEV_STEERING, proto.CMD_STEERING_SET_GIMBAL): "Steering.SetGimbal",
+    (proto.DEV_SONAR, proto.CMD_SONAR_SET_SERVO_ANGLE): "Sonar.SetAngle",
+    (proto.DEV_IMU, proto.CMD_IMU_RESET_YAW): "IMU.ResetYaw",
+}
+_CMD_REJECT_TTL_S = 6.0
 
 _FLAG_BITS = (
     ("armed", "flags", 0x01),
@@ -115,13 +139,12 @@ class TelemetrySnapshot:
 
 
 class GroundStation:
-    """线程安全的上位机核心控制器：管理串口/仿真连接、150ms Offboard 续期、遥测缓存与自动 PID 整定。"""
+    """线程安全的上位机核心控制器：管理串口/UDP 连接、150ms Offboard 续期、遥测缓存与自动 PID 整定。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._tx_lock = threading.Lock()  # 串行化驾驶帧与保活帧写出，杜绝旧高油门覆盖松手零值（TOCTOU）
         self.client = SerialClient()
-        self.demo_mode: bool = False
         self.port: str = ""
         self.baud: int = 115200
 
@@ -161,13 +184,8 @@ class GroundStation:
         self.hist_yaw: Deque[float] = deque(maxlen=600)
         self.logs: Deque[Dict] = deque(maxlen=200)
         self._log_seq: int = 0
-
-        # 统计计数（兼容 Demo 与串口模式）
-        self.demo_tx: int = 0
-        self.demo_rx: int = 0
-
-        # Demo 仿真器（剥离至 demo_sim.py）
-        self._demo = DemoSimulator()
+        self._seq_desc: Dict[int, str] = {}
+        self._last_cmd_reject: Optional[Dict] = None
 
         # 自动 PID 调参状态
         self.autotune_running: bool = False
@@ -179,7 +197,7 @@ class GroundStation:
         self._autotune_cancel = threading.Event()
         self._autotune_target = None
 
-        # 后台调度线程（50ms 事件处理 + 150ms Offboard 心跳 + 100ms Demo 遥测）
+        # 后台调度线程（30ms 事件处理 + 150ms Offboard 心跳）
         self._stop = threading.Event()
         self._bg_thread = threading.Thread(target=self._bg_loop, daemon=True, name="gs-loop")
         self._bg_thread.start()
@@ -204,19 +222,13 @@ class GroundStation:
 
     @property
     def connected(self) -> bool:
-        with self._lock:
-            demo = self.demo_mode
-        return demo or self.client.connected
+        return self.client.connected
 
     @property
     def is_udp(self) -> bool:
-        with self._lock:
-            demo = self.demo_mode
-        return (not demo) and self.client.is_udp
+        return self.client.is_udp
 
     def latest_media(self) -> Tuple[int, Optional[Dict], bytes]:
-        if self.demo_mode:
-            return 0, None, b""
         return self.client.latest_media()
 
     def set_agent_owner(self, owner: str) -> None:
@@ -260,9 +272,6 @@ class GroundStation:
             struct.pack(">BB", p, y),
             f"Gimbal(P={p}°,Y={y}°)",
         )
-        with self._lock:
-            if self.demo_mode:
-                self._demo.set_gimbal_angle(p, y)
 
     def set_steer_strategy(self, ackermann: bool) -> None:
         val = 1 if ackermann else 0
@@ -272,12 +281,9 @@ class GroundStation:
             struct.pack(">B", val),
             f"SetSteer({'AK' if ackermann else 'AR'})",
         )
-        with self._lock:
-            if self.demo_mode:
-                self._demo.set_steer_strategy(bool(ackermann))
 
     def _reset_session_telemetry_locked(self) -> None:
-        """清空上一会话的遥测快照、历史曲线与计数，防止断连/切车/切 Demo 后残留污染 UI。"""
+        """清空上一会话的遥测快照、历史曲线与计数，防止断连/切车后残留污染 UI。"""
         self.telemetry = TelemetrySnapshot()
         self.telemetry_rx_count = 0
         self.last_telemetry_mono = 0.0
@@ -286,14 +292,13 @@ class GroundStation:
         self.hist_sr.clear()
         self.hist_dist.clear()
         self.hist_yaw.clear()
-        self.demo_tx = 0
-        self.demo_rx = 0
+        self._seq_desc.clear()
+        self._last_cmd_reject = None
 
     def connect_serial(self, port: str, baud: int = 115200) -> None:
         self.disconnect()
         self.client.connect(port, baud)
         with self._lock:
-            self.demo_mode = False
             self.port = port
             self.baud = baud
             self._reset_session_telemetry_locked()
@@ -304,19 +309,6 @@ class GroundStation:
             self._append_log("SYS", f"Connected {port} @ {baud}")
         # 不在打开串口第 0ms 立刻写帧（/dev/rfcomm0 刚建链即写会报错）；首帧遥测到达后再自动查 1 次 GetStatus。
 
-    def connect_demo(self) -> None:
-        self.disconnect()
-        with self._lock:
-            self.demo_mode = True
-            self.port = "DEMO"
-            self.baud = 115200
-            self._reset_session_telemetry_locked()
-            self.fw_caps = 0x01FF
-            self._status_rsp_received = True
-            self._status_probe_attempts = 0
-            self._demo.reset()
-            self._append_log("SYS", "已进入本地 Demo 仿真模式（无需 STM32 硬件）")
-
     def disconnect(self) -> None:
         with self._lock:
             self.uart_drive = False
@@ -325,7 +317,6 @@ class GroundStation:
             self.cmd_turn = 0
             self.cmd_wheel_l = 0
             self.cmd_wheel_r = 0
-            self.demo_mode = False
             self.fw_caps = None
             self._status_rsp_received = False
             self._status_probe_attempts = 0
@@ -336,6 +327,17 @@ class GroundStation:
     def _append_log(self, tag: str, msg: str) -> None:
         self._log_seq += 1
         self.logs.append({"seq": self._log_seq, "ts": round(time.monotonic() - self.t0, 2), "tag": tag, "msg": msg})
+
+    def _record_cmd_reject_locked(
+        self, cmd_label: str, result: str, *, seq: Optional[int] = None, detail: str = ""
+    ) -> None:
+        self._last_cmd_reject = {
+            "mono": time.monotonic(),
+            "seq": seq,
+            "cmd": cmd_label,
+            "result": result,
+            "msg": detail or f"{cmd_label} -> {result}",
+        }
 
     def clear_logs(self) -> None:
         with self._lock:
@@ -350,16 +352,13 @@ class GroundStation:
     # ------------------------------------------------------------------ 指令下发
     def _send_cmd(self, dev: int, cmd: int, payload: bytes = b"", desc: str = "") -> None:
         if not self.connected:
-            raise RuntimeError("尚未连接串口或 Demo 模式")
-        if self.demo_mode:
-            with self._lock:
-                self.demo_tx += 1
-                self.demo_rx += 1
-                if desc:
-                    self._append_log("TX", f"{desc} -> OK (DEMO)")
-            return
+            raise RuntimeError("尚未连接端点（请先连接串口或 udp://）")
         seq = self.client.send(dev, cmd, payload)
+        label = desc or _CMD_NAMES.get((dev, cmd), f"dev={dev} cmd={cmd}")
         with self._lock:
+            self._seq_desc[seq] = label
+            while len(self._seq_desc) > 64:
+                self._seq_desc.pop(next(iter(self._seq_desc)))
             if desc:
                 self._append_log("TX", f"#{seq} {desc}")
 
@@ -373,14 +372,13 @@ class GroundStation:
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS, b"", "System.GetStatus")
 
     def set_telemetry(self, enabled: bool) -> None:
+        self._send_cmd(
+            proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY,
+            struct.pack(">B", 1 if enabled else 0),
+            f"SetTelemetry({1 if enabled else 0})",
+        )
         with self._lock:
             self.telemetry_enabled = bool(enabled)
-        if self.connected:
-            self._send_cmd(
-                proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY,
-                struct.pack(">B", 1 if enabled else 0),
-                f"SetTelemetry({1 if enabled else 0})",
-            )
 
     def set_mode(self, mode: int) -> None:
         mode = _clamp(mode, 0, 3)
@@ -388,8 +386,6 @@ class GroundStation:
         with self._lock:
             if mode != 3:
                 self.uart_drive = False
-            if self.demo_mode:
-                self._demo.set_mode(mode)
 
     def set_ready(self, armed: bool) -> None:
         val = 1 if armed else 0
@@ -397,22 +393,43 @@ class GroundStation:
         with self._lock:
             if not armed:
                 self.uart_drive = False
-            if self.demo_mode:
-                if not self._demo.set_ready(bool(armed)):
-                    self._append_log("WARN", "DEMO SetReady(1) -> NOT_ARMED（固件仅 Offboard 模式可武装）")
 
-    def enter_link_and_arm(self) -> None:
+    def enter_link_and_arm(self) -> bool:
         """一键安全进入 Offboard 并武装，同时开启 150ms 驾驶保活续期。"""
+        if not self.connected:
+            with self._lock:
+                self._append_log("WARN", "Offboard+Arm 被拦：尚未连接端点")
+                self._record_cmd_reject_locked("Offboard+Arm", "NOT_CONNECTED", detail="Offboard+Arm 失败：尚未连接端点")
+            return False
+        cli_is_udp = self.client.is_udp
+        cli_agent = self.client.latest_agent_state() if cli_is_udp else None
+        if cli_is_udp and cli_agent:
+            owner = str(cli_agent.get("owner") or "").strip().lower()
+            vmode = str(cli_agent.get("vision_mode") or "").strip().lower()
+            if owner == "vision" or vmode == "track":
+                with self._lock:
+                    self._append_log("WARN", "Offboard+Arm 被拦：视觉追踪接管中 (OwnerVision)，请先切回 PC 或 DISARM")
+                    self._record_cmd_reject_locked("Offboard+Arm", "BUSY", detail="视觉追踪接管中，请先切回 PC 或 DISARM")
+                return False
         with self._lock:
+            if self.fw_caps is not None and not (int(self.fw_caps) & proto.CAP_OFFBOARD):
+                self._append_log("WARN", "Offboard+Arm 被拦：固件未启用 Offboard (CAP_OFFBOARD=0)")
+                self._record_cmd_reject_locked("Offboard+Arm", "UNSUPPORTED", detail="固件未启用 Offboard (CAP_OFFBOARD=0)")
+                return False
+            if self.telemetry.mode != 3 and self.telemetry.armed:
+                mname = MODE_NAMES.get(self.telemetry.mode, f"M{self.telemetry.mode}")
+                self._append_log("WARN", f"Offboard+Arm 被拦：{mname} 已武装（PS2/板载控制中），请先 DISARM")
+                self._record_cmd_reject_locked("Offboard+Arm", "BUSY", detail=f"{mname} 已武装，请先 DISARM 再切 Offboard")
+                return False
             gen = self._stop_gen
         self.set_mode(3)
         with self._lock:
             if self._stop_gen != gen:
-                return
+                return False
         self.set_ready(True)
         with self._lock:
             if self._stop_gen != gen:
-                return
+                return False
             self.uart_drive = True
             self.wheel_mode = False
             self._drive_enabled_at = time.monotonic()
@@ -420,9 +437,9 @@ class GroundStation:
             self.cmd_turn = 0
             self.cmd_wheel_l = 0
             self.cmd_wheel_r = 0
-            self._demo.touch_drive()
         with self._tx_lock:
             self._flush_drive_locked()
+        return True
 
     def emergency_stop(self) -> None:
         """最高优先级急停：清零目标、中止正在运行的实机 Auto-Tune、退出 UART 驾驶并下发 Chassis.Stop。"""
@@ -434,8 +451,6 @@ class GroundStation:
             self.cmd_turn = 0
             self.cmd_wheel_l = 0
             self.cmd_wheel_r = 0
-            if self.demo_mode:
-                self._demo.emergency_stop()
             self._autotune_cancel.set()
             active_target = self._autotune_target
         if active_target is not None:
@@ -459,12 +474,11 @@ class GroundStation:
     def _flush_drive_locked(self) -> None:
         """在持有 _tx_lock 的前提下重读最新驾驶目标并写出，彻底杜绝保活旧快照覆盖松手 0,0 的竞态。"""
         with self._lock:
-            demo = self.demo_mode
             active = self.uart_drive
             wm = self.wheel_mode
             thr, trn = self.cmd_throttle, self.cmd_turn
             wl, wr = self.cmd_wheel_l, self.cmd_wheel_r
-        if not active or not (demo or self.client.connected):
+        if not active or not self.client.connected:
             return
         if wm:
             self.send_wheel(wl, wr)
@@ -484,9 +498,6 @@ class GroundStation:
 
     def _send_chassis_pair(self, cmd: int, a: int, b: int) -> None:
         self._send_cmd(proto.DEV_CHASSIS, cmd, struct.pack(">bb", _clamp(a, -100, 100), _clamp(b, -100, 100)), "")
-        with self._lock:
-            if self.demo_mode:
-                self._demo.touch_drive()
 
     def set_drive_target(self, throttle: int, turn: int) -> None:
         self._set_motion_target(False, throttle, turn)
@@ -503,17 +514,15 @@ class GroundStation:
 
     def set_level(self, level: int) -> None:
         lv = _clamp(level, 0, 90)
+        self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, struct.pack(">B", lv), f"SetLevel({lv})")
         with self._lock:
             self.level = lv
-        if self.connected:
-            self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, struct.pack(">B", lv), f"SetLevel({lv})")
 
     def _set_pid3(
         self, cmd: int, attr: str, vals: Tuple[int, int, int], limits: Tuple[int, int, int], desc: str
     ) -> None:
         clamped = [_clamp(v, 0, hi) for v, hi in zip(vals, limits)]
-        if self.connected:
-            self._send_cmd(proto.DEV_CHASSIS, cmd, struct.pack(">hhh", *clamped), desc.format(*clamped))
+        self._send_cmd(proto.DEV_CHASSIS, cmd, struct.pack(">hhh", *clamped), desc.format(*clamped))
         with self._lock:
             setattr(self, attr, clamped)
 
@@ -530,62 +539,52 @@ class GroundStation:
         self._set_pid3(proto.CMD_CHASSIS_SET_SPEED_PID, "speed_pid", (kp, ki, kd), (10000, 10000, 10000), "SpeedPID({},{},{})")
 
     def set_closed_loop(self, enabled: bool) -> None:
+        self._send_cmd(
+            proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP,
+            struct.pack(">B", 1 if enabled else 0),
+            f"ClosedLoop({1 if enabled else 0})",
+        )
         with self._lock:
             self.closed_loop = bool(enabled)
-        if self.connected:
-            self._send_cmd(
-                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP,
-                struct.pack(">B", 1 if enabled else 0),
-                f"ClosedLoop({1 if enabled else 0})",
-            )
 
     def set_max_pulses(self, left: int, right: int) -> None:
         l, r = _clamp(left, 1, 65535), _clamp(right, 1, 65535)
+        self._send_cmd(
+            proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES,
+            struct.pack(">HH", l, r),
+            f"MaxPulses({l},{r})",
+        )
         with self._lock:
             self.max_pulses = [l, r]
-        if self.connected:
-            self._send_cmd(
-                proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES,
-                struct.pack(">HH", l, r),
-                f"MaxPulses({l},{r})",
-            )
 
     def set_steering_angle(self, angle: int) -> None:
         ang = _clamp(angle, 0, 180)
+        self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, struct.pack(">B", ang), f"SteerAngle({ang})")
         with self._lock:
             self.steer_angle = ang
             self.steer_pulse = int(round(500 + ang * 2000.0 / 180.0))
-        if self.connected:
-            self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, struct.pack(">B", ang), f"SteerAngle({ang})")
 
     def set_steering_pulse(self, us: int) -> None:
         pulse = _clamp(us, 500, 2500)
+        self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_PULSE, struct.pack(">H", pulse), f"SteerPulse({pulse}us)")
         with self._lock:
             self.steer_pulse = pulse
             self.steer_angle = int(round((pulse - 500) * 180.0 / 2000.0))
-        if self.connected:
-            self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_PULSE, struct.pack(">H", pulse), f"SteerPulse({pulse}us)")
 
     def center_steering(self) -> None:
+        self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_CENTER, b"", "SteerCenter(90)")
         with self._lock:
             self.steer_angle = 90
             self.steer_pulse = 1500
-        if self.connected:
-            self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_CENTER, b"", "SteerCenter(90)")
 
     def set_sonar_angle(self, angle: int) -> None:
         ang = _clamp(angle, 0, 180)
+        self._send_cmd(proto.DEV_SONAR, proto.CMD_SONAR_SET_SERVO_ANGLE, struct.pack(">B", ang), f"SonarAngle({ang})")
         with self._lock:
             self.sonar_angle = ang
-        if self.connected:
-            self._send_cmd(proto.DEV_SONAR, proto.CMD_SONAR_SET_SERVO_ANGLE, struct.pack(">B", ang), f"SonarAngle({ang})")
 
     def reset_yaw(self) -> None:
-        if self.connected:
-            self._send_cmd(proto.DEV_IMU, proto.CMD_IMU_RESET_YAW, b"", "IMU.ResetYaw")
-        with self._lock:
-            if self.demo_mode:
-                self._demo.reset_yaw()
+        self._send_cmd(proto.DEV_IMU, proto.CMD_IMU_RESET_YAW, b"", "IMU.ResetYaw")
 
     # ------------------------------------------------------------------ 自动 PID 整定
     def start_autotune(self, simulate: Optional[bool] = None) -> bool:
@@ -593,7 +592,7 @@ class GroundStation:
         with self._lock:
             if self.autotune_running:
                 return False
-            use_sim = self.demo_mode or (not self.client.connected) if simulate is None else simulate
+            use_sim = (not self.client.connected) if simulate is None else simulate
             port, baud = self.port, self.baud
             self.autotune_running = True
             self._autotune_cancel.clear()  # 在开线程前持锁清零，杜绝启动瞬间按 Space 急停被 _worker 抹除
@@ -658,7 +657,7 @@ class GroundStation:
             finally:
                 with self._lock:
                     self._autotune_target = None
-                if reopen_serial and not self._stop.is_set() and not self.demo_mode and not self.client.connected:
+                if reopen_serial and not self._stop.is_set() and not self.client.connected:
                     try:
                         self.client.connect(port, baud)
                         with self._lock:
@@ -746,37 +745,15 @@ class GroundStation:
         self.hist_dist.append(float(snap.distance_mm) if snap.distance_mm != 0xFFFF else float("nan"))
         self.hist_yaw.append(snap.yaw_deg)
 
-    def _step_demo(self, dt: float) -> None:
-        now = time.monotonic()
-        t = now - self.t0
-        with self._lock:
-            snap_kw, timed_out = self._demo.step(
-                now,
-                t,
-                dt,
-                wheel_mode=self.wheel_mode,
-                cmd_throttle=self.cmd_throttle,
-                cmd_turn=self.cmd_turn,
-                cmd_wheel_l=self.cmd_wheel_l,
-                cmd_wheel_r=self.cmd_wheel_r,
-                max_pulses_l=self.max_pulses[0],
-                max_pulses_r=self.max_pulses[1],
-                level=self.level,
-                closed_loop=self.closed_loop,
-                sonar_angle=self.sonar_angle,
-            )
-            if timed_out:
-                self.uart_drive = False
-                self._append_log("WARN", "DEMO Offboard 链路超时 (>500ms)，自动解除武装")
-            self.demo_rx += 1
-            self._record_telemetry(TelemetrySnapshot(**snap_kw))
-
     def _drain_serial(self) -> None:
         for ev in self.client.drain():
             if ev.direction == "err":
+                err_msg = str(ev.packet.get("error", "serial error"))
                 with self._lock:
-                    self._append_log("ERR", str(ev.packet.get("error", "serial error")))
-                    if not ev.packet.get("agent_rsp"):
+                    self._append_log("ERR", err_msg)
+                    if ev.packet.get("agent_rsp"):
+                        self._record_cmd_reject_locked("Agent", "ERROR", detail=err_msg)
+                    else:
                         self.uart_drive = False
                 continue
             if ev.direction == "raw":
@@ -808,8 +785,7 @@ class GroundStation:
                         self._record_telemetry(snap)
                         # 首帧遥测到达后自动查 1 次 GetStatus（超时最多补发 1 次，收到 5B/7B 响应即停止）
                         if (
-                            not self.demo_mode
-                            and self.client.connected
+                            self.client.connected
                             and not self._status_rsp_received
                             and self._status_probe_attempts < 2
                             and (self._status_probe_attempts == 0 or (now_m - self._last_status_probe_mono) >= 2.0)
@@ -832,16 +808,24 @@ class GroundStation:
                             with self._lock:
                                 self._append_log("ERR", f"自动查询固件状态失败: {exc}")
                 elif pkt.get("type") == proto.TYPE_RSP:
+                    seq = pkt.get("seq")
+                    dev = pkt.get("dev")
+                    cmd = pkt.get("cmd")
                     payload = pkt.get("payload") or b""
                     res_code = payload[0] if payload else 0
                     rname = RESULT_NAMES.get(res_code, f"R{res_code}")
                     with self._lock:
-                        self._append_log("RX", f"#{pkt.get('seq')} dev={pkt.get('dev')} cmd={pkt.get('cmd')} -> {rname}")
+                        cmd_label = self._seq_desc.pop(seq, None) or _CMD_NAMES.get((dev, cmd), f"dev={dev} cmd={cmd}")
+                        if res_code != proto.RESULT_OK:
+                            self._append_log("WARN", f"#{seq} {cmd_label} -> {rname}")
+                            self._record_cmd_reject_locked(cmd_label, rname, seq=seq)
+                        else:
+                            self._append_log("RX", f"#{seq} {cmd_label} -> {rname}")
                         # 解析 System.GetStatus 响应: [result, mode, armed, level, flags(, caps_hi, caps_lo)]
                         if (
                             res_code == proto.RESULT_OK
-                            and pkt.get("dev") == proto.DEV_SYSTEM
-                            and pkt.get("cmd") == proto.CMD_SYSTEM_STATUS
+                            and dev == proto.DEV_SYSTEM
+                            and cmd == proto.CMD_SYSTEM_STATUS
                             and len(payload) >= 5
                         ):
                             mode, armed, level, flags = payload[1], payload[2], payload[3], payload[4]
@@ -859,7 +843,6 @@ class GroundStation:
 
     def _bg_loop(self) -> None:
         last_keepalive = 0.0
-        last_demo = time.monotonic()
         while not self._stop.is_set():
             now = time.monotonic()
             if self.client.connected:
@@ -868,9 +851,6 @@ class GroundStation:
                 except Exception as exc:
                     with self._lock:
                         self._append_log("ERR", f"遥测解析异常: {exc}")
-            elif self.demo_mode and (now - last_demo >= 0.1):
-                self._step_demo(now - last_demo)
-                last_demo = now
 
             # UART Offboard 驾驶 150ms 保活续期：全程在 _tx_lock 内重读最新目标写出，彻底杜绝 TOCTOU 蹿车竞态。
             if now - last_keepalive >= 0.15:
@@ -886,26 +866,34 @@ class GroundStation:
                     last_keepalive = now
             time.sleep(0.03)
 
-    # ------------------------------------------------------------------ 状态快照（供 Python/Web UI）
+    # ------------------------------------------------------------------ 状态快照（供 Python/Qt UI）
     def snapshot(self) -> Dict:
         # 先在无 _lock 下读取 client 原子快照，避免 _lock -> client._lock 嵌套锁序。
         cli_connected = self.client.connected
         cli_is_udp = self.client.is_udp
         cli_agent = self.client.latest_agent_state()
         cli_tx, cli_rx, cli_err = self.client.stats()
+        now_m = time.monotonic()
         with self._lock:
-            tx = self.demo_tx if self.demo_mode else cli_tx
-            rx = self.demo_rx if self.demo_mode else cli_rx
-            err = 0 if self.demo_mode else cli_err
+            reject = None
+            if self._last_cmd_reject is not None:
+                rej_age = now_m - self._last_cmd_reject["mono"]
+                if rej_age <= _CMD_REJECT_TTL_S:
+                    reject = {
+                        "seq": self._last_cmd_reject["seq"],
+                        "cmd": self._last_cmd_reject["cmd"],
+                        "result": self._last_cmd_reject["result"],
+                        "msg": self._last_cmd_reject["msg"],
+                        "age_s": round(rej_age, 2),
+                    }
             return {
-                "connected": self.demo_mode or cli_connected,
-                "is_udp": (not self.demo_mode) and cli_is_udp,
-                "agent": None if self.demo_mode else cli_agent,
-                "demo_mode": self.demo_mode,
+                "connected": cli_connected,
+                "is_udp": cli_is_udp,
+                "agent": cli_agent,
                 "port": self.port,
                 "baud": self.baud,
                 "telemetry_rx_count": self.telemetry_rx_count,
-                "telemetry_age_s": round(time.monotonic() - self.last_telemetry_mono, 2) if self.last_telemetry_mono > 0 else None,
+                "telemetry_age_s": round(now_m - self.last_telemetry_mono, 2) if self.last_telemetry_mono > 0 else None,
                 "uart_drive": self.uart_drive,
                 "wheel_mode": self.wheel_mode,
                 "cmd_throttle": self.cmd_throttle,
@@ -923,7 +911,8 @@ class GroundStation:
                 "max_pulses": list(self.max_pulses),
                 "heading_pi": list(self.heading_pi),
                 "fw_caps": self.fw_caps,
-                "stats": {"tx": tx, "rx": rx, "err": err},
+                "last_cmd_reject": reject,
+                "stats": {"tx": cli_tx, "rx": cli_rx, "err": cli_err},
                 "telemetry": self.telemetry.to_dict(),
                 "history": {
                     "t": [round(x, 2) for x in list(self.hist_t)[-180:]],

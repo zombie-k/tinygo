@@ -6,9 +6,9 @@ host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide
 （firmware/comm + pkg/protocol），不做“OK 但无动作”的假按钮。
 
 界面架构（1360×840 默认驾驶舱，54% : 46% 可调分栏）：
-  顶部栏   ：端点（串口 / udp://，UDP 自动置灰波特率）/ Demo + Offboard+Arm / ARM / DISARM / 急停（Space）
+  顶部栏   ：端点（串口 / udp://，UDP 自动置灰波特率）+ Offboard+Arm / DISARM / 急停（Space）
   状态胶囊 ：遥测健康度、控制权(PC/VISION)、模式、ARMED、综合安全状态、外设(PS2/IMU/CL) + TX/RX/TEL/ERR
-  全局权限 ：单条权限与控制权横幅（OwnerVision 时显示「一键切回 PC 接管」入口）
+  全局权限 ：单条权限与控制权横幅（含最近指令拒收告警；OwnerVision 时显示「一键切回 PC 接管」入口）
   左栏     ：可折叠自适应主视口（FPV 图传 / 底盘态势 / 上下分屏）+ 停靠视觉三态条（仅 UDP 有视觉显示）+ 3×2 遥测卡
   右侧 4 Tab：
     1. 驾驶与云台：四模式切换、Drive 虚拟摇杆 + WASD/方向键（全 Tab 生效）/ Wheel 双轮直控、Level、
@@ -22,11 +22,11 @@ host/desktop/dashboard_qt.py — TinyGo STM32 原生 Qt 桌面上位机（PySide
     摇杆松手/回中/急停的归零立即下发，不经节流。
   - 键盘驾驶支持任意右侧 Tab 边看波形/FPV 边开，同时保持 4 重保护（勾选启用、焦点不在输入框、Drive 页、
     非 OwnerVision；Esc 一键退出输入框焦点；松键/失焦自动归零，忽略 autoRepeat）。
-  - OwnerVision / TRACK 态自动锁定底盘与二维云台直控并清零本地摇杆 UI，Space 急停随时直发有效。
+  - OwnerVision / TRACK 态自动锁定底盘与二维云台直控并清零本地摇杆 UI，DISARM 与 Space 急停随时直发有效。
 
 用法（Ubuntu 推荐直接用系统 python3-pyqt5）：
-  /usr/bin/python3 host/desktop/dashboard_qt.py --demo
   /usr/bin/python3 host/desktop/dashboard_qt.py --port /dev/rfcomm0 --baud 115200
+  /usr/bin/python3 host/desktop/dashboard_qt.py --port udp://192.168.1.50:9000
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ from ui.styles import (  # noqa: E402
     BANNER_STYLES, CAP_BADGES, CAP_BADGE_OFF, CAP_BADGE_ON, CARD_VAL_STYLE, DARK_QSS,
     MODE_COLORS, PILL_BAD, PILL_INFO, PILL_OFF, PILL_OK,
     PILL_WARN, SEND_COALESCE_MS, SONAR_STOP_MM, VISION_MODE_COLORS,
-    build_port_options, caps_ui_state, line_error, permission_state, pill_style, vision_ui_state,
+    build_port_options, caps_ui_state, line_error, permission_state, pill_style, ui_control_matrix, vision_ui_state,
 )
 from ui.tabs import TabsBuilderMixin  # noqa: E402
 
@@ -83,7 +83,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 raw_saved = self._settings.value("last_port", "")
                 if isinstance(raw_saved, str):
                     cand = raw_saved.strip()
-                    if cand and cand != "DEMO":
+                    if cand:
                         parse_endpoint(cand)
                         saved_port = cand
             except Exception:  # noqa: BLE001
@@ -104,9 +104,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._last_log_filter = ""                         # 上次生效的日志标签过滤器（切换时触发全量重绘）
         self._last_media_seq = 0                           # 已送入 VisionCanvas 的最新同步媒体帧序号
         self._agent_synced_once = False                    # UDP 连接后是否已完成首次树莓派视觉参数下拉回填
-        self._last_vision_ui_key = None                    # 上次刷新三态按钮高亮/置灰状态的缓存键
-        self._last_caps_ui_key = None                      # 上次刷新固件能力徽章与防呆置灰矩阵的缓存键
-        self._last_mode_id = -1                            # 上次高亮显示的固件模式号（避免重复改按钮样式）
+        self._last_ui_matrix_key = None                    # 上次刷新统一权限/能力/视觉控制矩阵的扁平脏检测键
+        self._last_mode_hl_key = None                      # 上次高亮显示的 (connected, mode_id) 键
         self._last_level_synced: Optional[int] = None      # 上次从 24B 遥测反向同步到 UI 滑条的速度档值
         self._last_cl_synced: Optional[bool] = None        # 上次从快照同步到 chk_cl 的值（防异步写未落库时闪跳）
         self._last_tel_synced: Optional[bool] = None       # 上次从快照同步到 chk_tel 的值
@@ -233,28 +232,23 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
         btn_ref = self._make_btn("刷新", lambda: self._refresh_ports(self.cmb_port.currentText()))
         self.btn_conn = self._make_btn("连接", self._on_connect_serial, "btnPrimary")
-        btn_demo = self._make_btn("Demo 仿真", self._on_connect_demo)
         btn_disc = self._make_btn("断开", self._on_disconnect)
 
         self.btn_link = self._make_btn(
             "Offboard + Arm", lambda: self._safe(self.gs.enter_link_and_arm), "btnPrimary",
             "SetMode(Offboard) → SetReady(1) → 开启 150ms SetDrive 保活",
         )
-        self.btn_arm = self._make_btn(
-            "ARM", lambda: self._safe(lambda: self.gs.set_ready(True)), "btnArm",
-            "System.SetReady(1)：固件仅在 Offboard 模式下接受",
-        )
         self.btn_disarm = self._make_btn(
             "DISARM", lambda: self._safe(lambda: self.gs.set_ready(False)),
-            tip="System.SetReady(0)：解除武装（解除后允许调参）",
+            tip="System.SetReady(0)：安全撤防并停止保活（不锁存 Failsafe）",
         )
-        btn_stop = self._make_btn("急停 STOP (Space)", self._on_stop, "btnStop", no_focus=True)
+        self.btn_stop = self._make_btn("急停 STOP (Space)", self._on_stop, "btnStop", no_focus=True)
 
         top.addWidget(QtWidgets.QLabel("端点"))
-        for w in (self.cmb_port, self.cmb_baud, btn_ref, self.btn_conn, btn_demo, btn_disc):
+        for w in (self.cmb_port, self.cmb_baud, btn_ref, self.btn_conn, btn_disc):
             top.addWidget(w)
         top.addStretch(1)
-        for w in (self.btn_link, self.btn_arm, self.btn_disarm, btn_stop):
+        for w in (self.btn_link, self.btn_disarm, self.btn_stop):
             top.addWidget(w)
         root.addLayout(top)
 
@@ -536,8 +530,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._last_level_synced = None
         self._last_cl_synced = None
         self._last_tel_synced = None
-        self._last_mode_id = -1
-        self._last_caps_ui_key = None
+        self._last_mode_hl_key = None
+        self._last_ui_matrix_key = None
         self.vision_canvas.clear_media()
 
     def _on_connect_serial(self) -> None:
@@ -563,11 +557,6 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                     self.gs.log("ERR", str(exc))
 
             threading.Thread(target=_do_connect, daemon=True, name="qt-connect").start()
-
-    def _on_connect_demo(self) -> None:
-        self._reset_session_ui_cache()
-        self._drain_cmd_queue()
-        self._safe(self.gs.connect_demo)
 
     def _on_disconnect(self) -> None:
         self._reset_drive_ui()
@@ -670,9 +659,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self._persist_settings
             and self._settings is not None
             and snap.get("connected")
-            and not snap.get("demo_mode")
             and cur_port
-            and cur_port != "DEMO"
             and cur_port != self._last_saved_port
         ):
             self._last_saved_port = cur_port
@@ -695,7 +682,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         vision_owned = vis["vision_owned"]
 
         # ---- 精简状态胶囊栏
-        conn_tag = "DEMO" if snap["demo_mode"] else (snap["port"] or "未连接")
+        conn_tag = snap["port"] or "未连接"
         tel_cnt = snap.get("telemetry_rx_count", 0)
         age = snap.get("telemetry_age_s")
         if not snap["connected"]:
@@ -773,15 +760,21 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.pill["hw"].setToolTip(caps["summary_tip"])
         self.lbl_stats.setText(f"TX:{st['tx']}  RX:{st['rx']}  TEL:{tel_cnt}  ERR:{st['err']}")
 
-        # ---- 单点权威权限横幅 + OwnerVision 边沿锁态
-        level, text, drive_ok, tune_ok = permission_state(snap)
+        # ---- 单点权威权限横幅（含最近指令拒收告警）+ OwnerVision 边沿锁态
+        level, text, drive_ok, _tune_ok = permission_state(snap)
+        reject = snap.get("last_cmd_reject")
+        if reject:
+            rej_msg = str(reject.get("msg") or "").strip()
+            if rej_msg:
+                text = f"⚠ 指令被拒：{rej_msg} ｜ {text}"
+                if level != "bad":
+                    level = "warn"
         self._set_label(self.banner_perm, text, BANNER_STYLES[level])
         if vision_owned != self._vision_owned:
             self._vision_owned = vision_owned
             if vision_owned:
                 self._reset_drive_ui()
                 self._pending.pop("gimbal", None)
-            self.drive_controls.setEnabled(not vision_owned)
             self.lock_drive_bar.setVisible(vision_owned)
             self.btn_takeover_pc.setVisible(vision_owned)
             self.pad.update()
@@ -789,10 +782,10 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.pad.live = drive_ok
             self.pad.update()
 
-        # ---- 固件能力微徽章、AK/AR 远程切换与防呆置灰矩阵
-        caps_ui_key = (caps["known"], caps["mask"], caps["steer_strategy"], caps["can_switch_steer"], vision_owned, tune_ok)
-        if caps_ui_key != self._last_caps_ui_key:
-            self._last_caps_ui_key = caps_ui_key
+        # ---- 唯一前端权威权限/能力/视觉控制矩阵（全量扁平脏检测，零分散手写 setEnabled）
+        matrix = ui_control_matrix(snap)
+        if matrix["flat_key"] != self._last_ui_matrix_key:
+            self._last_ui_matrix_key = matrix["flat_key"]
             self.lbl_caps_unknown.setVisible(not caps["known"])
             for key, _bit, _label in CAP_BADGES:
                 bdg = self._cap_badges[key]
@@ -800,11 +793,20 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 if caps["known"]:
                     bdg.setStyleSheet(CAP_BADGE_ON if caps[key] else CAP_BADGE_OFF)
 
-            can_sw = caps["can_switch_steer"]
-            sw_tip = "" if can_sw else (
-                "固件无 ch0 前轮舵机，固定差速" if not caps["steer_servo"]
-                else "仅未武装或 Offboard（非视觉接管）且静止时可切换 AK/AR"
-            )
+            def _apply_ctrl(widgets, spec) -> None:
+                enabled, reason = spec
+                for w in widgets:
+                    w.setEnabled(enabled)
+                    w.setToolTip(reason)
+
+            _apply_ctrl((self.btn_stop,), matrix["stop"])
+            _apply_ctrl((self.btn_ping,), matrix["read"])
+            _apply_ctrl((self.btn_disarm,), matrix["disarm"])
+            _apply_ctrl((self.btn_link,), matrix["offboard_arm"])
+            for mid, btn in self._mode_btns.items():
+                _apply_ctrl((btn,), matrix["mode"][mid])
+
+            can_sw, sw_tip = matrix["steer_switch"]
             for btn, is_ak, active_qss in (
                 (self.btn_steer_ak, True, "background-color: #0e7490; color: #ffffff; border: 2px solid #22d3ee; font-weight: 700;"),
                 (self.btn_steer_ar, False, "background-color: #78350f; color: #fef3c7; border: 2px solid #f59e0b; font-weight: 700;"),
@@ -813,48 +815,42 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 btn.setToolTip(sw_tip)
                 btn.setStyleSheet(active_qss if (caps["steer_servo"] and caps["steer_strategy"] is is_ak) else "")
 
-            write_ok = not vision_owned
-            steer_cmd_tip = "最近下发命令（24B 遥测无独立 ch0 回读）"
-            self.steer_controls.setEnabled(caps["steer_servo"] and write_ok)
-            if not caps["steer_servo"]:
-                self.steer_controls.setToolTip("固件未装配 ch0 前轮舵机 (CAP_STEER_SERVO=0)")
-            elif vision_owned:
-                self.steer_controls.setToolTip("视觉追踪接管中，转向舵机写命令已锁定。" + steer_cmd_tip)
-            else:
-                self.steer_controls.setToolTip(steer_cmd_tip)
-            self.gimbal_controls.setEnabled(caps["gimbal"] and not vision_owned)
-            self.gimbal_controls.setToolTip(
-                "固件未装配二维云台 (CAP_GIMBAL=0)" if not caps["gimbal"]
-                else ("视觉追踪接管中，二维云台直控已锁定" if vision_owned else "")
-            )
-            self.sonar_controls.setEnabled(caps["sonar_servo"] and write_ok)
-            self.sonar_controls.setToolTip(
-                "固件未装配声呐扫描舵机 (CAP_SONAR_SERVO=0)" if not caps["sonar_servo"]
-                else ("视觉追踪接管中，声呐扫描写命令已锁定" if vision_owned else "")
-            )
-            for w in (self.sl_lvl, self.sp_lvl):
-                w.setEnabled(write_ok)
-            self.btn_yaw.setEnabled(caps["imu"] and write_ok)
-            self.chk_cl.setEnabled(caps["encoders"] and write_ok)
-            self.chk_tel.setEnabled(write_ok)
-            for w in (self.sp_hkp, self.sp_hki, self.sp_hdb, self.btn_pid_heading):
-                w.setEnabled(caps["imu"] and write_ok)
-            for w in (self.sp_lkp, self.sp_lki, self.sp_lkd, self.btn_pid_line):
-                w.setEnabled(caps["line"] and write_ok)
-            for w in (self.sp_skp, self.sp_ski, self.sp_skd, self.btn_pid_speed, self.grp_enc, self.btn_ap_at):
-                w.setEnabled(caps["encoders"] and write_ok)
-            for mid, btn in self._mode_btns.items():
-                btn.setEnabled(caps["mode_enabled"][mid] and not vision_owned)
-            self.btn_link.setEnabled(caps["offboard"] and not vision_owned)
-            self.btn_arm.setEnabled(caps["offboard"] and not vision_owned)
+            _apply_ctrl((self.drive_controls,), matrix["drive_controls"])
+            _apply_ctrl((self.sl_lvl, self.sp_lvl), matrix["tune"])
+            _apply_ctrl((self.steer_controls,), matrix["steer_controls"])
+            _apply_ctrl((self.gimbal_controls,), matrix["gimbal_controls"])
+            _apply_ctrl((self.sonar_controls,), matrix["sonar_controls"])
+            _apply_ctrl((self.btn_yaw, self.sp_hkp, self.sp_hki, self.sp_hdb, self.btn_pid_heading), matrix["imu_controls"])
+            _apply_ctrl((self.sp_lkp, self.sp_lki, self.sp_lkd, self.btn_pid_line), matrix["line_controls"])
+            _apply_ctrl((self.chk_cl, self.sp_skp, self.sp_ski, self.sp_skd, self.btn_pid_speed, self.grp_enc, self.btn_ap_at), matrix["encoder_controls"])
+            _apply_ctrl((self.chk_tel,), matrix["telemetry_toggle"])
+            _apply_ctrl((self.btn_at,), matrix["autotune"])
+
+            _apply_ctrl((self.btn_view_fpv, self.btn_view_split), matrix["vision_stream"])
+            vis_specs = {
+                "stream": matrix["vision_stream"],
+                "detect": matrix["vision_detect"],
+                "track": matrix["vision_track"],
+            }
+            can_stream = vis["can_stream"]
+            for mk, btn in self._vision_mode_btns.items():
+                en, tip = vis_specs[mk]
+                btn.setEnabled(en)
+                btn.setToolTip(tip)
+                btn.setStyleSheet(
+                    f"background-color: {VISION_MODE_COLORS[mk]}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;"
+                    if (can_stream and mk == vmode) else ""
+                )
+            _apply_ctrl((self.btn_rst_tr, self.btn_rst_tr_tune, self.btn_apply_vis), matrix["vision_detect"])
 
         # ---- 模式按钮高亮
-        if mode_id != self._last_mode_id:
-            self._last_mode_id = mode_id
+        mode_hl_key = (bool(snap["connected"]), mode_id)
+        if mode_hl_key != self._last_mode_hl_key:
+            self._last_mode_hl_key = mode_hl_key
             for mid, btn in self._mode_btns.items():
                 btn.setStyleSheet(
                     f"background-color: {MODE_COLORS[mid]}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;"
-                    if mid == mode_id else ""
+                    if (snap["connected"] and mid == mode_id) else ""
                 )
 
         # ---- 后端状态静默回写（不触发 TX）
@@ -919,17 +915,12 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         ir = tel["ir_mask"]
         self.card["ir"].setText(f"{'■' if ir & 1 else '□'} {'■' if ir & 2 else '□'} · L{lvl}")
 
-        # ---- 左栏自适应视口边沿切换（串口/Demo 隐藏三态条切底盘态势；UDP 有视觉切 FPV）
+        # ---- 左栏自适应视口边沿切换（串口隐藏三态条切底盘态势；UDP 有视觉切 FPV）
         has_video = vis["can_stream"]
         if self.vision_bar.isHidden() == has_video:
             self.vision_bar.setVisible(has_video)
         if has_video != self._last_has_video:
             self._last_has_video = has_video
-            no_vid_tip = "需通过 udp:// 连接启用视觉插件的树莓派 car-agent"
-            self.btn_view_fpv.setEnabled(has_video)
-            self.btn_view_split.setEnabled(has_video)
-            self.btn_view_fpv.setToolTip("" if has_video else no_vid_tip)
-            self.btn_view_split.setToolTip("" if has_video else no_vid_tip)
             self._set_left_view("fpv" if has_video else "chassis", trigger_refresh=False)
 
         # ---- 按可见性刷新画布与波形（隐藏页不触发无效重绘）
@@ -943,7 +934,6 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
         # ---- Auto-Tune
         self.lbl_tune.setText(at["status"])
-        self.btn_at.setEnabled(caps["encoders"] and not at["running"] and not vision_owned)
         if at["curve_y"] and self.sc_tune.isVisible():
             self.sc_tune.set_series([("Step", "#14b8a6", at["curve_y"])], ref_y=at["curve_sp"])
 
@@ -992,30 +982,9 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         else:
             self._set_label(
                 self.lbl_agent,
-                "未通过 udp:// 连接树莓派 car-agent（直连串口或 Demo 模式下请切换至左侧「固件 PID 与 Auto-Tune」）",
+                "未通过 udp:// 连接树莓派 car-agent（直连串口模式下请切换至左侧「固件 PID 与 Auto-Tune」）",
                 BANNER_STYLES["off"],
             )
-
-        # 三态按钮权威高亮与置灰矩阵（持续跟随服务端快照，不被 _agent_synced_once 挡住）
-        vis_ui_key = (is_udp, has_vis, has_det, vmode)
-        if vis_ui_key != self._last_vision_ui_key:
-            self._last_vision_ui_key = vis_ui_key
-            can_stream = vis["can_stream"]
-            can_detect = vis["can_detect"]
-            no_udp_tip = "仅通过 udp:// 连接树莓派 car-agent 且启用视觉插件时可用"
-            no_det_tip = "未加载 ONNX 模型（需使用 -model 启动 car-agent）"
-            for mk, btn in self._vision_mode_btns.items():
-                enabled = can_stream if mk == "stream" else can_detect
-                btn.setEnabled(enabled)
-                btn.setToolTip("" if enabled else (no_det_tip if can_stream else no_udp_tip))
-                btn.setStyleSheet(
-                    f"background-color: {VISION_MODE_COLORS[mk]}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;"
-                    if (can_stream and mk == vmode) else ""
-                )
-            det_tip = "" if can_detect else (no_det_tip if can_stream else no_udp_tip)
-            for b in (self.btn_rst_tr, self.btn_rst_tr_tune, self.btn_apply_vis):
-                b.setEnabled(can_detect)
-                b.setToolTip(det_tip)
 
         # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
         flt = self.cmb_log.currentText()
@@ -1055,7 +1024,6 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="TinyGo STM32 原生 Qt 桌面上位机")
-    ap.add_argument("--demo", action="store_true", help="启动即进入离线 Demo 仿真模式")
     ap.add_argument("--port", default="", help="启动即连接端点（串口如 /dev/rfcomm0，或树莓派中继如 udp://192.168.1.50:9000）")
     ap.add_argument("--baud", type=int, default=115200, help="波特率")
     args = ap.parse_args()
@@ -1066,15 +1034,13 @@ def main() -> None:
             gs.connect_serial(args.port, args.baud)
         except Exception as exc:  # noqa: BLE001
             print(f"[WARN] 启动连接 {args.port} 失败: {exc}")
-    elif args.demo:
-        gs.connect_demo()
 
     app = QtWidgets.QApplication(sys.argv)
     win = QtGroundStationWindow(
         gs,
         initial_port=args.port,
         initial_baud=args.baud,
-        persist_settings=not args.demo,
+        persist_settings=True,
     )
     win.show()
     sys.exit(app.exec())

@@ -133,7 +133,7 @@ stateDiagram-v2
 | **`host/ioctl/`** | Go | 单命令 CLI 调试工具 | `serial://` / `udp://` |
 | **`host/gamepad/`** | Go | Switch/Xbox 手柄 20Hz 驾驶工具 | `serial://` / `udp://` |
 | **`host/bluetooth/`** | Python | HC-05 蓝牙扫描/AT 配置/rfcomm 绑定（`btctl.py`） | 串口 / Bluetooth |
-| **`host/desktop/`** | Python | **唯一原生 Qt 桌面上位机**（见下表核心模块） | `serial://` / `udp://` / `--demo` |
+| **`host/desktop/`** | Python | **唯一原生 Qt 桌面上位机**（见下表核心模块） | `serial://` / `udp://` |
 
 ### `host/desktop/` 内部核心模块职责
 
@@ -143,12 +143,11 @@ stateDiagram-v2
 | `protocol.py` | STM32 帧编解码、CRC-8 与 24B/16B 遥测解析（导入 `protocol_gen.py`，经 `--check` 校验一致） |
 | `relay.py` | 与 `pkg/relay` 对齐的 Python 中继 UDP 分片与 `MEDIA_FRAME` 编解码（零外部依赖） |
 | `client.py` | 统一客户端 `CarClient`（`SerialClient` 别名）：透明收发 `serial://` 与 `udp://` |
-| `demo_sim.py` | 离线 `--demo` 差速物理、超声/循迹与二维云台仿真模型 |
 | `autotune.py` | 速度环 FOPDT 辨识 + IMC + 闭环自动整定纯算法 |
-| `ground_station.py` | 地面站核心引擎（无 GUI 依赖）：状态缓存、150ms 保活、Demo 仿真、日志/CSV |
-| `ui/{qt_compat,styles,widgets,tabs}.py` | PyQt5/PySide6 兼容层、权限/能力/视觉状态推导、4 个 `QPainter` 画布与右侧 4-Tab 混入 |
+| `ground_station.py` | 地面站核心引擎（无 GUI 依赖）：状态缓存、150ms 保活、指令拒收追踪、日志/CSV |
+| `ui/{qt_compat,styles,widgets,tabs}.py` | PyQt5/PySide6 兼容层、唯一权威权限/能力/视觉控制矩阵（`ui_control_matrix`）、4 个 `QPainter` 画布与右侧 4-Tab 混入 |
 | `dashboard_qt.py` | **唯一原生 Qt 界面**（PyQt5/PySide6）：自适应主视口（FPV/底盘态势/分屏）+ 驾驶/云台/示波器/PID/Auto-Tune/日志 |
-| `main.py` / `run.sh` | 统一命令行入口（`--port` / `--demo` / `--list-ports` / `--self-test`） |
+| `main.py` / `run.sh` | 统一命令行入口（`--port` / `--list-ports` / `--self-test`） |
 
 ---
 

@@ -67,7 +67,7 @@ func (h *Handler) setMode(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		return
 	}
 	// 非 Offboard 且本地已武装时禁止外部强行切模式（包括劫持进入 Offboard）。
-	if st.Mode != control.MODE_OFFBOARD && st.Armed {
+	if !control.HostAllows(st, control.PERM_TUNE) {
 		b.reply(f, protocol.RESULT_BUSY)
 		return
 	}

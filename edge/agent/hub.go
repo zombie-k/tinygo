@@ -781,11 +781,50 @@ func (h *Hub) handleProtoTx(raw []byte, raddr *net.UDPAddr) {
 			continue
 		}
 
+		// 1b. 安全撤防抢占（TYPE_REQ 的 System.SetReady(0)）：任意状态（含 OwnerVision）均可安全撤防，
+		// 原子切回 OwnerPC、递增 ownerGen、降级 VisionTrack、清 pendingRelease/visionLinkReady；
+		// 从视觉接管抢占时先发 Drive(0,0) 清零速度，再透传原 SetReady(0)（不锁存 Failsafe）并广播 AgentRsp。
+		if fr.Type == protocol.TYPE_REQ &&
+			fr.Dev == protocol.DEV_SYSTEM &&
+			fr.Cmd == protocol.CMD_SYSTEM_SET_READY &&
+			fr.Len >= 1 && fr.Payload[0] == 0 {
+			h.ownerMu.Lock()
+			prevOwner := h.owner
+			prevMode := h.visionMode
+			h.owner = relay.OwnerPC
+			h.ownerGen++
+			h.pendingRelease = false
+			h.visionLinkReady = false
+			if h.visionMode == relay.VisionTrack {
+				h.visionMode = h.downgradeVisionModeLocked()
+			}
+			changed := prevOwner != relay.OwnerPC || h.visionMode != prevMode
+			h.ownerMu.Unlock()
+			if prevOwner == relay.OwnerVision {
+				_ = h.sendCarFrame(protocol.DriveFrame(h.nextCarSeq(), 0, 0))
+			}
+			_ = h.sendCarFrame(fr)
+			if changed {
+				h.broadcastAgentRsp()
+			}
+			continue
+		}
+
 		// 2. 控制权仲裁（白名单）：视觉闭环主导时，仅放行明确只读请求，拒绝一切运动/舵机/调参写命令并回 RESULT_BUSY。
-		if h.Owner() == relay.OwnerVision && !isReadOnlyFrame(fr) {
+		// 在 OwnerPC 下转发非只读帧前，原子清除在途 pendingRelease 并递增 ownerGen，
+		// 彻底作废 30ms 退权队列中未发出的 Arm(false)/Mode(RC) 帧，防止误杀 PC 新建会话。
+		readOnly := isReadOnlyFrame(fr)
+		h.ownerMu.Lock()
+		if h.owner == relay.OwnerVision && !readOnly {
+			h.ownerMu.Unlock()
 			h.replyProtoBusy(fr, raddr)
 			continue
 		}
+		if h.owner == relay.OwnerPC && !readOnly {
+			h.pendingRelease = false
+			h.ownerGen++
+		}
+		h.ownerMu.Unlock()
 
 		// 3. 转发给 STM32
 		_ = h.sendCarFrame(fr)

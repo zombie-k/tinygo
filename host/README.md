@@ -12,7 +12,6 @@
 ## 常用入口
 
 ```bash
-python3 host/desktop/main.py --demo                           # Qt 地面站离线仿真
 python3 host/desktop/main.py --port /dev/ttyUSB0              # 模式 A：PC 直连 STM32
 python3 host/desktop/main.py --port udp://192.168.1.50:9000   # 模式 B：经树莓派 edge/agent
 go run ./host/ioctl -port /dev/ttyUSB0 status                 # 单条命令查询
