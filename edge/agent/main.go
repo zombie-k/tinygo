@@ -22,6 +22,7 @@ import (
 
 	"github.com/zombie-k/tinygo/pkg/relay"
 	"github.com/zombie-k/tinygo/pkg/transport"
+	"github.com/zombie-k/tinygo/vision/capture"
 	"github.com/zombie-k/tinygo/vision/detect"
 )
 
@@ -30,6 +31,11 @@ type visionConfig struct {
 	VisionMode    relay.VisionMode
 	ModelExplicit bool
 	Camera        string
+	CameraBackend string
+	RpicamWidth   int
+	RpicamHeight  int
+	RpicamFPS     float64
+	RpicamArgs    string
 	RotateDeg     int
 	DetectorKind  string
 	ModelPath     string
@@ -37,6 +43,29 @@ type visionConfig struct {
 	TrackMode     string
 	YawSign       float64
 	PitchSign     float64
+}
+
+func buildRpicamOptions(cfg visionConfig) (capture.RpicamOptions, error) {
+	camIdx, err := capture.ParseRpicamCameraIndex(cfg.Camera)
+	if err != nil {
+		return capture.RpicamOptions{}, err
+	}
+	extraArgs, err := capture.SplitArgs(cfg.RpicamArgs)
+	if err != nil {
+		return capture.RpicamOptions{}, err
+	}
+	opts := capture.RpicamOptions{
+		CameraIndex: camIdx,
+		Width:       cfg.RpicamWidth,
+		Height:      cfg.RpicamHeight,
+		FPS:         cfg.RpicamFPS,
+		RotateDeg:   cfg.RotateDeg,
+		ExtraArgs:   extraArgs,
+	}
+	if _, err := capture.BuildRpicamArgs(opts); err != nil {
+		return capture.RpicamOptions{}, err
+	}
+	return opts, nil
 }
 
 func resolveVisionMode(legacyVision bool, rawMode string) (relay.VisionMode, error) {
@@ -84,7 +113,12 @@ func run() error {
 
 	visionMode := flag.String("vision-mode", "", "视觉形态：off / stream / detect / track（非 off 自动启用视觉插件，需 `-tags ort`）")
 	vision := flag.Bool("vision", false, "兼容开关：等价于 -vision-mode track（需 `-tags ort`）")
-	camera := flag.String("camera", "0", "摄像头设备号或 GStreamer 管道（开启视觉时使用）")
+	camera := flag.String("camera", "0", "摄像头设备号、GStreamer 管道或 rpicam CSI 索引（开启视觉时使用）")
+	cameraBackend := flag.String("camera-backend", capture.BackendGoCV, "采图后端：gocv（默认，USB/V4L2/GStreamer）或 rpicam（树莓派原生 rpicam-vid/libcamera-vid YUV420）")
+	rpicamWidth := flag.Int("rpicam-width", capture.DefaultRpicamWidth, "rpicam 输出宽度（正偶数，树莓派 4B ISP 建议 64 的倍数）")
+	rpicamHeight := flag.Int("rpicam-height", capture.DefaultRpicamHeight, "rpicam 输出高度（正偶数）")
+	rpicamFPS := flag.Float64("rpicam-fps", capture.DefaultRpicamFPS, "rpicam 采集帧率")
+	rpicamArgs := flag.String("rpicam-args", "", "透传给 rpicam-vid 的额外硬件 ISP 参数（如 \"--ev 0.8 --metering spot\"）")
 	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270")
 	detectorKind := flag.String("detector", "auto", "检测器：auto / yolo / ultraface / yunet / scrfd / yolo26pose")
 	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径（stream 模式可留空 \"\" 仅图传）")
@@ -95,6 +129,10 @@ func run() error {
 	flag.Parse()
 
 	initMode, err := resolveVisionMode(*vision, *visionMode)
+	if err != nil {
+		return err
+	}
+	camBackend, err := capture.NormalizeBackend(*cameraBackend)
 	if err != nil {
 		return err
 	}
@@ -132,6 +170,11 @@ func run() error {
 		VisionMode:    initMode,
 		ModelExplicit: modelExplicit,
 		Camera:        *camera,
+		CameraBackend: camBackend,
+		RpicamWidth:   *rpicamWidth,
+		RpicamHeight:  *rpicamHeight,
+		RpicamFPS:     *rpicamFPS,
+		RpicamArgs:    *rpicamArgs,
 		RotateDeg:     *rotateDeg,
 		DetectorKind:  *detectorKind,
 		ModelPath:     *modelPath,

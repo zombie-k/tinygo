@@ -19,8 +19,8 @@ vision/
 │   ├── scrfd/{scrfd,ort}.go         # InsightFace SCRFD-500M 人脸+5点插件（init 自注册）
 │   └── yolo26pose/{yolo26pose,ort}.go # YOLO26n-pose 免NMS行人+17点插件（init 自注册）
 ├── models/{yolo,ultraface,yunet,scrfd,yolo26}/  # 【权重层】本地 *.onnx（不进 git）
-├── capture/                         # 【采集层】Slot[T] / 三缓冲 FrameSlot + 旋转 + OpenCV 采图
-│   └── slot.go / rotate.go / camera_cv.go (//go:build ort)
+├── capture/                         # 【采集层】Slot[T] / 三缓冲 FrameSlot + 旋转 + OpenCV / 原生 rpicam-vid 采图
+│   └── slot.go / rotate.go / camera_rpicam.go / camera_cv.go (//go:build ort)
 ├── follow/                          # 【纯控制核心】零 OpenCV / 串口 / 协议 / HTTP！
 │   ├── types.go / params.go / filter.go / geometry.go / tracker.go / sched.go
 │   ├── bridge/server.go             # PC 调试用 WS/SSE/JSON 3D 桥接服务

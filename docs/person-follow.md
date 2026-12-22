@@ -99,7 +99,7 @@ go build -o /tmp/simstep ./vision/follow/cmd/simstep
 
 ### 4.1 固件烧录与树莓派 `edge/agent` 启动
 
-推理库在仓库 `lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0`（从仓库根启动无需传 `-ort`），`CGO_ENABLED=1`；默认 `-camera 0`（V4L2），GStreamer 管道见下文 §5。
+推理库在仓库 `lib/onnxruntime/libonnxruntime_aarch64.so.1.22.0`（从仓库根启动无需传 `-ort`），`CGO_ENABLED=1`；默认 `-camera-backend gocv -camera 0`（兼容 USB 免驱摄像头 / V4L2 / GStreamer），树莓派 CSI 摄像头（如 IMX219-120 / OV5647）可直接切 `-camera-backend rpicam`（无需 `libcamerify`），详见下文 §5。
 
 ```bash
 # 1) 烧录 arcade 或 akeman 固件（两车均默认包含 CAP_GIMBAL 与 MODE_OFFBOARD）
@@ -134,20 +134,32 @@ go run -tags ort ./edge/agent -port /dev/serial0 -baud 115200 -listen :9000 \
 
 ## 5. 摄像头选型与 `VFOVDeg` 30 秒标定
 
-| 对比维度         | USB 免驱摄像头（UVC，推荐）                                 | OV5647 CSI（500 万 / 65°）                                   |
+| 对比维度         | USB 免驱摄像头（UVC）                                       | CSI 摄像头（IMX219-120 / OV5647）                            |
 | ---------------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
-| **树莓派接入**   | 即插即用 `/dev/video0`（`-camera 0`），与 PC 完全一致       | Bookworm 下 OpenCV 直读常无图，需 `libcamerify` 或 GStreamer `libcamerasrc` |
+| **树莓派接入**   | 默认 `-camera-backend gocv -camera 0`（`/dev/video0`），与 PC 完全一致 | **推荐原生 `-camera-backend rpicam`**（直连 `rpicam-vid`/`libcamera-vid` 原始 YUV420 管道，免 `libcamerify`，支持直接透传硬件 ISP 参数） |
 | **二维云台走线** | 软圆线耐俯仰+水平反复弯折（优选轻量裸板模组防 9g 舵机过重） | 扁平排线偏硬易拉扯，须严格收紧软硬限位                       |
 
-OV5647 在 Bookworm 下无需改 Go 代码，用以下任一方式启动 `edge/agent`：
+树莓派 CSI 摄像头新增原生 `rpicam` 采图参数（`ort` 与 `!ort` 均已声明；默认仍为 `gocv`，不影响 USB 摄像头与 PC 调试）：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-camera-backend` | `gocv` | `gocv`（默认，OpenCV/V4L2/GStreamer）或 `rpicam`（原生 `rpicam-vid`，自动回退 `libcamera-vid`） |
+| `-rpicam-width` | `640` | `rpicam` 原始 YUV420 宽度（正偶数，Pi 4B ISP 建议 64 的倍数，如 `640`/`320`/`1280`） |
+| `-rpicam-height` | `480` | `rpicam` 原始 YUV420 高度（正偶数） |
+| `-rpicam-fps` | `30` | `rpicam` 采集帧率 |
+| `-rpicam-args` | `""` | 透传给 `rpicam-vid` 的硬件 ISP 参数（如 `"--ev 0.8 --metering spot --awb auto"`；禁止覆盖 `--codec`/`-o`/`-t`/`--width`/`--height`/`--framerate`/`--camera` 等管道核心参数） |
 
 ```bash
-# 方式 1：libcamera 兼容包装
+# 推荐：原生 rpicam-vid YUV420 管道驱动 IMX219-120 / OV5647（免 libcamerify，逆光场景透传曝光补偿与点测光）
+go run -tags ort ./edge/agent -port /dev/serial0 -baud 115200 -listen :9000 \
+  -vision-mode track -track-mode gimbal \
+  -camera-backend rpicam -camera 0 -rotate 180 \
+  -rpicam-width 640 -rpicam-height 480 -rpicam-fps 30 \
+  -rpicam-args "--ev 0.8 --metering spot" \
+  -model vision/models/yunet/face_detection_yunet_2026may.onnx
+
+# 备选（旧方式）：libcamerify 包装或 GStreamer libcamerasrc 管道（走默认 gocv 后端）
 libcamerify go run -tags ort ./edge/agent -port /dev/serial0 -vision-mode track -camera 0 -model vision/models/yunet/face_detection_yunet_2026may.onnx
-# 方式 2：GStreamer libcamerasrc 管道（需 OpenCV 带 GStreamer）
-go run -tags ort ./edge/agent -port /dev/serial0 -vision-mode track \
-  -camera "libcamerasrc ! video/x-raw,width=640,height=480,framerate=15/1 ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1" \
-  -model vision/models/yolo26/yolo26n-pose-320.onnx
 ```
 
 ### A4 纸 30 秒 `VFOVDeg` 标定法

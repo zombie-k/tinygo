@@ -917,3 +917,30 @@ func TestHubSubmitVisionCommandRejectsStaleGen(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRpicamOptionsFromVisionConfig(t *testing.T) {
+	opts, err := buildRpicamOptions(visionConfig{
+		Camera:       "0",
+		RpicamWidth:  640,
+		RpicamHeight: 480,
+		RpicamFPS:    30,
+		RpicamArgs:   "--ev 0.8 --metering spot",
+		RotateDeg:    180,
+	})
+	if err != nil {
+		t.Fatalf("buildRpicamOptions: %v", err)
+	}
+	if opts.CameraIndex != 0 || opts.Width != 640 || opts.Height != 480 || opts.FPS != 30 || opts.RotateDeg != 180 {
+		t.Fatalf("unexpected opts: %+v", opts)
+	}
+	if len(opts.ExtraArgs) != 4 || opts.ExtraArgs[0] != "--ev" || opts.ExtraArgs[3] != "spot" {
+		t.Fatalf("unexpected extra args: %#v", opts.ExtraArgs)
+	}
+
+	if _, err := buildRpicamOptions(visionConfig{Camera: "/dev/video0"}); err == nil {
+		t.Fatal("expected error for non-numeric camera with rpicam backend")
+	}
+	if _, err := buildRpicamOptions(visionConfig{Camera: "0", RpicamArgs: "--codec mjpeg"}); err == nil {
+		t.Fatal("expected error for reserved --codec in -rpicam-args")
+	}
+}

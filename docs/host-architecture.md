@@ -190,6 +190,15 @@ go run -tags ort ./edge/agent \
   -port /dev/ttyUSB0 -listen :9000 \
   -vision-mode track -camera 0 -rotate 180 -track-mode gimbal \
   -model vision/models/ultraface/version-RFB-320.onnx
+
+# 5) 树莓派 CSI 摄像头（IMX219 / OV5647）原生 rpicam-vid YUV420 采图 + 透传硬件 ISP 参数（免 libcamerify）：
+go run -tags ort ./edge/agent \
+  -port /dev/serial0 -listen :9000 \
+  -vision-mode track -track-mode gimbal \
+  -camera-backend rpicam -camera 0 -rotate 180 \
+  -rpicam-width 640 -rpicam-height 480 -rpicam-fps 30 \
+  -rpicam-args "--ev 0.8 --metering spot" \
+  -model vision/models/yunet/face_detection_yunet_2026may.onnx
 ```
 
 **PC 侧（任选以下工具，流程与直连串口完全一致）**：

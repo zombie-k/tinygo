@@ -27,19 +27,21 @@ import (
 // visionPlugin 封装运行在 edge/agent 内部的 ORT 视觉检测与二维云台跟随闭环，
 // 实现 visionHooks 接口供 Hub 执行在线调参、模式切换与复位。
 type visionPlugin struct {
-	mu           sync.Mutex           // 保护 params / tr / mode / resetPending 的跨协程读写
-	params       follow.Params        // 当前生效的跟随控制律与二维云台参数快照
-	tr           *follow.Tracker      // 生产跟随控制器实例（首帧拿到实际画幅尺寸后惰性初始化）
-	mode         follow.TrackMode     // 当前跟踪协同模式（chassis / gimbal / cascade）
-	det          detect.Detector      // ONNX Runtime 目标检测器（YOLOv8n / YOLO11n / UltraFace）
-	closeOnce    sync.Once            // 确保 det.Close() 至多调用一次，防止重复释放 C/ORT 资源
-	camera       string               // 摄像头设备源（设备号、"auto" 或 V4L2 路径）
-	rot          int                  // 采集画面顺时针旋转角度（0 / 90 / 180 / 270）
-	detectorName string               // 检测器可读名称（用于 Meta HUD 展示，如 "yolo" / "ultraface"）
-	target       detect.TargetProfile // 检测器对应的目标物理轮廓（行人/人脸默认高度等）
-	yawSign      float64              // 水平云台舵机极性（+1 或 -1），与固件安装方向对齐
-	pitchSign    float64              // 俯仰云台舵机极性（+1 或 -1）
-	resetPending bool                 // 延迟复位标记：由 ResetTracker 置位，推理循环下一拍安全重建 Tracker
+	mu           sync.Mutex            // 保护 params / tr / mode / resetPending 的跨协程读写
+	params       follow.Params         // 当前生效的跟随控制律与二维云台参数快照
+	tr           *follow.Tracker       // 生产跟随控制器实例（首帧拿到实际画幅尺寸后惰性初始化）
+	mode         follow.TrackMode      // 当前跟踪协同模式（chassis / gimbal / cascade）
+	det          detect.Detector       // ONNX Runtime 目标检测器（YOLOv8n / YOLO11n / UltraFace）
+	closeOnce    sync.Once             // 确保 det.Close() 至多调用一次，防止重复释放 C/ORT 资源
+	camera       string                // 摄像头设备源（设备号、GStreamer 管道或 rpicam CSI 索引）
+	camBackend   string                // 采图后端：gocv（默认）或 rpicam
+	rpicamOpts   capture.RpicamOptions // rpicam 后端已校验并解析完可执行路径的参数快照
+	rot          int                   // 采集画面顺时针旋转角度（0 / 90 / 180 / 270）
+	detectorName string                // 检测器可读名称（用于 Meta HUD 展示，如 "yolo" / "ultraface"）
+	target       detect.TargetProfile  // 检测器对应的目标物理轮廓（行人/人脸默认高度等）
+	yawSign      float64               // 水平云台舵机极性（+1 或 -1），与固件安装方向对齐
+	pitchSign    float64               // 俯仰云台舵机极性（+1 或 -1）
+	resetPending bool                  // 延迟复位标记：由 ResetTracker 置位，推理循环下一拍安全重建 Tracker
 }
 
 func (v *visionPlugin) Close() error {
@@ -136,6 +138,22 @@ func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
 	if err != nil {
 		return nil, err
 	}
+	camBackend, err := capture.NormalizeBackend(cfg.CameraBackend)
+	if err != nil {
+		return nil, err
+	}
+	var rpicamOpts capture.RpicamOptions
+	if camBackend == capture.BackendRpicam {
+		rpicamOpts, err = buildRpicamOptions(cfg)
+		if err != nil {
+			return nil, err
+		}
+		bin, err := capture.ResolveRpicamBin("")
+		if err != nil {
+			return nil, err
+		}
+		rpicamOpts.Bin = bin
+	}
 
 	modelPath := strings.TrimSpace(cfg.ModelPath)
 	loadDetector := true
@@ -178,6 +196,8 @@ func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
 		mode:         mode,
 		det:          det,
 		camera:       cfg.Camera,
+		camBackend:   camBackend,
+		rpicamOpts:   rpicamOpts,
 		rot:          rot,
 		detectorName: detName,
 		target:       target,
@@ -200,7 +220,12 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 	camCtx, camCancel := context.WithCancel(ctx)
 	camErr := make(chan error, 1)
 	go func() {
-		err := capture.CaptureLatestWithRotate(camCtx, camera, rot, &frames)
+		var err error
+		if v.camBackend == capture.BackendRpicam {
+			err = capture.CaptureRpicam(camCtx, v.rpicamOpts, &frames)
+		} else {
+			err = capture.CaptureLatestWithRotate(camCtx, camera, rot, &frames)
+		}
 		if errors.Is(err, context.Canceled) {
 			err = nil
 		}
@@ -210,10 +235,11 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 	defer func() {
 		camCancel()
 		if !camExited {
-			// CGo gocv.VideoCapture.Read() 不感知 ctx，若驱动卡死则限时放弃等待，避免阻塞 SIGTERM 优雅退出。
+			// CGo gocv.VideoCapture.Read() 不感知 ctx，若驱动卡死则限时放弃等待；
+			// rpicam 后端自带 SIGTERM(500ms)->SIGKILL 进程组回收，1.5s 足以覆盖完整退出与 Wait。
 			select {
 			case <-camErr:
-			case <-time.After(1 * time.Second):
+			case <-time.After(1500 * time.Millisecond):
 			}
 		}
 	}()
