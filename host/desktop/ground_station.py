@@ -149,7 +149,8 @@ class GroundStation:
         # 控制状态
         self.uart_drive: bool = False
         self._drive_enabled_at: float = 0.0
-        self._stop_gen: int = 0  # 急停代数令牌：防止在途 enter_link_and_arm 在急停后复活 uart_drive
+        self._drive_gen: int = 0  # 驾驶保活代次：区分当前与上一轮驾驶会话的在途 RSP，避免旧 BUSY 误杀新会话
+        self._stop_gen: int = 0  # 急停/退权代数令牌：防止在途 enter_link_and_arm 在急停或切入视觉后复活 uart_drive
         self.wheel_mode: bool = False
         self.cmd_throttle: int = 0
         self.cmd_turn: int = 0
@@ -182,7 +183,7 @@ class GroundStation:
         self.hist_yaw: Deque[float] = deque(maxlen=600)
         self.logs: Deque[Dict] = deque(maxlen=200)
         self._log_seq: int = 0
-        self._seq_desc: Dict[int, str] = {}
+        self._seq_desc: Dict[int, Tuple[str, int]] = {}
         self._last_cmd_reject: Optional[Dict] = None
 
         # 自动 PID 调参状态
@@ -229,8 +230,53 @@ class GroundStation:
     def latest_media(self) -> Tuple[int, Optional[Dict], bytes]:
         return self.client.latest_media()
 
+    def _is_vision_owned(self) -> bool:
+        """读取最新 UDP car-agent 状态，判断当前是否处于 OwnerVision / TRACK 视觉接管态。
+
+        调用方不得在持有 self._lock 时调用本方法（遵循无 _lock 读 client 快照的锁序约定）。
+        """
+        if not self.client.is_udp:
+            return False
+        ag = self.client.latest_agent_state()
+        if not ag:
+            return False
+        owner = str(ag.get("owner") or "").strip().lower()
+        vmode = str(ag.get("vision_mode") or "").strip().lower()
+        return owner == "vision" or vmode == "track"
+
+    def _clear_drive_state_locked(self, *, bump_stop_gen: bool = False) -> bool:
+        """在持有 self._lock 下关闭 UART 驾驶保活并清零所有速度目标，返回原先是否处于保活态。"""
+        was_active = self.uart_drive
+        if bump_stop_gen:
+            self._stop_gen += 1
+        self.uart_drive = False
+        self.wheel_mode = False
+        self.cmd_throttle = 0
+        self.cmd_turn = 0
+        self.cmd_wheel_l = 0
+        self.cmd_wheel_r = 0
+        return was_active
+
+    def _sync_vision_owner_guard(self, reason: str = "Agent switched to OwnerVision/TRACK -> UART drive OFF") -> bool:
+        """若当前处于 OwnerVision/TRACK，则立即关闭 UART 驾驶保活并清零残留速度目标；返回是否处于视觉接管态。"""
+        if not self._is_vision_owned():
+            return False
+        with self._lock:
+            was_active = self._clear_drive_state_locked(bump_stop_gen=self.uart_drive)
+            if was_active:
+                self._append_log("SYS", reason)
+        return True
+
     def set_agent_owner(self, owner: str) -> None:
-        self.client.send_agent_cmd({"op": "set_owner", "owner": owner})
+        owner_norm = str(owner or "").strip().lower()
+        if owner_norm == "vision":
+            with self._tx_lock:
+                self.client.send_agent_cmd({"op": "set_owner", "owner": owner})
+                with self._lock:
+                    if self._clear_drive_state_locked(bump_stop_gen=True):
+                        self._append_log("SYS", "请求切入 OwnerVision -> UART drive OFF")
+        else:
+            self.client.send_agent_cmd({"op": "set_owner", "owner": owner})
         self.log("SYS", f"请求切换树莓派控制权 -> {owner}")
 
     def set_agent_vision(
@@ -255,7 +301,14 @@ class GroundStation:
             payload["pitch_kp"] = float(pitch_kp)
         if pitch_kd is not None:
             payload["pitch_kd"] = float(pitch_kd)
-        self.client.send_agent_cmd(payload)
+        if str(vision_mode or "").strip().lower() == "track":
+            with self._tx_lock:
+                self.client.send_agent_cmd(payload)
+                with self._lock:
+                    if self._clear_drive_state_locked(bump_stop_gen=True):
+                        self._append_log("SYS", "请求切入 TRACK (OwnerVision) -> UART drive OFF")
+        else:
+            self.client.send_agent_cmd(payload)
         self.log("SYS", f"下发树莓派视觉参数: {payload}")
 
     def reset_agent_tracker(self) -> None:
@@ -309,12 +362,7 @@ class GroundStation:
 
     def disconnect(self) -> None:
         with self._lock:
-            self.uart_drive = False
-            self.wheel_mode = False
-            self.cmd_throttle = 0
-            self.cmd_turn = 0
-            self.cmd_wheel_l = 0
-            self.cmd_wheel_r = 0
+            self._clear_drive_state_locked()
             self.fw_caps = None
             self._status_rsp_received = False
             self._status_probe_attempts = 0
@@ -354,7 +402,7 @@ class GroundStation:
         seq = self.client.send(dev, cmd, payload)
         label = desc or _CMD_NAMES.get((dev, cmd), f"dev={dev} cmd={cmd}")
         with self._lock:
-            self._seq_desc[seq] = label
+            self._seq_desc[seq] = (label, self._drive_gen)
             while len(self._seq_desc) > 64:
                 self._seq_desc.pop(next(iter(self._seq_desc)))
             if desc:
@@ -383,14 +431,14 @@ class GroundStation:
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, struct.pack(">B", mode), f"SetMode({MODE_NAMES.get(mode, mode)})")
         with self._lock:
             if mode != 3:
-                self.uart_drive = False
+                self._clear_drive_state_locked()
 
     def set_ready(self, armed: bool) -> None:
         val = 1 if armed else 0
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, struct.pack(">B", val), f"SetReady({val})")
         with self._lock:
             if not armed:
-                self.uart_drive = False
+                self._clear_drive_state_locked()
 
     def enter_link_and_arm(self) -> bool:
         """一键安全进入 Offboard 并武装，同时开启 150ms 驾驶保活续期。"""
@@ -399,16 +447,11 @@ class GroundStation:
                 self._append_log("WARN", "Offboard+Arm 被拦：尚未连接端点")
                 self._record_cmd_reject_locked("Offboard+Arm", "NOT_CONNECTED", detail="Offboard+Arm 失败：尚未连接端点")
             return False
-        cli_is_udp = self.client.is_udp
-        cli_agent = self.client.latest_agent_state() if cli_is_udp else None
-        if cli_is_udp and cli_agent:
-            owner = str(cli_agent.get("owner") or "").strip().lower()
-            vmode = str(cli_agent.get("vision_mode") or "").strip().lower()
-            if owner == "vision" or vmode == "track":
-                with self._lock:
-                    self._append_log("WARN", "Offboard+Arm 被拦：视觉追踪接管中 (OwnerVision)，请先切回 PC 或 DISARM")
-                    self._record_cmd_reject_locked("Offboard+Arm", "BUSY", detail="视觉追踪接管中，请先切回 PC 或 DISARM")
-                return False
+        if self._is_vision_owned():
+            with self._lock:
+                self._append_log("WARN", "Offboard+Arm 被拦：视觉追踪接管中 (OwnerVision)，请先切回 PC 或 DISARM")
+                self._record_cmd_reject_locked("Offboard+Arm", "BUSY", detail="视觉追踪接管中，请先切回 PC 或 DISARM")
+            return False
         with self._lock:
             if self.fw_caps is not None and not (int(self.fw_caps) & proto.CAP_OFFBOARD):
                 self._append_log("WARN", "Offboard+Arm 被拦：固件未启用 Offboard (CAP_OFFBOARD=0)")
@@ -416,13 +459,18 @@ class GroundStation:
                 return False
             gen = self._stop_gen
         self.set_mode(3)
+        if self._is_vision_owned():
+            return False
         with self._lock:
             if self._stop_gen != gen:
                 return False
         self.set_ready(True)
+        if self._is_vision_owned():
+            return False
         with self._lock:
             if self._stop_gen != gen:
                 return False
+            self._drive_gen += 1
             self.uart_drive = True
             self.wheel_mode = False
             self._drive_enabled_at = time.monotonic()
@@ -432,18 +480,13 @@ class GroundStation:
             self.cmd_wheel_r = 0
         with self._tx_lock:
             self._flush_drive_locked()
-        return True
+        with self._lock:
+            return self.uart_drive
 
     def emergency_stop(self) -> None:
         """最高优先级急停：清零目标、中止正在运行的实机 Auto-Tune、退出 UART 驾驶并下发 Chassis.Stop。"""
         with self._lock:
-            self._stop_gen += 1
-            self.uart_drive = False
-            self.wheel_mode = False
-            self.cmd_throttle = 0
-            self.cmd_turn = 0
-            self.cmd_wheel_l = 0
-            self.cmd_wheel_r = 0
+            self._clear_drive_state_locked(bump_stop_gen=True)
             self._autotune_cancel.set()
             active_target = self._autotune_target
         if active_target is not None:
@@ -466,6 +509,8 @@ class GroundStation:
 
     def _flush_drive_locked(self) -> None:
         """在持有 _tx_lock 的前提下重读最新驾驶目标并写出，彻底杜绝保活旧快照覆盖松手 0,0 的竞态。"""
+        if self._sync_vision_owner_guard():
+            return
         with self._lock:
             active = self.uart_drive
             wm = self.wheel_mode
@@ -479,6 +524,8 @@ class GroundStation:
             self.send_drive(thr, trn)
 
     def _set_motion_target(self, wheel_mode: bool, a: int, b: int) -> None:
+        if self._sync_vision_owner_guard():
+            return
         va, vb = _clamp(a, -100, 100), _clamp(b, -100, 100)
         with self._lock:
             self.wheel_mode = wheel_mode
@@ -598,7 +645,7 @@ class GroundStation:
                 if not use_sim and self.client.connected:
                     # 临时释放串口给 HardwareTarget 独占，结束后自动重连
                     with self._lock:
-                        self.uart_drive = False
+                        self._clear_drive_state_locked()
                     self.client.disconnect()
                     reopen_serial = True
                     time.sleep(0.15)
@@ -741,6 +788,8 @@ class GroundStation:
         self.hist_yaw.append(snap.yaw_deg)
 
     def _drain_serial(self) -> None:
+        self._sync_vision_owner_guard()
+        cli_is_udp = self.client.is_udp
         for ev in self.client.drain():
             if ev.direction == "err":
                 err_msg = str(ev.packet.get("error", "serial error"))
@@ -749,7 +798,7 @@ class GroundStation:
                     if ev.packet.get("agent_rsp"):
                         self._record_cmd_reject_locked("Agent", "ERROR", detail=err_msg)
                     else:
-                        self.uart_drive = False
+                        self._clear_drive_state_locked()
                 continue
             if ev.direction == "raw":
                 with self._lock:
@@ -794,7 +843,7 @@ class GroundStation:
                             and (now_m - self._drive_enabled_at > 1.0)
                             and (snap.mode != 3 or not snap.armed or snap.failsafe)
                         ):
-                            self.uart_drive = False
+                            self._clear_drive_state_locked()
                             self._append_log("WARN", "Telemetry left Offboard/Armed -> UART drive OFF")
                     if need_status_probe:
                         try:
@@ -810,7 +859,12 @@ class GroundStation:
                     res_code = payload[0] if payload else 0
                     rname = RESULT_NAMES.get(res_code, f"R{res_code}")
                     with self._lock:
-                        cmd_label = self._seq_desc.pop(seq, None) or _CMD_NAMES.get((dev, cmd), f"dev={dev} cmd={cmd}")
+                        seq_meta = self._seq_desc.pop(seq, None)
+                        if seq_meta is not None:
+                            cmd_label, sent_drive_gen = seq_meta
+                        else:
+                            cmd_label = _CMD_NAMES.get((dev, cmd), f"dev={dev} cmd={cmd}")
+                            sent_drive_gen = None
                         if res_code != proto.RESULT_OK:
                             self._append_log("WARN", f"#{seq} {cmd_label} -> {rname}")
                             self._record_cmd_reject_locked(cmd_label, rname, seq=seq)
@@ -833,8 +887,23 @@ class GroundStation:
                             self.telemetry.flags = keep_bits | status_bits | (0x01 if armed else 0)
                             if len(payload) >= 7:
                                 self.fw_caps = (payload[5] << 8) | payload[6]
+                        is_drive_cmd = dev == proto.DEV_CHASSIS and cmd in (
+                            proto.CMD_CHASSIS_SET_DRIVE,
+                            proto.CMD_CHASSIS_SET_WHEEL,
+                        )
                         if res_code == proto.RESULT_NOT_ARMED:
-                            self.uart_drive = False
+                            self._clear_drive_state_locked()
+                        elif (
+                            cli_is_udp
+                            and is_drive_cmd
+                            and res_code == proto.RESULT_BUSY
+                            and self.uart_drive
+                            and (sent_drive_gen is None or sent_drive_gen == self._drive_gen)
+                        ):
+                            # 固件 SetDrive/SetWheel 绝不返回 BUSY，仅 edge/agent 在 OwnerVision 仲裁时回 BUSY；
+                            # 仅针对当前驾驶代次的 UDP 驱动帧兜底停保活，避免普通拒收或旧会话在途帧误停。
+                            self._clear_drive_state_locked(bump_stop_gen=True)
+                            self._append_log("WARN", f"{cmd_label} -> BUSY (OwnerVision 仲裁) -> UART drive OFF")
 
     def _bg_loop(self) -> None:
         last_keepalive = 0.0
@@ -857,7 +926,7 @@ class GroundStation:
                             self._flush_drive_locked()
                     except Exception:
                         with self._lock:
-                            self.uart_drive = False
+                            self._clear_drive_state_locked()
                     last_keepalive = now
             time.sleep(0.03)
 

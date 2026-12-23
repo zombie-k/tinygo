@@ -47,7 +47,7 @@ var cfg = control.Config{
 	Gimbal: control.GimbalConfig{
 		Pitch: control.ServoConfig{
 			MinPulseUs: 500 + (2000*15+90)/180,  // 15° (667 µs)
-			MidPulseUs: 500 + (2000*80+90)/180,  // 80° (1389 µs)
+			MidPulseUs: 500 + (2000*65+90)/180,  // 80° (1389 µs)
 			MaxPulseUs: 500 + (2000*175+90)/180, // 175° (2444 µs)
 			TrimUs:     0,
 			Invert:     false,

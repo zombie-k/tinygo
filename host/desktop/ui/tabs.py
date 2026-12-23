@@ -91,7 +91,7 @@ class TabsBuilderMixin:
         ):
             btn = QtWidgets.QPushButton(label)
             btn.setFocusPolicy(NoFocus)
-            btn.clicked.connect(lambda _=False, m=mode_key: self._safe(lambda: self.gs.set_agent_vision(vision_mode=m)))
+            btn.clicked.connect(lambda _=False, m=mode_key: self._on_vision_mode(m))
             self._vision_mode_btns[mode_key] = btn
             vb.addWidget(btn, 1)
         self.btn_rst_tr = self._make_btn(

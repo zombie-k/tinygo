@@ -646,6 +646,165 @@ class GroundStationTest(unittest.TestCase):
             self.gs.set_ready = orig_set_ready
         self.assertFalse(self.gs.snapshot()["uart_drive"])
 
+    def test_owner_vision_stops_keepalive_clears_targets_and_does_not_resurrect_on_pc_return(self):
+        self._is_udp = True
+        self._agent_state = {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"}
+        self.assertTrue(self.gs.enter_link_and_arm())
+        self.gs.set_drive_target(55, -25)
+        self.assertTrue(self.gs.snapshot()["uart_drive"])
+        self.sent.clear()
+
+        # 远端/Agent 状态切入 OwnerVision/TRACK，而 STM32 遥测仍处于 Offboard + Armed
+        self._agent_state = {"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"}
+        offboard_armed_tel = proto.encode_telemetry_payload(
+            3, proto.FLAG_ARMED | proto.FLAG_LINK, 15, 5, 600, 0, 0, 0, 200, 200,
+        )
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_EVT, "dev": proto.DEV_SYSTEM, "cmd": proto.EVT_TELEMETRY,
+            "seq": 10, "payload": offboard_armed_tel,
+        }, time.time()))
+        self.gs._drain_serial()
+
+        snap = self.gs.snapshot()
+        self.assertFalse(snap["uart_drive"])
+        self.assertEqual((snap["cmd_throttle"], snap["cmd_turn"], snap["cmd_wheel_l"], snap["cmd_wheel_r"]), (0, 0, 0, 0))
+        # 首帧遥测仅允许触发只读 System.GetStatus 探测，绝不发送任何底盘驱动帧
+        self.assertFalse(any(dev == proto.DEV_CHASSIS for dev, _cmd, _payload in self.sent))
+        self.sent.clear()
+
+        # 视觉接管期间 150ms 保活刷新与迟到的运动目标均不得再发 SetDrive/SetWheel，也不得写入残留速度
+        with self.gs._tx_lock:
+            self.gs._flush_drive_locked()
+        self.gs.set_drive_target(40, 20)
+        self.gs.set_wheel_target(30, -30)
+        self.assertEqual(self.sent, [])
+        snap_vis = self.gs.snapshot()
+        self.assertEqual((snap_vis["cmd_throttle"], snap_vis["cmd_turn"], snap_vis["cmd_wheel_l"], snap_vis["cmd_wheel_r"]), (0, 0, 0, 0))
+
+        # 切回 OwnerPC 后，保活保持关闭且不会复活历史速度目标
+        self._agent_state = {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"}
+        with self.gs._tx_lock:
+            self.gs._flush_drive_locked()
+        self.assertEqual(self.sent, [])
+        snap_pc = self.gs.snapshot()
+        self.assertFalse(snap_pc["uart_drive"])
+        self.assertEqual((snap_pc["cmd_throttle"], snap_pc["cmd_turn"]), (0, 0))
+
+    def test_local_track_or_vision_owner_request_stops_drive_before_agent_rsp(self):
+        self._is_udp = True
+        self._agent_state = {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"}
+        agent_cmds = []
+        self.gs.client.send_agent_cmd = lambda cmd: agent_cmds.append(cmd)
+
+        # 1. set_agent_vision(vision_mode="track") 在 AgentRsp 回传前即停保活并清零目标
+        self.assertTrue(self.gs.enter_link_and_arm())
+        self.gs.set_drive_target(45, 15)
+        self.sent.clear()
+        self.gs.set_agent_vision(vision_mode="track")
+        self.assertEqual(agent_cmds[-1], {"op": "set_vision", "vision_mode": "track"})
+        snap = self.gs.snapshot()
+        self.assertFalse(snap["uart_drive"])
+        self.assertEqual((snap["cmd_throttle"], snap["cmd_turn"]), (0, 0))
+        with self.gs._tx_lock:
+            self.gs._flush_drive_locked()
+        self.assertEqual(self.sent, [])
+
+        # 2. set_agent_owner("vision") 同样立即停保活并清零轮速目标
+        self.assertTrue(self.gs.enter_link_and_arm())
+        self.gs.set_wheel_target(35, -35)
+        self.sent.clear()
+        self.gs.set_agent_owner("vision")
+        self.assertEqual(agent_cmds[-1], {"op": "set_owner", "owner": "vision"})
+        snap2 = self.gs.snapshot()
+        self.assertFalse(snap2["uart_drive"])
+        self.assertFalse(snap2["wheel_mode"])
+        self.assertEqual((snap2["cmd_wheel_l"], snap2["cmd_wheel_r"]), (0, 0))
+        with self.gs._tx_lock:
+            self.gs._flush_drive_locked()
+        self.assertEqual(self.sent, [])
+
+    def test_in_flight_enter_link_and_arm_aborts_if_owner_vision_arrives(self):
+        self._is_udp = True
+        self._agent_state = {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"}
+        orig_set_ready = self.gs.set_ready
+
+        def racy_set_ready(armed: bool) -> None:
+            orig_set_ready(armed)
+            self._agent_state = {"owner": "vision", "has_vision": True, "has_detector": True, "vision_mode": "track"}
+
+        self.gs.set_ready = racy_set_ready
+        try:
+            ok = self.gs.enter_link_and_arm()
+        finally:
+            self.gs.set_ready = orig_set_ready
+        self.assertFalse(ok)
+        self.assertFalse(self.gs.snapshot()["uart_drive"])
+        self.assertFalse(any(
+            dev == proto.DEV_CHASSIS and cmd in (proto.CMD_CHASSIS_SET_DRIVE, proto.CMD_CHASSIS_SET_WHEEL)
+            for dev, cmd, _ in self.sent
+        ))
+
+    def test_udp_drive_busy_fallback_stops_drive_without_false_stop_on_normal_rejects(self):
+        self._is_udp = True
+        self._agent_state = {"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"}
+        self.assertTrue(self.gs.enter_link_and_arm())
+        self.gs.set_drive_target(30, 10)
+        old_drive_seq = len(self.sent)
+
+        # 1. 普通写命令拒收（如行进中切换转向策略 Chassis.SetSteer -> BUSY）不得误停 uart_drive
+        self.gs.set_steer_strategy(True)
+        steer_seq = len(self.sent)
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP,
+            "dev": proto.DEV_CHASSIS,
+            "cmd": proto.CMD_CHASSIS_SET_STEER,
+            "seq": steer_seq,
+            "payload": bytes([proto.RESULT_BUSY]),
+        }, time.time()))
+        self.gs._drain_serial()
+        self.assertTrue(self.gs.snapshot()["uart_drive"])
+        self.assertEqual(self.gs.snapshot()["cmd_throttle"], 30)
+
+        # 2. 旧驾驶代次的在途 SetDrive -> BUSY 不得误杀新开启的 Offboard+Arm 会话
+        self.assertTrue(self.gs.enter_link_and_arm())
+        self.gs.set_drive_target(25, 0)
+        cur_drive_seq = len(self.sent)
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP,
+            "dev": proto.DEV_CHASSIS,
+            "cmd": proto.CMD_CHASSIS_SET_DRIVE,
+            "seq": old_drive_seq,
+            "payload": bytes([proto.RESULT_BUSY]),
+        }, time.time()))
+        self.gs._drain_serial()
+        self.assertTrue(self.gs.snapshot()["uart_drive"])
+
+        # 3. 串口直连（非 UDP）的 BUSY 不触发 UDP 仲裁兜底
+        self._is_udp = False
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP,
+            "dev": proto.DEV_CHASSIS,
+            "cmd": proto.CMD_CHASSIS_SET_DRIVE,
+            "seq": 250,
+            "payload": bytes([proto.RESULT_BUSY]),
+        }, time.time()))
+        self.gs._drain_serial()
+        self.assertTrue(self.gs.snapshot()["uart_drive"])
+
+        # 4. UDP 当前驾驶代次 SetDrive -> BUSY（如 AgentRsp 丢包时）兜底立即停保活并清零目标
+        self._is_udp = True
+        self.gs.client.events.put(FrameEvent("rx", {
+            "type": proto.TYPE_RSP,
+            "dev": proto.DEV_CHASSIS,
+            "cmd": proto.CMD_CHASSIS_SET_DRIVE,
+            "seq": cur_drive_seq,
+            "payload": bytes([proto.RESULT_BUSY]),
+        }, time.time()))
+        self.gs._drain_serial()
+        snap = self.gs.snapshot()
+        self.assertFalse(snap["uart_drive"])
+        self.assertEqual((snap["cmd_throttle"], snap["cmd_turn"]), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

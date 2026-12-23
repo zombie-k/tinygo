@@ -148,7 +148,7 @@ func DefaultParams(frameW, frameH float64) Params {
 		ThrottleMaxDecelPerSec: 120.0,
 
 		ScanInterval:     10 * time.Second,
-		ScanHalfRangeDeg: 80,
+		ScanHalfRangeDeg: 60,
 		ScanDegPerSec:    30.0,
 		ScanDwell:        400 * time.Millisecond,
 	}

@@ -346,6 +346,12 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
     def _on_takeover_pc(self) -> None:
         self._safe(lambda: self.gs.set_agent_owner("pc"))
 
+    def _on_vision_mode(self, mode_key: str) -> None:
+        if mode_key == "track":
+            self._reset_drive_ui()
+            self._pending.pop("gimbal", None)
+        self._safe(lambda m=mode_key: self.gs.set_agent_vision(vision_mode=m))
+
     # ------------------------------------------------------------------ Tab 1：驾驶与执行器
     # ------------------------------------------------------------------ 发送调度
     def _queue(self, key: str, fn: Callable[[], None]) -> None:

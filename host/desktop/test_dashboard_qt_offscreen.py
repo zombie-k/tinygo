@@ -307,6 +307,40 @@ class DashboardQtOffscreenTest(unittest.TestCase):
         self.assertIn("上位机本机镜像", self.win.lbl_tune_mirror.text())
         self.assertIn("未从车端回读", self.win.lbl_tune_mirror.text())
 
+    def test_clicking_track_button_resets_pending_drive_ui_before_sending_cmd(self) -> None:
+        snap = self._make_snap(
+            {"mode": 3, "armed": True},
+            is_udp=True,
+            agent={"owner": "pc", "has_vision": True, "has_detector": True, "vision_mode": "detect"},
+        )
+        self.gs.snapshot = lambda: snap
+        self.win._refresh()
+
+        queued = []
+        self.win._safe = lambda fn, urgent=False: queued.append(fn)
+        calls = []
+        self.gs.set_agent_vision = lambda **kw: calls.append(kw)
+
+        # 模拟点击 TRACK 前存在待合并的摇杆/轮速/云台写入与按下的方向键
+        self.win._pending["drive"] = lambda: None
+        self.win._pending["wheel"] = lambda: None
+        self.win._pending["gimbal"] = lambda: None
+        self.win._keys.add("fwd")
+        self.win.chk_hold.setChecked(True)
+        self.win.sp_wl.setValue(40)
+
+        self.win._vision_mode_btns["track"].click()
+
+        self.assertNotIn("drive", self.win._pending)
+        self.assertNotIn("wheel", self.win._pending)
+        self.assertNotIn("gimbal", self.win._pending)
+        self.assertEqual(self.win._keys, set())
+        self.assertFalse(self.win.chk_hold.isChecked())
+        self.assertEqual(self.win.sp_wl.value(), 0)
+        self.assertEqual(len(queued), 1)
+        queued[0]()
+        self.assertEqual(calls, [{"vision_mode": "track"}])
+
 
 if __name__ == "__main__":
     unittest.main()
