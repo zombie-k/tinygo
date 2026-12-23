@@ -16,14 +16,14 @@ import (
 
 // paramOverride 允许仿真器在每一步按需覆盖部分 follow.Params 字段（指针 nil 表示沿用当前值）。
 type paramOverride struct {
-	FrameW            *float64 `json:"frame_w,omitempty"`               // 画幅宽度（像素）
-	FrameH            *float64 `json:"frame_h,omitempty"`               // 画幅高度（像素）
-	MinScore          *float64 `json:"min_score,omitempty"`             // 最低有效检测框置信度 [0,1]
-	MinHeightRatio    *float64 `json:"min_height_ratio,omitempty"`      // 最低有效目标框高占比 h/FrameH
-	Deadzone          *float64 `json:"deadzone,omitempty"`              // 水平归一化死区半宽
-	VertDeadzone      *float64 `json:"vert_deadzone,omitempty"`         // 垂直归一化死区半宽
-	TurnGain          *float64 `json:"turn_gain,omitempty"`             // 底盘转向比例增益 Kp
-	TurnKd            *float64 `json:"turn_kd,omitempty"`               // 底盘转向连续时间微分阻尼 Kd（刻度·秒）
+	FrameW                 *float64 `json:"frame_w,omitempty"`                    // 画幅宽度（像素）
+	FrameH                 *float64 `json:"frame_h,omitempty"`                    // 画幅高度（像素）
+	MinScore               *float64 `json:"min_score,omitempty"`                  // 最低有效检测框置信度 [0,1]
+	MinHeightRatio         *float64 `json:"min_height_ratio,omitempty"`           // 最低有效目标框高占比 h/FrameH
+	Deadzone               *float64 `json:"deadzone,omitempty"`                   // 水平归一化死区半宽
+	VertDeadzone           *float64 `json:"vert_deadzone,omitempty"`              // 垂直归一化死区半宽
+	TurnGain               *float64 `json:"turn_gain,omitempty"`                  // 底盘转向比例增益 Kp
+	TurnKd                 *float64 `json:"turn_kd,omitempty"`                    // 底盘转向连续时间微分阻尼 Kd（刻度·秒）
 	MaxTurn                *int8    `json:"max_turn,omitempty"`                   // 最大底盘转向指令幅值 [0,100]
 	MaxSpotTurn            *int8    `json:"max_spot_turn,omitempty"`              // 零油门原地转向幅值上限 [0,100]
 	FarHeightRatio         *float64 `json:"far_height_ratio,omitempty"`           // 满油门追随对应的远距框高占比
@@ -36,31 +36,31 @@ type paramOverride struct {
 	ThrottleMaxAccelPerSec *float64 `json:"throttle_max_accel_per_sec,omitempty"` // 油门加速斜率（刻度/秒）
 	ChassisYawGain         *float64 `json:"chassis_yaw_gain,omitempty"`           // 串级外环偏角转向增益
 	ChassisTurnOnlyYawDeg  *float64 `json:"chassis_turn_only_yaw_deg,omitempty"`  // 串级外环零油门原地转阈值（度）
-	PitchGain         *float64 `json:"pitch_gain,omitempty"`            // 云台俯仰比例增益
-	PitchKd           *float64 `json:"pitch_kd,omitempty"`              // 云台俯仰微分阻尼 Kd（°）
-	PitchStep         *int     `json:"pitch_step,omitempty"`            // 单拍俯仰最大步进角（度）
-	PitchMaxDegPerSec *float64 `json:"pitch_max_deg_per_sec,omitempty"` // 帧率无关的俯仰最大角速度（°/s）
-	PitchMin          *int     `json:"pitch_min,omitempty"`             // 俯仰舵机软下限（度）
-	PitchMax          *int     `json:"pitch_max,omitempty"`             // 俯仰舵机软上限（度）
-	PitchLevel        *int     `json:"pitch_level,omitempty"`           // 镜头水平参考角（仅覆盖 LevelPitch）
-	ForwardPitch      *int     `json:"forward_pitch,omitempty"`         // 前视默认俯仰角（仅覆盖 ForwardPitch）
-	PitchSign         *int     `json:"pitch_sign,omitempty"`            // 俯仰方向极性（+1 角度变大为低头，-1 反向）
-	CamHeightMM       *float64 `json:"cam_height_mm,omitempty"`         // 摄像头离地高度（mm）
-	PersonHeightMM    *float64 `json:"person_height_mm,omitempty"`      // 目标参考身高（mm）
-	TorsoCenterMM     *float64 `json:"torso_center_mm,omitempty"`       // 目标框中心离地高度（mm）
-	VFOVDeg           *float64 `json:"vfov_deg,omitempty"`              // 相机垂直视场角（度）
-	DisagreeRatio     *float64 `json:"disagree_ratio,omitempty"`        // 双估距相对误差否决阈值
-	MinPitchDeg       *float64 `json:"min_pitch_deg,omitempty"`         // 启用三角估距所需的最小低头偏角（度）
-	HoldMs            *float64 `json:"hold_ms,omitempty"`               // 目标丢失后油门/转向保持时长（ms）
-	PitchHoldMs       *float64 `json:"pitch_hold_ms,omitempty"`         // 目标丢失后云台开始回中前的等待时长（ms）
-	ReacquireMs       *float64 `json:"reacquire_ms,omitempty"`          // 丢目标后云台定向重捕保持时长（ms）
-	ReacquireTurn     *bool    `json:"reacquire_turn,omitempty"`        // REACQUIRE 期间是否允许车体限幅原地转向
-	GesturePause      *bool    `json:"gesture_pause,omitempty"`         // 是否启用 17 点举手暂停手势
-	ScanIntervalMs    *float64 `json:"scan_interval_ms,omitempty"`      // 定时扫描间隔（ms）
-	ScanHalfRangeDeg  *int     `json:"scan_half_range_deg,omitempty"`   // 定时扫描单侧幅度（度）
-	ScanDegPerSec     *float64 `json:"scan_deg_per_sec,omitempty"`      // 定时扫描角速度（°/s）
-	ScanDwellMs       *float64 `json:"scan_dwell_ms,omitempty"`         // 定时扫描端点停顿时长（ms）
-	TrackMode         *string  `json:"track_mode,omitempty"`            // 协同模式覆盖：chassis / gimbal / cascade
+	PitchGain              *float64 `json:"pitch_gain,omitempty"`                 // 云台俯仰比例增益
+	PitchKd                *float64 `json:"pitch_kd,omitempty"`                   // 云台俯仰微分阻尼 Kd（°）
+	PitchStep              *int     `json:"pitch_step,omitempty"`                 // 单拍俯仰最大步进角（度）
+	PitchMaxDegPerSec      *float64 `json:"pitch_max_deg_per_sec,omitempty"`      // 帧率无关的俯仰最大角速度（°/s）
+	PitchMin               *int     `json:"pitch_min,omitempty"`                  // 俯仰舵机软下限（度）
+	PitchMax               *int     `json:"pitch_max,omitempty"`                  // 俯仰舵机软上限（度）
+	PitchLevel             *int     `json:"pitch_level,omitempty"`                // 镜头水平参考角（仅覆盖 LevelPitch）
+	ForwardPitch           *int     `json:"forward_pitch,omitempty"`              // 前视默认俯仰角（仅覆盖 ForwardPitch）
+	PitchSign              *int     `json:"pitch_sign,omitempty"`                 // 俯仰方向极性（+1 角度变大为低头，-1 反向）
+	CamHeightMM            *float64 `json:"cam_height_mm,omitempty"`              // 摄像头离地高度（mm）
+	PersonHeightMM         *float64 `json:"person_height_mm,omitempty"`           // 目标参考身高（mm）
+	TorsoCenterMM          *float64 `json:"torso_center_mm,omitempty"`            // 目标框中心离地高度（mm）
+	VFOVDeg                *float64 `json:"vfov_deg,omitempty"`                   // 相机垂直视场角（度）
+	DisagreeRatio          *float64 `json:"disagree_ratio,omitempty"`             // 双估距相对误差否决阈值
+	MinPitchDeg            *float64 `json:"min_pitch_deg,omitempty"`              // 启用三角估距所需的最小低头偏角（度）
+	HoldMs                 *float64 `json:"hold_ms,omitempty"`                    // 目标丢失后油门/转向保持时长（ms）
+	PitchHoldMs            *float64 `json:"pitch_hold_ms,omitempty"`              // 目标丢失后云台开始回中前的等待时长（ms）
+	ReacquireMs            *float64 `json:"reacquire_ms,omitempty"`               // 丢目标后云台定向重捕保持时长（ms）
+	ReacquireTurn          *bool    `json:"reacquire_turn,omitempty"`             // REACQUIRE 期间是否允许车体限幅原地转向
+	GesturePause           *bool    `json:"gesture_pause,omitempty"`              // 是否启用 17 点举手暂停手势
+	ScanIntervalMs         *float64 `json:"scan_interval_ms,omitempty"`           // 定时扫描间隔（ms）
+	ScanHalfRangeDeg       *int     `json:"scan_half_range_deg,omitempty"`        // 定时扫描单侧幅度（度）
+	ScanDegPerSec          *float64 `json:"scan_deg_per_sec,omitempty"`           // 定时扫描角速度（°/s）
+	ScanDwellMs            *float64 `json:"scan_dwell_ms,omitempty"`              // 定时扫描端点停顿时长（ms）
+	TrackMode              *string  `json:"track_mode,omitempty"`                 // 协同模式覆盖：chassis / gimbal / cascade
 }
 
 func setIf[T any](dst, src *T) {
