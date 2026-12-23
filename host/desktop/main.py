@@ -86,6 +86,9 @@ def main() -> int:
     parser.add_argument("--model", default="qwen2.5:3b", help="Ollama 模型名（默认 qwen2.5:3b）")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama 服务地址")
     parser.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数")
+    parser.add_argument("--asr-model-dir", default="", help="本地 CPU SenseVoice 模型目录（覆盖 CAR_ASR_MODEL_DIR）")
+    parser.add_argument("--max-throttle", type=int, default=None, help="按比例收紧语音前进/倒车油门上限（如落地首测 --max-throttle 30）")
+    parser.add_argument("--dry-run", action="store_true", help="语音预演模式：仅跑 ASR/Fast-Path/Ollama/校验，不下发控制帧")
     parser.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama 后台预热")
     parser.add_argument("--list-ports", action="store_true", help="列出串口后退出")
     parser.add_argument("--self-test", action="store_true", help="运行协议自检后退出")
@@ -116,6 +119,12 @@ def main() -> int:
         sys.argv.extend(["--ollama-url", args.ollama_url])
     if args.voice_timeout != 15.0:
         sys.argv.extend(["--voice-timeout", str(args.voice_timeout)])
+    if args.asr_model_dir:
+        sys.argv.extend(["--asr-model-dir", args.asr_model_dir])
+    if args.max_throttle is not None:
+        sys.argv.extend(["--max-throttle", str(args.max_throttle)])
+    if args.dry_run:
+        sys.argv.append("--dry-run")
     if args.no_warmup:
         sys.argv.append("--no-warmup")
     dashboard_qt.main()

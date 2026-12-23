@@ -15,6 +15,7 @@ except ImportError:
     from .. import protocol_gen as pgen
     from ..ui.styles import caps_ui_state, vision_ui_state
 
+from .asr import LocalASR, PTTRecorder, SAMPLE_RATE
 from .fastpath import match_fastpath
 from .planner import CommandPlanner
 from .schema import (
@@ -672,7 +673,11 @@ class VoiceController:
         *,
         limits: Optional[VoiceLimits] = None,
         auto_arm: bool = False,
+        dry_run: bool = False,
         slice_s: float = 0.05,
+        asr: Optional[Any] = None,
+        recorder: Optional[Any] = None,
+        asr_model_dir: Optional[str] = None,
         on_result: Optional[Callable[[ExecutionResult], None]] = None,
     ) -> None:
         self.gs = gs
@@ -680,14 +685,23 @@ class VoiceController:
         self.validator = SafetyValidator(limits=limits)
         self.executor = StepExecutor(gs, slice_s=slice_s)
         self.auto_arm = bool(auto_arm)
+        self.dry_run = bool(dry_run)
+        self._asr = asr
+        self._recorder = recorder
+        self._asr_model_dir = asr_model_dir
         self._on_result = on_result
 
         self._lock = threading.Lock()
         self._submit_gen = 0
         self._seq = 0
         self._state = "idle"
+        self._recording = False
         self._last_text = ""
-        self._last_reply = "就绪（输入中文控车指令，回车发送；急停词 0ms 本地拦截）"
+        self._last_reply = (
+            "预演模式就绪（仅解析与校验，不下发控制帧）"
+            if self.dry_run
+            else "就绪（输入中文控车指令，回车发送；急停词 0ms 本地拦截）"
+        )
         self._last_source = ""
         self._last_latency_ms = 0.0
         self._warmup_done = False
@@ -721,21 +735,157 @@ class VoiceController:
                 "source": self._last_source,
                 "latency_ms": self._last_latency_ms,
                 "auto_arm": self.auto_arm,
-                "running": self._state in ("planning", "running") or self.executor.running,
+                "dry_run": self.dry_run,
+                "recording": self._recording,
+                "running": (
+                    self._recording
+                    or self._state in ("recording", "transcribing", "planning", "running")
+                    or self.executor.running
+                ),
                 "warmup_done": self._warmup_done,
             }
+
+    def _get_recorder(self) -> Any:
+        with self._lock:
+            if self._recorder is None:
+                self._recorder = PTTRecorder()
+            return self._recorder
+
+    def _get_asr(self) -> Any:
+        with self._lock:
+            if self._asr is None:
+                self._asr = LocalASR(model_dir=self._asr_model_dir)
+            return self._asr
 
     def set_auto_arm(self, enabled: bool) -> None:
         with self._lock:
             self.auto_arm = bool(enabled)
             self._seq += 1
 
+    def abort_ptt(self) -> bool:
+        """中止在途 PTT 录音并丢弃缓存。"""
+        with self._lock:
+            was_rec = self._recording
+            self._recording = False
+            rec = self._recorder
+        if rec is not None:
+            try:
+                rec.abort()
+            except Exception:  # noqa: BLE001
+                pass
+        return was_rec
+
+    def start_ptt(self) -> bool:
+        """开始按住说话（PTT）录音；缺后端或麦克风异常时以线程安全状态提示，不抛崩溃。"""
+        rec = self._get_recorder()
+        with self._lock:
+            if self._recording:
+                return True
+            self._submit_gen += 1
+            sgen = self._submit_gen
+
+        try:
+            backend = rec.start()
+        except Exception as exc:  # noqa: BLE001
+            self._set_status("error", str(exc), source="asr")
+            self.gs.log("WARN", f"[VOICE/asr] {exc}")
+            return False
+
+        with self._lock:
+            if self._submit_gen != sgen:
+                aborted = True
+            else:
+                self._recording = True
+                aborted = False
+        if aborted:
+            try:
+                rec.abort()
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+
+        max_s = getattr(rec, "max_duration_s", 10.0)
+        self._set_status("recording", f"录音中({backend}，松开识别，最长 {max_s:g}s)…", source="asr")
+        return True
+
+    def stop_ptt_and_submit(self, *, auto_arm: Optional[bool] = None) -> bool:
+        """松开 PTT：停止录音并在后台线程转写后提交至控车闭环（不阻塞 Qt 主线程）。"""
+        with self._lock:
+            if not self._recording:
+                return False
+            self._recording = False
+            sgen = self._submit_gen
+            rec = self._recorder
+            use_auto_arm = self.auto_arm if auto_arm is None else bool(auto_arm)
+
+        if rec is None:
+            return False
+        try:
+            pcm = rec.stop()
+        except Exception as exc:  # noqa: BLE001
+            if not self._is_stale(sgen):
+                self._set_status("error", str(exc), source="asr")
+                self.gs.log("WARN", f"[VOICE/asr] {exc}")
+            return False
+
+        if self._is_stale(sgen):
+            return False
+        if not pcm:
+            self._set_status("rejected", "未录到有效语音", source="asr")
+            return False
+
+        sample_rate = int(getattr(rec, "sample_rate", SAMPLE_RATE))
+        self._set_status("transcribing", "语音识别中(CPU)…", source="asr")
+        threading.Thread(
+            target=self._run_asr_and_submit,
+            args=(pcm, sample_rate, sgen, use_auto_arm),
+            daemon=True,
+            name="voice-asr",
+        ).start()
+        return True
+
+    def _run_asr_and_submit(self, pcm: bytes, sample_rate: int, sgen: int, use_auto_arm: bool) -> None:
+        t0 = time.monotonic()
+        try:
+            asr = self._get_asr()
+            text = str(asr.transcribe_pcm16(pcm, sample_rate=sample_rate) or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            if self._is_stale(sgen):
+                return
+            asr_ms = (time.monotonic() - t0) * 1000.0
+            self._finish(
+                ExecutionResult(ok=False, reply=str(exc), status="error", source="asr", latency_ms=asr_ms),
+                "",
+            )
+            return
+
+        if self._is_stale(sgen):
+            return
+        asr_ms = (time.monotonic() - t0) * 1000.0
+        if not text:
+            self._set_status("rejected", "未识别到有效语音", source="asr", latency_ms=asr_ms)
+            return
+        self.gs.log("SYS", f"[VOICE/asr {asr_ms:.0f}ms] {text!r}")
+        self._run_pipeline(text, sgen, use_auto_arm)
+
     def cancel_all(self, *, zero_drive: bool = True, reason: str = "已取消语音队列") -> None:
-        """打断在途 LLM 解析与步骤执行。"""
+        """打断在途 PTT 录音、ASR 转写、LLM 解析与步骤执行。"""
         with self._lock:
             self._submit_gen += 1
-            was_busy = self._state in ("planning", "running") or self.executor.running
-        self.executor.cancel_all(zero_drive=zero_drive)
+            was_rec = self._recording
+            self._recording = False
+            rec = self._recorder
+            was_busy = (
+                was_rec
+                or self._state in ("recording", "transcribing", "planning", "running")
+                or self.executor.running
+            )
+        if rec is not None:
+            try:
+                rec.abort()
+            except Exception:  # noqa: BLE001
+                pass
+        self.executor.cancel_all(zero_drive=zero_drive and not self.dry_run)
         if was_busy:
             self._set_status("cancelled", reason, source="local")
 
@@ -758,6 +908,7 @@ class VoiceController:
 
     def execute_text(self, text: str, *, auto_arm: Optional[bool] = None) -> ExecutionResult:
         """同步执行单条文本指令（供 CLI 与单元测试直接调用）。"""
+        self.abort_ptt()
         with self._lock:
             self._submit_gen += 1
             sgen = self._submit_gen
@@ -769,6 +920,7 @@ class VoiceController:
         raw = str(text or "").strip()
         if not raw:
             return
+        self.abort_ptt()
         with self._lock:
             self._submit_gen += 1
             sgen = self._submit_gen
@@ -817,8 +969,8 @@ class VoiceController:
         if plan is not None:
             self.executor.cancel_all(zero_drive=False)
         else:
-            # 普通新指令先取消旧动作并归零
-            self.executor.cancel_all(zero_drive=True)
+            # 普通新指令先取消旧动作并归零（dry_run 模式严禁向串口/UDP 发帧）
+            self.executor.cancel_all(zero_drive=not self.dry_run)
             if self._is_stale(sgen):
                 return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source="local")
             self._set_status("planning", f"解析中：{raw}", text=raw, source="llm")
@@ -837,6 +989,19 @@ class VoiceController:
 
         # 2. 本地二次校验、室内限幅与能力防呆
         snap = self.gs.snapshot()
+        if self.dry_run and not snap.get("connected"):
+            # 未连车预演试麦时使用兼容离线快照，跑通全链路限幅与极性换算
+            snap = {
+                **snap,
+                "connected": True,
+                "uart_drive": True,
+                "telemetry": {
+                    **(snap.get("telemetry") or {}),
+                    "mode": pgen.MODE_OFFBOARD,
+                    "armed": True,
+                    "failsafe": False,
+                },
+            }
         ok, steps, err, clamped = self.validator.validate(plan, snap, raw_text=raw, auto_arm=use_auto_arm)
         if not ok:
             return self._finish(
@@ -853,8 +1018,23 @@ class VoiceController:
         if self._is_stale(sgen):
             return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
 
-        # 3. 执行已校验步骤
+        # 3. 预演模式直接返回计划（零控制帧下发）；实控模式执行已校验步骤
         preview = format_steps_reply(steps, clamped=clamped)
+        if self.dry_run:
+            return self._finish(
+                ExecutionResult(
+                    ok=True,
+                    reply=f"[预演] {preview}",
+                    status="done",
+                    source=plan.source,
+                    latency_ms=plan.latency_ms,
+                    steps=steps,
+                    executed_steps=0,
+                    clamped=clamped,
+                ),
+                raw,
+            )
+
         self._set_status("running", f"执行中：{preview}", text=raw, source=plan.source, latency_ms=plan.latency_ms)
         res = self.executor.execute_steps(
             steps,

@@ -379,8 +379,14 @@ class DashboardQtOffscreenTest(unittest.TestCase):
         self.assertEqual(sent[-1], (0, 0, True))
 
     def test_voice_submit_returns_focus_and_space_stop_cancels_voice_queue(self) -> None:
-        # 按钮全部 NoFocus，避免抢走 Space 急停焦点
-        for w in (self.win.btn_voice_toggle, self.win.btn_voice_send, self.win.btn_voice_cancel, self.win.chk_voice_auto_arm):
+        # 按钮全部 NoFocus，避免抢走 Space 急停焦点（含新增「按住说话」PTT 按钮）
+        for w in (
+            self.win.btn_voice_toggle,
+            self.win.btn_voice_send,
+            self.win.btn_voice_ptt,
+            self.win.btn_voice_cancel,
+            self.win.chk_voice_auto_arm,
+        ):
             self.assertEqual(w.focusPolicy(), Qt.NoFocus)
 
         submitted = []
@@ -429,6 +435,85 @@ class DashboardQtOffscreenTest(unittest.TestCase):
             self.assertFalse(demo_win.voice_bar.isHidden())
         finally:
             demo_win.close()
+            self._app.processEvents()
+
+    def test_voice_ptt_nofocus_space_stop_and_close_abort_recording_plus_dry_run_limits(self) -> None:
+        class _FakeRec:
+            def __init__(self) -> None:
+                self.sample_rate = 16000
+                self.max_duration_s = 10.0
+                self.started = 0
+                self.stopped = 0
+                self.aborted = 0
+
+            def start(self) -> str:
+                self.started += 1
+                return "arecord"
+
+            def stop(self) -> bytes:
+                self.stopped += 1
+                return b"\x01\x00" * 1600
+
+            def abort(self) -> None:
+                self.aborted += 1
+
+        rec = _FakeRec()
+        self.win._voice._recorder = rec
+        self.assertEqual(self.win.btn_voice_ptt.focusPolicy(), Qt.NoFocus)
+
+        # 1. 按下 PTT 开始录音，由主线程 _refresh() 从快照渲染按钮状态
+        self.win.btn_voice_ptt.pressed.emit()
+        self.win._refresh()
+        self.assertEqual(rec.started, 1)
+        self.assertTrue(self.win._voice.status_snapshot()["recording"])
+        self.assertEqual(self.win.btn_voice_ptt.text(), "松开识别…")
+        self.assertTrue(self.win.btn_voice_cancel.isEnabled())
+
+        # 2. 录音途中按 Space 急停（_on_stop）：立即中止录音，随后松开 PTT 不得触发转写
+        urgent_calls = []
+        self.win._safe = lambda fn, urgent=False: urgent_calls.append((fn, urgent))
+        self.win._on_stop()
+        self.win._refresh()
+        self.assertGreaterEqual(rec.aborted, 1)
+        self.assertFalse(self.win._voice.status_snapshot()["recording"])
+        self.assertEqual(self.win.btn_voice_ptt.text(), "按住说话")
+        self.assertEqual(len(urgent_calls), 1)
+        self.assertTrue(urgent_calls[0][1])
+
+        self.win.btn_voice_ptt.released.emit()
+        self.assertEqual(rec.stopped, 0)
+
+        # 3. 再次按下 PTT 后直接关闭窗口：closeEvent 必须中止在途录音
+        rec_close = _FakeRec()
+        dry_win = dashboard_qt.QtGroundStationWindow(
+            self.gs,
+            persist_settings=False,
+            max_throttle=30,
+            dry_run=True,
+        )
+        try:
+            dry_win._timer.stop()
+            dry_win._flush_timer.stop()
+            dry_win._cmd_stop.set()
+            dry_win._cmd_worker.join(timeout=0.5)
+            dry_win._voice._recorder = rec_close
+            self.assertTrue(dry_win._voice.dry_run)
+            self.assertIn("DRY-RUN", dry_win.windowTitle())
+            self.assertEqual(
+                (
+                    dry_win._voice.validator.limits.max_forward_throttle,
+                    dry_win._voice.validator.limits.max_reverse_throttle,
+                ),
+                (30, 20),
+            )
+            dry_win.btn_voice_ptt.pressed.emit()
+            self.assertTrue(dry_win._voice.status_snapshot()["recording"])
+            dry_win.close()
+            self._app.processEvents()
+            self.assertGreaterEqual(rec_close.aborted, 1)
+            self.assertFalse(dry_win._voice.status_snapshot()["recording"])
+        finally:
+            dry_win.close()
             self._app.processEvents()
 
 

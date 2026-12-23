@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -153,6 +153,24 @@ class VoicePlan:
     source: str = "llm"       # "fastpath" | "llm"
     latency_ms: float = 0.0
     raw_json: str = ""
+
+
+def scale_voice_limits(
+    max_throttle: Optional[int] = None,
+    *,
+    base: Optional[VoiceLimits] = None,
+) -> VoiceLimits:
+    """按比例收紧前进/倒车油门上限（如 --max-throttle 30：前进 45→30，倒车 30→20），绝不放宽默认上限。"""
+    limits = base or VoiceLimits()
+    if max_throttle is None:
+        return limits
+    cap = int(max_throttle)
+    if cap <= 0:
+        raise ValueError("max_throttle 必须为正整数")
+    fwd = min(limits.max_forward_throttle, cap)
+    ratio = fwd / float(max(1, limits.max_forward_throttle))
+    rev = max(1, min(limits.max_reverse_throttle, int(round(limits.max_reverse_throttle * ratio))))
+    return replace(limits, max_forward_throttle=fwd, max_reverse_throttle=rev)
 
 
 def default_gimbal_center(fw_caps: Optional[int]) -> Tuple[int, int]:

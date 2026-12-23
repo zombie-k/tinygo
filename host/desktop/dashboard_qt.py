@@ -44,6 +44,7 @@ from client import parse_endpoint  # noqa: E402
 from ground_station import GroundStation  # noqa: E402
 from voice.executor import VoiceController  # noqa: E402
 from voice.planner import OllamaPlanner  # noqa: E402
+from voice.schema import scale_voice_limits  # noqa: E402
 
 
 from ui.qt_compat import (  # noqa: E402
@@ -73,13 +74,19 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         ollama_model: str = "qwen2.5:3b",
         ollama_url: str = "http://127.0.0.1:11434",
         voice_timeout: float = 15.0,
+        asr_model_dir: str = "",
+        max_throttle: Optional[int] = None,
+        dry_run: bool = False,
     ) -> None:
         super().__init__()
         self.gs = gs
         self._voice = voice_controller or VoiceController(
             gs,
             OllamaPlanner(model=ollama_model, base_url=ollama_url, timeout_s=voice_timeout),
+            limits=scale_voice_limits(max_throttle),
             auto_arm=False,
+            dry_run=dry_run,
+            asr_model_dir=asr_model_dir or None,
         )
         self._persist_settings = bool(persist_settings)
         self._settings = settings
@@ -100,7 +107,10 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             except Exception:  # noqa: BLE001
                 saved_port = ""
         self._last_saved_port = saved_port
-        self.setWindowTitle(f"TinyGo STM32 上位机 · {QT_BINDING}")
+        title = f"TinyGo STM32 上位机 · {QT_BINDING}"
+        if self._voice.dry_run:
+            title += " · [预演 DRY-RUN]"
+        self.setWindowTitle(title)
         self.resize(1360, 840)
         self.setMinimumSize(1024, 680)
         self.setStyleSheet(DARK_QSS)
@@ -325,9 +335,16 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             "发送", self._on_voice_submit, "btnPrimary",
             "提交指令至本地 0ms 安全快通道 / Ollama 模型解析并执行", no_focus=True,
         )
+        self.btn_voice_ptt = QtWidgets.QPushButton("按住说话")
+        self.btn_voice_ptt.setFocusPolicy(NoFocus)
+        self.btn_voice_ptt.setToolTip(
+            "按住开始本地 CPU 麦克风录音（最长 10s），松开后后台转写并执行；按 Space 急停立即中止录音"
+        )
+        self.btn_voice_ptt.pressed.connect(self._on_voice_ptt_press)
+        self.btn_voice_ptt.released.connect(self._on_voice_ptt_release)
         self.btn_voice_cancel = self._make_btn(
             "取消", self._on_voice_cancel, "",
-            "立即取消在途指令解析或动作队列", no_focus=True,
+            "立即取消在途录音、识别、解析或动作队列", no_focus=True,
         )
         self.btn_voice_cancel.setEnabled(False)
         self.chk_voice_auto_arm = QtWidgets.QCheckBox("自动武装")
@@ -335,11 +352,12 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.chk_voice_auto_arm.setChecked(self._voice.auto_arm)
         self.chk_voice_auto_arm.setToolTip("勾选后收到移动指令且未武装时自动执行 Offboard+Arm（默认关闭以防误动）")
         self.chk_voice_auto_arm.toggled.connect(self._voice.set_auto_arm)
-        self.lbl_voice_status = QtWidgets.QLabel("就绪")
+        self.lbl_voice_status = QtWidgets.QLabel("预演就绪" if self._voice.dry_run else "就绪")
         self.lbl_voice_status.setStyleSheet("color: #94a3b8; font-size: 12px;")
         self.lbl_voice_status.setMinimumWidth(220)
         vb.addWidget(self.ed_voice, 3)
         vb.addWidget(self.btn_voice_send)
+        vb.addWidget(self.btn_voice_ptt)
         vb.addWidget(self.btn_voice_cancel)
         vb.addWidget(self.chk_voice_auto_arm)
         vb.addWidget(self.lbl_voice_status, 2)
@@ -427,6 +445,18 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             return
         self.ed_voice.clear()
         self._voice.submit_text(text)
+
+    def _on_voice_ptt_press(self) -> None:
+        if self.ed_voice.hasFocus():
+            self.ed_voice.clearFocus()
+            if self.pad.isVisible():
+                self.pad.setFocus()
+            else:
+                self.setFocus()
+        self._voice.start_ptt()
+
+    def _on_voice_ptt_release(self) -> None:
+        self._voice.stop_ptt_and_submit()
 
     def _on_voice_cancel(self) -> None:
         self._voice.cancel_all()
@@ -1082,6 +1112,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.lbl_voice_status.setText(f"{vs['reply']}{ms_tag}")
             v_color = {
                 "done": "#6ee7b7",
+                "recording": "#f87171",
+                "transcribing": "#60a5fa",
                 "planning": "#93c5fd",
                 "running": "#38bdf8",
                 "rejected": "#fcd34d",
@@ -1092,6 +1124,19 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.lbl_voice_status.setStyleSheet(f"color: {v_color}; font-size: 12px;")
             self.lbl_voice_status.setToolTip(f"{vs['text']} -> {vs['reply']}" if vs["text"] else vs["reply"])
             self.btn_voice_cancel.setEnabled(bool(vs["running"]))
+            if vs.get("recording"):
+                self.btn_voice_ptt.setText("松开识别…")
+                self.btn_voice_ptt.setStyleSheet(
+                    "background-color: #b91c1c; color: #ffffff; border: 1px solid #f87171; font-weight: 700;"
+                )
+            elif st_key == "transcribing":
+                self.btn_voice_ptt.setText("识别中…")
+                self.btn_voice_ptt.setStyleSheet(
+                    "background-color: #1d4ed8; color: #ffffff; border: 1px solid #60a5fa;"
+                )
+            else:
+                self.btn_voice_ptt.setText("按住说话")
+                self.btn_voice_ptt.setStyleSheet("")
 
         # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
         flt = self.cmb_log.currentText()
@@ -1139,8 +1184,17 @@ def main() -> None:
     ap.add_argument("--model", default="qwen2.5:3b", help="Ollama 模型名（默认 qwen2.5:3b）")
     ap.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama 服务地址")
     ap.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数（默认 15s）")
+    ap.add_argument("--asr-model-dir", default="", help="本地 CPU SenseVoice 模型目录（覆盖 CAR_ASR_MODEL_DIR）")
+    ap.add_argument("--max-throttle", type=int, default=None, help="按比例收紧语音前进/倒车油门上限（如落地首测 --max-throttle 30）")
+    ap.add_argument("--dry-run", action="store_true", help="语音预演模式：仅跑 ASR/Fast-Path/Ollama/校验，不下发控制帧")
     ap.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama KV 缓存后台预热")
     args = ap.parse_args()
+
+    try:
+        scale_voice_limits(args.max_throttle)
+    except ValueError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        sys.exit(2)
 
     gs = GroundStation()
     initial_port = args.port
@@ -1165,6 +1219,9 @@ def main() -> None:
         ollama_model=args.model,
         ollama_url=args.ollama_url,
         voice_timeout=args.voice_timeout,
+        asr_model_dir=args.asr_model_dir,
+        max_throttle=args.max_throttle,
+        dry_run=args.dry_run,
     )
     if not args.no_warmup:
         win._voice.start_warmup()

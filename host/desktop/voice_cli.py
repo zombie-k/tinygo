@@ -20,10 +20,11 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from ground_station import GroundStation  # noqa: E402
+from voice.asr import ASRError, LocalASR, PTTRecorder  # noqa: E402
 from voice.demo_client import DemoCarClient  # noqa: E402
 from voice.executor import VoiceController  # noqa: E402
 from voice.planner import OllamaPlanner  # noqa: E402
-from voice.schema import VoiceLimits  # noqa: E402
+from voice.schema import VoiceLimits, scale_voice_limits  # noqa: E402
 
 
 def _wait_telemetry(gs: GroundStation, timeout_s: float = 1.5) -> None:
@@ -61,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama 地址（默认 http://127.0.0.1:11434）")
     ap.add_argument("--timeout", type=float, default=15.0, help="Ollama 请求超时秒数（默认 15s）")
     ap.add_argument("--auto-arm", action="store_true", help="收到移动指令时若未武装则自动 Offboard+Arm（默认关闭）")
+    ap.add_argument("--mic", action="store_true", help="启用本地 CPU 麦克风 PTT（回车开始/回车结束录音并识别）")
+    ap.add_argument("--asr-model-dir", default="", help="SenseVoice 模型目录（覆盖 CAR_ASR_MODEL_DIR 与默认缓存）")
+    ap.add_argument("--max-throttle", type=int, default=None, help="按比例收紧前进/倒车油门上限（例如落地首测 --max-throttle 30）")
+    ap.add_argument("--dry-run", action="store_true", help="预演模式：仅跑 ASR/Fast-Path/Ollama/校验并打印计划，不下发控制帧")
     ap.add_argument("--max-forward", type=int, default=45, help="最大前进油门上限（默认 45）")
     ap.add_argument("--max-reverse", type=int, default=30, help="最大后退油门上限（默认 30）")
     ap.add_argument("--max-turn", type=int, default=80, help="最大转向幅值上限（默认 80）")
@@ -69,10 +74,57 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _record_and_transcribe(recorder: PTTRecorder, asr: LocalASR) -> Optional[str]:
+    """终端 PTT：开始录音 -> 等待回车结束 -> 本地 CPU 转写。"""
+    try:
+        backend = recorder.start()
+    except ASRError as exc:
+        print(f"  [ASR ERR] {exc}")
+        return None
+    print(f"  [REC/{backend}] 录音中（最长 {recorder.max_duration_s:g}s），按回车结束说话…")
+    try:
+        input()
+    except (EOFError, KeyboardInterrupt):
+        recorder.abort()
+        print()
+        return None
+    try:
+        pcm = recorder.stop()
+    except ASRError as exc:
+        print(f"  [ASR ERR] {exc}")
+        return None
+    if not pcm:
+        print("  [ASR] 未录到有效音频")
+        return None
+    t0 = time.monotonic()
+    try:
+        text = asr.transcribe_pcm16(pcm, sample_rate=recorder.sample_rate)
+    except ASRError as exc:
+        print(f"  [ASR ERR] {exc}")
+        return None
+    asr_ms = (time.monotonic() - t0) * 1000.0
+    if not text:
+        print(f"  [ASR {asr_ms:.0f}ms] 未识别到有效语音")
+        return None
+    print(f"  [ASR {asr_ms:.0f}ms] {text}")
+    return text
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.demo and not args.port:
-        print("错误：请指定 --demo 或 --port <串口/udp://端点>", file=sys.stderr)
+    if not args.demo and not args.port and not args.dry_run:
+        print("错误：请指定 --demo、--port <串口/udp://端点> 或 --dry-run", file=sys.stderr)
+        return 2
+
+    base_limits = VoiceLimits(
+        max_forward_throttle=args.max_forward,
+        max_reverse_throttle=args.max_reverse,
+        max_turn=args.max_turn,
+    )
+    try:
+        limits = scale_voice_limits(args.max_throttle, base=base_limits)
+    except ValueError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
         return 2
 
     gs = GroundStation()
@@ -80,19 +132,29 @@ def main(argv: list[str] | None = None) -> int:
         gs.client = DemoCarClient(car=args.demo_car, with_vision=True)
         gs.connect_serial(f"demo://{args.demo_car}", args.baud)
         _wait_telemetry(gs)
-    else:
+    elif args.port:
         gs.connect_serial(args.port, args.baud)
         _wait_telemetry(gs, timeout_s=2.0)
 
     planner = OllamaPlanner(model=args.model, base_url=args.ollama_url, timeout_s=args.timeout)
-    limits = VoiceLimits(
-        max_forward_throttle=args.max_forward,
-        max_reverse_throttle=args.max_reverse,
-        max_turn=args.max_turn,
+    recorder = PTTRecorder() if args.mic else None
+    asr = LocalASR(model_dir=args.asr_model_dir or None) if args.mic else None
+    ctrl = VoiceController(
+        gs,
+        planner,
+        limits=limits,
+        auto_arm=args.auto_arm,
+        dry_run=args.dry_run,
+        asr=asr,
+        recorder=recorder,
+        asr_model_dir=args.asr_model_dir or None,
     )
-    ctrl = VoiceController(gs, planner, limits=limits, auto_arm=args.auto_arm)
 
     try:
+        if asr is not None:
+            ok_asr, asr_msg = asr.availability()
+            print(f"[{'ASR' if ok_asr else 'WARN'}] {asr_msg}")
+
         if not args.no_warmup:
             try:
                 ms = planner.warmup()
@@ -111,31 +173,46 @@ def main(argv: list[str] | None = None) -> int:
                     f"  [{'OK' if res.ok else res.status.upper()}] ({res.source} llm={res.latency_ms:.0f}ms total={wall_ms:.0f}ms) "
                     f"{res.reply} | steps={res.steps}"
                 )
-                # 等待 150ms 让 10Hz 遥测与 200°/s 云台斜坡刷新后再打印状态
-                time.sleep(0.15)
-                _print_state(gs)
+                if not args.dry_run and gs.snapshot().get("connected"):
+                    # 等待 150ms 让 10Hz 遥测与 200°/s 云台斜坡刷新后再打印状态
+                    time.sleep(0.15)
+                    _print_state(gs)
                 if res.status == "error":
                     rc = 1
             return rc
 
+        mode_tag = " [DRY-RUN 预演]" if args.dry_run else ""
+        mic_hint = "直接回车开始/结束录音；也可" if args.mic else ""
         print(
-            f"TinyGo 语音控车 CLI 已就绪 | endpoint={gs.port} model={args.model} auto_arm={args.auto_arm}\n"
-            "输入中文指令回车执行；输入 :state 查看状态，:arm 手动武装，:quit 退出。"
+            f"TinyGo 语音控车 CLI 已就绪{mode_tag} | endpoint={gs.port or 'offline'} "
+            f"model={args.model} auto_arm={args.auto_arm} "
+            f"limits=(fwd<={limits.max_forward_throttle}, rev<={limits.max_reverse_throttle}, turn<={limits.max_turn})\n"
+            f"{mic_hint}输入中文指令回车执行；输入 :state 查看状态，:arm 手动武装，:quit 退出。"
         )
+        prompt = "car[mic]> " if args.mic else "car> "
         while True:
             try:
-                line = input("car> ").strip()
+                line = input(prompt).strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
             if not line:
-                continue
+                if recorder is not None and asr is not None:
+                    spoken = _record_and_transcribe(recorder, asr)
+                    if not spoken:
+                        continue
+                    line = spoken
+                else:
+                    continue
             if line in (":q", ":quit", "exit"):
                 break
             if line == ":state":
                 _print_state(gs)
                 continue
             if line == ":arm":
+                if args.dry_run:
+                    print("  [DRY-RUN] 预演模式禁止下发武装帧")
+                    continue
                 ok = gs.enter_link_and_arm()
                 print(f"  [ARM] {'OK' if ok else 'FAILED'}")
                 time.sleep(0.15)
@@ -146,9 +223,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"  [{'OK' if res.ok else res.status.upper()}] ({res.source} {res.latency_ms:.0f}ms) "
                 f"{res.reply} | steps={res.steps}"
             )
-            time.sleep(0.12)
-            _print_state(gs)
+            if not args.dry_run and gs.snapshot().get("connected"):
+                time.sleep(0.12)
+                _print_state(gs)
     finally:
+        if recorder is not None:
+            recorder.abort()
         ctrl.cancel_all()
         gs.close()
     return 0
