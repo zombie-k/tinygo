@@ -81,6 +81,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="TinyGo 原生 Qt 桌面上位机（支持串口直连与树莓派 UDP）")
     parser.add_argument("--port", default="", help="端点：/dev/ttyUSB0、/dev/rfcomm0 或 udp://<树莓派IP>:9000")
     parser.add_argument("--baud", type=int, default=115200, help="串口波特率（默认 115200）")
+    parser.add_argument("--demo", action="store_true", help="使用内置 DemoCarClient 离线仿真（零硬件联调）")
+    parser.add_argument("--demo-car", choices=("akeman", "arcade"), default="akeman", help="仿真车型（默认 akeman）")
+    parser.add_argument("--model", default="qwen2.5:3b", help="Ollama 模型名（默认 qwen2.5:3b）")
+    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama 服务地址")
+    parser.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数")
+    parser.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama 后台预热")
     parser.add_argument("--list-ports", action="store_true", help="列出串口后退出")
     parser.add_argument("--self-test", action="store_true", help="运行协议自检后退出")
     args = parser.parse_args()
@@ -98,10 +104,20 @@ def main() -> int:
     import dashboard_qt
 
     sys.argv = [sys.argv[0]]
-    if args.port:
+    if args.demo:
+        sys.argv.extend(["--demo", "--demo-car", args.demo_car])
+    elif args.port:
         sys.argv.extend(["--port", args.port])
     if args.baud != 115200:
         sys.argv.extend(["--baud", str(args.baud)])
+    if args.model != "qwen2.5:3b":
+        sys.argv.extend(["--model", args.model])
+    if args.ollama_url != "http://127.0.0.1:11434":
+        sys.argv.extend(["--ollama-url", args.ollama_url])
+    if args.voice_timeout != 15.0:
+        sys.argv.extend(["--voice-timeout", str(args.voice_timeout)])
+    if args.no_warmup:
+        sys.argv.append("--no-warmup")
     dashboard_qt.main()
     return 0
 

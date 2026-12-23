@@ -341,6 +341,96 @@ class DashboardQtOffscreenTest(unittest.TestCase):
         queued[0]()
         self.assertEqual(calls, [{"vision_mode": "track"}])
 
+    def test_voice_input_does_not_hijack_wasd_and_key_release_still_zeros(self) -> None:
+        sent = []
+        self.win._apply_drive = lambda trn, thr, immediate=False: sent.append((trn, thr, immediate))
+        self.win.isActiveWindow = lambda: True
+
+        # 1. 焦点在语音输入框时，按 W 不应触发 WASD 驾驶
+        self.win.ed_voice.setFocus()
+        self._app.processEvents()
+        orig_focus = QtWidgets.QApplication.focusWidget
+        QtWidgets.QApplication.focusWidget = staticmethod(lambda: self.win.ed_voice)
+        try:
+            ev_press = QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_W"], Qt.NoModifier)
+            handled = self.win.eventFilter(self.win.ed_voice, ev_press)
+        finally:
+            QtWidgets.QApplication.focusWidget = orig_focus
+        self.assertFalse(handled)
+        self.assertEqual(self.win._keys, set())
+        self.assertEqual(sent, [])
+
+        # 2. 已按住 W 时若焦点切入语音输入框，必须清键归零；松开 W 亦被捕获归零
+        self.win._keys.add("fwd")
+        self.win._on_focus_changed(self.win.pad, self.win.ed_voice)
+        self.assertEqual(self.win._keys, set())
+        self.assertEqual(sent[-1], (0, 0, True))
+
+        sent.clear()
+        self.win._keys.add("fwd")
+        QtWidgets.QApplication.focusWidget = staticmethod(lambda: self.win.ed_voice)
+        try:
+            ev_rel = QtGui.QKeyEvent(EV_KEY_RELEASE, KEY["Key_W"], Qt.NoModifier)
+            handled_rel = self.win.eventFilter(self.win.ed_voice, ev_rel)
+        finally:
+            QtWidgets.QApplication.focusWidget = orig_focus
+        self.assertTrue(handled_rel)
+        self.assertEqual(self.win._keys, set())
+        self.assertEqual(sent[-1], (0, 0, True))
+
+    def test_voice_submit_returns_focus_and_space_stop_cancels_voice_queue(self) -> None:
+        # 按钮全部 NoFocus，避免抢走 Space 急停焦点
+        for w in (self.win.btn_voice_toggle, self.win.btn_voice_send, self.win.btn_voice_cancel, self.win.chk_voice_auto_arm):
+            self.assertEqual(w.focusPolicy(), Qt.NoFocus)
+
+        submitted = []
+        cancelled = []
+        self.win._voice.submit_text = lambda text: submitted.append(text)
+        self.win._voice.cancel_all = lambda **kw: cancelled.append(kw)
+
+        self.win.ed_voice.setFocus()
+        self.win.ed_voice.setText("声呐看左边")
+        self.win._on_voice_submit()
+        self.assertEqual(submitted, ["声呐看左边"])
+        self.assertEqual(self.win.ed_voice.text(), "")
+        self.assertFalse(self.win.ed_voice.hasFocus())
+
+        # Space 急停同步取消语音队列并触发 emergency_stop
+        urgent_calls = []
+        self.win._safe = lambda fn, urgent=False: urgent_calls.append((fn, urgent))
+        self.win._on_stop()
+        self.assertEqual(len(cancelled), 1)
+        self.assertEqual(len(urgent_calls), 1)
+        self.assertTrue(urgent_calls[0][1])
+
+    def test_voice_status_renders_from_threadsafe_snapshot_and_demo_starts_cleanly(self) -> None:
+        self.win._voice._set_status("done", "声呐→180°", text="声呐看左边", source="llm", latency_ms=1320.0)
+        self.win._refresh()
+        self.assertIn("声呐→180°", self.win.lbl_voice_status.text())
+        self.assertIn("1320ms", self.win.lbl_voice_status.text())
+        self.assertFalse(self.win.btn_voice_cancel.isEnabled())
+
+        # 验证 DemoCarClient 离线挂载到 Qt 窗口零音频依赖正常启动与刷新
+        from voice.demo_client import DemoCarClient
+
+        demo_gs = GroundStation()
+        demo_gs.client = DemoCarClient(car="akeman", with_vision=True)
+        demo_gs.connect_serial("demo://akeman", 115200)
+        demo_win = dashboard_qt.QtGroundStationWindow(demo_gs, initial_port="demo://akeman", persist_settings=False)
+        try:
+            demo_win._timer.stop()
+            demo_win._flush_timer.stop()
+            demo_win._refresh()
+            self.assertFalse(demo_win.voice_bar.isHidden())
+            self.assertFalse(demo_win.chk_voice_auto_arm.isChecked())
+            demo_win.btn_voice_toggle.click()
+            self.assertTrue(demo_win.voice_bar.isHidden())
+            demo_win.btn_voice_toggle.click()
+            self.assertFalse(demo_win.voice_bar.isHidden())
+        finally:
+            demo_win.close()
+            self._app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

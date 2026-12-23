@@ -42,6 +42,8 @@ from typing import Callable, Dict, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from client import parse_endpoint  # noqa: E402
 from ground_station import GroundStation  # noqa: E402
+from voice.executor import VoiceController  # noqa: E402
+from voice.planner import OllamaPlanner  # noqa: E402
 
 
 from ui.qt_compat import (  # noqa: E402
@@ -67,9 +69,18 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         *,
         persist_settings: bool = True,
         settings=None,
+        voice_controller: Optional[VoiceController] = None,
+        ollama_model: str = "qwen2.5:3b",
+        ollama_url: str = "http://127.0.0.1:11434",
+        voice_timeout: float = 15.0,
     ) -> None:
         super().__init__()
         self.gs = gs
+        self._voice = voice_controller or VoiceController(
+            gs,
+            OllamaPlanner(model=ollama_model, base_url=ollama_url, timeout_s=voice_timeout),
+            auto_arm=False,
+        )
         self._persist_settings = bool(persist_settings)
         self._settings = settings
         if self._settings is None and self._persist_settings:
@@ -113,6 +124,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._left_view = "chassis"                        # 左栏当前视图："fpv" | "chassis" | "split"
         self._last_has_video: Optional[bool] = None        # 边沿触发左栏自动切换的上一状态
         self._vision_owned = False                         # 当前是否处于 OwnerVision/TRACK 锁态
+        self._last_voice_seq = -1                          # 已渲染到语音指令条的最新状态序号
 
         self._build_ui(initial_port, initial_baud)
         self.pad.setFocus()  # 启动时不要把焦点留在可编辑串口框里，否则键盘驾驶被屏蔽
@@ -290,6 +302,51 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         perm_row.addWidget(self.btn_takeover_pc)
         root.addLayout(perm_row)
 
+        # ---- 轻量可折叠语音/文本指令条（输入框受 eventFilter 保护不劫持 WASD；按钮全部 NoFocus 不抢 Space 急停）
+        voice_row = QtWidgets.QHBoxLayout()
+        voice_row.setSpacing(6)
+        self.btn_voice_toggle = self._make_btn(
+            "指令条 ▾", self._on_toggle_voice_bar,
+            tip="展开或折叠语音/文本控车指令条", no_focus=True,
+        )
+        self.btn_voice_toggle.setCheckable(True)
+        self.btn_voice_toggle.setChecked(True)
+        self.btn_voice_toggle.setFixedWidth(74)
+        self.voice_bar = QtWidgets.QWidget()
+        vb = QtWidgets.QHBoxLayout(self.voice_bar)
+        vb.setContentsMargins(0, 0, 0, 0)
+        vb.setSpacing(6)
+        self.ed_voice = QtWidgets.QLineEdit()
+        self.ed_voice.setPlaceholderText(
+            "输入中文控车指令（如：慢慢往前走两秒、云台抬头20度、声呐看左边；回车发送，Esc 退焦点）"
+        )
+        self.ed_voice.returnPressed.connect(self._on_voice_submit)
+        self.btn_voice_send = self._make_btn(
+            "发送", self._on_voice_submit, "btnPrimary",
+            "提交指令至本地 0ms 安全快通道 / Ollama 模型解析并执行", no_focus=True,
+        )
+        self.btn_voice_cancel = self._make_btn(
+            "取消", self._on_voice_cancel, "",
+            "立即取消在途指令解析或动作队列", no_focus=True,
+        )
+        self.btn_voice_cancel.setEnabled(False)
+        self.chk_voice_auto_arm = QtWidgets.QCheckBox("自动武装")
+        self.chk_voice_auto_arm.setFocusPolicy(NoFocus)
+        self.chk_voice_auto_arm.setChecked(self._voice.auto_arm)
+        self.chk_voice_auto_arm.setToolTip("勾选后收到移动指令且未武装时自动执行 Offboard+Arm（默认关闭以防误动）")
+        self.chk_voice_auto_arm.toggled.connect(self._voice.set_auto_arm)
+        self.lbl_voice_status = QtWidgets.QLabel("就绪")
+        self.lbl_voice_status.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        self.lbl_voice_status.setMinimumWidth(220)
+        vb.addWidget(self.ed_voice, 3)
+        vb.addWidget(self.btn_voice_send)
+        vb.addWidget(self.btn_voice_cancel)
+        vb.addWidget(self.chk_voice_auto_arm)
+        vb.addWidget(self.lbl_voice_status, 2)
+        voice_row.addWidget(self.btn_voice_toggle)
+        voice_row.addWidget(self.voice_bar, 1)
+        root.addLayout(voice_row)
+
         # ---- 主体：左自适应主视口（可折叠 54%）+ 右 4-Tab 驾驶舱（46%）
         self.main_split = QtWidgets.QSplitter(Horizontal)
         root.addWidget(self.main_split, 1)
@@ -351,6 +408,28 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self._reset_drive_ui()
             self._pending.pop("gimbal", None)
         self._safe(lambda m=mode_key: self.gs.set_agent_vision(vision_mode=m))
+
+    def _on_toggle_voice_bar(self, checked: bool) -> None:
+        self.voice_bar.setVisible(bool(checked))
+        self.btn_voice_toggle.setText("指令条 ▾" if checked else "指令条 ▸")
+        if not checked and self.ed_voice.hasFocus():
+            self.ed_voice.clearFocus()
+            self.pad.setFocus()
+
+    def _on_voice_submit(self) -> None:
+        text = self.ed_voice.text().strip()
+        self.ed_voice.clearFocus()
+        if self.pad.isVisible():
+            self.pad.setFocus()
+        else:
+            self.setFocus()  # 回车后立即归还焦点，确保任意 Tab 下 Space 急停随时生效
+        if not text:
+            return
+        self.ed_voice.clear()
+        self._voice.submit_text(text)
+
+    def _on_voice_cancel(self) -> None:
+        self._voice.cancel_all()
 
     # ------------------------------------------------------------------ Tab 1：驾驶与执行器
     # ------------------------------------------------------------------ 发送调度
@@ -565,6 +644,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             threading.Thread(target=_do_connect, daemon=True, name="qt-connect").start()
 
     def _on_disconnect(self) -> None:
+        self._voice.cancel_all(zero_drive=False, reason="断开连接已取消语音队列")
         self._reset_drive_ui()
         self._drain_cmd_queue()
         self._reset_session_ui_cache()
@@ -588,6 +668,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.lbl_out.setText("下发：T:+0 / S:+0")
 
     def _on_stop(self) -> None:
+        self._voice.cancel_all(zero_drive=False, reason="急停已取消语音队列")
         self._reset_drive_ui()
         self._safe(self.gs.emergency_stop, urgent=True)
 
@@ -992,6 +1073,26 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 BANNER_STYLES["off"],
             )
 
+        # ---- 语音/文本指令条状态刷新（仅在主线程读取线程安全快照）
+        vs = self._voice.status_snapshot()
+        if vs["seq"] != self._last_voice_seq:
+            self._last_voice_seq = vs["seq"]
+            st_key = vs["state"]
+            ms_tag = f" ({vs['latency_ms']:.0f}ms)" if vs["latency_ms"] > 0 else (" (0ms)" if vs["source"] == "fastpath" else "")
+            self.lbl_voice_status.setText(f"{vs['reply']}{ms_tag}")
+            v_color = {
+                "done": "#6ee7b7",
+                "planning": "#93c5fd",
+                "running": "#38bdf8",
+                "rejected": "#fcd34d",
+                "aborted": "#fcd34d",
+                "cancelled": "#fcd34d",
+                "error": "#fca5a5",
+            }.get(st_key, "#94a3b8")
+            self.lbl_voice_status.setStyleSheet(f"color: {v_color}; font-size: 12px;")
+            self.lbl_voice_status.setToolTip(f"{vs['text']} -> {vs['reply']}" if vs["text"] else vs["reply"])
+            self.btn_voice_cancel.setEnabled(bool(vs["running"]))
+
         # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
         flt = self.cmb_log.currentText()
         seq = snap.get("log_seq", 0)
@@ -1007,6 +1108,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 sb.setValue(sb.maximum())
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._voice.cancel_all(zero_drive=False)
         self._timer.stop()
         self._flush_timer.stop()
         self._drain_cmd_queue()
@@ -1032,10 +1134,23 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="TinyGo STM32 原生 Qt 桌面上位机")
     ap.add_argument("--port", default="", help="启动即连接端点（串口如 /dev/rfcomm0，或树莓派中继如 udp://192.168.1.50:9000）")
     ap.add_argument("--baud", type=int, default=115200, help="波特率")
+    ap.add_argument("--demo", action="store_true", help="使用内置 DemoCarClient 离线仿真（零硬件联调）")
+    ap.add_argument("--demo-car", choices=("akeman", "arcade"), default="akeman", help="仿真车型（默认 akeman）")
+    ap.add_argument("--model", default="qwen2.5:3b", help="Ollama 模型名（默认 qwen2.5:3b）")
+    ap.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama 服务地址")
+    ap.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数（默认 15s）")
+    ap.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama KV 缓存后台预热")
     args = ap.parse_args()
 
     gs = GroundStation()
-    if args.port:
+    initial_port = args.port
+    if args.demo:
+        from voice.demo_client import DemoCarClient
+
+        gs.client = DemoCarClient(car=args.demo_car, with_vision=True)
+        initial_port = f"demo://{args.demo_car}"
+        gs.connect_serial(initial_port, args.baud)
+    elif args.port:
         try:
             gs.connect_serial(args.port, args.baud)
         except Exception as exc:  # noqa: BLE001
@@ -1044,10 +1159,15 @@ def main() -> None:
     app = QtWidgets.QApplication(sys.argv)
     win = QtGroundStationWindow(
         gs,
-        initial_port=args.port,
+        initial_port=initial_port,
         initial_baud=args.baud,
-        persist_settings=True,
+        persist_settings=not args.demo,
+        ollama_model=args.model,
+        ollama_url=args.ollama_url,
+        voice_timeout=args.voice_timeout,
     )
+    if not args.no_warmup:
+        win._voice.start_warmup()
     win.show()
     sys.exit(app.exec())
 

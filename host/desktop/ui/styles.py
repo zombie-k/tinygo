@@ -81,10 +81,11 @@ QPushButton#btnArm { background-color: #15803d; border-color: #22c55e; font-weig
 QPushButton#btnArm:hover { background-color: #16a34a; }
 QPushButton#btnTeal { background-color: #0f766e; border-color: #14b8a6; font-weight: 600; }
 QPushButton#btnTeal:hover { background-color: #0d9488; }
-QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
+QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QLineEdit {
     background-color: #0b1018; color: #f8fafc; border: 1px solid #334155;
     border-radius: 6px; padding: 3px 7px;
 }
+QLineEdit:focus { border-color: #38bdf8; }
 QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
     background-color: #0f172a; color: #475569; border-color: #1e293b;
 }
