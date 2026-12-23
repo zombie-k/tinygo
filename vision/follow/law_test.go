@@ -17,25 +17,29 @@ func TestTracker(t *testing.T) {
 
 	t.Run("center far", func(t *testing.T) {
 		got := NewTracker(p).Update(time.Unix(0, 0), []Box{boxAt(320, farH, 0.9)})
-		if got.Throttle != 25 || got.Turn != 0 || !got.Seen {
+		if got.Throttle != p.MaxThrottle || got.Turn != 0 || !got.Seen {
 			t.Fatalf("%+v", got)
 		}
 	})
 	t.Run("center near", func(t *testing.T) {
-		got := NewTracker(p).Update(time.Unix(0, 0), []Box{boxAt(320, 0.55*480, 0.9)})
+		// 物理距离 <= StopDistMM(1150mm)：近距贴满画幅宽 360px（约 1.0m）必须停稳
+		near := Box{X: 320 - 180, Y: 0, W: 360, H: 480, Score: 0.9}
+		got := NewTracker(p).Update(time.Unix(0, 0), []Box{near})
 		if got.Throttle != 0 || got.Turn != 0 || !got.Seen {
 			t.Fatalf("%+v", got)
 		}
 	})
-	t.Run("mid height", func(t *testing.T) {
-		got := NewTracker(p).Update(time.Unix(0, 0), []Box{boxAt(320, 0.365*480, 0.9)})
-		if got.Throttle != 13 || got.Turn != 0 || !got.Seen {
+	t.Run("mid distance", func(t *testing.T) {
+		// 中距 1.8m（裁切宽约 202px）落在 StopDistMM..CruiseDistMM 区间，输出中段油门
+		mid := Box{X: 320 - 101, Y: 0, W: 202, H: 480, Score: 0.9}
+		got := NewTracker(p).Update(time.Unix(0, 0), []Box{mid})
+		if got.Throttle <= p.MinMoveThrottle || got.Throttle >= p.MaxThrottle || got.Turn != 0 || !got.Seen {
 			t.Fatalf("%+v", got)
 		}
 	})
 	t.Run("right", func(t *testing.T) {
 		got := NewTracker(p).Update(time.Unix(0, 0), []Box{boxAt(384, farH, 0.9)})
-		if got.Throttle != 25 || got.Turn != 14 {
+		if got.Throttle != p.MaxThrottle || got.Turn != 14 {
 			t.Fatalf("%+v", got)
 		}
 	})
@@ -46,8 +50,9 @@ func TestTracker(t *testing.T) {
 		}
 	})
 	t.Run("edge", func(t *testing.T) {
+		// cx=640 裁剪后 err=+0.97 -> TurnGain(70)*0.97 ≈ 68（行进态受 MaxTurn=90 限幅）
 		got := NewTracker(p).Update(time.Unix(0, 0), []Box{boxAt(640, farH, 0.9)})
-		if got.Turn != 55 {
+		if got.Turn <= 60 || got.Turn > p.MaxTurn {
 			t.Fatalf("%+v", got)
 		}
 	})
@@ -59,7 +64,7 @@ func TestTracker(t *testing.T) {
 	})
 	t.Run("area beats height", func(t *testing.T) {
 		tall := Box{X: 0, Y: 0, W: 100, H: 200, Score: 0.9}
-		wide := Box{X: 220, Y: 0, W: 200, H: 150, Score: 0.5}
+		wide := Box{X: 220, Y: 0, W: 200, H: 150, Score: 0.9}
 		got := NewTracker(p).Update(time.Unix(0, 0), []Box{tall, wide})
 		if got.Turn != 0 {
 			t.Fatalf("followed the taller box: %+v", got)
@@ -67,7 +72,7 @@ func TestTracker(t *testing.T) {
 	})
 	t.Run("same area closer", func(t *testing.T) {
 		far := Box{X: 50, Y: 0, W: 100, H: 100, Score: 0.9}
-		near := Box{X: 270, Y: 0, W: 100, H: 100, Score: 0.5}
+		near := Box{X: 270, Y: 0, W: 100, H: 100, Score: 0.9}
 		got := NewTracker(p).Update(time.Unix(0, 0), []Box{far, near})
 		if got.Turn != 0 {
 			t.Fatalf("%+v", got)
@@ -87,27 +92,29 @@ func TestTracker(t *testing.T) {
 	})
 	t.Run("throttle non-negative", func(t *testing.T) {
 		got := NewTracker(p).Update(time.Unix(0, 0), []Box{boxAt(100, farH, 0.9)})
-		if got.Throttle < 0 || got.Throttle > 25 || got.Turn < -55 || got.Turn > 55 {
+		if got.Throttle < 0 || got.Throttle > p.MaxThrottle || got.Turn < -p.MaxTurn || got.Turn > p.MaxTurn {
 			t.Fatalf("%+v", got)
 		}
 	})
 	t.Run("lost boundary", func(t *testing.T) {
-		tr := NewTracker(p)
+		pHold := p
+		pHold.ReacquireDuration = 0 // 测试 LostAfter(500ms) + PitchHold(500ms) 边界
+		tr := NewTracker(pHold)
 		t0 := time.Unix(0, 0)
 		first := tr.Update(t0, []Box{boxAt(320, farH, 0.9)})
-		got := tr.Update(t0.Add(299*time.Millisecond), nil)
+		got := tr.Update(t0.Add(499*time.Millisecond), nil)
 		if got.Throttle != first.Throttle || got.Turn != first.Turn || got.Seen {
 			t.Fatalf("%+v", got)
 		}
-		got = tr.Update(t0.Add(300*time.Millisecond), nil)
+		got = tr.Update(t0.Add(500*time.Millisecond), nil)
 		if got.Throttle != 0 || got.Turn != 0 || got.Seen || !got.PitchSet || got.Pitch != first.Pitch {
-			t.Fatalf("at 300ms %+v", got)
+			t.Fatalf("at 500ms %+v", got)
 		}
-		got = tr.Update(t0.Add(799*time.Millisecond), nil)
+		got = tr.Update(t0.Add(999*time.Millisecond), nil)
 		if got.Pitch != first.Pitch {
 			t.Fatalf("pitch released early %+v", got)
 		}
-		got = tr.Update(t0.Add(800*time.Millisecond), nil)
+		got = tr.Update(t0.Add(1000*time.Millisecond), nil)
 		if got.Throttle != 0 || got.Turn != 0 || got.Seen || got.Pitch == first.Pitch {
 			t.Fatalf("pitch should step home %+v want away from %d", got, first.Pitch)
 		}
@@ -150,11 +157,11 @@ func TestPitchDistanceVeto(t *testing.T) {
 		t.Fatalf("disagree %+v", got)
 	}
 
-	// 同一几何下人在右侧：车还在转，俯仰距离不参与，油门仍由框高打满。
+	// 同一几何下人在右侧：车还在转，俯仰距离不参与，油门仍由距离打满。
 	right := far
 	right.X = 384 - 20
 	got = NewTracker(p).Update(time.Unix(0, 0), []Box{right})
-	if got.Throttle != 25 || got.Turn <= 0 {
+	if got.Throttle != p.MaxThrottle || got.Turn <= 0 {
 		t.Fatalf("turning must keep box-height throttle %+v", got)
 	}
 
@@ -312,7 +319,7 @@ func TestDefaultFaceParamsWithTracker(t *testing.T) {
 	// 位于画面偏右（cx = 400 -> horizErr = +0.25），应产生正向油门和正向转向，且针孔估距落在合理区间。
 	p := DefaultParamsForTarget(TargetFace, 640, 480)
 	p.VFOVDeg = 67 // 显式固定测试用视场角，避免随实车镜头标定值改动而失效
-	if p.PersonHeightMM != 220 || p.MinScore != 0.65 {
+	if p.PersonHeightMM != 220 || p.MinScore != 0.55 {
 		t.Fatalf("unexpected DefaultFaceParams: %+v", p)
 	}
 	tr := NewTracker(p)

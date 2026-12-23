@@ -115,9 +115,14 @@ class SimCoreTest(unittest.TestCase):
         # 先跑几步锁定目标
         for _ in range(15):
             w.step(0.05)
-        # 模拟摄像头卡死 1.2 秒，应触发 100ms 节流下的 STALE_CAM -> RETURN 归中
+        # 模拟摄像头卡死：1.25s 处于 REACQUIRE，超过 3.0s（LostAfter 0.5s + Reacquire 2.5s）后进入 RETURN 归中
         w.toggle_camera_freeze()
         for _ in range(25):
+            w.step(0.05)
+        self.assertEqual(w.decision.state, "REACQUIRE")
+        self.assertEqual(w.cmd.throttle, 0)
+        self.assertEqual(w.cmd.turn, 0)
+        for _ in range(45):
             w.step(0.05)
         self.assertEqual(w.decision.state, "RETURN")
         self.assertEqual(w.cmd.throttle, 0)
@@ -170,7 +175,8 @@ class SimCoreTest(unittest.TestCase):
             "CamHeightMM:       240",
             "TorsoCenterMM:     880",
             "VFOVDeg:           65.0",
-            "MaxThrottle: 22",
+            "MaxThrottle:          22",
+            "StopDistMM:           1150",
             "TurnKd:",
             "PitchMaxDegPerSec:",
             "LevelPitch:        90",

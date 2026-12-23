@@ -25,7 +25,9 @@ const (
 	RowStride    = 6 + NumKeypoints*3 // 4(xyxy) + 1(conf) + 1(cls) + 51(17*3) = 57
 	PersonClass  = 0
 
-	DefaultDecodeMinScore         = 0.45
+	DefaultDecodeMinScore         = 0.50
+	MinValidKeypoints             = 3    // 至少具备 3 个有效人体关键点，过滤无骨架家具/挂衣误检
+	MinValidKeypointConf          = 0.35 // 参与骨架完整性门控的单点置信度门槛
 	Inv255                float32 = 1.0 / 255.0
 	LetterboxPad          float32 = 114.0 / 255.0
 )
@@ -131,21 +133,30 @@ func Decode(output []float32, maxDet int, lb detect.Letterbox, frameW, frameH, m
 		}
 
 		kps := make([]detect.Keypoint, NumKeypoints)
+		validKPs := 0
 		for k := 0; k < NumKeypoints; k++ {
 			ko := base + 6 + 3*k
 			kx := lb.UnmapX(float64(output[ko+0]))
 			ky := lb.UnmapY(float64(output[ko+1]))
 			kc := float64(output[ko+2])
-			if math.IsNaN(kc) || kc < 0 {
+			if math.IsNaN(kc) || math.IsInf(kc, 0) || kc < 0 {
 				kc = 0
 			} else if kc > 1 {
 				kc = 1
 			}
+			cx := detect.ClampCoord(kx, frameW)
+			cy := detect.ClampCoord(ky, frameH)
+			if kc >= MinValidKeypointConf && !math.IsNaN(kx) && !math.IsInf(kx, 0) && !math.IsNaN(ky) && !math.IsInf(ky, 0) {
+				validKPs++
+			}
 			kps[k] = detect.Keypoint{
-				X:    detect.ClampCoord(kx, frameW),
-				Y:    detect.ClampCoord(ky, frameH),
+				X:    cx,
+				Y:    cy,
 				Conf: kc,
 			}
+		}
+		if validKPs < MinValidKeypoints {
+			continue
 		}
 
 		box := detect.ClipBox(detect.Box{
@@ -156,7 +167,7 @@ func Decode(output []float32, maxDet int, lb detect.Letterbox, frameW, frameH, m
 			Score:     score,
 			Keypoints: kps,
 		}, frameW, frameH)
-		if box.W > 0 && box.H > 0 {
+		if box.W >= 4 && box.H >= 4 && box.W <= 4*box.H && box.H <= 6*box.W {
 			out = append(out, box)
 		}
 	}

@@ -125,29 +125,29 @@ func TestThrottleSlewRampsSmoothlyAndStopsImmediately(t *testing.T) {
 	// 先经历一拍 IDLE（空帧），建立当前油门为 0 的初始态
 	tr.Update(t0, nil)
 
-	// 100ms 后远处出现目标（原始期望油门为 25）：按 35/s 限幅，100ms 内最多爬到 ~4，不会瞬间飙到 25
+	// 100ms 后远处出现目标（原始期望油门为 45）：按 65/s 限幅，100ms 内最多爬到 ~7，不会瞬间飙到 45
 	farBox := Box{X: 300, Y: 100, W: 40, H: 0.18 * 480, Score: 0.9}
 	cmd1 := tr.Update(t0.Add(100*time.Millisecond), []Box{farBox})
-	if cmd1.Throttle <= 0 || cmd1.Throttle > 5 {
-		t.Fatalf("first ramp frame throttle = %d, want smooth ramp in [1..5]", cmd1.Throttle)
+	if cmd1.Throttle <= 0 || cmd1.Throttle > 8 {
+		t.Fatalf("first ramp frame throttle = %d, want smooth ramp in [1..8]", cmd1.Throttle)
 	}
 
-	// 连续运行 1 秒后应平稳爬升到满油门 25
+	// 连续运行 1 秒后应平稳爬升到满油门 45
 	var cmdSteady Command
 	for i := 2; i <= 12; i++ {
 		cmdSteady = tr.Update(t0.Add(time.Duration(i*100)*time.Millisecond), []Box{farBox})
 	}
-	if cmdSteady.Throttle != 25 {
-		t.Fatalf("after ramp throttle = %d, want 25", cmdSteady.Throttle)
+	if cmdSteady.Throttle != p.MaxThrottle {
+		t.Fatalf("after ramp throttle = %d, want %d", cmdSteady.Throttle, p.MaxThrottle)
 	}
 
-	// 安全测试：目标突然靠近达到 NearHeight（期望油门 0），必须 1 帧立即刹停为 0（绕过斜率限幅）
-	nearBox := Box{X: 300, Y: 50, W: 100, H: 0.60 * 480, Score: 0.9}
+	// 安全测试：目标突然靠近至 <1m（期望油门 0），必须 1 帧立即刹停为 0（绕过斜率限幅）
+	nearBox := Box{X: 120, Y: 0, W: 400, H: 480, Score: 0.9}
 	// 关闭 One-Euro 滤波以测试纯斜率限幅对 0 目标的瞬时急停特性
 	pNoBoxFilt := p
 	pNoBoxFilt.BoxFilterMinCutoff = 0
 	trStop := NewTracker(pNoBoxFilt)
-	trStop.Update(t0, []Box{farBox}) // 建立满油门 25
+	trStop.Update(t0, []Box{farBox}) // 建立满油门 45
 	cmdStop := trStop.Update(t0.Add(50*time.Millisecond), []Box{nearBox})
 	if cmdStop.Throttle != 0 {
 		t.Fatalf("emergency near-stop must drop to 0 immediately, got %d", cmdStop.Throttle)

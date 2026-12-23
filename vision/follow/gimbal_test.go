@@ -135,6 +135,8 @@ func TestCascadeModeOuterLoopAndLargeYawSafety(t *testing.T) {
 func TestGimbalReturnsBothPitchAndYawWhenTargetLost(t *testing.T) {
 	p := DefaultParams(640, 480)
 	p.ApplyTrackMode(TrackCascade)
+	p.ReacquireDuration = 0 // 测试纯 HOLD -> RETURN 兼容回退路径（REACQUIRE + 双仰角 SCAN 见 p0_test.go）
+	p.ScanInterval = 0
 	tr := NewTracker(p)
 	t0 := time.Unix(0, 0)
 
@@ -149,17 +151,17 @@ func TestGimbalReturnsBothPitchAndYawWhenTargetLost(t *testing.T) {
 	}
 
 	lastSeenAt := t0.Add(500 * time.Millisecond)
-	// 丢目标 500ms（在 LostAfter 300ms ~ LostAfter+PitchHold 800ms 之间）：车停，双轴云台保持最后角度
-	holdCmd, holdDec := tr.UpdateDebug(lastSeenAt.Add(500*time.Millisecond), nil)
+	// 丢目标 700ms（在 LostAfter 500ms ~ LostAfter+PitchHold 1000ms 之间）：车停，双轴云台保持最后角度
+	holdCmd, holdDec := tr.UpdateDebug(lastSeenAt.Add(700*time.Millisecond), nil)
 	if holdDec.State != "HOLD" || holdCmd.Throttle != 0 || holdCmd.Turn != 0 ||
 		holdCmd.Pitch != seenCmd.Pitch || holdCmd.Yaw != seenCmd.Yaw {
 		t.Fatalf("hold mismatch: cmd=%+v dec=%+v want pitch=%d yaw=%d", holdCmd, holdDec, seenCmd.Pitch, seenCmd.Yaw)
 	}
 
-	// 丢目标超过 800ms：进入 RETURN，Pitch 和 Yaw 同步平滑回中
+	// 丢目标超过 1000ms：进入 RETURN，Pitch 和 Yaw 同步平滑回中
 	var retCmd Command
 	var retDec Decision
-	for i := 9; i <= 25; i++ {
+	for i := 11; i <= 30; i++ {
 		retCmd, retDec = tr.UpdateDebug(lastSeenAt.Add(time.Duration(i*100)*time.Millisecond), nil)
 	}
 	if retDec.State != "RETURN" || retCmd.Pitch != p.ForwardPitch || retCmd.Yaw != p.ForwardYaw {

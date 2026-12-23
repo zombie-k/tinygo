@@ -185,8 +185,10 @@ func newVisionPlugin(cfg visionConfig) (visionRunner, error) {
 		}
 		initParams = follow.DefaultParamsForTarget(det.Target(), 640, 480)
 		initParams.ApplyTrackMode(mode)
-		initParams.YawSign = cfg.YawSign
-		initParams.PitchSign = cfg.PitchSign
+		if err := applyVisionConfigToParams(&initParams, cfg); err != nil {
+			_ = det.Close()
+			return nil, err
+		}
 		detName = det.Name()
 		target = det.Target()
 	}
@@ -244,6 +246,82 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		}
 	}()
 
+	// 独立异步 JPEG 编码协程：仅在有视频订阅者时将 raw 拷贝到双缓冲单槽并后台编码，不阻塞 DetectBGR 主循环。
+	type jpegJob struct {
+		raw     detect.RawFrame
+		quality int
+		meta    relay.FrameMeta
+		vmode   relay.VisionMode
+		gen     uint64
+	}
+	encCtx, encCancel := context.WithCancel(ctx)
+	var (
+		jpegMu     sync.Mutex
+		jpegPend   jpegJob
+		jpegHasJob bool
+		jpegNotify = make(chan struct{}, 1)
+		jpegDone   = make(chan struct{})
+	)
+	go func() {
+		defer close(jpegDone)
+		var work jpegJob
+		for {
+			select {
+			case <-encCtx.Done():
+				return
+			case <-jpegNotify:
+			}
+			for {
+				if encCtx.Err() != nil {
+					return
+				}
+				jpegMu.Lock()
+				if !jpegHasJob {
+					jpegMu.Unlock()
+					break
+				}
+				// 双缓冲交换 Pix，稳态零堆分配；新帧直接覆盖未编码旧帧（最新帧优先）。
+				work.raw.Pix, jpegPend.raw.Pix = jpegPend.raw.Pix, work.raw.Pix
+				work.raw.W, work.raw.H, work.raw.Stride, work.raw.Ch = jpegPend.raw.W, jpegPend.raw.H, jpegPend.raw.Stride, jpegPend.raw.Ch
+				work.quality = jpegPend.quality
+				work.meta = jpegPend.meta
+				work.vmode = jpegPend.vmode
+				work.gen = jpegPend.gen
+				jpegHasJob = false
+				jpegMu.Unlock()
+
+				jpegBytes := encodeRawFrameJPEG(work.raw, work.quality)
+				if hub.VisionMode() != work.vmode || (work.vmode == relay.VisionTrack && hub.OwnerGen() != work.gen) {
+					continue
+				}
+				hub.PublishMedia(relay.MediaFrame{Meta: work.meta, JPEG: jpegBytes})
+			}
+		}
+	}()
+	defer func() {
+		encCancel()
+		<-jpegDone
+	}()
+	enqueueJPEG := func(raw detect.RawFrame, quality int, meta relay.FrameMeta, vmode relay.VisionMode, gen uint64) {
+		jpegMu.Lock()
+		if cap(jpegPend.raw.Pix) < len(raw.Pix) {
+			jpegPend.raw.Pix = make([]byte, len(raw.Pix))
+		}
+		jpegPend.raw.Pix = jpegPend.raw.Pix[:len(raw.Pix)]
+		copy(jpegPend.raw.Pix, raw.Pix)
+		jpegPend.raw.W, jpegPend.raw.H, jpegPend.raw.Stride, jpegPend.raw.Ch = raw.W, raw.H, raw.Stride, raw.Ch
+		jpegPend.quality = quality
+		jpegPend.meta = meta
+		jpegPend.vmode = vmode
+		jpegPend.gen = gen
+		jpegHasJob = true
+		jpegMu.Unlock()
+		select {
+		case jpegNotify <- struct{}{}:
+		default:
+		}
+	}
+
 	var lastSeq uint64
 	var lastFrameAt time.Time
 	var lastStale time.Time
@@ -267,7 +345,8 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 				if v.tr != nil && !lastFrameAt.IsZero() && now.Sub(lastFrameAt) >= 300*time.Millisecond &&
 					(lastStale.IsZero() || now.Sub(lastStale) >= 100*time.Millisecond) {
 					lastStale = now
-					cmd := v.tr.Update(now, nil)
+					fb := telemetryToSensorFeedback(hub.TelemetrySnapshot())
+					cmd, _ := v.tr.UpdateWithSensors(now, nil, fb)
 					v.mu.Unlock()
 					hub.SubmitVisionCommand(cmd)
 				} else {
@@ -303,25 +382,21 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		}
 
 		if vmode == relay.VisionStream {
-			jpegBytes := encodeRawFrameJPEG(raw, quality)
 			if hub.VisionMode() != relay.VisionStream {
 				continue
 			}
-			hub.PublishMedia(relay.MediaFrame{
-				Meta: relay.FrameMeta{
-					TimestampMs: now.UnixMilli(),
-					Owner:       hub.Owner(),
-					Telemetry:   hub.TelemetrySnapshot(),
-					Vision: &relay.VisionMeta{
-						VisionMode: string(relay.VisionStream),
-						State:      "STREAM",
-						FrameW:     raw.W,
-						FrameH:     raw.H,
-						FPS:        fps,
-					},
+			enqueueJPEG(raw, quality, relay.FrameMeta{
+				TimestampMs: now.UnixMilli(),
+				Owner:       hub.Owner(),
+				Telemetry:   hub.TelemetrySnapshot(),
+				Vision: &relay.VisionMeta{
+					VisionMode: string(relay.VisionStream),
+					State:      "STREAM",
+					FrameW:     raw.W,
+					FrameH:     raw.H,
+					FPS:        finiteOrZero(fps),
 				},
-				JPEG: jpegBytes,
-			})
+			}, relay.VisionStream, gen)
 			continue
 		}
 
@@ -340,28 +415,21 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 				continue
 			}
 			outBoxes := toVisionBoxes(boxes)
-			jpegBytes := encodeRawFrameJPEG(raw, quality)
-			if hub.VisionMode() != relay.VisionDetect {
-				continue
-			}
-			hub.PublishMedia(relay.MediaFrame{
-				Meta: relay.FrameMeta{
-					TimestampMs: now.UnixMilli(),
-					Owner:       hub.Owner(),
-					Telemetry:   hub.TelemetrySnapshot(),
-					Vision: &relay.VisionMeta{
-						VisionMode: string(relay.VisionDetect),
-						Detector:   v.detectorName,
-						State:      "DETECT",
-						FrameW:     raw.W,
-						FrameH:     raw.H,
-						FPS:        fps,
-						InferMs:    inferMs,
-						Boxes:      outBoxes,
-					},
+			enqueueJPEG(raw, quality, relay.FrameMeta{
+				TimestampMs: now.UnixMilli(),
+				Owner:       hub.Owner(),
+				Telemetry:   hub.TelemetrySnapshot(),
+				Vision: &relay.VisionMeta{
+					VisionMode: string(relay.VisionDetect),
+					Detector:   v.detectorName,
+					State:      "DETECT",
+					FrameW:     raw.W,
+					FrameH:     raw.H,
+					FPS:        finiteOrZero(fps),
+					InferMs:    finiteOrZero(inferMs),
+					Boxes:      outBoxes,
 				},
-				JPEG: jpegBytes,
-			})
+			}, relay.VisionDetect, gen)
 			continue
 		}
 
@@ -369,6 +437,9 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 		if hub.VisionMode() != relay.VisionTrack || hub.OwnerGen() != gen {
 			continue
 		}
+
+		telSnap := hub.TelemetrySnapshot()
+		fb := telemetryToSensorFeedback(telSnap)
 
 		v.mu.Lock()
 		if v.tr == nil || frameW != raw.W || frameH != raw.H || v.resetPending {
@@ -380,61 +451,58 @@ func (v *visionPlugin) runLoop(ctx context.Context, hub *Hub, det detect.Detecto
 			v.tr = follow.NewTracker(p)
 			v.resetPending = false
 		}
-		cmd, dec := v.tr.UpdateDebug(now, boxes)
+		cmd, dec := v.tr.UpdateWithSensors(now, boxes, fb)
 		curParams := v.params
 		curMode := v.mode
 		v.mu.Unlock()
 
 		hub.SubmitVisionCommandForGen(gen, cmd)
 
-		// 仅当有 PC 订阅视频流时才编码 JPEG（模式 C 树莓派独跑零额外 CPU 开销）
+		// 仅当有 PC 订阅视频流时才异步编码 JPEG（模式 C 树莓派独跑零拷贝零 CPU 开销）
 		if wantVideo, quality := hub.HasVideoSubscribers(); wantVideo {
-			jpegBytes := encodeRawFrameJPEG(raw, quality)
 			if hub.VisionMode() != relay.VisionTrack || hub.OwnerGen() != gen {
 				continue
 			}
 			outBoxes := toVisionBoxes(boxes)
 			hDZ, vDZ := curParams.EffectiveDeadzone()
-			hub.PublishMedia(relay.MediaFrame{
-				Meta: relay.FrameMeta{
-					TimestampMs: now.UnixMilli(),
-					Owner:       hub.Owner(),
-					Telemetry:   hub.TelemetrySnapshot(),
-					Vision: &relay.VisionMeta{
-						VisionMode:     string(relay.VisionTrack),
-						Detector:       v.detectorName,
-						TrackMode:      string(curMode),
-						State:          dec.State,
-						FrameW:         raw.W,
-						FrameH:         raw.H,
-						FPS:            finiteOrZero(fps),
-						InferMs:        finiteOrZero(inferMs),
-						Boxes:          outBoxes,
-						HasSelected:    dec.HasSelected,
-						SelectedIndex:  dec.SelectedIndex,
-						RawBox:         toVisionBoxPlain(dec.RawSelected),
-						SelectedBox:    toVisionBoxPlain(dec.Selected),
-						TrackLocked:    dec.TrackLocked,
-						HorizErr:       finiteOrZero(dec.HorizErr),
-						VertErr:        finiteOrZero(dec.VertErr),
-						Deadzone:       finiteOrZero(hDZ),
-						VertDeadzone:   finiteOrZero(vDZ),
-						BoxDistMM:      finiteOrZero(dec.BoxDistMM),
-						PitchDistMM:    finiteOrZero(dec.PitchDistMM),
-						YawOffsetDeg:   finiteOrZero(dec.YawOffsetDeg),
-						TargetThrottle: cmd.Throttle,
-						TargetTurn:     cmd.Turn,
-						TargetPitch:    cmd.Pitch,
-						TargetYawSet:   cmd.YawSet,
-						TargetYaw:      cmd.Yaw,
-						YawKp:          finiteOrZero(curParams.YawGain),
-						YawKd:          finiteOrZero(curParams.YawKd),
-						PitchKp:        finiteOrZero(curParams.PitchGain),
-						PitchKd:        finiteOrZero(curParams.PitchKd),
-					},
+			enqueueJPEG(raw, quality, relay.FrameMeta{
+				TimestampMs: now.UnixMilli(),
+				Owner:       hub.Owner(),
+				Telemetry:   telSnap,
+				Vision: &relay.VisionMeta{
+					VisionMode:     string(relay.VisionTrack),
+					Detector:       v.detectorName,
+					TrackMode:      string(curMode),
+					State:          dec.State,
+					BlockReason:    dec.BlockReason,
+					FrameW:         raw.W,
+					FrameH:         raw.H,
+					FPS:            finiteOrZero(fps),
+					InferMs:        finiteOrZero(inferMs),
+					Boxes:          outBoxes,
+					HasSelected:    dec.HasSelected,
+					SelectedIndex:  dec.SelectedIndex,
+					RawBox:         toVisionBoxPlain(dec.RawSelected),
+					SelectedBox:    toVisionBoxPlain(dec.Selected),
+					TrackLocked:    dec.TrackLocked,
+					HorizErr:       finiteOrZero(dec.HorizErr),
+					VertErr:        finiteOrZero(dec.VertErr),
+					Deadzone:       finiteOrZero(hDZ),
+					VertDeadzone:   finiteOrZero(vDZ),
+					BoxDistMM:      finiteOrZero(dec.BoxDistMM),
+					PitchDistMM:    finiteOrZero(dec.PitchDistMM),
+					YawOffsetDeg:   finiteOrZero(dec.YawOffsetDeg),
+					TargetThrottle: cmd.Throttle,
+					TargetTurn:     cmd.Turn,
+					TargetPitch:    cmd.Pitch,
+					TargetYawSet:   cmd.YawSet,
+					TargetYaw:      cmd.Yaw,
+					YawKp:          finiteOrZero(curParams.YawGain),
+					YawKd:          finiteOrZero(curParams.YawKd),
+					PitchKp:        finiteOrZero(curParams.PitchGain),
+					PitchKd:        finiteOrZero(curParams.PitchKd),
 				},
-				JPEG: jpegBytes,
-			})
+			}, relay.VisionTrack, gen)
 		}
 	}
 	return nil

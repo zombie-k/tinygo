@@ -582,7 +582,17 @@ class VisionCanvas(QtWidgets.QWidget):
             sb = vis.get("selected_box") or {}
             sx0, sy0, sw0, sh0 = float(sb.get("x", 0.0)), float(sb.get("y", 0.0)), float(sb.get("w", 0.0)), float(sb.get("h", 0.0))
             if sw0 > 0 and sh0 > 0 and all(math.isfinite(v) for v in (sx0, sy0, sw0, sh0)):
-                col = "#ef4444" if vis.get("state") == "VETO" else ("#f59e0b" if vis.get("track_locked") else "#22c55e")
+                st = str(vis.get("state") or "")
+                if st == "VETO":
+                    col = "#ef4444"
+                elif st == "PAUSED":
+                    col = "#06b6d4"
+                elif st == "BLOCKED":
+                    col = "#f97316"
+                elif vis.get("track_locked"):
+                    col = "#f59e0b"
+                else:
+                    col = "#22c55e"
                 p.setPen(QtGui.QPen(QtGui.QColor(col), 2.5))
                 p.setBrush(NoBrush)
                 p.drawRect(QtCore.QRectF(ox + sx0 * sx, oy + sy0 * sy, sw0 * sx, sh0 * sy))
@@ -611,9 +621,13 @@ class VisionCanvas(QtWidgets.QWidget):
                 f"Boxes:{len(boxes)} | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | 仅检测（未控车）"
             )
         else:
+            st_lbl = str(vis.get("state", "--"))
+            br = str(vis.get("block_reason") or "")
+            if st_lbl == "BLOCKED" and br:
+                st_lbl = f"BLOCKED:{br}"
             hud_text = (
                 f" Owner:{meta.get('owner', '--')} | {vis.get('detector', '--')}/{vis.get('track_mode', '--')} "
-                f"[{vis.get('state', '--')}] | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | "
+                f"[{st_lbl}] | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | "
                 f"P:{vis.get('target_pitch', 90)}° Y:{vis.get('target_yaw', 90)}° "
                 f"Thr:{vis.get('target_throttle', 0)} Trn:{vis.get('target_turn', 0)}"
             )

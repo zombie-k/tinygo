@@ -84,22 +84,27 @@ func TestKeypointDistanceShoulderAndBottomClippedBrake(t *testing.T) {
 	p.ThrottleMaxAccelPerSec = 0
 	focal, _ := focalLengthPx(p)
 
-	// 近距 1.5m 半身裁切（框高仅 200px < NearHeight=0.55*480=264px，贴近画底），
-	// 但双肩宽对应 1.5m 等效全身高 > NearHeight，必须立即刹停 (Throttle == 0)。
-	shPx := DefaultShoulderWidthMM * focal / 1500.0
-	clipped := makePoseBox(200, 270, shPx*1.15, 200, 0.92, shPx, false)
-	dist, equivH, ok := keypointDistanceMM(p, clipped)
-	if !ok || math.Abs(dist-1500.0) > 1.0 || equivH < p.NearHeight {
-		t.Fatalf("shoulder dist=(%.1f, equiv=%.3f, ok=%v), want 1500mm & equiv>=%.2f", dist, equivH, ok, p.NearHeight)
+	// 1. 1.5m 半身裁切：物理距离制下 1.5m > StopDistMM(1150mm)，应产生正向油门（修复旧版 5.2m 停死 Bug）
+	shPx15 := DefaultShoulderWidthMM * focal / 1500.0
+	clipped15 := makePoseBox(200, 270, shPx15*1.15, 200, 0.92, shPx15, false)
+	dist15, _, ok := keypointDistanceMM(p, clipped15)
+	if !ok || math.Abs(dist15-1500.0) > 1.0 {
+		t.Fatalf("shoulder dist=(%.1f, ok=%v), want 1500mm", dist15, ok)
+	}
+	cmd15, dec15 := NewTracker(p).UpdateDebug(time.Unix(100, 0), []Box{clipped15})
+	if cmd15.Throttle <= 0 || math.Abs(dec15.BoxDistMM-1500.0) > 1.0 {
+		t.Fatalf("1.5m pose want positive throttle & dist=1500mm, got th=%d dist=%.1f", cmd15.Throttle, dec15.BoxDistMM)
 	}
 
-	tr := NewTracker(p)
-	cmd, dec := tr.UpdateDebug(time.Unix(100, 0), []Box{clipped})
-	if cmd.Throttle != 0 {
-		t.Fatalf("expected brake (throttle=0) on close clipped pose, got %d (effH=%.3f)", cmd.Throttle, dec.HeightRatio)
+	// 2. 近距 1.0m 半身裁切（<= StopDistMM 1150mm）：必须立即刹停 (Throttle == 0)。
+	shPx10 := DefaultShoulderWidthMM * focal / 1000.0
+	clipped10 := makePoseBox(160, 270, shPx10*1.10, 200, 0.92, shPx10, false)
+	cmd10, dec10 := NewTracker(p).UpdateDebug(time.Unix(100, 0), []Box{clipped10})
+	if cmd10.Throttle != 0 {
+		t.Fatalf("expected brake (throttle=0) on 1.0m close clipped pose, got %d (dist=%.1fmm)", cmd10.Throttle, dec10.BoxDistMM)
 	}
-	if math.Abs(dec.BoxDistMM-1500.0) > 1.0 {
-		t.Fatalf("dec.BoxDistMM=%.1f, want 1500", dec.BoxDistMM)
+	if math.Abs(dec10.BoxDistMM-1000.0) > 1.0 {
+		t.Fatalf("dec.BoxDistMM=%.1f, want 1000", dec10.BoxDistMM)
 	}
 
 	// 严重侧身（shPx < 0.14 * H）必须回退
@@ -112,6 +117,7 @@ func TestKeypointDistanceShoulderAndBottomClippedBrake(t *testing.T) {
 func TestGesturePauseStateMachineAndEdgeCases(t *testing.T) {
 	p := DefaultParams(640, 480)
 	p.ApplyTrackMode(TrackCascade)
+	p.GesturePauseEnabled = true // 显式开启举手暂停以验证状态机完整性
 	p.BoxFilterMinCutoff = 0
 	p.ThrottleMaxAccelPerSec = 0
 	tr := NewTracker(p)
@@ -254,6 +260,7 @@ func TestGestureResumeHasNoDerivativeSpike(t *testing.T) {
 
 func TestGestureTimerResetsOnTargetSwitch(t *testing.T) {
 	p := DefaultParams(640, 480)
+	p.GesturePauseEnabled = true
 	p.BoxFilterMinCutoff = 0
 	tr := NewTracker(p)
 	t0 := time.Unix(3000, 0)

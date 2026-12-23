@@ -25,6 +25,7 @@ type VisionMeta struct {
 	Detector       string      `json:"detector"`
 	TrackMode      string      `json:"track_mode"`
 	State          string      `json:"state"`
+	BlockReason    string      `json:"block_reason,omitempty"`
 	FrameW         int         `json:"frame_w"`
 	FrameH         int         `json:"frame_h"`
 	FPS            float64     `json:"fps"`

@@ -43,6 +43,11 @@ type visionConfig struct {
 	TrackMode     string
 	YawSign       float64
 	PitchSign     float64
+	MaxThrottle   int
+	MinScore      float64
+	ForwardPitch  int
+	GesturePause  bool
+	ReacquireTurn bool
 }
 
 func buildRpicamOptions(cfg visionConfig) (capture.RpicamOptions, error) {
@@ -126,6 +131,11 @@ func run() error {
 	trackMode := flag.String("track-mode", "gimbal", "视觉跟踪模式：chassis / gimbal / cascade")
 	yawSign := flag.Float64("yaw-sign", 1, "水平云台方向符号：+1 或 -1")
 	pitchSign := flag.Float64("pitch-sign", 1, "俯仰云台方向符号：+1 或 -1")
+	maxThrottle := flag.Int("max-throttle", -1, "覆盖跟随最大油门 [0,100]（<0 使用控制律默认 45）")
+	minScore := flag.Float64("min-score", -1, "覆盖目标最低检测分数 (0,1]（<0 使用模型预设默认）")
+	forwardPitch := flag.Int("forward-pitch", -1, "覆盖前视俯仰角 [0,180]（<0 使用默认 65°）")
+	gesturePause := flag.Bool("gesture-pause", false, "启用 17 点举手过头顶 0.5s 切换 PAUSED（默认关闭）")
+	reacquireTurn := flag.Bool("reacquire-turn", false, "丢目标 REACQUIRE 期间允许车体限幅原地转向（方案 D1；默认 false 为方案 D2 车体静止）")
 	flag.Parse()
 
 	initMode, err := resolveVisionMode(*vision, *visionMode)
@@ -157,15 +167,6 @@ func run() error {
 		return fmt.Errorf("car-agent: -pitch-sign must be +1 or -1, got %v", *pitchSign)
 	}
 
-	conn, err := transport.Open(*port, *baud, 500*time.Millisecond)
-	if err != nil {
-		return fmt.Errorf("car-agent: open stm32 %s: %w", *port, err)
-	}
-	defer conn.Close()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	vcfg := visionConfig{
 		VisionMode:    initMode,
 		ModelExplicit: modelExplicit,
@@ -182,7 +183,25 @@ func run() error {
 		TrackMode:     *trackMode,
 		YawSign:       *yawSign,
 		PitchSign:     *pitchSign,
+		MaxThrottle:   *maxThrottle,
+		MinScore:      *minScore,
+		ForwardPitch:  *forwardPitch,
+		GesturePause:  *gesturePause,
+		ReacquireTurn: *reacquireTurn,
 	}
+	if err := validateVisionConfig(vcfg); err != nil {
+		return err
+	}
+
+	conn, err := transport.Open(*port, *baud, 500*time.Millisecond)
+	if err != nil {
+		return fmt.Errorf("car-agent: open stm32 %s: %w", *port, err)
+	}
+	defer conn.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	vr, err := newVisionPlugin(vcfg)
 	if err != nil {
 		return err

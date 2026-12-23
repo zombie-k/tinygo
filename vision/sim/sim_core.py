@@ -73,10 +73,15 @@ class Params:
     vert_deadzone: float = 0.06          # 垂直归一化死区半宽
     turn_gain: float = 70.0              # 转向比例增益 Kp
     turn_kd: float = 8.0                 # 连续时间水平误差微分阻尼（转向刻度·秒）
-    max_turn: int = 55                   # 底盘最大转向指令幅值 [0,100]
-    far_height_ratio: float = 0.18       # 远距满油门阈值（框高占比）
-    close_height_ratio: float = 0.55     # 近距停稳阈值（框高占比）
-    max_throttle: int = 25               # 底盘最大前进油门幅值 [0,100]
+    max_turn: int = 90                   # 底盘行进最大转向指令幅值 [0,100]
+    max_spot_turn: int = 42              # 零油门原地转向幅值上限 [0,100]
+    far_height_ratio: float = 0.18       # 远距满油门阈值（框高占比，StopDistMM<=0 回退）
+    close_height_ratio: float = 0.55     # 近距停稳阈值（框高占比，StopDistMM<=0 回退）
+    stop_dist_mm: float = 1150.0         # 物理距离制停稳阈值（mm）
+    cruise_dist_mm: float = 2400.0       # 物理距离制满油门巡航阈值（mm）
+    torso_width_mm: float = 450.0        # 无关键点行人裁切/坐姿宽代理参考值（mm）
+    max_throttle: int = 45               # 底盘最大前进油门幅值 [0,100]
+    min_move_throttle: int = 18          # 起步前进油门下限 [0,100]
     pitch_gain: float = 50.0             # 云台俯仰比例增益
     pitch_kd: float = 10.0               # 云台俯仰微分阻尼 Kd（°），与 vision/follow/params.go 对齐
     pitch_step: int = 2                  # 单帧最大俯仰步进（度）
@@ -84,7 +89,7 @@ class Params:
     pitch_min: int = 15                  # 俯仰舵机软下限（度）
     pitch_max: int = 175                 # 俯仰舵机软上限（度）
     pitch_level: int = 90                # 镜头水平时的舵机基准角（度）
-    forward_pitch: int = 80              # 前视默认俯仰角（度），与 vision/follow/params.go 对齐
+    forward_pitch: int = 65              # 前视默认俯仰角（度），与 akeman/config.go 和 vision/follow/params.go 对齐
     pitch_sign: int = 1                  # +1 表示舵机角度变大为低头，-1 表示反向
     forward_yaw: int = 90                # 水平舵机正前中位角（度）
     yaw_sign: int = 1                    # 水平舵机方向符号（+1/-1）
@@ -96,10 +101,11 @@ class Params:
     vfov_deg: float = 33.1               # 相机垂直视场角（度），与 vision/follow/params.go 对齐
     disagree_ratio: float = 0.40         # 双估距相对误差否决阈值（超过触发 VETO）
     min_pitch_deg: float = 5.0           # 启用俯仰三角估距的最小低头角（度）
-    hold_ms: float = 300.0               # 目标丢失后底盘指令保持时长（ms）
-    pitch_hold_ms: float = 500.0         # 目标丢失后云台开始回中前的等待时长（ms）
+    hold_ms: float = 500.0               # 目标丢失后底盘指令保持时长（ms）
+    pitch_hold_ms: float = 500.0         # 目标丢失后云台开始回中前的等待时长（ms，仅 reacquire_ms<=0 回退）
+    reacquire_ms: float = 2500.0         # 丢目标后云台定向抬头/侧探重捕时长（ms）
     scan_interval_s: float = 10.0        # 定时水平扫描间隔（s）
-    scan_half_range_deg: int = 80        # 定时水平扫描单侧幅度（度）
+    scan_half_range_deg: int = 60        # 定时水平扫描单侧幅度（度）
     scan_deg_per_sec: float = 30.0       # 定时水平扫描角速度（°/s）
     scan_dwell_s: float = 0.4            # 定时水平扫描端点停顿（s）
     sonar_stop_mm: float = 350.0         # 固件超声前向急停门控阈值（mm）
@@ -115,16 +121,22 @@ class Params:
             f"\tconst personMM = {person_mm}\n"
             "\treturn Params{\n"
             "\t\tFrameW: frameW, FrameH: frameH,\n"
-            f"\t\tMaxThrottle: {int(self.max_throttle)},\n"
-            f"\t\tMaxTurn:     {int(self.max_turn)},\n"
-            f"\t\tTurnGain:    {self.turn_gain:.1f},\n"
-            f"\t\tTurnKd:      {self.turn_kd:.1f},\n"
-            f"\t\tDeadzone:    {self.deadzone:.2f},\n"
-            f"\t\tNearHeight:  {self.close_height_ratio:.2f},\n"
-            f"\t\tFarHeight:   {self.far_height_ratio:.2f},\n"
-            f"\t\tMinHeight:   {self.min_height_ratio:.2f},\n"
-            f"\t\tMinScore:    {self.min_score:.2f},\n"
-            f"\t\tLostAfter:   {int(round(self.hold_ms))} * time.Millisecond,\n\n"
+            f"\t\tMaxThrottle:          {int(self.max_throttle)},\n"
+            f"\t\tMinMoveThrottle:      {int(self.min_move_throttle)},\n"
+            f"\t\tMaxTurn:              {int(self.max_turn)},\n"
+            f"\t\tMaxSpotTurn:          {int(self.max_spot_turn)},\n"
+            f"\t\tTurnGain:             {self.turn_gain:.1f},\n"
+            f"\t\tTurnKd:               {self.turn_kd:.1f},\n"
+            f"\t\tDeadzone:             {self.deadzone:.2f},\n"
+            f"\t\tNearHeight:           {self.close_height_ratio:.2f},\n"
+            f"\t\tFarHeight:            {self.far_height_ratio:.2f},\n"
+            f"\t\tMinHeight:            {self.min_height_ratio:.2f},\n"
+            f"\t\tStopDistMM:           {self.stop_dist_mm:.0f},\n"
+            f"\t\tCruiseDistMM:         {self.cruise_dist_mm:.0f},\n"
+            f"\t\tTorsoWidthMM:         {self.torso_width_mm:.0f},\n"
+            f"\t\tMinScore:             {self.min_score:.2f},\n"
+            f"\t\tLostAfter:            {int(round(self.hold_ms))} * time.Millisecond,\n"
+            f"\t\tReacquireDuration:    {int(round(self.reacquire_ms))} * time.Millisecond,\n\n"
             f"\t\tForwardPitch:      {int(self.forward_pitch)},\n"
             f"\t\tMinPitch:          {int(self.pitch_min)},\n"
             f"\t\tMaxPitch:          {int(self.pitch_max)},\n"
@@ -155,15 +167,15 @@ class Params:
             "\t\tYawSign:               1,\n"
             "\t\tGimbalDeadzone:        0.08,\n"
             "\t\tChassisYawDeadzoneDeg: 8.0,\n"
-            "\t\tChassisYawGain:        1.4,\n"
+            "\t\tChassisYawGain:        2.8,\n"
             "\t\tChassisYawKd:          0.20,\n"
-            "\t\tChassisTurnOnlyYawDeg: 35.0,\n\n"
+            "\t\tChassisTurnOnlyYawDeg: 55.0,\n\n"
             "\t\t// 三层防抖滤波默认值（禁止省略，避免粘回后静默关闭滤波）\n"
             "\t\tBoxFilterMinCutoff:     1.2,\n"
             "\t\tBoxFilterBeta:          5.0,\n"
             "\t\tBoxFilterDCutoff:       1.0,\n"
             "\t\tDeadzoneHysteresis:     0.5,\n"
-            "\t\tThrottleMaxAccelPerSec: 35.0,\n"
+            "\t\tThrottleMaxAccelPerSec: 65.0,\n"
             "\t\tThrottleMaxDecelPerSec: 120.0,\n\n"
             "\t\t// 丢目标/待机定时云台扫描默认值\n"
             f"\t\tScanInterval:     {int(round(self.scan_interval_s * 1000))} * time.Millisecond,\n"
@@ -208,6 +220,8 @@ class Decision:
     bottom_clipped: bool = False   # 目标底边是否贴近画面下沿（脚部出画）
     top_clipped: bool = False      # 目标顶边是否贴近画面上沿（头部出画）
     pitch_moved: bool = False      # 本拍云台俯仰角是否发生变化
+    effective_dist_mm: float = 0.0 # 实际参与油门与安全判定的有效距离（mm）
+    block_reason: str = ""         # 受阻原因："" / "sonar" / "ir" / "fw_gate"
 
 
 _SIMSTEP_BIN_CACHE: Optional[str] = None
@@ -301,7 +315,7 @@ class Tracker:
         self.last_cmd = Command(0, 0, self.p.pitch_level)
 
     _INT_PARAM_FIELDS = (
-        "max_turn", "max_throttle", "pitch_step",
+        "max_turn", "max_spot_turn", "max_throttle", "min_move_throttle", "pitch_step",
         "pitch_min", "pitch_max", "pitch_level", "forward_pitch", "pitch_sign",
         "scan_half_range_deg",
     )
@@ -380,6 +394,8 @@ class Tracker:
             bottom_clipped=bool(d.get("BottomClipped", False)),
             top_clipped=bool(d.get("TopClipped", False)),
             pitch_moved=bool(d.get("PitchMoved", False)),
+            effective_dist_mm=float(d.get("EffectiveDistMM", 0.0)),
+            block_reason=str(d.get("BlockReason", "")),
         )
         return cmd, dec
 
@@ -638,7 +654,7 @@ class SimWorld:
         elif self.scenario == "approach":
             self.people = [Person(x=3.0, y=0.0, height_m=h, label="P0")]
         elif self.scenario == "circle":
-            self.people = [Person(x=7.55, y=0.0, height_m=h, label="P0")]
+            self.people = [Person(x=3.2, y=0.0, height_m=h, label="P0")]
         else:
             self.people = [Person(x=2.5, y=0.0, height_m=h, label="P0")]
         self.boxes = []
@@ -682,9 +698,9 @@ class SimWorld:
             p.height_m = h
         if self.scenario == "circle":
             ang = t * 0.42
-            # 适配 33.1° 真实标定 VFOV（params.go）：初始 ~7.55m 使全身框高比 (~0.38) 落入远-中距主动跟随区间
-            self.people[0].x = 6.2 + 1.35 * math.cos(ang)
-            self.people[0].y = 1.35 * math.sin(ang)
+            # 物理距离制（StopDistMM=1150, CruiseDistMM=2400）：3.2m 室内中距即可稳定触发主动跟随
+            self.people[0].x = 2.4 + 0.8 * math.cos(ang)
+            self.people[0].y = 0.8 * math.sin(ang)
         elif self.scenario == "zigzag":
             self.people[0].x = 2.2 + 0.7 * math.sin(t * 0.5)
             self.people[0].y = 1.45 * math.sin(t * 0.85)

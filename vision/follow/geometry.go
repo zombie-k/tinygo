@@ -37,7 +37,7 @@ func verticalRawErr(p Params, b Box) float64 {
 	return clamp(verr, -1, 1)
 }
 
-// throttleFromHeight 把框高比线性映射到 [0, MaxThrottle]。
+// throttleFromHeight 把框高比线性映射到 [0, MaxThrottle]（仅作 StopDistMM<=0 时的兼容回退）。
 // 框越高人越近：>= NearHeight 停，<= FarHeight 封顶，跟随不发倒车。
 func throttleFromHeight(p Params, h float64) int8 {
 	var throttle float64
@@ -51,9 +51,63 @@ func throttleFromHeight(p Params, h float64) int8 {
 		if span == 0 {
 			return 0
 		}
-		throttle = float64(p.MaxThrottle) * (p.NearHeight - h) / span
+		minMove := float64(p.MinMoveThrottle)
+		if minMove < 0 {
+			minMove = 0
+		}
+		if minMove > float64(p.MaxThrottle) {
+			minMove = float64(p.MaxThrottle)
+		}
+		frac := (p.NearHeight - h) / span
+		throttle = minMove + frac*(float64(p.MaxThrottle)-minMove)
 	}
 	return int8(clamp(math.Round(throttle), 0, float64(p.MaxThrottle)))
+}
+
+// throttleFromDistance 把物理估距（mm）线性映射到 [0, MaxThrottle]：
+//   - <= StopDistMM 停稳（0）；>= CruiseDistMM 封顶 MaxThrottle；
+//   - 中间区间从 MinMoveThrottle 起步线性增长，与镜头 VFOVDeg 解耦，彻底解决窄视角下 5.2m 停死。
+func throttleFromDistance(p Params, distMM float64) int8 {
+	if distMM <= 0 || math.IsNaN(distMM) || math.IsInf(distMM, 0) || p.MaxThrottle <= 0 {
+		return 0
+	}
+	if distMM <= p.StopDistMM {
+		return 0
+	}
+	if distMM >= p.CruiseDistMM {
+		return p.MaxThrottle
+	}
+	span := p.CruiseDistMM - p.StopDistMM
+	if span <= 0 {
+		return 0
+	}
+	minMove := float64(p.MinMoveThrottle)
+	if minMove < 0 {
+		minMove = 0
+	}
+	if minMove > float64(p.MaxThrottle) {
+		minMove = float64(p.MaxThrottle)
+	}
+	frac := (distMM - p.StopDistMM) / span
+	th := minMove + frac*(float64(p.MaxThrottle)-minMove)
+	return int8(clamp(math.Round(th), 0, float64(p.MaxThrottle)))
+}
+
+// widthProxyDistanceMM 利用无关键点行人框宽度与标称躯干宽（TorsoWidthMM）做针孔估距，
+// 用于近距半身上下裁切或坐姿（框高失真）场景。
+func widthProxyDistanceMM(p Params, boxW float64) (float64, bool) {
+	if boxW <= 1 || p.TorsoWidthMM <= 0 {
+		return 0, false
+	}
+	focal, ok := focalLengthPx(p)
+	if !ok {
+		return 0, false
+	}
+	d := p.TorsoWidthMM * focal / boxW
+	if d <= 0 || math.IsNaN(d) || math.IsInf(d, 0) {
+		return 0, false
+	}
+	return d, true
 }
 
 // predictBox 根据上一目标框和 Alpha-Beta 速度估计外推 dt 秒后的预测框，用于低帧率横向运动 IoU 锁存。
@@ -285,17 +339,19 @@ func pickIndex(p Params, boxes []Box, prev, pred Box, hasPrev bool) (idx int, ch
 	return -1, Box{}, false, false
 }
 
-// better 判断候选框 a 是否比 b 更值得跟踪：面积 > 水平居中度 > 置信度。
+// better 判断候选框 a 是否比 b 更值得跟踪：
+// 综合面积、置信度平方与水平居中度打分，避免低分巨大背景/家具误检框碾压高分真人。
 func better(p Params, a, b Box) bool {
-	aa := a.W * a.H
-	ba := b.W * b.H
-	if aa != ba {
-		return aa > ba
+	scoreOf := func(x Box) float64 {
+		horizPenalty := 0.0
+		if p.FrameW > 0 {
+			horizPenalty = math.Abs((x.X+x.W/2)-p.FrameW/2) / (p.FrameW / 2)
+		}
+		return (x.W * x.H) * (x.Score * x.Score) * (1.0 - 0.25*clamp(horizPenalty, 0, 1))
 	}
-	ac := math.Abs(a.X + a.W/2 - p.FrameW/2)
-	bc := math.Abs(b.X + b.W/2 - p.FrameW/2)
-	if ac != bc {
-		return ac < bc
+	ra, rb := scoreOf(a), scoreOf(b)
+	if ra != rb {
+		return ra > rb
 	}
 	return a.Score > b.Score
 }

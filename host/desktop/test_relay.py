@@ -137,7 +137,7 @@ class TestRelayCodec(unittest.TestCase):
         self.assertTrue({"op", "want_video", "jpeg_quality", "owner", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= cmd_keys)
         self.assertTrue({"ok", "error", "owner", "has_vision", "has_detector", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} <= rsp_keys)
         self.assertEqual(meta_keys, {"ts_ms", "owner", "telemetry", "vision"})
-        self.assertTrue({"vision_mode", "detector", "track_mode", "state", "frame_w", "frame_h", "fps", "infer_ms", "boxes", "target_throttle", "target_turn", "target_pitch", "target_yaw"} <= vis_keys)
+        self.assertTrue({"vision_mode", "detector", "track_mode", "state", "block_reason", "frame_w", "frame_h", "fps", "infer_ms", "boxes", "target_throttle", "target_turn", "target_pitch", "target_yaw"} <= vis_keys)
         self.assertEqual(box_keys, {"x", "y", "w", "h", "score", "keypoints"})
 
     def test_parse_endpoint(self) -> None:

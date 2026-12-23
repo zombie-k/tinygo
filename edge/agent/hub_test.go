@@ -1103,3 +1103,52 @@ func TestBuildRpicamOptionsFromVisionConfig(t *testing.T) {
 		t.Fatal("expected error for reserved --codec in -rpicam-args")
 	}
 }
+
+func TestTelemetryToSensorFeedbackAndVisionConfigOverrides(t *testing.T) {
+	if visionCmdStaleTTL != 550*time.Millisecond {
+		t.Fatalf("visionCmdStaleTTL = %v, want 550ms", visionCmdStaleTTL)
+	}
+	if fb := telemetryToSensorFeedback(nil); fb.Valid {
+		t.Fatalf("nil telemetry must yield Valid=false, got %+v", fb)
+	}
+	tel := &protocol.Telemetry{
+		DistanceMM: 480,
+		IRMask:     0x01,
+		Flags:      protocol.FLAG_OBSTACLE,
+		Flags2:     protocol.FLAG2_STEER_ACKERMANN,
+		Level:      60,
+		SonarDeg:   90,
+	}
+	fb := telemetryToSensorFeedback(tel)
+	if !fb.Valid || !fb.SonarValid || fb.SonarMM != 480 || !fb.SonarDegValid || fb.SonarDeg != 90 ||
+		!fb.IRLeft || fb.IRRight || !fb.FWObstacle || !fb.HasSteerMode || !fb.SteerAckermann {
+		t.Fatalf("unexpected SensorFeedback: %+v", fb)
+	}
+
+	p := follow.DefaultParams(640, 480)
+	cfg := visionConfig{
+		YawSign:       -1,
+		PitchSign:     -1,
+		MaxThrottle:   35,
+		MinScore:      0.52,
+		ForwardPitch:  60,
+		GesturePause:  true,
+		ReacquireTurn: true,
+	}
+	if err := applyVisionConfigToParams(&p, cfg); err != nil {
+		t.Fatalf("applyVisionConfigToParams: %v", err)
+	}
+	if p.MaxThrottle != 35 || p.MinScore != 0.52 || p.ForwardPitch != 60 || !p.GesturePauseEnabled || !p.ReacquireTurnEnabled || p.YawSign != -1 || p.PitchSign != -1 {
+		t.Fatalf("overrides not applied: %+v", p)
+	}
+	for _, bad := range []visionConfig{
+		{MaxThrottle: 101, MinScore: -1, ForwardPitch: -1},
+		{MaxThrottle: -1, MinScore: 0, ForwardPitch: -1},
+		{MaxThrottle: -1, MinScore: 1.5, ForwardPitch: -1},
+		{MaxThrottle: -1, MinScore: -1, ForwardPitch: 181},
+	} {
+		if err := validateVisionConfig(bad); err == nil {
+			t.Fatalf("expected error for invalid config %+v", bad)
+		}
+	}
+}

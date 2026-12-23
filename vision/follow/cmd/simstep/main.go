@@ -24,10 +24,18 @@ type paramOverride struct {
 	VertDeadzone      *float64 `json:"vert_deadzone,omitempty"`         // 垂直归一化死区半宽
 	TurnGain          *float64 `json:"turn_gain,omitempty"`             // 底盘转向比例增益 Kp
 	TurnKd            *float64 `json:"turn_kd,omitempty"`               // 底盘转向连续时间微分阻尼 Kd（刻度·秒）
-	MaxTurn           *int8    `json:"max_turn,omitempty"`              // 最大底盘转向指令幅值 [0,100]
-	FarHeightRatio    *float64 `json:"far_height_ratio,omitempty"`      // 满油门追随对应的远距框高占比
-	CloseHeightRatio  *float64 `json:"close_height_ratio,omitempty"`    // 停稳对应的近距框高占比
-	MaxThrottle       *int8    `json:"max_throttle,omitempty"`          // 最大前进油门幅值 [0,100]
+	MaxTurn                *int8    `json:"max_turn,omitempty"`                   // 最大底盘转向指令幅值 [0,100]
+	MaxSpotTurn            *int8    `json:"max_spot_turn,omitempty"`              // 零油门原地转向幅值上限 [0,100]
+	FarHeightRatio         *float64 `json:"far_height_ratio,omitempty"`           // 满油门追随对应的远距框高占比
+	CloseHeightRatio       *float64 `json:"close_height_ratio,omitempty"`         // 停稳对应的近距框高占比
+	StopDistMM             *float64 `json:"stop_dist_mm,omitempty"`               // 物理停距（mm，<=0 回退框高比）
+	CruiseDistMM           *float64 `json:"cruise_dist_mm,omitempty"`             // 物理满油门巡航距（mm）
+	TorsoWidthMM           *float64 `json:"torso_width_mm,omitempty"`             // 无关键点行人裁切宽代理参考值（mm）
+	MaxThrottle            *int8    `json:"max_throttle,omitempty"`               // 最大前进油门幅值 [0,100]
+	MinMoveThrottle        *int8    `json:"min_move_throttle,omitempty"`          // 起步油门下限 [0,100]
+	ThrottleMaxAccelPerSec *float64 `json:"throttle_max_accel_per_sec,omitempty"` // 油门加速斜率（刻度/秒）
+	ChassisYawGain         *float64 `json:"chassis_yaw_gain,omitempty"`           // 串级外环偏角转向增益
+	ChassisTurnOnlyYawDeg  *float64 `json:"chassis_turn_only_yaw_deg,omitempty"`  // 串级外环零油门原地转阈值（度）
 	PitchGain         *float64 `json:"pitch_gain,omitempty"`            // 云台俯仰比例增益
 	PitchKd           *float64 `json:"pitch_kd,omitempty"`              // 云台俯仰微分阻尼 Kd（°）
 	PitchStep         *int     `json:"pitch_step,omitempty"`            // 单拍俯仰最大步进角（度）
@@ -45,6 +53,9 @@ type paramOverride struct {
 	MinPitchDeg       *float64 `json:"min_pitch_deg,omitempty"`         // 启用三角估距所需的最小低头偏角（度）
 	HoldMs            *float64 `json:"hold_ms,omitempty"`               // 目标丢失后油门/转向保持时长（ms）
 	PitchHoldMs       *float64 `json:"pitch_hold_ms,omitempty"`         // 目标丢失后云台开始回中前的等待时长（ms）
+	ReacquireMs       *float64 `json:"reacquire_ms,omitempty"`          // 丢目标后云台定向重捕保持时长（ms）
+	ReacquireTurn     *bool    `json:"reacquire_turn,omitempty"`        // REACQUIRE 期间是否允许车体限幅原地转向
+	GesturePause      *bool    `json:"gesture_pause,omitempty"`         // 是否启用 17 点举手暂停手势
 	ScanIntervalMs    *float64 `json:"scan_interval_ms,omitempty"`      // 定时扫描间隔（ms）
 	ScanHalfRangeDeg  *int     `json:"scan_half_range_deg,omitempty"`   // 定时扫描单侧幅度（度）
 	ScanDegPerSec     *float64 `json:"scan_deg_per_sec,omitempty"`      // 定时扫描角速度（°/s）
@@ -72,9 +83,17 @@ func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	setIf(&p.TurnGain, ov.TurnGain)
 	setIf(&p.TurnKd, ov.TurnKd)
 	setIf(&p.MaxTurn, ov.MaxTurn)
+	setIf(&p.MaxSpotTurn, ov.MaxSpotTurn)
 	setIf(&p.FarHeight, ov.FarHeightRatio)
 	setIf(&p.NearHeight, ov.CloseHeightRatio)
+	setIf(&p.StopDistMM, ov.StopDistMM)
+	setIf(&p.CruiseDistMM, ov.CruiseDistMM)
+	setIf(&p.TorsoWidthMM, ov.TorsoWidthMM)
 	setIf(&p.MaxThrottle, ov.MaxThrottle)
+	setIf(&p.MinMoveThrottle, ov.MinMoveThrottle)
+	setIf(&p.ThrottleMaxAccelPerSec, ov.ThrottleMaxAccelPerSec)
+	setIf(&p.ChassisYawGain, ov.ChassisYawGain)
+	setIf(&p.ChassisTurnOnlyYawDeg, ov.ChassisTurnOnlyYawDeg)
 	setIf(&p.PitchGain, ov.PitchGain)
 	setIf(&p.PitchKd, ov.PitchKd)
 	setIf(&p.PitchStep, ov.PitchStep)
@@ -103,6 +122,11 @@ func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 	if ov.PitchHoldMs != nil {
 		p.PitchHold = time.Duration(*ov.PitchHoldMs * float64(time.Millisecond))
 	}
+	if ov.ReacquireMs != nil {
+		p.ReacquireDuration = time.Duration(*ov.ReacquireMs * float64(time.Millisecond))
+	}
+	setIf(&p.ReacquireTurnEnabled, ov.ReacquireTurn)
+	setIf(&p.GesturePauseEnabled, ov.GesturePause)
 	if ov.ScanIntervalMs != nil {
 		p.ScanInterval = time.Duration(*ov.ScanIntervalMs * float64(time.Millisecond))
 	}
@@ -121,11 +145,12 @@ func applyOverrides(p follow.Params, ov *paramOverride) follow.Params {
 
 // stepReq 是仿真器经 stdin 写入的单行 NDJSON 步进请求。
 type stepReq struct {
-	NowMs    int64          `json:"now_ms"`              // 仿真虚拟时间戳（ms，单调递增）
-	Reset    bool           `json:"reset,omitempty"`     // true 时先用最新参数重建 Tracker，清除滤波与锁存状态
-	SetPitch *int           `json:"set_pitch,omitempty"` // 可选：强制设定当前云台俯仰角（用于单测或场景重置）
-	Params   *paramOverride `json:"params,omitempty"`    // 可选：本拍热更新的控制律参数
-	Boxes    []follow.Box   `json:"boxes"`               // 本拍仿真相机投影得到的检测框列表
+	NowMs    int64                  `json:"now_ms"`              // 仿真虚拟时间戳（ms，单调递增）
+	Reset    bool                   `json:"reset,omitempty"`     // true 时先用最新参数重建 Tracker，清除滤波与锁存状态
+	SetPitch *int                   `json:"set_pitch,omitempty"` // 可选：强制设定当前云台俯仰角（用于单测或场景重置）
+	Params   *paramOverride         `json:"params,omitempty"`    // 可选：本拍热更新的控制律参数
+	Boxes    []follow.Box           `json:"boxes"`               // 本拍仿真相机投影得到的检测框列表
+	Sensors  *follow.SensorFeedback `json:"sensors,omitempty"`   // 可选：下位机超声/IR/转向模式遥测反馈
 }
 
 // stepRsp 是 simstep 经 stdout 返回的单行 NDJSON 步进响应。
@@ -175,7 +200,13 @@ func main() {
 		if req.SetPitch != nil {
 			tr.SetPitch(*req.SetPitch)
 		}
-		cmd, dec := tr.UpdateDebug(time.UnixMilli(req.NowMs), req.Boxes)
+		var cmd follow.Command
+		var dec follow.Decision
+		if req.Sensors != nil {
+			cmd, dec = tr.UpdateWithSensors(time.UnixMilli(req.NowMs), req.Boxes, *req.Sensors)
+		} else {
+			cmd, dec = tr.UpdateDebug(time.UnixMilli(req.NowMs), req.Boxes)
+		}
 		if err := enc.Encode(stepRsp{Cmd: cmd, Decision: dec}); err != nil {
 			fmt.Fprintf(os.Stderr, "simstep: encode error: %v\n", err)
 			os.Exit(1)

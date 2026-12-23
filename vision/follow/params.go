@@ -14,8 +14,12 @@ type Params struct {
 	FrameW, FrameH float64
 	// MaxThrottle 是跟随油门上限（协议 int8，0..MaxThrottle，不发倒车）。
 	MaxThrottle int8
-	// MaxTurn 是转向绝对值上限（右为正：人在画面右边或云台向右偏时 Turn > 0，左轮更快）。
+	// MinMoveThrottle 是需要前进时的起步油门下限（避开低速爬行与阿克曼前轮打舵死区）；<=0 关闭。
+	MinMoveThrottle int8
+	// MaxTurn 是行进转向绝对值上限（右为正：人在画面右边或云台向右偏时 Turn > 0，左轮更快）。
 	MaxTurn int8
+	// MaxSpotTurn 是零油门原地转向（Throttle==0）的转向幅值上限，防后轮差速猛甩丢失视野；<=0 沿用 MaxTurn。
+	MaxSpotTurn int8
 	// TurnGain 是单轴模式（YawEnabled=false）下水平误差到转向刻度的比例增益。
 	TurnGain float64
 	// TurnKd 是连续时间水平误差微分阻尼增益（转向刻度·秒），跨 5–60fps 按真实 dt 归一化。
@@ -23,17 +27,39 @@ type Params struct {
 	// Deadzone 是水平误差死区外门槛（[-1, 1]）。
 	Deadzone float64
 	// NearHeight / FarHeight / MinHeight 是框高占画面高比例 (0..1)：
-	//   >= NearHeight：太近，油门 0；<= FarHeight：封顶 MaxThrottle；< MinHeight：过矮噪点丢弃。
+	//   MinHeight 过滤过矮噪点；当 StopDistMM<=0 时回退用 NearHeight/FarHeight 映射油门。
 	NearHeight float64
 	FarHeight  float64
 	MinHeight  float64
+	// StopDistMM / CruiseDistMM 是物理距离制油门映射（mm，基于 Params.VFOVDeg 针孔换算）：
+	//   <= StopDistMM 停稳（Throttle=0），>= CruiseDistMM 封顶 MaxThrottle，区间线性映射 [MinMoveThrottle, MaxThrottle]。
+	//   StopDistMM <= 0 时回退旧框高比映射（NearHeight / FarHeight）。
+	StopDistMM   float64
+	CruiseDistMM float64
+	// TorsoWidthMM 是无关键点行人框在裁切/坐姿时的躯干宽度代理参考值（mm），默认 450mm；<=0 禁用宽代理。
+	TorsoWidthMM float64
 	// MinScore 是目标检测置信度下限。
 	MinScore float64
-	// LostAfter 是丢目标后的油门/转向保持时长，用于跨过单帧漏检；满此时间后油门与转向归零。
+	// LostAfter 是丢目标后的油门/转向保持时长，用于跨过瞬时漏检；满此时间后进入 REACQUIRE。
 	LostAfter time.Duration
+	// ReacquireDuration 是超过 LostAfter 后云台定向抬头/侧探重捕的保持时长（默认 2.5s，与 LostAfter=0.5s 合计 3.0s）；
+	// <=0 时退回旧版 PitchHold 静止保持后直接 RETURN。
+	ReacquireDuration time.Duration
+	// ReacquireTurnEnabled 控制 REACQUIRE 期间是否允许车体朝消失侧限幅原地转向（方案 D1）；默认 false（方案 D2 车体静止）。
+	ReacquireTurnEnabled bool
+	// GesturePauseEnabled 控制是否启用 17 点“举手过头顶 0.5s”切换 PAUSED；默认 false 防室内日常动作误锁死。
+	GesturePauseEnabled bool
+
+	// ---- 树莓派侧遥测融合防撞（方案 C1，固件零改动） ----
+	SonarSlowDistMM     float64       // 正前超声低于此距离开始线性减速（mm，默认 900）
+	SonarStopDistMM     float64       // 正前超声低于等于此距离软刹停（mm，默认 500）
+	SonarReleaseDistMM  float64       // 正前超声软刹停后的滞回恢复距离（mm，默认 660）
+	SonarDropHold       time.Duration // 近距丢回波（0xFFFF）防穿透保持时长（默认 500ms）
+	SonarForwardHalfDeg int           // 判定声呐正前的角度半窗（相对 90°，默认 10° 即 [80°,100°]）
+	IRReleaseDebounce   time.Duration // 前向 IR 释放防抖时长（默认 400ms）
 
 	// ---- 云台俯仰（Pitch）与单目双估距 ----
-	ForwardPitch      int           // 前视俯仰角（度），默认 80
+	ForwardPitch      int           // 前视俯仰角（度），默认 65（与 akeman/config.go 对齐）
 	MinPitch          int           // 俯仰机械下限（度），默认 15
 	MaxPitch          int           // 俯仰机械上限（度），默认 175
 	PitchStep         int           // 退化单拍最大步长（度，首帧或 dt<5ms 单测回退）
@@ -95,18 +121,33 @@ func DefaultParams(frameW, frameH float64) Params {
 	const personMM = 1700
 	return Params{
 		FrameW: frameW, FrameH: frameH,
-		MaxThrottle: 25,
-		MaxTurn:     55,
-		TurnGain:    70,
-		TurnKd:      8,
-		Deadzone:    0.06,
-		NearHeight:  0.55,
-		FarHeight:   0.18,
-		MinHeight:   0.08,
-		MinScore:    0.45,
-		LostAfter:   300 * time.Millisecond,
+		MaxThrottle:          45,
+		MinMoveThrottle:      18,
+		MaxTurn:              90,
+		MaxSpotTurn:          42,
+		TurnGain:             70,
+		TurnKd:               8,
+		Deadzone:             0.06,
+		NearHeight:           0.55,
+		FarHeight:            0.18,
+		MinHeight:            0.08,
+		StopDistMM:           1150,
+		CruiseDistMM:         2400,
+		TorsoWidthMM:         450,
+		MinScore:             0.45,
+		LostAfter:            500 * time.Millisecond,
+		ReacquireDuration:    2500 * time.Millisecond,
+		ReacquireTurnEnabled: false,
+		GesturePauseEnabled:  false,
 
-		ForwardPitch:      80,
+		SonarSlowDistMM:     900,
+		SonarStopDistMM:     500,
+		SonarReleaseDistMM:  660,
+		SonarDropHold:       500 * time.Millisecond,
+		SonarForwardHalfDeg: 10,
+		IRReleaseDebounce:   400 * time.Millisecond,
+
+		ForwardPitch:      65,
 		MinPitch:          15,
 		MaxPitch:          175,
 		PitchStep:         2,
@@ -136,15 +177,15 @@ func DefaultParams(frameW, frameH float64) Params {
 		GimbalDeadzone:        0.08,
 		YawSign:               1,
 		ChassisYawDeadzoneDeg: 8,
-		ChassisYawGain:        1.4,
+		ChassisYawGain:        2.8,
 		ChassisYawKd:          0.20,
-		ChassisTurnOnlyYawDeg: 35,
+		ChassisTurnOnlyYawDeg: 55,
 
 		BoxFilterMinCutoff:     1.2,
 		BoxFilterBeta:          5.0,
 		BoxFilterDCutoff:       1.0,
 		DeadzoneHysteresis:     0.5,
-		ThrottleMaxAccelPerSec: 35.0,
+		ThrottleMaxAccelPerSec: 65.0,
 		ThrottleMaxDecelPerSec: 120.0,
 
 		ScanInterval:     10 * time.Second,
@@ -162,9 +203,10 @@ func DefaultFaceParams(frameW, frameH float64) Params {
 	p.NearHeight = 0.28
 	p.FarHeight = 0.08
 	p.MinHeight = 0.04
-	p.MinScore = 0.65
+	p.MinScore = 0.55
 	p.PersonHeightMM = 220
 	p.TorsoCenterMM = 1550
+	p.TorsoWidthMM = 0 // 人脸框不使用全身躯干宽代理
 	return p
 }
 

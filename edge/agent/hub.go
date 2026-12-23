@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -42,17 +43,79 @@ type subscriber struct {
 const (
 	subscriberTTL        = 3500 * time.Millisecond // UDP 订阅者失活剔除超时（对端 1s 保活，容忍 3 次丢包）
 	telemetryStaleTTL    = 1500 * time.Millisecond // STM32 遥测保鲜期；超时视作链路未知并拒绝视觉继续驱动（fail-closed）
-	visionCmdStaleTTL    = 300 * time.Millisecond  // 视觉最新控制指令有效期；推理卡顿超此时长自动归零停稳
+	visionCmdStaleTTL    = 550 * time.Millisecond  // 视觉最新控制指令有效期；7~10fps 推理抖动容错，超时自动归零停稳
 	visionStartupGrace   = 600 * time.Millisecond  // 切入 OwnerVision 后的起步宽限期，允许首帧推理尚未产出
 	maxUDPPeers          = 32                      // 允许同时登记的最大 UDP 订阅对端数，防匿名包耗尽内存
 	maxSerialConsecError = 10                      // 串口连续 Poll 错误上限；达到后退出进程交由 systemd/上层重启
 )
 
-// stampedVisionCmd 封装视觉线程产出的最新一拍控制指令、生成时刻及其所属控制权代次（用于 300ms 陈旧度与切权防回放判定）。
+// stampedVisionCmd 封装视觉线程产出的最新一拍控制指令、生成时刻及其所属控制权代次（用于陈旧度与切权防回放判定）。
 type stampedVisionCmd struct {
 	cmd follow.Command // 视觉控制律输出的油门、转向与二维云台目标角
 	at  time.Time      // 指令生成时间戳（零值表示尚未产出有效视觉指令）
 	gen uint64         // 产生该指令时的 Hub.ownerGen 代次
+}
+
+// validateVisionConfig 校验 ort 与 !ort 共享的视觉 CLI 覆盖参数范围。
+func validateVisionConfig(cfg visionConfig) error {
+	if cfg.MaxThrottle >= 0 && cfg.MaxThrottle > 100 {
+		return fmt.Errorf("car-agent: -max-throttle must be in [0, 100], got %d", cfg.MaxThrottle)
+	}
+	if math.IsNaN(cfg.MinScore) || math.IsInf(cfg.MinScore, 0) || (cfg.MinScore >= 0 && (cfg.MinScore == 0 || cfg.MinScore > 1)) {
+		return fmt.Errorf("car-agent: -min-score must be in (0, 1], got %v", cfg.MinScore)
+	}
+	if cfg.ForwardPitch >= 0 && cfg.ForwardPitch > 180 {
+		return fmt.Errorf("car-agent: -forward-pitch must be in [0, 180], got %d", cfg.ForwardPitch)
+	}
+	return nil
+}
+
+// applyVisionConfigToParams 将 CLI 显式覆盖参数同步到 follow.Params（供 ort 与单测共用）。
+func applyVisionConfigToParams(p *follow.Params, cfg visionConfig) error {
+	if err := validateVisionConfig(cfg); err != nil {
+		return err
+	}
+	if cfg.YawSign != 0 {
+		p.YawSign = cfg.YawSign
+	}
+	if cfg.PitchSign != 0 {
+		p.PitchSign = cfg.PitchSign
+	}
+	if cfg.MaxThrottle >= 0 {
+		p.MaxThrottle = int8(cfg.MaxThrottle)
+	}
+	if cfg.MinScore > 0 {
+		p.MinScore = cfg.MinScore
+	}
+	if cfg.ForwardPitch >= 0 {
+		p.ForwardPitch = cfg.ForwardPitch
+	}
+	p.GesturePauseEnabled = cfg.GesturePause
+	p.ReacquireTurnEnabled = cfg.ReacquireTurn
+	return nil
+}
+
+// telemetryToSensorFeedback 将 STM32 10Hz 遥测快照适配为 follow.SensorFeedback（保持 vision/follow 零协议依赖）。
+func telemetryToSensorFeedback(tel *protocol.Telemetry) follow.SensorFeedback {
+	if tel == nil {
+		return follow.SensorFeedback{}
+	}
+	hasExt := tel.Level != 0 || tel.Flags2 != 0 ||
+		tel.PitchDeg != protocol.ANGLE_INVALID ||
+		tel.YawDeg != protocol.ANGLE_INVALID ||
+		tel.SonarDeg != protocol.ANGLE_INVALID
+	return follow.SensorFeedback{
+		Valid:          true,
+		SonarValid:     tel.DistanceMM != 0xFFFF,
+		SonarMM:        tel.DistanceMM,
+		SonarDegValid:  tel.SonarDeg != protocol.ANGLE_INVALID,
+		SonarDeg:       tel.SonarDeg,
+		IRLeft:         tel.IRMask&(1<<0) != 0,
+		IRRight:        tel.IRMask&(1<<1) != 0,
+		FWObstacle:     tel.Flags&protocol.FLAG_OBSTACLE != 0,
+		SteerAckermann: tel.Flags2&protocol.FLAG2_STEER_ACKERMANN != 0,
+		HasSteerMode:   hasExt,
+	}
 }
 
 // Hub 是运行在树莓派上的唯一车端中枢，同时支持：
@@ -637,7 +700,7 @@ func (h *Hub) visionDriveLoop(ctx context.Context) {
 		if ok && stamped.gen == gen && !stamped.at.IsZero() && now.Sub(stamped.at) <= visionCmdStaleTTL {
 			cmd = stamped.cmd
 		}
-		// 推理卡顿/无新帧超过 300ms 或代次不匹配时强制归零底盘指令；云台保持当前朝向（PitchSet/YawSet 皆假则不发云台帧），绝不喂陈旧速度。
+		// 推理卡顿/无新帧超过 visionCmdStaleTTL（550ms）或代次不匹配时强制归零底盘指令；云台保持当前朝向（PitchSet/YawSet 皆假则不发云台帧），绝不喂陈旧速度。
 		sendDrive, sendGimbal, sendPing := sched.Step(now, cmd)
 		if sendDrive {
 			if !h.sendVisionCarFrame(gen, protocol.DriveFrame(h.nextCarSeq(), cmd.Throttle, cmd.Turn)) {

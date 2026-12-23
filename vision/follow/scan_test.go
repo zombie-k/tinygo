@@ -49,7 +49,7 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 		t.Fatalf("default first scan should move left (<90), got yaw=%d", cmd.Yaw)
 	}
 
-	// 追踪整轮轨迹：必须先到左端点 10°（并停顿 ScanDwell），再到右端点 170°（并停顿 ScanDwell），最后回中 90° 并退出 SCAN
+	// 追踪整轮轨迹：默认 ScanHalfRangeDeg=60 -> 左端点 30°（并停顿 ScanDwell），再到右端点 150°（并停顿 ScanDwell），最后回中 90° 并退出 SCAN
 	hitLeft, hitRight := false, false
 	hitLeftBeforeRight := false
 	leftDwellFrames, rightDwellFrames := 0, 0
@@ -60,7 +60,7 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 		if cmd.Throttle != 0 || cmd.Turn != 0 || cmd.Seen {
 			t.Fatalf("chassis must stay stopped during scan/idle: cmd=%+v dec=%+v", cmd, dec)
 		}
-		if cmd.Yaw == 10 {
+		if cmd.Yaw == 30 {
 			if hitLeft && !dec.YawMoved {
 				leftDwellFrames++
 			}
@@ -69,7 +69,7 @@ func TestPeriodicScanFromIdleStartup(t *testing.T) {
 				hitLeftBeforeRight = true
 			}
 		}
-		if cmd.Yaw == 170 {
+		if cmd.Yaw == 150 {
 			if hitRight && !dec.YawMoved {
 				rightDwellFrames++
 			}
@@ -119,23 +119,23 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 		{
 			name:         "last_seen_right",
 			yawSign:      1,
-			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=+1 对应 170°
-			wantFirstEnd: 170,
-			wantSecEnd:   10,
+			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=+1 对应 150°（90+60）
+			wantFirstEnd: 150,
+			wantSecEnd:   30,
 		},
 		{
 			name:         "last_seen_left",
 			yawSign:      1,
-			boxX:         60, // 画面左侧 -> 逻辑左 -> YawSign=+1 对应 10°
-			wantFirstEnd: 10,
-			wantSecEnd:   170,
+			boxX:         60, // 画面左侧 -> 逻辑左 -> YawSign=+1 对应 30°（90-60）
+			wantFirstEnd: 30,
+			wantSecEnd:   150,
 		},
 		{
 			name:         "inverted_yaw_sign_right",
 			yawSign:      -1,
-			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=-1 对应 10°
-			wantFirstEnd: 10,
-			wantSecEnd:   170,
+			boxX:         500, // 画面右侧 -> 逻辑右 -> YawSign=-1 对应 30°
+			wantFirstEnd: 30,
+			wantSecEnd:   150,
 		},
 	}
 
@@ -153,36 +153,27 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 				tr.Update(now, []Box{target})
 			}
 
-			// 丢目标后先经历 HOLD -> RETURN 回中
-			var centeredAt time.Time
-			var ok bool
-			centeredAt, _, _, ok = advanceNoTarget(tr, now, 100*time.Millisecond, 50, func(c Command, d Decision) bool {
-				return d.State == "RETURN" && c.Pitch == p.ForwardPitch && c.Yaw == p.ForwardYaw
-			})
-			if !ok {
-				t.Fatalf("gimbal failed to return to center")
+			// 丢目标后经历 HOLD(0.5s) -> REACQUIRE(2.5s) -> 满 3.0s 立即启动高/中双仰角主动扫描，优先朝最后消失侧运动
+			lostAt := now
+			var cmd Command
+			var dec Decision
+			for i := 1; i <= 29; i++ {
+				now = lostAt.Add(time.Duration(i*100) * time.Millisecond)
+				cmd, dec = tr.UpdateDebug(now, nil)
+			}
+			if dec.State != "REACQUIRE" {
+				t.Fatalf("at 2.9s want REACQUIRE, got state=%s", dec.State)
 			}
 
-			// 回中后 9.5s 仍停在 RETURN 中位
-			cmd, dec := tr.UpdateDebug(centeredAt.Add(9500*time.Millisecond), nil)
-			if dec.State != "RETURN" || cmd.Yaw != 90 {
-				t.Fatalf("expected RETURN standby before 10s, got state=%s yaw=%d", dec.State, cmd.Yaw)
-			}
-
-			// 满 10s 启动首次扫描，应优先朝目标最后消失侧端点运动
-			now = centeredAt.Add(10 * time.Second)
+			now = lostAt.Add(3000 * time.Millisecond)
 			cmd, dec = tr.UpdateDebug(now, nil)
 			if dec.State != "SCAN" {
-				t.Fatalf("expected SCAN at centeredAt+10s, got state=%s", dec.State)
+				t.Fatalf("expected immediate SCAN at 3.0s, got state=%s", dec.State)
 			}
-			if (tc.wantFirstEnd > 90 && cmd.Yaw <= 90) || (tc.wantFirstEnd < 90 && cmd.Yaw >= 90) {
-				t.Fatalf("first scan step went wrong direction: yaw=%d wantFirstEnd=%d", cmd.Yaw, tc.wantFirstEnd)
-			}
-
 			hitFirst, hitSecond := false, false
 			firstBeforeSecond := false
 			returnedToStandby := false
-			for i := 0; i < 160; i++ {
+			for i := 0; i < 200; i++ {
 				now = now.Add(100 * time.Millisecond)
 				cmd, dec = tr.UpdateDebug(now, nil)
 				if cmd.Yaw == tc.wantFirstEnd {
@@ -194,15 +185,12 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 				if cmd.Yaw == tc.wantSecEnd {
 					hitSecond = true
 				}
-				if dec.State == "RETURN" {
+				if dec.State == "RETURN" && cmd.Yaw == p.ForwardYaw && cmd.Pitch == p.ForwardPitch {
 					returnedToStandby = true
-					if cmd.Yaw != p.ForwardYaw || cmd.Pitch != p.ForwardPitch {
-						t.Fatalf("expected center (%d,%d) after scan, got pitch=%d yaw=%d", p.ForwardPitch, p.ForwardYaw, cmd.Pitch, cmd.Yaw)
-					}
 					break
 				}
-				if dec.State != "SCAN" {
-					t.Fatalf("unexpected state during scan: %s", dec.State)
+				if dec.State != "SCAN" && dec.State != "RETURN" {
+					t.Fatalf("unexpected state during scan/return: %s", dec.State)
 				}
 			}
 			if !hitFirst || !hitSecond || !firstBeforeSecond || !returnedToStandby {
@@ -210,7 +198,7 @@ func TestPeriodicScanAfterLostPrefersLastTargetSide(t *testing.T) {
 					hitFirst, hitSecond, firstBeforeSecond, returnedToStandby)
 			}
 
-			// 第二轮扫描（再隔 10s）应恢复默认左优先（逻辑左：YawSign=+1 时 10°，YawSign=-1 时 170°）
+			// 第二轮扫描（回中后再隔 10s）应恢复默认左优先（逻辑左：YawSign=+1 时 <90°，YawSign=-1 时 >90°）
 			cmd, dec = tr.UpdateDebug(now.Add(10*time.Second), nil)
 			if dec.State != "SCAN" {
 				t.Fatalf("expected second SCAN after 10s, got state=%s", dec.State)

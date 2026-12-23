@@ -124,6 +124,13 @@ func CaptureLatestWithRotate(ctx context.Context, camera string, rotateDeg int, 
 		return err
 	}
 	defer cap.Close()
+	if _, isCamIdx := src.(int); isCamIdx {
+		// 优先请求 MJPG 640x480@30fps 以降低 USB 带宽占用与室内暗光运动模糊；驱动不支持时静默回退默认。
+		cap.Set(gocv.VideoCaptureFOURCC, cap.ToCodec("MJPG"))
+		cap.Set(gocv.VideoCaptureFrameWidth, 640)
+		cap.Set(gocv.VideoCaptureFrameHeight, 480)
+		cap.Set(gocv.VideoCaptureFPS, 30)
+	}
 	// 尽量压缩 V4L2/驱动内部帧队列到 1 帧，配合三缓冲 FrameSlot 降低闭环视觉延迟。
 	cap.Set(gocv.VideoCaptureBufferSize, 1)
 
