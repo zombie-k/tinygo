@@ -58,7 +58,7 @@ def _wrap180(deg: float) -> float:
 class DemoCarClient:
     """轻量离线小车仿真器：替代 GroundStation.client，不向 ground_station.py 注入任何仿真分支。"""
 
-    def __init__(self, *, car: str = "akeman", with_vision: bool = True, yaw_left_sign: int = 1) -> None:
+    def __init__(self, *, car: str = "akeman", with_vision: bool = True, yaw_left_sign: int = -1) -> None:
         car_norm = str(car or "akeman").strip().lower()
         if car_norm not in ("akeman", "arcade"):
             car_norm = "akeman"

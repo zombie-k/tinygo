@@ -12,7 +12,7 @@ try:
 except ImportError:
     from ..ui.styles import vision_ui_state
 
-from .schema import VoiceLimits, VoicePlan
+from .schema import VoicePlan
 
 DEFAULT_CONTEXT_TTL_S = 15.0
 
@@ -191,10 +191,9 @@ class ShortTermContext:
         norm_text: str,
         *,
         snap: Optional[Dict[str, Any]] = None,
-        limits: Optional[VoiceLimits] = None,
+        **_unused: Any,
     ) -> Optional[VoicePlan]:
         """按保守白名单将指代短句解析为确定性 VoicePlan；未命中返回 None 交常规流程。"""
-        _ = limits
         if snap is not None:
             self.sync_state(snap)
         last = self.get()

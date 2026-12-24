@@ -19,10 +19,13 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
+from typing import Optional
+
 from ground_station import GroundStation  # noqa: E402
-from voice.asr import ASRError, LocalASR, PTTRecorder  # noqa: E402
+from voice.asr import ASRError, AudioGateError, LocalASR, PTTRecorder  # noqa: E402
 from voice.demo_client import DemoCarClient  # noqa: E402
 from voice.executor import VoiceController  # noqa: E402
+from voice.feedback import AudioFeedback  # noqa: E402
 from voice.planner import OllamaPlanner  # noqa: E402
 from voice.schema import VoiceLimits, scale_voice_limits  # noqa: E402
 
@@ -70,19 +73,33 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-forward", type=int, default=45, help="最大前进油门上限（默认 45）")
     ap.add_argument("--max-reverse", type=int, default=30, help="最大后退油门上限（默认 30）")
     ap.add_argument("--max-turn", type=int, default=80, help="最大转向幅值上限（默认 80）")
-    ap.add_argument("--yaw-left-sign", type=int, choices=(-1, 1), default=1, help="左转时 IMU yaw_deg 变化极性（+1=左转递增，-1=左转递减，默认 1）")
-    ap.add_argument("--no-warmup", action="store_true", help="跳过启动时的 Ollama KV 缓存预热")
+    ap.add_argument("--yaw-left-sign", type=int, choices=(-1, 1), default=-1, help="左转时 IMU yaw_deg 变化极性（-1=右转增大/左转减小，默认 -1；+1=左转增大）")
+    ap.add_argument("--rotate-tol-deg", type=float, default=VoiceLimits.rotate_tol_deg, help="定角旋转收敛容差（度，默认 3.0）")
+    ap.add_argument("--rotate-pulse-turn", type=int, default=VoiceLimits.rotate_pulse_min_turn, help="定角微调起步转向值（默认 28）")
+    ap.add_argument("--rotate-pulse-ms", type=int, default=VoiceLimits.rotate_pulse_ms, help="定角微调基准脉宽 ms（默认 120）")
+    ap.add_argument("--rotate-spot-turn", type=int, default=VoiceLimits.rotate_spot_turn, help="定角大误差连续转向值（默认 45）")
+    ap.add_argument("--no-beep", action="store_true", help="关闭语音起止/完成/拒答本地短提示音")
+    ap.add_argument("--tts", action="store_true", help="开启离线 TTS 播报（仅播报查询答案与拒答/中止原因）")
+    ap.add_argument("--no-warmup", action="store_true", help="跳过启动时的 Ollama/ASR 预热")
     ap.add_argument("--cmd", action="append", default=[], help="非交互顺序执行指定文本指令（可重复传入多次）")
     return ap
 
 
-def _record_and_transcribe(recorder: PTTRecorder, asr: LocalASR) -> Optional[str]:
-    """终端 PTT：开始录音 -> 等待回车结束 -> 本地 CPU 转写。"""
+def _record_and_transcribe(
+    recorder: PTTRecorder,
+    asr: LocalASR,
+    feedback: Optional[AudioFeedback] = None,
+) -> Optional[str]:
+    """终端 PTT：开始录音 -> 等待回车结束 -> AudioGate + 本地 CPU 转写。"""
     try:
         backend = recorder.start()
     except ASRError as exc:
+        if feedback is not None:
+            feedback.beep("reject")
         print(f"  [ASR ERR] {exc}")
         return None
+    if feedback is not None:
+        feedback.beep("rec_start")
     print(f"  [REC/{backend}] 录音中（最长 {recorder.max_duration_s:g}s），按回车结束说话…")
     try:
         input()
@@ -93,19 +110,38 @@ def _record_and_transcribe(recorder: PTTRecorder, asr: LocalASR) -> Optional[str
     try:
         pcm = recorder.stop()
     except ASRError as exc:
+        if feedback is not None:
+            feedback.beep("reject")
         print(f"  [ASR ERR] {exc}")
         return None
+    if feedback is not None:
+        feedback.beep("rec_stop")
     if not pcm:
-        print("  [ASR] 未录到有效音频")
+        msg = "录音过短，请按住说完再松开"
+        if feedback is not None:
+            feedback.beep("reject")
+            feedback.speak(msg)
+        print(f"  [GATE 0ms] {msg}")
         return None
     t0 = time.monotonic()
     try:
         text = asr.transcribe_pcm16(pcm, sample_rate=recorder.sample_rate)
+    except AudioGateError as exc:
+        if feedback is not None:
+            feedback.beep("reject")
+            feedback.speak(str(exc))
+        print(f"  [GATE 0ms] {exc}")
+        return None
     except ASRError as exc:
+        if feedback is not None:
+            feedback.beep("reject")
+            feedback.speak(str(exc))
         print(f"  [ASR ERR] {exc}")
         return None
     asr_ms = (time.monotonic() - t0) * 1000.0
     if not text:
+        if feedback is not None:
+            feedback.beep("reject")
         print(f"  [ASR {asr_ms:.0f}ms] 未识别到有效语音")
         return None
     print(f"  [ASR {asr_ms:.0f}ms] {text}")
@@ -123,6 +159,10 @@ def main(argv: list[str] | None = None) -> int:
         max_reverse_throttle=args.max_reverse,
         max_turn=args.max_turn,
         yaw_left_sign=args.yaw_left_sign,
+        rotate_tol_deg=args.rotate_tol_deg,
+        rotate_pulse_min_turn=args.rotate_pulse_turn,
+        rotate_pulse_ms=args.rotate_pulse_ms,
+        rotate_spot_turn=args.rotate_spot_turn,
     )
     try:
         limits = scale_voice_limits(args.max_throttle, base=base_limits)
@@ -132,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
 
     gs = GroundStation()
     if args.demo:
-        gs.client = DemoCarClient(car=args.demo_car, with_vision=True)
+        gs.client = DemoCarClient(car=args.demo_car, with_vision=True, yaw_left_sign=args.yaw_left_sign)
         gs.connect_serial(f"demo://{args.demo_car}", args.baud)
         _wait_telemetry(gs)
     elif args.port:
@@ -151,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         asr=asr,
         recorder=recorder,
         asr_model_dir=args.asr_model_dir or None,
+        beep_enabled=not args.no_beep,
+        tts_enabled=args.tts,
     )
 
     try:
@@ -164,6 +206,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[WARMUP] {args.model} @ {args.ollama_url} ready ({ms:.0f}ms)")
             except Exception as exc:  # noqa: BLE001
                 print(f"[WARN] 预热失败（继续运行，Fast-Path 仍可用）: {exc}")
+            if asr is not None:
+                try:
+                    asr_ms = asr.warmup()
+                    if asr_ms is not None:
+                        print(f"[WARMUP] SenseVoice CPU ASR ready ({asr_ms:.0f}ms)")
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[WARN] ASR 预热跳过: {exc}")
 
         if args.cmd:
             rc = 0
@@ -189,7 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"TinyGo 语音控车 CLI 已就绪{mode_tag} | endpoint={gs.port or 'offline'} "
             f"model={args.model} auto_arm={args.auto_arm} "
-            f"limits=(fwd<={limits.max_forward_throttle}, rev<={limits.max_reverse_throttle}, turn<={limits.max_turn})\n"
+            f"limits=(fwd<={limits.max_forward_throttle}, rev<={limits.max_reverse_throttle}, turn<={limits.max_turn}, "
+            f"rot={limits.rotate_tol_deg:g}°/{limits.rotate_pulse_min_turn}/{limits.rotate_pulse_ms}ms)\n"
             f"{mic_hint}输入中文指令回车执行；输入 :state 查看状态，:arm 手动武装，:quit 退出。"
         )
         if not args.dry_run and gs.snapshot().get("connected") and (gs.snapshot().get("telemetry") or {}).get("failsafe"):
@@ -203,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                 break
             if not line:
                 if recorder is not None and asr is not None:
-                    spoken = _record_and_transcribe(recorder, asr)
+                    spoken = _record_and_transcribe(recorder, asr, feedback=ctrl.feedback)
                     if not spoken:
                         continue
                     line = spoken
@@ -223,7 +273,12 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(0.15)
                 _print_state(gs)
                 continue
-            res = ctrl.execute_text(line)
+            try:
+                res = ctrl.execute_text(line)
+            except KeyboardInterrupt:
+                ctrl.cancel_all(reason="Ctrl+C 已中止当前步骤")
+                print("\n  [CANCELLED] Ctrl+C 已中止当前步骤，返回提示符（空闲时再按 Ctrl+C 退出）")
+                continue
             print(
                 f"  [{'OK' if res.ok else res.status.upper()}] ({res.source} {res.latency_ms:.0f}ms) "
                 f"{res.reply} | steps={res.steps}"
@@ -235,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
         if recorder is not None:
             recorder.abort()
         ctrl.cancel_all()
+        ctrl.feedback.close()
         gs.close()
     return 0
 

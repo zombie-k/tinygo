@@ -15,9 +15,13 @@ if str(_HERE) not in sys.path:
 
 try:
     import dashboard_qt
+    import main as desktop_main
     import protocol as proto
     from ground_station import GroundStation
-    from ui.qt_compat import EV_KEY_PRESS, EV_KEY_RELEASE, KEY, Qt, QtCore, QtGui, QtWidgets
+    from ui.qt_compat import (
+        EV_KEY_PRESS, EV_KEY_RELEASE, EV_WINDOW_DEACTIVATE,
+        KEY, NoModifier, Qt, QtCore, QtGui, QtWidgets,
+    )
     _HAS_QT = True
 except (ImportError, SystemExit):
     _HAS_QT = False
@@ -386,8 +390,10 @@ class DashboardQtOffscreenTest(unittest.TestCase):
             self.win.btn_voice_ptt,
             self.win.btn_voice_cancel,
             self.win.chk_voice_auto_arm,
+            self.win.chk_voice_tts,
         ):
             self.assertEqual(w.focusPolicy(), Qt.NoFocus)
+        self.assertFalse(self.win.chk_voice_tts.isChecked())
 
         submitted = []
         cancelled = []
@@ -476,7 +482,7 @@ class DashboardQtOffscreenTest(unittest.TestCase):
         self.win._refresh()
         self.assertGreaterEqual(rec.aborted, 1)
         self.assertFalse(self.win._voice.status_snapshot()["recording"])
-        self.assertEqual(self.win.btn_voice_ptt.text(), "按住说话")
+        self.assertEqual(self.win.btn_voice_ptt.text(), "按住说话 (V)")
         self.assertEqual(len(urgent_calls), 1)
         self.assertTrue(urgent_calls[0][1])
 
@@ -514,6 +520,191 @@ class DashboardQtOffscreenTest(unittest.TestCase):
             self.assertFalse(dry_win._voice.status_snapshot()["recording"])
         finally:
             dry_win.close()
+            self._app.processEvents()
+
+    def test_voice_three_stage_trace_bar_and_tts_checkbox(self) -> None:
+        # 初始无活动时 3 段追踪条隐藏
+        self.assertTrue(self.win.voice_trace_bar.isHidden())
+        self.assertFalse(self.win.chk_voice_tts.isChecked())
+
+        # 1. 纠偏高亮（原词 -> 归一化词）+ [RULE 0ms] + 计划 + 完成 ✔
+        self.win._voice._set_status(
+            "done",
+            "声呐→180°",
+            text="声纳看左",
+            norm_text="声呐看左",
+            input_via="mic",
+            plan_summary="声呐→180°",
+            source="fastpath",
+            latency_ms=0.0,
+        )
+        self.win._refresh()
+        self.assertFalse(self.win.voice_trace_bar.isHidden())
+        self.assertIn("🎤", self.win.lbl_voice_stage_in.text())
+        self.assertIn("声纳看左", self.win.lbl_voice_stage_in.text())
+        self.assertIn("→", self.win.lbl_voice_stage_in.text())
+        self.assertIn("声呐看左", self.win.lbl_voice_stage_in.text())
+        self.assertIn("[RULE 0ms]", self.win.lbl_voice_stage_route.text())
+        self.assertIn("声呐→180°", self.win.lbl_voice_stage_route.text())
+        self.assertIn("✔", self.win.lbl_voice_stage_exec.text())
+
+        # 2. LLM 执行中进度与 [LLM 920ms]
+        self.win._voice._set_status(
+            "running",
+            "执行中 [1/2] 前进2s",
+            text="往前走两秒再左转",
+            norm_text="往前走两秒再左转",
+            input_via="text",
+            plan_summary="前进2s → 原地左转90°",
+            source="llm",
+            latency_ms=920.0,
+            step_progress="1/2 前进2s",
+        )
+        self.win._refresh()
+        self.assertIn("⌨", self.win.lbl_voice_stage_in.text())
+        self.assertNotIn("→", self.win.lbl_voice_stage_in.text())
+        self.assertIn("[LLM 920ms]", self.win.lbl_voice_stage_route.text())
+        self.assertIn("1/2 前进2s", self.win.lbl_voice_stage_exec.text())
+
+        # 3. 门控拒答显示 [GATE 0ms] 与 ⚠
+        self.win._voice._set_status(
+            "rejected",
+            "录音过短，请按住说完再松开",
+            text="",
+            norm_text="",
+            input_via="mic",
+            plan_summary="",
+            source="gate",
+            latency_ms=0.0,
+        )
+        self.win._refresh()
+        self.assertIn("[GATE 0ms]", self.win.lbl_voice_stage_route.text())
+        self.assertIn("⚠", self.win.lbl_voice_stage_exec.text())
+
+        # 4. 折叠指令条时同步隐藏 3 段追踪条；勾选语音播报同步到 VoiceController
+        self.win.btn_voice_toggle.click()
+        self.assertTrue(self.win.voice_trace_bar.isHidden())
+        self.win.btn_voice_toggle.click()
+        self.assertFalse(self.win.voice_trace_bar.isHidden())
+        self.win.chk_voice_tts.setChecked(True)
+        self.assertTrue(self.win._voice.status_snapshot()["tts_enabled"])
+
+    def test_v_key_ptt_five_focus_guards_and_decision_2b_non_interrupt(self) -> None:
+        self.win.isActiveWindow = lambda: True
+        started = []
+        stopped = []
+        aborted = []
+        cancelled = []
+        self.win._voice.start_ptt = lambda: (started.append(1), True)[1]
+        self.win._voice.stop_ptt_and_submit = lambda: (stopped.append(1), True)[1]
+        self.win._voice.abort_ptt = lambda: (aborted.append(1), True)[1]
+        self.win._voice.cancel_all = lambda **kw: cancelled.append(kw)
+        drive_sent = []
+        self.win._apply_drive = lambda trn, thr, immediate=False: drive_sent.append((trn, thr, immediate))
+
+        orig_focus = QtWidgets.QApplication.focusWidget
+        try:
+            # 1. 输入框焦点退让：焦点在 ed_voice 时按 V 不拦截
+            QtWidgets.QApplication.focusWidget = staticmethod(lambda: self.win.ed_voice)
+            ev_in = QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_V"], NoModifier)
+            self.assertFalse(self.win.eventFilter(self.win.ed_voice, ev_in))
+            self.assertEqual(started, [])
+
+            # 2. 修饰键放行：Ctrl+V 不触发 PTT
+            QtWidgets.QApplication.focusWidget = staticmethod(lambda: self.win.pad)
+            ctrl_mod = getattr(Qt, "ControlModifier", None)
+            if ctrl_mod is None:
+                ctrl_mod = Qt.KeyboardModifier.ControlModifier
+            ev_ctrl_v = QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_V"], ctrl_mod)
+            self.assertFalse(self.win.eventFilter(self.win.pad, ev_ctrl_v))
+            self.assertEqual(started, [])
+
+            # 3. 决策 2-B：普通按 V 仅释放并发按住的 WASD 键盘键，严禁调用 cancel_all()
+            self.win._keys.add("fwd")
+            ev_v_down = QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_V"], NoModifier)
+            self.assertTrue(self.win.eventFilter(self.win.pad, ev_v_down))
+            self.assertEqual(len(started), 1)
+            self.assertTrue(self.win._ptt_key_down)
+            self.assertEqual(self.win._keys, set())
+            self.assertEqual(drive_sent[-1], (0, 0, True))
+            self.assertEqual(cancelled, [])  # 绝不中断在途语音动作队列
+
+            # 4. 忽略 isAutoRepeat()（长按连发不重复触发 start_ptt / stop_ptt）
+            ev_v_rep = QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_V"], NoModifier, "", True)
+            self.assertTrue(self.win.eventFilter(self.win.pad, ev_v_rep))
+            self.assertEqual(len(started), 1)
+
+            # 正常松开 V 提交转写
+            ev_v_up = QtGui.QKeyEvent(EV_KEY_RELEASE, KEY["Key_V"], NoModifier)
+            self.assertTrue(self.win.eventFilter(self.win.pad, ev_v_up))
+            self.assertEqual(len(stopped), 1)
+            self.assertFalse(self.win._ptt_key_down)
+
+            # 5. 按住 V 期间按 Space：立即急停、cancel_all 并置 _ptt_key_down=False，后续松开 V 不提交
+            urgent_calls = []
+            self.win._safe = lambda fn, urgent=False: urgent_calls.append((fn, urgent))
+            self.win.eventFilter(self.win.pad, QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_V"], NoModifier))
+            self.assertTrue(self.win._ptt_key_down)
+            self.win.eventFilter(self.win.pad, QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_Space"], NoModifier))
+            self.assertFalse(self.win._ptt_key_down)
+            self.assertEqual(len(cancelled), 1)
+            self.assertEqual(len(urgent_calls), 1)
+            self.assertTrue(urgent_calls[0][1])
+            self.win.eventFilter(self.win.pad, QtGui.QKeyEvent(EV_KEY_RELEASE, KEY["Key_V"], NoModifier))
+            self.assertEqual(len(stopped), 1)  # 仍为 1，未再次提交
+
+            # 6. 窗口失焦（WindowDeactivate / not isActiveWindow / 焦点切入输入框）立即 abort_ptt() 丢弃录音
+            self.win.eventFilter(self.win.pad, QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_V"], NoModifier))
+            self.assertTrue(self.win._ptt_key_down)
+            self.win.eventFilter(self.win, QtCore.QEvent(EV_WINDOW_DEACTIVATE))
+            self.assertFalse(self.win._ptt_key_down)
+            self.assertEqual(len(aborted), 1)
+            self.win.eventFilter(self.win.pad, QtGui.QKeyEvent(EV_KEY_RELEASE, KEY["Key_V"], NoModifier))
+            self.assertEqual(len(stopped), 1)
+
+            # _on_focus_changed 切入输入框同样立即 abort_ptt()
+            self.win.eventFilter(self.win.pad, QtGui.QKeyEvent(EV_KEY_PRESS, KEY["Key_V"], NoModifier))
+            self.assertTrue(self.win._ptt_key_down)
+            self.win._on_focus_changed(self.win.pad, self.win.ed_voice)
+            self.assertFalse(self.win._ptt_key_down)
+            self.assertEqual(len(aborted), 2)
+        finally:
+            QtWidgets.QApplication.focusWidget = orig_focus
+
+    def test_qt_cli_args_and_window_passthrough(self) -> None:
+        # 1. dashboard_qt.build_parser() & main.build_parser() 默认值与显式参数
+        q_def = dashboard_qt.build_parser().parse_args([])
+        self.assertEqual(q_def.yaw_left_sign, -1)
+        self.assertFalse(q_def.no_beep)
+        self.assertFalse(q_def.tts)
+
+        q_ov = dashboard_qt.build_parser().parse_args(["--no-beep", "--tts", "--yaw-left-sign", "1"])
+        self.assertEqual(q_ov.yaw_left_sign, 1)
+        self.assertTrue(q_ov.no_beep)
+        self.assertTrue(q_ov.tts)
+
+        m_ov = desktop_main.build_parser().parse_args(["--no-beep", "--tts", "--yaw-left-sign", "1"])
+        self.assertEqual((m_ov.yaw_left_sign, m_ov.no_beep, m_ov.tts), (1, True, True))
+
+        # 2. QtGroundStationWindow 正确透传 yaw_left_sign / beep_enabled / tts_enabled
+        custom_win = dashboard_qt.QtGroundStationWindow(
+            self.gs,
+            persist_settings=False,
+            yaw_left_sign=1,
+            beep_enabled=False,
+            tts_enabled=True,
+        )
+        try:
+            custom_win._timer.stop()
+            custom_win._flush_timer.stop()
+            custom_win._cmd_stop.set()
+            custom_win._cmd_worker.join(timeout=0.5)
+            self.assertEqual(custom_win._voice.validator.limits.yaw_left_sign, 1)
+            self.assertFalse(custom_win._voice.feedback.beep_enabled)
+            self.assertTrue(custom_win._voice.feedback.tts_enabled)
+            self.assertTrue(custom_win.chk_voice_tts.isChecked())
+        finally:
+            custom_win.close()
             self._app.processEvents()
 
 

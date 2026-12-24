@@ -254,11 +254,12 @@ class VoiceLimits:
     u_turn_s: float = 2.0         # 原地调头(~180°)开环近似时长（待实车按地面标定）
     spin_circle_s: float = 4.0    # 原地转一圈(~360°)开环近似时长（受 max_duration_s 钳位，待实车按地面标定）
     # 基于 IMU yaw_deg 的原地定角闭环旋转参数（可按实车极性与静摩擦微调）
-    yaw_left_sign: int = 1        # 左转时遥测 yaw_deg 变化极性（+1=左转递增，-1=左转递减）
-    rotate_tol_deg: float = 2.0   # 定角收敛死区（度）
-    rotate_pulse_min_turn: int = 35  # 小误差短脉冲最小起步 turn（克服静摩擦）
-    rotate_spot_turn: int = 45    # 大误差连续慢转 turn
-    rotate_pulse_ms: int = 120    # 小误差单次点动脉冲基准时长（ms）
+    yaw_left_sign: int = -1          # 左转时遥测 yaw_deg 变化极性（-1=右转增大/左转减小，实车默认；+1=左转增大）
+    rotate_tol_deg: float = 3.0      # 定角收敛死区（度；10Hz 遥测 + akeman 原地差速默认 3.0°）
+    rotate_loose_tol_deg: float = 5.0  # 反复过零阻尼或达最大微调拍数后的可接受收口容差（度）
+    rotate_pulse_min_turn: int = 28  # 小误差短脉冲最小起步 turn（适配闭环速度环；推不动时自适应温和递增）
+    rotate_spot_turn: int = 45       # 大误差连续慢转 turn
+    rotate_pulse_ms: int = 120       # 小误差单次点动脉冲基准时长（ms）
     pitch_min: int = GIMBAL_PITCH_MIN
     pitch_max: int = GIMBAL_PITCH_MAX
     yaw_min: int = GIMBAL_YAW_MIN

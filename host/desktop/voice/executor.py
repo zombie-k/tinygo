@@ -16,8 +16,9 @@ except ImportError:
     from .. import protocol_gen as pgen
     from ..ui.styles import caps_ui_state, vision_ui_state
 
-from .asr import LocalASR, PTTRecorder, SAMPLE_RATE
+from .asr import AudioGateError, LocalASR, PTTRecorder, SAMPLE_RATE
 from .context import DEFAULT_CONTEXT_TTL_S, ShortTermContext
+from .feedback import AudioFeedback
 from .normalizer import normalize_text
 from .planner import CommandPlanner
 from .rule_nlu import detect_clause_subject, parse_rule_nlu, split_clauses
@@ -59,6 +60,23 @@ _MOTION_HINT_KWS = (
 
 _LEFT_DIR_KWS = ("左转", "左旋", "左偏", "向左", "往左", "左拐", "左前方", "左后方")
 _RIGHT_DIR_KWS = ("右转", "右旋", "右偏", "向右", "往右", "右拐", "右前方", "右后方")
+# 云台相对微调方向词（避免使用单字“上/下”，防“一下/马上”误触发）
+_GIMBAL_UP_KWS = (
+    "抬头", "抬高", "上抬", "上移", "上偏", "上扬", "往上", "向上", "朝上", "偏上",
+    "上方", "右上", "左上", "看上", "仰", "再高", "高一点", "抬起", "抬一点",
+)
+_GIMBAL_DOWN_KWS = (
+    "低头", "压低", "下压", "下移", "下偏", "下倾", "往下", "向下", "朝下", "偏下",
+    "下方", "右下", "左下", "看下", "俯视", "俯角", "再低", "低一点",
+)
+_GIMBAL_LEFT_KWS = (
+    "左转", "左偏", "左移", "左旋", "向左", "往左", "朝左", "偏左",
+    "左边", "左侧", "左方", "左上", "左下", "看左", "再左", "左一点", "左看",
+)
+_GIMBAL_RIGHT_KWS = (
+    "右转", "右偏", "右移", "右旋", "向右", "往右", "朝右", "偏右",
+    "右边", "右侧", "右方", "右上", "右下", "看右", "再右", "右一点", "右看",
+)
 _DURATION_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?秒|半秒")
 _ANGLE_OR_ROTATE_TOKEN_RE = re.compile(r"\d+(?:度|°)|调头|掉头|转圈|转一圈|转身|向后转|半圈|一圈")
 
@@ -106,6 +124,33 @@ def _clause_direction_hint(clause: str) -> Optional[str]:
     if has_r and not has_l:
         return "right"
     return None
+
+
+def _extract_gimbal_clauses(norm_text: str) -> List[str]:
+    """提取属于云台（含句内主体继承）的分句列表，用于相对微调方向一致性校验。"""
+    clauses = split_clauses(norm_text)
+    if not clauses:
+        return []
+    out: List[str] = []
+    inherited: Optional[str] = None
+    for c in clauses:
+        subj = detect_clause_subject(c)
+        eff = subj if subj is not None else (inherited if inherited in ("gimbal", "sonar") else None)
+        if eff == "gimbal":
+            out.append(c)
+        inherited = eff if eff is not None else subj
+    return out
+
+
+def _gimbal_direction_hints(clause: str) -> Tuple[Optional[str], Optional[str]]:
+    """返回云台分句的 (垂直方向 'up'|'down'|None, 水平方向 'left'|'right'|None)。"""
+    has_u = any(k in clause for k in _GIMBAL_UP_KWS)
+    has_d = any(k in clause for k in _GIMBAL_DOWN_KWS)
+    v_hint = "up" if (has_u and not has_d) else ("down" if (has_d and not has_u) else None)
+    has_l = any(k in clause for k in _GIMBAL_LEFT_KWS)
+    has_r = any(k in clause for k in _GIMBAL_RIGHT_KWS)
+    h_hint = "left" if (has_l and not has_r) else ("right" if (has_r and not has_l) else None)
+    return v_hint, h_hint
 
 
 def _clause_is_duration_only(clause: str) -> bool:
@@ -381,8 +426,18 @@ class SafetyValidator:
         check_text = norm_text or raw_lower
         chassis_clauses = _extract_chassis_clauses(check_text) if check_text else []
         turning_clauses = [c for c in chassis_clauses if _clause_direction_hint(c) is not None]
+        gimbal_clauses = _extract_gimbal_clauses(check_text) if check_text else []
+        gimbal_dir_clauses = [c for c in gimbal_clauses if _gimbal_direction_hints(c) != (None, None)]
+        gimbal_rel_total = sum(
+            1
+            for s in plan.steps
+            if isinstance(s, dict)
+            and str(s.get("op") or "").strip().lower() == "gimbal"
+            and any((_as_int(s.get(k)) or 0) > 0 for k in ("up", "down", "left", "right"))
+        )
         chassis_clause_idx = 0
         turning_clause_idx = 0
+        gimbal_rel_idx = 0
 
         gimbal_kws = SUBJECT_REGISTRY["gimbal"]["keywords"]
         sonar_kws = SUBJECT_REGISTRY["sonar"]["keywords"]
@@ -658,6 +713,27 @@ class SafetyValidator:
                 if raw_step.get("yaw") is not None and (left_raw > 0 or right_raw > 0):
                     return False, [], "云台水平角不能同时指定绝对值与相对微调", False
 
+                # 不变量 6b：云台相对微调分句方向一致校验（拦截“朝右下方偏一点”误出 up>0 / left>0）
+                if any(v > 0 for v in (up_raw, down_raw, left_raw, right_raw)) and check_text:
+                    if len(gimbal_dir_clauses) == gimbal_rel_total and gimbal_dir_clauses:
+                        g_clause = gimbal_dir_clauses[gimbal_rel_idx]
+                    elif gimbal_rel_total == 1 and gimbal_dir_clauses:
+                        g_clause = "".join(gimbal_dir_clauses)
+                    elif gimbal_dir_clauses:
+                        g_clause = gimbal_dir_clauses[min(gimbal_rel_idx, len(gimbal_dir_clauses) - 1)]
+                    else:
+                        g_clause = check_text
+                    v_hint, h_hint = _gimbal_direction_hints(g_clause)
+                    if v_hint == "down" and up_raw > 0:
+                        return False, [], "原句云台方向为向下，已拦截反向抬头", False
+                    if v_hint == "up" and down_raw > 0:
+                        return False, [], "原句云台方向为向上，已拦截反向低头", False
+                    if h_hint == "right" and left_raw > 0:
+                        return False, [], "原句云台方向为向右，已拦截反向左转", False
+                    if h_hint == "left" and right_raw > 0:
+                        return False, [], "原句云台方向为向左，已拦截反向右转", False
+                    gimbal_rel_idx += 1
+
                 target_p, target_y = virt_p, virt_y
                 if level_horizon:
                     target_p = default_gimbal_center(snap.get("fw_caps"))[0]
@@ -812,9 +888,9 @@ class StepExecutor:
         slice_s: float = 0.05,
         drive_stale_s: float = 0.8,
         rotate_timeout_s: float = 18.0,
-        rotate_no_progress_s: float = 1.2,
+        rotate_no_progress_s: float = 1.6,
         rotate_stale_s: float = 0.6,
-        rotate_settle_s: float = 0.16,
+        rotate_settle_s: float = 0.18,
         rotate_max_pulses: int = 10,
     ) -> None:
         self.gs = gs
@@ -918,6 +994,7 @@ class StepExecutor:
         total = len(steps)
         executed = 0
         done_labels: List[str] = []
+        ok_notes: List[str] = []
         relinquished_vision = False
 
         def _abort(step_idx: int, reason: str, status: str = "aborted") -> ExecutionResult:
@@ -1025,10 +1102,12 @@ class StepExecutor:
                         direction, target_deg = "left", int(step["left_deg"])
                     else:
                         direction, target_deg = "right", int(step["right_deg"])
-                    abort_reason = self._run_rotate_step(gen, evt, direction, target_deg)
+                    abort_reason, ok_note = self._run_rotate_step(gen, evt, direction, target_deg)
                     if abort_reason is not None:
                         st = "cancelled" if abort_reason == "指令已取消" else "aborted"
                         return _abort(idx, abort_reason, status=st)
+                    if ok_note:
+                        ok_notes.append(ok_note)
                     executed += 1
                     done_labels.append(step_label)
                     continue
@@ -1089,9 +1168,12 @@ class StepExecutor:
                     done_labels.append(step_label)
                     continue
 
+            reply = format_steps_reply(steps, clamped=clamped)
+            if ok_notes:
+                reply = f"{reply}（{'；'.join(ok_notes)}）"
             return ExecutionResult(
                 ok=True,
-                reply=format_steps_reply(steps, clamped=clamped),
+                reply=reply,
                 status="done",
                 source=source,
                 latency_ms=latency_ms,
@@ -1170,32 +1252,44 @@ class StepExecutor:
         finally:
             self._safe_zero_drive()
 
+    def _log_rotate(self, level: str, msg: str) -> None:
+        log_fn = getattr(self.gs, "log", None)
+        if callable(log_fn):
+            try:
+                log_fn(level, msg)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _run_rotate_step(
         self, gen: int, evt: threading.Event, direction: str, target_deg: int
-    ) -> Optional[str]:
-        """基于 IMU yaw_deg 的原地定角闭环旋转（大误差连续慢转 + <=20° 短脉冲微调）。"""
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """基于 IMU yaw_deg 的原地定角闭环旋转（大误差连续慢转 + <=20° 自适应短脉冲微调）。
+
+        返回 (abort_reason, ok_note)：abort_reason 非空表示中止/取消；否则成功，ok_note 为可选收口误差提示。
+        """
         snap = self.gs.snapshot()
         tel = snap.get("telemetry") or {}
         caps = caps_ui_state(snap)
         if not snap.get("connected"):
-            return "连接已断开，已中止旋转"
+            return "连接已断开，已中止旋转", None
         if vision_ui_state(snap)["vision_owned"]:
-            return "视觉已接管控制权，已中止旋转"
+            return "视觉已接管控制权，已中止旋转", None
         if tel.get("failsafe"):
-            return f"触发故障保护({tel.get('failsafe_reason_name', 'FAILSAFE')})，已中止旋转"
+            return f"触发故障保护({tel.get('failsafe_reason_name', 'FAILSAFE')})，已中止旋转", None
         if tel.get("mode") != pgen.MODE_OFFBOARD or not tel.get("armed") or not snap.get("uart_drive"):
-            return "未处于 Offboard+Armed 保活态，已中止旋转"
+            return "未处于 Offboard+Armed 保活态，已中止旋转", None
         if not caps["imu"]:
-            return "当前固件未装配 IMU (CAP_IMU=0)，无法执行定角旋转"
+            return "当前固件未装配 IMU (CAP_IMU=0)，无法执行定角旋转", None
         if not tel.get("imu_ok", False):
-            return "IMU 未就绪或故障 (imu_ok=False)，无法执行定角旋转"
+            return "IMU 未就绪或故障 (imu_ok=False)，无法执行定角旋转", None
         init_age = snap.get("telemetry_age_s")
         if init_age is not None and float(init_age) > self.rotate_stale_s:
-            return "遥测断流，已中止旋转"
+            return "遥测断流，已中止旋转", None
 
         lim = self.limits
         yaw_left_sign = 1 if int(lim.yaw_left_sign) >= 0 else -1
         tol = max(0.2, float(lim.rotate_tol_deg))
+        loose_tol = max(tol, float(getattr(lim, "rotate_loose_tol_deg", 5.0)))
         max_turn = max(1, int(lim.max_turn))
         spot_turn = max(1, min(int(lim.rotate_spot_turn), max_turn))
         pulse_min_turn = max(1, min(int(lim.rotate_pulse_min_turn), max_turn))
@@ -1211,7 +1305,9 @@ class StepExecutor:
         hard_timeout = min(self.rotate_timeout_s, max(4.0, target_deg / 20.0 + 4.0))
         hard_deadline = start_mono + hard_timeout
 
-        prev_yaw = float(tel.get("yaw_deg", 0.0))
+        init_yaw = float(tel.get("yaw_deg", 0.0))
+        target_yaw = wrap180(init_yaw + expected_yaw_sign * float(target_deg))
+        prev_yaw = init_yaw
         turned_deg = 0.0
         err_deg = float(target_deg)
         best_abs_err = abs(err_deg)
@@ -1219,6 +1315,34 @@ class StepExecutor:
         last_rx_count = snap.get("telemetry_rx_count")
         last_rx_mono = start_mono
         reverse_guard_deg = max(8.0, tol * 3.0)
+
+        # 微调轨迹与过零统计：(cmd_turn, pulse_ms, abs_dyaw, err_after)
+        pulse_trace: List[Tuple[int, int, float, float]] = []
+        sign_flips = 0
+
+        def _format_diag() -> str:
+            tail = pulse_trace[-4:]
+            if tail:
+                tail_txt = ", ".join(
+                    f"T{ct:+d}/{ms}ms/Δ{dy:.1f}°→{ea:+.1f}°"
+                    for ct, ms, dy, ea in tail
+                )
+                avg_dy = sum(dy for _ct, _ms, dy, _ea in pulse_trace) / len(pulse_trace)
+                trace_txt = f"共{len(pulse_trace)}拍/均Δ{avg_dy:.1f}° 末{len(tail)}拍[{tail_txt}]"
+            else:
+                trace_txt = "无微调脉冲"
+            if sign_flips >= 2:
+                flip_txt = f"过零震荡({sign_flips}次)"
+            elif sign_flips == 1:
+                flip_txt = "过零(1次)"
+            else:
+                flip_txt = "未过零"
+            return (
+                f"yaw {init_yaw:+.1f}°→{prev_yaw:+.1f}°(目标{target_yaw:+.1f}°) "
+                f"参数(tol={tol:g}°/loose={loose_tol:g}°/minT={pulse_min_turn}/spot={spot_turn}"
+                f"/p={lim.rotate_pulse_ms}ms/settle={int(round(self.rotate_settle_s * 1000))}ms) "
+                f"{flip_txt} {trace_txt}"
+            )
 
         def _poll() -> Optional[str]:
             nonlocal prev_yaw, turned_deg, err_deg, best_abs_err
@@ -1260,57 +1384,136 @@ class StepExecutor:
                 last_progress_mono = now
 
             if now >= hard_deadline:
-                return "定角旋转超时，已中止"
+                msg = f"定角旋转超时，已中止 | {_format_diag()}"
+                self._log_rotate("WARN", f"[VOICE/rotate] {msg}")
+                return msg
             if turned_deg < -reverse_guard_deg:
                 return "偏航角变化方向与预期相反（请检查 --yaw-left-sign 极性），已中止旋转"
             if (now - last_progress_mono) >= self.rotate_no_progress_s:
-                return "旋转无进展（可能卡轮或最小起步 turn 过小），已中止旋转"
+                msg = f"旋转无进展（可能卡轮或最小起步 turn 过小），已中止旋转 | {_format_diag()}"
+                self._log_rotate("WARN", f"[VOICE/rotate] {msg}")
+                return msg
             return None
 
         def _settle_wait() -> Optional[str]:
-            """归零停顿，等待底盘停稳并收到新遥测帧。"""
-            rx_mark = last_rx_count
+            """归零停顿，等待归零后的新遥测帧到达且车身基本停稳（防在途旧帧误判导致连发过冲）。"""
             t_start = time.monotonic()
+            t_mid = t_start + self.rotate_settle_s * 0.5
             t_min = t_start + self.rotate_settle_s
-            t_max = t_start + max(self.rotate_settle_s, 0.25)
+            t_max = t_start + max(self.rotate_settle_s + 0.22, 0.35)
+            rx_post_stop: Optional[int] = None
+            got_post_frame = last_rx_count is None
+            last_frame_yaw = prev_yaw
+            yaw_stable = True
             while True:
+                prev_rx = last_rx_count
                 err_msg = _poll()
                 if err_msg is not None:
                     return err_msg
                 now = time.monotonic()
-                got_fresh = (rx_mark is None) or (last_rx_count != rx_mark)
-                if now >= t_min and (got_fresh or now >= t_max):
+                if last_rx_count is None:
+                    got_post_frame = True
+                elif now < t_mid:
+                    # 停机前半段到达的帧可能是在途运动帧，刷新基线不计作停稳新帧
+                    rx_post_stop = last_rx_count
+                    last_frame_yaw = prev_yaw
+                else:
+                    if rx_post_stop is None:
+                        rx_post_stop = prev_rx if prev_rx is not None else last_rx_count
+                        last_frame_yaw = prev_yaw
+                    if last_rx_count != rx_post_stop and last_rx_count != prev_rx:
+                        frame_dyaw = abs(wrap180(prev_yaw - last_frame_yaw))
+                        last_frame_yaw = prev_yaw
+                        got_post_frame = True
+                        yaw_stable = frame_dyaw <= 0.6
+                if now >= t_min and ((got_post_frame and yaw_stable) or now >= t_max):
                     return None
                 evt.wait(min(self.slice_s, max(0.01, t_max - now)))
 
         try:
-            # 1. 大误差档（>20°）：连续慢转，临近 20° 边界前自动切入点动微调
-            if abs(err_deg) > fine_band_deg:
-                slow_turn = max(pulse_min_turn, int(round(spot_turn * 0.85)))
-                while abs(err_deg) > fine_band_deg:
-                    eff_sign = cmd_turn_sign if err_deg > 0 else -cmd_turn_sign
-                    mag = spot_turn if abs(err_deg) > 45.0 else min(spot_turn, slow_turn)
-                    self.gs.set_drive_target(0, eff_sign * mag)
+            # 1. 大误差档（>20°）：单向连续慢转 + 实测角速度动态提前制动，绝不在粗转段反打
+            if err_deg > fine_band_deg:
+                slow_turn = max(pulse_min_turn, int(round(spot_turn * 0.78)))
+                rate_rx = last_rx_count
+                rate_mono = start_mono
+                rate_turned = turned_deg
+                est_rate_dps = 0.0
+                while True:
+                    stop_band = max(fine_band_deg, min(32.0, 0.14 * est_rate_dps + 6.0))
+                    if err_deg <= stop_band:
+                        break
+                    mag = spot_turn if err_deg > 45.0 else min(spot_turn, slow_turn)
+                    self.gs.set_drive_target(0, cmd_turn_sign * mag)
                     evt.wait(self.slice_s)
                     err_msg = _poll()
                     if err_msg is not None:
-                        return err_msg
+                        return err_msg, None
+                    now_r = time.monotonic()
+                    if (last_rx_count is None or last_rx_count != rate_rx) and (now_r - rate_mono) >= 0.03:
+                        d_t = turned_deg - rate_turned
+                        if d_t > 0.3:
+                            inst_rate = d_t / (now_r - rate_mono)
+                            est_rate_dps = inst_rate if est_rate_dps <= 0.0 else (0.6 * est_rate_dps + 0.4 * inst_rate)
+                        rate_rx = last_rx_count
+                        rate_mono = now_r
+                        rate_turned = turned_deg
                 self.gs.set_drive_target(0, 0)
                 err_msg = _settle_wait()
                 if err_msg is not None:
-                    return err_msg
+                    return err_msg, None
+                if err_deg < 0.0:
+                    sign_flips += 1
+                    if abs(err_deg) <= loose_tol:
+                        diag = _format_diag()
+                        self._log_rotate("INFO", f"[VOICE/rotate] 粗转过零已落入宽松容差，免反打收口 | {diag}")
+                        return None, f"实测残差{err_deg:+.1f}°，过零阻尼收口"
 
-            # 2. 小误差档（<=20°，含 10°）：短脉冲 -> 归零等新遥测稳定 -> 仍超死区再补脉冲（限次数防震荡）
+            # 2. 小误差档（<=20°，含 10°）：自适应短脉冲微调（防左右抖动 + 适配 STM32 50ms SlewLimit）
             pulses_used = 0
+            cur_turn = float(pulse_min_turn)
+            turn_cap = min(max_turn, max(pulse_min_turn, spot_turn + 15))
+            turn_floor = min(pulse_min_turn, max(15, int(round(pulse_min_turn * 0.55))))
+            boost_factor = 1.0
+            damp_factor = 1.0
+            min_pulse_floor_s = 0.04
+            max_pulse_s = min(0.35, max(0.22, pulse_base_s * 2.5))
+            if sign_flips >= 1:
+                cur_turn = max(float(turn_floor), cur_turn * 0.78)
+                damp_factor = 0.78
+
             while abs(err_deg) > tol:
                 if pulses_used >= self.rotate_max_pulses:
-                    return f"微调达到最大补脉冲次数({self.rotate_max_pulses})，当前残差{err_deg:+.1f}°，已停止防震荡"
-                pulses_used += 1
-                eff_sign = cmd_turn_sign if err_deg > 0 else -cmd_turn_sign
-                scale = max(0.5, min(1.5, abs(err_deg) / 8.0))
-                pulse_dur = max(0.04, pulse_base_s * scale)
+                    diag = _format_diag()
+                    if abs(err_deg) <= loose_tol:
+                        self._log_rotate(
+                            "INFO",
+                            f"[VOICE/rotate] 达最大微调{self.rotate_max_pulses}拍进入宽松容差(±{loose_tol:g}°)收口 | {diag}",
+                        )
+                        return None, f"实测残差{err_deg:+.1f}°，微调{self.rotate_max_pulses}拍收口"
+                    if sign_flips >= 2:
+                        kind = f"微调过零震荡（达最大补脉冲{self.rotate_max_pulses}次，过零{sign_flips}次）"
+                    elif sign_flips == 1:
+                        kind = f"微调过冲后未收敛（达最大补脉冲{self.rotate_max_pulses}次，过零1次）"
+                    else:
+                        kind = f"微调未收敛/欠转（推进不足，达最大补脉冲{self.rotate_max_pulses}次，未过零）"
+                    msg = f"{kind}，当前残差{err_deg:+.1f}° | {diag}"
+                    self._log_rotate("WARN", f"[VOICE/rotate] {msg}")
+                    return msg, None
 
-                self.gs.set_drive_target(0, eff_sign * pulse_min_turn)
+                pulses_used += 1
+                err_before = err_deg
+                turned_before = turned_deg
+                eff_sign = cmd_turn_sign if err_deg > 0 else -cmd_turn_sign
+                err_scale = max(0.55, min(1.5, abs(err_deg) / 8.0))
+                pulse_dur = max(
+                    min_pulse_floor_s,
+                    min(max_pulse_s, pulse_base_s * err_scale * boost_factor * damp_factor),
+                )
+                cmd_mag = max(turn_floor, min(turn_cap, int(round(cur_turn))))
+                cmd_turn = eff_sign * cmd_mag
+                pulse_ms_actual = int(round(pulse_dur * 1000.0))
+
+                self.gs.set_drive_target(0, cmd_turn)
                 p_end = time.monotonic() + pulse_dur
                 while True:
                     rem = p_end - time.monotonic()
@@ -1319,15 +1522,65 @@ class StepExecutor:
                     evt.wait(min(self.slice_s, rem))
                     err_msg = _poll()
                     if err_msg is not None:
-                        return err_msg
-                    if abs(err_deg) <= tol:
+                        return err_msg, None
+                    if abs(err_deg) <= tol or (err_before * err_deg <= 0.0):
                         break
 
                 self.gs.set_drive_target(0, 0)
                 err_msg = _settle_wait()
                 if err_msg is not None:
-                    return err_msg
-            return None
+                    return err_msg, None
+
+                pulse_dyaw = abs(turned_deg - turned_before)
+                pulse_trace.append((cmd_turn, pulse_ms_actual, pulse_dyaw, err_deg))
+                crossed_zero = (err_before * err_deg) < 0.0
+
+                if abs(err_deg) <= tol:
+                    break
+
+                if crossed_zero:
+                    sign_flips += 1
+                    # 1. 过零后已进入宽松容差(±5°)：立刻收口，绝不反向补拍引发左右抖动
+                    if abs(err_deg) <= loose_tol:
+                        diag = _format_diag()
+                        self._log_rotate("INFO", f"[VOICE/rotate] 过零进入宽松容差阻尼收口（防左右抖动） | {diag}")
+                        return None, f"实测残差{err_deg:+.1f}°，过零阻尼收口"
+                    # 2. 连续两次过零且仍超宽松容差：确认震荡立即止振，绝不连抖 10 拍
+                    if sign_flips >= 2:
+                        diag = _format_diag()
+                        msg = f"微调过零震荡（过零{sign_flips}次已提前止振），当前残差{err_deg:+.1f}° | {diag}"
+                        self._log_rotate("WARN", f"[VOICE/rotate] {msg}")
+                        return msg, None
+                    # 3. 首次大幅过冲（>|loose_tol|）：锁死 turn_cap 低于本次过冲值，杜绝加力↔阻尼极限环
+                    if pulse_dyaw >= 1.0:
+                        last_progress_mono = time.monotonic()
+                    turn_cap = max(turn_floor, min(turn_cap, cmd_mag - 4))
+                    ratio = min(0.78, max(0.55, abs(err_deg) / max(1.0, pulse_dyaw)))
+                    cur_turn = max(float(turn_floor), min(float(turn_cap), cur_turn * ratio))
+                    boost_factor = 1.0
+                    min_pulse_floor_s = 0.04
+                    damp_factor = max(0.55, damp_factor * 0.78)
+                elif pulse_dyaw < 0.6:
+                    # 静摩擦 / STM32 50ms SlewLimit 死区推不动：步进抬高脉宽下限跨过 50ms 速度环台阶
+                    if sign_flips == 0:
+                        cur_turn = min(float(turn_cap), cur_turn + 5.0)
+                        min_pulse_floor_s = min(0.24, max(min_pulse_floor_s, pulse_dur) + 0.045)
+                        boost_factor = min(1.8, boost_factor * 1.2)
+                    else:
+                        # 过冲回拉期间不抬高 cur_turn，仅温和延长脉宽跨过 50ms 死区
+                        min_pulse_floor_s = min(0.18, max(min_pulse_floor_s, pulse_dur) + 0.035)
+                elif pulse_dyaw < 1.2 and abs(err_deg) >= 3.0 and sign_flips == 0:
+                    # 推进偏弱：轻度加力避免耗尽拍数仍欠转
+                    cur_turn = min(float(turn_cap), cur_turn + 3.0)
+                    boost_factor = min(1.6, boost_factor * 1.12)
+                elif pulse_dyaw > abs(err_deg) * 1.15:
+                    # 本拍步进已大于剩余误差：提前预阻尼，力争单调收口不过零
+                    cur_turn = max(float(turn_floor), cur_turn * 0.85)
+                    damp_factor = max(0.55, damp_factor * 0.82)
+
+            if pulse_trace:
+                self._log_rotate("SYS", f"[VOICE/rotate] 收敛完成(残差{err_deg:+.1f}°) | {_format_diag()}")
+            return None, None
         finally:
             self._safe_zero_drive()
 
@@ -1353,6 +1606,9 @@ class VoiceController:
         asr: Optional[Any] = None,
         recorder: Optional[Any] = None,
         asr_model_dir: Optional[str] = None,
+        beep_enabled: bool = True,
+        tts_enabled: bool = False,
+        feedback: Optional[Any] = None,
         on_result: Optional[Callable[[ExecutionResult], None]] = None,
     ) -> None:
         self.gs = gs
@@ -1370,14 +1626,23 @@ class VoiceController:
         self._asr = asr
         self._recorder = recorder
         self._asr_model_dir = asr_model_dir
+        self.feedback = (
+            feedback
+            if feedback is not None
+            else AudioFeedback(beep_enabled=beep_enabled, tts_enabled=tts_enabled)
+        )
         self._on_result = on_result
 
         self._lock = threading.Lock()
         self._submit_gen = 0
+        self._ptt_gen = 0
         self._seq = 0
         self._state = "idle"
         self._recording = False
         self._last_text = ""
+        self._last_norm_text = ""
+        self._last_input_via = ""
+        self._last_plan_summary = ""
         self._last_reply = (
             "预演模式就绪（仅解析与校验，不下发控制帧）"
             if self.dry_run
@@ -1387,6 +1652,7 @@ class VoiceController:
         self._last_latency_ms = 0.0
         self._step_progress = ""
         self._warmup_done = False
+        self._asr_warmup_done = False
 
     def _abort_planner_inflight(self) -> None:
         abort_fn = getattr(self.planner, "abort_inflight", None)
@@ -1402,6 +1668,9 @@ class VoiceController:
         reply: str,
         *,
         text: Optional[str] = None,
+        norm_text: Optional[str] = None,
+        input_via: Optional[str] = None,
+        plan_summary: Optional[str] = None,
         source: str = "",
         latency_ms: float = 0.0,
         step_progress: Optional[str] = None,
@@ -1412,6 +1681,12 @@ class VoiceController:
             self._last_reply = reply
             if text is not None:
                 self._last_text = text
+            if norm_text is not None:
+                self._last_norm_text = norm_text
+            if input_via is not None:
+                self._last_input_via = input_via
+            if plan_summary is not None:
+                self._last_plan_summary = plan_summary
             self._last_source = source
             self._last_latency_ms = latency_ms
             if step_progress is not None:
@@ -1426,12 +1701,18 @@ class VoiceController:
                 "seq": self._seq,
                 "state": self._state,
                 "text": self._last_text,
+                "raw_text": self._last_text,
+                "norm_text": self._last_norm_text,
+                "input_via": self._last_input_via,
+                "plan_summary": self._last_plan_summary,
                 "reply": self._last_reply,
                 "source": self._last_source,
                 "latency_ms": self._last_latency_ms,
                 "step_progress": self._step_progress,
                 "auto_arm": self.auto_arm,
                 "dry_run": self.dry_run,
+                "beep_enabled": bool(getattr(self.feedback, "beep_enabled", False)),
+                "tts_enabled": bool(getattr(self.feedback, "tts_enabled", False)),
                 "recording": self._recording,
                 "running": (
                     self._recording
@@ -1439,6 +1720,7 @@ class VoiceController:
                     or self.executor.running
                 ),
                 "warmup_done": self._warmup_done,
+                "asr_warmup_done": self._asr_warmup_done,
             }
 
     def _get_recorder(self) -> Any:
@@ -1458,9 +1740,22 @@ class VoiceController:
             self.auto_arm = bool(enabled)
             self._seq += 1
 
-    def abort_ptt(self) -> bool:
-        """中止在途 PTT 录音并丢弃缓存。"""
+    def set_beep_enabled(self, enabled: bool) -> None:
+        if hasattr(self.feedback, "set_beep_enabled"):
+            self.feedback.set_beep_enabled(bool(enabled))
         with self._lock:
+            self._seq += 1
+
+    def set_tts_enabled(self, enabled: bool) -> None:
+        if hasattr(self.feedback, "set_tts_enabled"):
+            self.feedback.set_tts_enabled(bool(enabled))
+        with self._lock:
+            self._seq += 1
+
+    def abort_ptt(self) -> bool:
+        """中止在途 PTT 录音并丢弃缓存（不打断在途语音动作队列）。"""
+        with self._lock:
+            self._ptt_gen += 1
             was_rec = self._recording
             self._recording = False
             rec = self._recorder
@@ -1469,26 +1764,34 @@ class VoiceController:
                 rec.abort()
             except Exception:  # noqa: BLE001
                 pass
+        if was_rec:
+            if self.executor.running:
+                with self._lock:
+                    self._seq += 1
+                    self._state = "running"
+            else:
+                self._set_status("idle", "已取消录音", source="asr")
         return was_rec
 
     def start_ptt(self) -> bool:
-        """开始按住说话（PTT）录音；缺后端或麦克风异常时以线程安全状态提示，不抛崩溃。"""
+        """开始按住说话（PTT）录音（决策 2-B：不打断在途语音动作队列）。"""
         rec = self._get_recorder()
         with self._lock:
             if self._recording:
                 return True
-            self._submit_gen += 1
-            sgen = self._submit_gen
+            self._ptt_gen += 1
+            pgen = self._ptt_gen
 
         try:
             backend = rec.start()
         except Exception as exc:  # noqa: BLE001
-            self._set_status("error", str(exc), source="asr")
+            self._set_status("error", str(exc), source="asr", input_via="mic")
             self.gs.log("WARN", f"[VOICE/asr] {exc}")
+            self.feedback.beep("reject")
             return False
 
         with self._lock:
-            if self._submit_gen != sgen:
+            if self._ptt_gen != pgen:
                 aborted = True
             else:
                 self._recording = True
@@ -1500,8 +1803,17 @@ class VoiceController:
                 pass
             return False
 
+        self.feedback.beep("rec_start")
         max_s = getattr(rec, "max_duration_s", 10.0)
-        self._set_status("recording", f"录音中({backend}，松开识别，最长 {max_s:g}s)…", source="asr")
+        self._set_status(
+            "recording",
+            f"录音中({backend}，松开识别，最长 {max_s:g}s)…",
+            text="",
+            norm_text="",
+            input_via="mic",
+            plan_summary="",
+            source="asr",
+        )
         return True
 
     def stop_ptt_and_submit(self, *, auto_arm: Optional[bool] = None) -> bool:
@@ -1510,7 +1822,7 @@ class VoiceController:
             if not self._recording:
                 return False
             self._recording = False
-            sgen = self._submit_gen
+            pgen = self._ptt_gen
             rec = self._recorder
             use_auto_arm = self.auto_arm if auto_arm is None else bool(auto_arm)
 
@@ -1519,55 +1831,89 @@ class VoiceController:
         try:
             pcm = rec.stop()
         except Exception as exc:  # noqa: BLE001
-            if not self._is_stale(sgen):
-                self._set_status("error", str(exc), source="asr")
+            if not self._is_ptt_stale(pgen):
+                self._set_status("error", str(exc), source="asr", input_via="mic")
                 self.gs.log("WARN", f"[VOICE/asr] {exc}")
+                self.feedback.beep("reject")
             return False
 
-        if self._is_stale(sgen):
+        self.feedback.beep("rec_stop")
+        if self._is_ptt_stale(pgen):
             return False
         if not pcm:
-            self._set_status("rejected", "未录到有效语音", source="asr")
+            self._finish(
+                ExecutionResult(ok=False, reply="录音过短，请按住说完再松开", status="rejected", source="gate"),
+                "",
+                norm_text="",
+                input_via="mic",
+                plan_summary="",
+            )
             return False
 
         sample_rate = int(getattr(rec, "sample_rate", SAMPLE_RATE))
-        self._set_status("transcribing", "语音识别中(CPU)…", source="asr")
+        self._set_status("transcribing", "语音识别中(CPU)…", source="asr", input_via="mic")
         threading.Thread(
             target=self._run_asr_and_submit,
-            args=(pcm, sample_rate, sgen, use_auto_arm),
+            args=(pcm, sample_rate, pgen, use_auto_arm),
             daemon=True,
             name="voice-asr",
         ).start()
         return True
 
-    def _run_asr_and_submit(self, pcm: bytes, sample_rate: int, sgen: int, use_auto_arm: bool) -> None:
+    def _run_asr_and_submit(self, pcm: bytes, sample_rate: int, pgen: int, use_auto_arm: bool) -> None:
         t0 = time.monotonic()
         try:
             asr = self._get_asr()
             text = str(asr.transcribe_pcm16(pcm, sample_rate=sample_rate) or "").strip()
+        except AudioGateError as exc:
+            if self._is_ptt_stale(pgen):
+                return
+            self._finish(
+                ExecutionResult(ok=False, reply=str(exc), status="rejected", source="gate", latency_ms=0.0),
+                "",
+                norm_text="",
+                input_via="mic",
+                plan_summary="",
+            )
+            return
         except Exception as exc:  # noqa: BLE001
-            if self._is_stale(sgen):
+            if self._is_ptt_stale(pgen):
                 return
             asr_ms = (time.monotonic() - t0) * 1000.0
             self._finish(
                 ExecutionResult(ok=False, reply=str(exc), status="error", source="asr", latency_ms=asr_ms),
                 "",
+                norm_text="",
+                input_via="mic",
+                plan_summary="",
             )
             return
 
-        if self._is_stale(sgen):
+        if self._is_ptt_stale(pgen):
             return
         asr_ms = (time.monotonic() - t0) * 1000.0
         if not text:
-            self._set_status("rejected", "未识别到有效语音", source="asr", latency_ms=asr_ms)
+            self._finish(
+                ExecutionResult(ok=False, reply="未识别到有效语音", status="rejected", source="asr", latency_ms=asr_ms),
+                "",
+                norm_text="",
+                input_via="mic",
+                plan_summary="",
+            )
             return
         self.gs.log("SYS", f"[VOICE/asr {asr_ms:.0f}ms] {text!r}")
-        self._run_pipeline(text, sgen, use_auto_arm)
+        with self._lock:
+            if self._ptt_gen != pgen:
+                return
+            self._submit_gen += 1
+            sgen = self._submit_gen
+        self._run_pipeline(text, sgen, use_auto_arm, input_via="mic")
 
     def cancel_all(self, *, zero_drive: bool = True, reason: str = "已取消语音队列") -> None:
         """打断在途 PTT 录音、ASR 转写、LLM 解析（主动断连中止 GPU 推理）与步骤执行，并清空短程上下文。"""
         with self._lock:
             self._submit_gen += 1
+            self._ptt_gen += 1
             was_rec = self._recording
             self._recording = False
             rec = self._recorder
@@ -1588,21 +1934,44 @@ class VoiceController:
             self._set_status("cancelled", reason, source="local")
 
     def start_warmup(self) -> None:
-        """在后台守护线程静默预热 Ollama KV 缓存，失败不抛异常。"""
+        """在后台守护线程并行静默预热 Ollama KV 缓存与本地 CPU ASR（缺失依赖/模型静默跳过）。"""
         warmup_fn = getattr(self.planner, "warmup", None)
-        if not callable(warmup_fn):
-            return
+        if callable(warmup_fn):
+            def _run_llm() -> None:
+                try:
+                    ms = float(warmup_fn())
+                    with self._lock:
+                        self._warmup_done = True
+                    self.gs.log("SYS", f"Ollama KV 缓存预热完成 ({ms:.0f}ms)")
+                except Exception as exc:  # noqa: BLE001
+                    self.gs.log("WARN", f"Ollama 预热跳过: {exc}")
 
-        def _run() -> None:
-            try:
-                ms = float(warmup_fn())
+            threading.Thread(target=_run_llm, daemon=True, name="voice-warmup").start()
+
+        # 仅在已注入 ASR（如启用 --mic）或检测到模型文件与依赖就绪时后台预热 ASR
+        with self._lock:
+            asr_obj = self._asr
+        if asr_obj is None:
+            cand = LocalASR(model_dir=self._asr_model_dir)
+            ok_asr, _ = cand.availability()
+            if ok_asr:
                 with self._lock:
-                    self._warmup_done = True
-                self.gs.log("SYS", f"Ollama KV 缓存预热完成 ({ms:.0f}ms)")
-            except Exception as exc:  # noqa: BLE001
-                self.gs.log("WARN", f"Ollama 预热跳过: {exc}")
+                    if self._asr is None:
+                        self._asr = cand
+                    asr_obj = self._asr
+        asr_warmup_fn = getattr(asr_obj, "warmup", None) if asr_obj is not None else None
+        if callable(asr_warmup_fn):
+            def _run_asr() -> None:
+                try:
+                    ms = asr_warmup_fn()
+                    if ms is not None:
+                        with self._lock:
+                            self._asr_warmup_done = True
+                        self.gs.log("SYS", f"SenseVoice CPU ASR 预热完成 ({float(ms):.0f}ms)")
+                except Exception as exc:  # noqa: BLE001
+                    self.gs.log("WARN", f"ASR 预热跳过: {exc}")
 
-        threading.Thread(target=_run, daemon=True, name="voice-warmup").start()
+            threading.Thread(target=_run_asr, daemon=True, name="voice-asr-warmup").start()
 
     def execute_text(self, text: str, *, auto_arm: Optional[bool] = None) -> ExecutionResult:
         """同步执行单条文本指令（供 CLI 与单元测试直接调用）。"""
@@ -1611,7 +1980,7 @@ class VoiceController:
             self._submit_gen += 1
             sgen = self._submit_gen
             use_auto_arm = self.auto_arm if auto_arm is None else bool(auto_arm)
-        return self._run_pipeline(text, sgen, use_auto_arm)
+        return self._run_pipeline(text, sgen, use_auto_arm, input_via="text")
 
     def submit_text(self, text: str, *, auto_arm: Optional[bool] = None) -> None:
         """异步提交单条文本指令（供 Qt GUI 调用；新指令自动打断旧队列）。"""
@@ -1634,7 +2003,7 @@ class VoiceController:
 
         threading.Thread(
             target=self._run_pipeline,
-            args=(raw, sgen, use_auto_arm, prefast),
+            args=(raw, sgen, use_auto_arm, prefast, "text"),
             daemon=True,
             name="voice-exec",
         ).start()
@@ -1671,10 +2040,35 @@ class VoiceController:
         with self._lock:
             return self._submit_gen != sgen
 
-    def _finish(self, res: ExecutionResult, text: str) -> ExecutionResult:
-        self._set_status(res.status, res.reply, text=text, source=res.source, latency_ms=res.latency_ms)
+    def _is_ptt_stale(self, pgen: int) -> bool:
+        with self._lock:
+            return self._ptt_gen != pgen
+
+    def _finish(
+        self,
+        res: ExecutionResult,
+        text: str,
+        *,
+        norm_text: Optional[str] = None,
+        input_via: Optional[str] = None,
+        plan_summary: Optional[str] = None,
+    ) -> ExecutionResult:
+        self._set_status(
+            res.status,
+            res.reply,
+            text=text,
+            norm_text=norm_text,
+            input_via=input_via,
+            plan_summary=plan_summary,
+            source=res.source,
+            latency_ms=res.latency_ms,
+        )
         tag = "SYS" if res.ok else ("WARN" if res.status in ("rejected", "aborted", "cancelled") else "ERR")
         self.gs.log(tag, f"[VOICE/{res.source} {res.latency_ms:.0f}ms] {text!r} -> {res.reply}")
+        try:
+            self.feedback.notify_result(res)
+        except Exception:  # noqa: BLE001
+            pass
         if self._on_result is not None:
             try:
                 self._on_result(res)
@@ -1688,6 +2082,7 @@ class VoiceController:
         sgen: int,
         use_auto_arm: bool,
         prefast: Optional[VoicePlan] = None,
+        input_via: str = "text",
     ) -> ExecutionResult:
         raw = str(text or "").strip()
         if not raw:
@@ -1702,7 +2097,7 @@ class VoiceController:
         if prefast is not None:
             plan: Optional[VoicePlan] = prefast
         else:
-            plan = self.context.resolve(nt.norm, snap=snap, limits=self.validator.limits)
+            plan = self.context.resolve(nt.norm, snap=snap)
             if plan is None:
                 plan = parse_rule_nlu(raw, limits=self.validator.limits, normalized=nt)
 
@@ -1726,9 +2121,20 @@ class VoiceController:
                         latency_ms=0.0,
                     ),
                     raw,
+                    norm_text=nt.norm,
+                    input_via=input_via,
+                    plan_summary="",
                 )
             # Stage 7: 无状态 LLM 兜底（传归一化文本提升命中率）
-            self._set_status("planning", f"解析中：{raw}", text=raw, source="llm")
+            self._set_status(
+                "planning",
+                f"解析中：{raw}",
+                text=raw,
+                norm_text=nt.norm,
+                input_via=input_via,
+                plan_summary="",
+                source="llm",
+            )
             try:
                 plan = self.planner.plan(nt.norm or raw)
             except Exception as exc:  # noqa: BLE001
@@ -1737,6 +2143,9 @@ class VoiceController:
                 return self._finish(
                     ExecutionResult(ok=False, reply=str(exc), status="error", source="llm"),
                     raw,
+                    norm_text=nt.norm,
+                    input_via=input_via,
+                    plan_summary="",
                 )
 
         if self._is_stale(sgen):
@@ -1757,10 +2166,15 @@ class VoiceController:
                     latency_ms=plan.latency_ms,
                 ),
                 raw,
+                norm_text=nt.norm,
+                input_via=input_via,
+                plan_summary="",
             )
 
         if self._is_stale(sgen):
             return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
+
+        preview = format_steps_reply(steps, clamped=clamped)
 
         # 只读状态查询：0ms 本地答复，零写动作，不打断在途底盘运动且不覆盖短程上下文
         if _is_pure_query_steps(steps):
@@ -1777,6 +2191,9 @@ class VoiceController:
                     clamped=False,
                 ),
                 raw,
+                norm_text=nt.norm,
+                input_via=input_via,
+                plan_summary=preview,
             )
 
         # 决策 2-B：仅在新有效写指令校验通过后才打断前序执行队列（急停已在前面 0ms 抢占）
@@ -1784,9 +2201,12 @@ class VoiceController:
             self.executor.cancel_all(zero_drive=not self.dry_run)
 
         # Stage 9: 预演模式返回计划（零控制帧下发）；实控模式执行已校验步骤
-        preview = format_steps_reply(steps, clamped=clamped)
         if self.dry_run:
-            self.context.record_execution(steps, raw_steps=plan.steps, snap=val_snap)
+            if not self._is_stale(sgen):
+                self.context.record_execution(steps, raw_steps=plan.steps, snap=val_snap)
+            else:
+                self.context.clear()
+                return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
             return self._finish(
                 ExecutionResult(
                     ok=True,
@@ -1799,9 +2219,21 @@ class VoiceController:
                     clamped=clamped,
                 ),
                 raw,
+                norm_text=nt.norm,
+                input_via=input_via,
+                plan_summary=preview,
             )
 
-        self._set_status("running", f"执行中：{preview}", text=raw, source=plan.source, latency_ms=plan.latency_ms)
+        self._set_status(
+            "running",
+            f"执行中：{preview}",
+            text=raw,
+            norm_text=nt.norm,
+            input_via=input_via,
+            plan_summary=preview,
+            source=plan.source,
+            latency_ms=plan.latency_ms,
+        )
 
         def _on_progress(step_no: int, step_total: int, label: str) -> None:
             prog = f"{step_no}/{step_total} {label}"
@@ -1809,6 +2241,9 @@ class VoiceController:
                 "running",
                 f"执行中 [{step_no}/{step_total}] {label}",
                 text=raw,
+                norm_text=nt.norm,
+                input_via=input_via,
+                plan_summary=preview,
                 source=plan.source,
                 latency_ms=plan.latency_ms,
                 step_progress=prog,
@@ -1821,8 +2256,10 @@ class VoiceController:
             latency_ms=plan.latency_ms,
             on_progress=_on_progress,
         )
-        if res.ok:
+        if res.ok and not self._is_stale(sgen):
             self.context.record_execution(steps, raw_steps=plan.steps, snap=self.gs.snapshot())
         else:
             self.context.clear()
-        return self._finish(res, raw)
+        if self._is_stale(sgen):
+            return res if not res.ok else ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
+        return self._finish(res, raw, norm_text=nt.norm, input_via=input_via, plan_summary=preview)

@@ -77,7 +77,7 @@ def self_test() -> int:
     return 0 if ok else 1
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="TinyGo 原生 Qt 桌面上位机（支持串口直连与树莓派 UDP）")
     parser.add_argument("--port", default="", help="端点：/dev/ttyUSB0、/dev/rfcomm0 或 udp://<树莓派IP>:9000")
     parser.add_argument("--baud", type=int, default=115200, help="串口波特率（默认 115200）")
@@ -88,11 +88,18 @@ def main() -> int:
     parser.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数")
     parser.add_argument("--asr-model-dir", default="", help="本地 CPU SenseVoice 模型目录（覆盖 CAR_ASR_MODEL_DIR）")
     parser.add_argument("--max-throttle", type=int, default=None, help="按比例收紧语音前进/倒车油门上限（如落地首测 --max-throttle 30）")
+    parser.add_argument("--yaw-left-sign", type=int, choices=(1, -1), default=-1, help="左转时 IMU yaw_deg 变化极性（-1=右转增大/左转减小，默认 -1；+1=左转增大）")
+    parser.add_argument("--no-beep", action="store_true", help="关闭语音本地短提示音")
+    parser.add_argument("--tts", action="store_true", help="开启离线 TTS 播报（仅播报查询答案与拒答/中止原因）")
     parser.add_argument("--dry-run", action="store_true", help="语音预演模式：仅跑 ASR/Fast-Path/Ollama/校验，不下发控制帧")
-    parser.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama 后台预热")
+    parser.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama/ASR 后台预热")
     parser.add_argument("--list-ports", action="store_true", help="列出串口后退出")
     parser.add_argument("--self-test", action="store_true", help="运行协议自检后退出")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
 
     if args.self_test:
         return self_test()
@@ -123,6 +130,12 @@ def main() -> int:
         sys.argv.extend(["--asr-model-dir", args.asr_model_dir])
     if args.max_throttle is not None:
         sys.argv.extend(["--max-throttle", str(args.max_throttle)])
+    if args.yaw_left_sign != -1:
+        sys.argv.extend(["--yaw-left-sign", str(args.yaw_left_sign)])
+    if args.no_beep:
+        sys.argv.append("--no-beep")
+    if args.tts:
+        sys.argv.append("--tts")
     if args.dry_run:
         sys.argv.append("--dry-run")
     if args.no_warmup:

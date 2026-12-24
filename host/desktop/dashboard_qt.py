@@ -44,12 +44,12 @@ from client import parse_endpoint  # noqa: E402
 from ground_station import GroundStation  # noqa: E402
 from voice.executor import VoiceController  # noqa: E402
 from voice.planner import OllamaPlanner  # noqa: E402
-from voice.schema import scale_voice_limits  # noqa: E402
+from voice.schema import VoiceLimits, scale_voice_limits  # noqa: E402
 
 
 from ui.qt_compat import (  # noqa: E402
-    DRIVE_KEYS, EV_KEY_PRESS, EV_KEY_RELEASE,
-    Horizontal, KEY, NoFocus,
+    DRIVE_KEYS, EV_KEY_PRESS, EV_KEY_RELEASE, EV_WINDOW_DEACTIVATE,
+    Horizontal, KEY, NoFocus, NoModifier,
     QT_BINDING, QtCore, QtWidgets,
 )
 from ui.styles import (  # noqa: E402
@@ -76,6 +76,9 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         voice_timeout: float = 15.0,
         asr_model_dir: str = "",
         max_throttle: Optional[int] = None,
+        yaw_left_sign: int = -1,
+        beep_enabled: bool = True,
+        tts_enabled: bool = False,
         dry_run: bool = False,
     ) -> None:
         super().__init__()
@@ -83,10 +86,12 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._voice = voice_controller or VoiceController(
             gs,
             OllamaPlanner(model=ollama_model, base_url=ollama_url, timeout_s=voice_timeout),
-            limits=scale_voice_limits(max_throttle),
+            limits=scale_voice_limits(max_throttle, base=VoiceLimits(yaw_left_sign=yaw_left_sign)),
             auto_arm=False,
             dry_run=dry_run,
             asr_model_dir=asr_model_dir or None,
+            beep_enabled=beep_enabled,
+            tts_enabled=tts_enabled,
         )
         self._persist_settings = bool(persist_settings)
         self._settings = settings
@@ -135,6 +140,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._last_has_video: Optional[bool] = None        # 边沿触发左栏自动切换的上一状态
         self._vision_owned = False                         # 当前是否处于 OwnerVision/TRACK 锁态
         self._last_voice_seq = -1                          # 已渲染到语音指令条的最新状态序号
+        self._ptt_key_down = False                         # V 键按住说话状态标记（防重复触发与失焦粘滞）
+        self._voice_trace_active = False                   # 3 段语音追踪条是否存在活动内容
 
         self._build_ui(initial_port, initial_baud)
         self.pad.setFocus()  # 启动时不要把焦点留在可编辑串口框里，否则键盘驾驶被屏蔽
@@ -335,10 +342,10 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             "发送", self._on_voice_submit, "btnPrimary",
             "提交指令至本地 0ms 安全快通道 / Ollama 模型解析并执行", no_focus=True,
         )
-        self.btn_voice_ptt = QtWidgets.QPushButton("按住说话")
+        self.btn_voice_ptt = QtWidgets.QPushButton("按住说话 (V)")
         self.btn_voice_ptt.setFocusPolicy(NoFocus)
         self.btn_voice_ptt.setToolTip(
-            "按住开始本地 CPU 麦克风录音（最长 10s），松开后后台转写并执行；按 Space 急停立即中止录音"
+            "按住按钮或键盘 V 键开始本地 CPU 麦克风录音（最长 10s），松开后后台转写并执行；按 Space 急停立即中止录音"
         )
         self.btn_voice_ptt.pressed.connect(self._on_voice_ptt_press)
         self.btn_voice_ptt.released.connect(self._on_voice_ptt_release)
@@ -352,18 +359,42 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.chk_voice_auto_arm.setChecked(self._voice.auto_arm)
         self.chk_voice_auto_arm.setToolTip("勾选后收到移动指令且未武装时自动执行 Offboard+Arm（默认关闭以防误动）")
         self.chk_voice_auto_arm.toggled.connect(self._voice.set_auto_arm)
+        self.chk_voice_tts = QtWidgets.QCheckBox("语音播报")
+        self.chk_voice_tts.setFocusPolicy(NoFocus)
+        self.chk_voice_tts.setChecked(bool(getattr(getattr(self._voice, "feedback", None), "tts_enabled", False)))
+        self.chk_voice_tts.setToolTip("开启离线 TTS 语音播报（默认关闭；仅播报只读查询答案与拒答/中止原因）")
+        self.chk_voice_tts.toggled.connect(self._voice.set_tts_enabled)
         self.lbl_voice_status = QtWidgets.QLabel("预演就绪" if self._voice.dry_run else "就绪")
         self.lbl_voice_status.setStyleSheet("color: #94a3b8; font-size: 12px;")
-        self.lbl_voice_status.setMinimumWidth(220)
+        self.lbl_voice_status.setMinimumWidth(200)
         vb.addWidget(self.ed_voice, 3)
         vb.addWidget(self.btn_voice_send)
         vb.addWidget(self.btn_voice_ptt)
         vb.addWidget(self.btn_voice_cancel)
         vb.addWidget(self.chk_voice_auto_arm)
+        vb.addWidget(self.chk_voice_tts)
         vb.addWidget(self.lbl_voice_status, 2)
         voice_row.addWidget(self.btn_voice_toggle)
         voice_row.addWidget(self.voice_bar, 1)
         root.addLayout(voice_row)
+
+        # ---- 紧凑 3 段语音管线追踪条（约 22px；仅指令条展开且有活动时显示）
+        self.voice_trace_bar = QtWidgets.QWidget()
+        self.voice_trace_bar.setFixedHeight(22)
+        vtb = QtWidgets.QHBoxLayout(self.voice_trace_bar)
+        vtb.setContentsMargins(80, 0, 2, 0)
+        vtb.setSpacing(8)
+        self.lbl_voice_stage_in = QtWidgets.QLabel("")
+        self.lbl_voice_stage_in.setStyleSheet("color: #cbd5e1; font-size: 11px;")
+        self.lbl_voice_stage_route = QtWidgets.QLabel("")
+        self.lbl_voice_stage_route.setStyleSheet("color: #93c5fd; font-size: 11px;")
+        self.lbl_voice_stage_exec = QtWidgets.QLabel("")
+        self.lbl_voice_stage_exec.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        vtb.addWidget(self.lbl_voice_stage_in, 2)
+        vtb.addWidget(self.lbl_voice_stage_route, 2)
+        vtb.addWidget(self.lbl_voice_stage_exec, 3)
+        self.voice_trace_bar.setVisible(False)
+        root.addWidget(self.voice_trace_bar)
 
         # ---- 主体：左自适应主视口（可折叠 54%）+ 右 4-Tab 驾驶舱（46%）
         self.main_split = QtWidgets.QSplitter(Horizontal)
@@ -429,6 +460,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
 
     def _on_toggle_voice_bar(self, checked: bool) -> None:
         self.voice_bar.setVisible(bool(checked))
+        self.voice_trace_bar.setVisible(bool(checked) and self._voice_trace_active)
         self.btn_voice_toggle.setText("指令条 ▾" if checked else "指令条 ▸")
         if not checked and self.ed_voice.hasFocus():
             self.ed_voice.clearFocus()
@@ -453,12 +485,19 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 self.pad.setFocus()
             else:
                 self.setFocus()
+        self._clear_keys()  # 仅释放并发按住的 WASD 键盘键，遵循决策 2-B 不中断在途语音动作
         self._voice.start_ptt()
 
     def _on_voice_ptt_release(self) -> None:
         self._voice.stop_ptt_and_submit()
 
+    def _abort_ptt_key(self) -> None:
+        if self._ptt_key_down:
+            self._ptt_key_down = False
+            self._voice.abort_ptt()
+
     def _on_voice_cancel(self) -> None:
+        self._ptt_key_down = False
         self._voice.cancel_all()
 
     # ------------------------------------------------------------------ Tab 1：驾驶与执行器
@@ -573,14 +612,28 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
     def _on_focus_changed(self, _old, new) -> None:
         if self._keys and isinstance(new, (QtWidgets.QAbstractSpinBox, QtWidgets.QLineEdit)):
             self._clear_keys()
+        if self._ptt_key_down and (
+            new is None
+            or isinstance(new, (QtWidgets.QAbstractSpinBox, QtWidgets.QLineEdit))
+            or not self.isActiveWindow()
+        ):
+            self._abort_ptt_key()
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802 - Qt API
         et = ev.type()
+        if et == EV_WINDOW_DEACTIVATE:
+            if self._ptt_key_down:
+                self._abort_ptt_key()
+            return False
         if et not in (EV_KEY_PRESS, EV_KEY_RELEASE):
+            return False
+        if not self.isActiveWindow():
+            if self._ptt_key_down:
+                self._abort_ptt_key()
             return False
         # 每个按键事件只处理一次：只认当前焦点控件（或无焦点时的主窗口）作为接收者
         target = QtWidgets.QApplication.focusWidget() or self
-        if obj is not target or not self.isActiveWindow():
+        if obj is not target:
             return False
         key = ev.key()
         action = DRIVE_KEYS.get(key)
@@ -604,6 +657,25 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             if et == EV_KEY_PRESS and not ev.isAutoRepeat():
                 self._on_stop()
             return True
+        # V 键按住说话 PTT（5 重防呆：非输入框、仅无修饰键、忽略自动连发、Space 抢占、失焦中止；决策 2-B 不中断在途语音动作）
+        if key == KEY["Key_V"]:
+            if et == EV_KEY_PRESS:
+                if ev.modifiers() != NoModifier:
+                    return False
+                if ev.isAutoRepeat():
+                    return True
+                if not self._ptt_key_down:
+                    self._clear_keys()
+                    if self._voice.start_ptt():
+                        self._ptt_key_down = True
+                return True
+            if ev.isAutoRepeat():
+                return bool(self._ptt_key_down)
+            if self._ptt_key_down:
+                self._ptt_key_down = False
+                self._voice.stop_ptt_and_submit()
+                return True
+            return False
         # 任意右侧 Tab 均支持 WASD 驾驶（受 4 重保护：勾选启用、非输入框、Drive 页、非 OwnerVision）
         kb_active = (
             self.chk_kb.isChecked()
@@ -698,7 +770,11 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.lbl_out.setText("下发：T:+0 / S:+0")
 
     def _on_stop(self) -> None:
+        self._ptt_key_down = False
         self._voice.cancel_all(zero_drive=False, reason="急停已取消语音队列")
+        fb = getattr(self._voice, "feedback", None)
+        if fb is not None and hasattr(fb, "beep"):
+            fb.beep("estop")
         self._reset_drive_ui()
         self._safe(self.gs.emergency_stop, urgent=True)
 
@@ -1104,11 +1180,15 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             )
 
         # ---- 语音/文本指令条状态刷新（仅在主线程读取线程安全快照）
+        if self._ptt_key_down and not self.isActiveWindow():
+            self._abort_ptt_key()
         vs = self._voice.status_snapshot()
         if vs["seq"] != self._last_voice_seq:
             self._last_voice_seq = vs["seq"]
             st_key = vs["state"]
-            ms_tag = f" ({vs['latency_ms']:.0f}ms)" if vs["latency_ms"] > 0 else (" (0ms)" if vs["source"] == "fastpath" else "")
+            src = vs.get("source", "")
+            ms_val = float(vs.get("latency_ms", 0.0) or 0.0)
+            ms_tag = f" ({ms_val:.0f}ms)" if ms_val > 0 else (" (0ms)" if src == "fastpath" else "")
             self.lbl_voice_status.setText(f"{vs['reply']}{ms_tag}")
             v_color = {
                 "done": "#6ee7b7",
@@ -1124,6 +1204,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.lbl_voice_status.setStyleSheet(f"color: {v_color}; font-size: 12px;")
             self.lbl_voice_status.setToolTip(f"{vs['text']} -> {vs['reply']}" if vs["text"] else vs["reply"])
             self.btn_voice_cancel.setEnabled(bool(vs["running"]))
+            self._set_silent(self.chk_voice_tts, bool(vs.get("tts_enabled", False)), checked=True)
             if vs.get("recording"):
                 self.btn_voice_ptt.setText("松开识别…")
                 self.btn_voice_ptt.setStyleSheet(
@@ -1135,8 +1216,56 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                     "background-color: #1d4ed8; color: #ffffff; border: 1px solid #60a5fa;"
                 )
             else:
-                self.btn_voice_ptt.setText("按住说话")
+                self.btn_voice_ptt.setText("按住说话 (V)")
                 self.btn_voice_ptt.setStyleSheet("")
+
+            # 3 段管线追踪条（① 输入/纠偏 ② 路由/计划 ③ 执行进度/完成/拒因）
+            raw_t = str(vs.get("raw_text") or vs.get("text") or "")
+            norm_t = str(vs.get("norm_text") or "")
+            plan_sum = str(vs.get("plan_summary") or "")
+            step_prog = str(vs.get("step_progress") or "")
+            self._voice_trace_active = (st_key != "idle") or bool(raw_t)
+            if self._voice_trace_active:
+                icon = "🎤" if vs.get("input_via") == "mic" else "⌨"
+                if raw_t and norm_t and norm_t != raw_t:
+                    self.lbl_voice_stage_in.setText(f'{icon} "{raw_t}" → "{norm_t}"')
+                    self.lbl_voice_stage_in.setStyleSheet("color: #fbbf24; font-size: 11px; font-weight: 600;")
+                elif raw_t:
+                    self.lbl_voice_stage_in.setText(f'{icon} "{raw_t}"')
+                    self.lbl_voice_stage_in.setStyleSheet("color: #cbd5e1; font-size: 11px;")
+                elif st_key == "recording":
+                    self.lbl_voice_stage_in.setText("🎤 录音中…")
+                    self.lbl_voice_stage_in.setStyleSheet("color: #f87171; font-size: 11px;")
+                elif st_key == "transcribing":
+                    self.lbl_voice_stage_in.setText("🎤 识别中…")
+                    self.lbl_voice_stage_in.setStyleSheet("color: #60a5fa; font-size: 11px;")
+                else:
+                    self.lbl_voice_stage_in.setText(f"{icon} —")
+                    self.lbl_voice_stage_in.setStyleSheet("color: #64748b; font-size: 11px;")
+
+                if src == "fastpath":
+                    route_tag = "[RULE 0ms]"
+                elif src == "llm":
+                    route_tag = f"[LLM {ms_val:.0f}ms]" if ms_val > 0 else "[LLM …]"
+                elif src in ("gate", "local"):
+                    route_tag = "[GATE 0ms]"
+                elif src == "asr":
+                    route_tag = f"[ASR {ms_val:.0f}ms]" if ms_val > 0 else "[ASR]"
+                else:
+                    route_tag = ""
+                self.lbl_voice_stage_route.setText(f"{route_tag} {plan_sum}".strip())
+
+                if st_key == "running":
+                    exec_txt = f"执行中 [{step_prog}]" if step_prog else vs["reply"]
+                elif st_key == "done":
+                    exec_txt = f"✔ {vs['reply']}"
+                elif st_key in ("rejected", "aborted", "cancelled", "error"):
+                    exec_txt = f"⚠ {vs['reply']}"
+                else:
+                    exec_txt = vs["reply"]
+                self.lbl_voice_stage_exec.setText(exec_txt)
+                self.lbl_voice_stage_exec.setStyleSheet(f"color: {v_color}; font-size: 11px;")
+            self.voice_trace_bar.setVisible(self.btn_voice_toggle.isChecked() and self._voice_trace_active)
 
         # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
         flt = self.cmb_log.currentText()
@@ -1153,7 +1282,11 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 sb.setValue(sb.maximum())
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._ptt_key_down = False
         self._voice.cancel_all(zero_drive=False)
+        fb = getattr(self._voice, "feedback", None)
+        if fb is not None and hasattr(fb, "close"):
+            fb.close()
         self._timer.stop()
         self._flush_timer.stop()
         self._drain_cmd_queue()
@@ -1175,7 +1308,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         super().closeEvent(event)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="TinyGo STM32 原生 Qt 桌面上位机")
     ap.add_argument("--port", default="", help="启动即连接端点（串口如 /dev/rfcomm0，或树莓派中继如 udp://192.168.1.50:9000）")
     ap.add_argument("--baud", type=int, default=115200, help="波特率")
@@ -1186,12 +1319,19 @@ def main() -> None:
     ap.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数（默认 15s）")
     ap.add_argument("--asr-model-dir", default="", help="本地 CPU SenseVoice 模型目录（覆盖 CAR_ASR_MODEL_DIR）")
     ap.add_argument("--max-throttle", type=int, default=None, help="按比例收紧语音前进/倒车油门上限（如落地首测 --max-throttle 30）")
+    ap.add_argument("--yaw-left-sign", type=int, choices=(1, -1), default=-1, help="左转时 IMU yaw_deg 变化极性（-1=右转增大/左转减小，默认 -1；+1=左转增大）")
+    ap.add_argument("--no-beep", action="store_true", help="关闭语音起止/完成/拒答本地短提示音")
+    ap.add_argument("--tts", action="store_true", help="开启离线 TTS 播报（仅播报查询答案与拒答/中止原因）")
     ap.add_argument("--dry-run", action="store_true", help="语音预演模式：仅跑 ASR/Fast-Path/Ollama/校验，不下发控制帧")
-    ap.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama KV 缓存后台预热")
-    args = ap.parse_args()
+    ap.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama/ASR 后台预热")
+    return ap
+
+
+def main(argv: Optional[list[str]] = None) -> None:
+    args = build_parser().parse_args(argv)
 
     try:
-        scale_voice_limits(args.max_throttle)
+        scale_voice_limits(args.max_throttle, base=VoiceLimits(yaw_left_sign=args.yaw_left_sign))
     except ValueError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         sys.exit(2)
@@ -1201,7 +1341,7 @@ def main() -> None:
     if args.demo:
         from voice.demo_client import DemoCarClient
 
-        gs.client = DemoCarClient(car=args.demo_car, with_vision=True)
+        gs.client = DemoCarClient(car=args.demo_car, with_vision=True, yaw_left_sign=args.yaw_left_sign)
         initial_port = f"demo://{args.demo_car}"
         gs.connect_serial(initial_port, args.baud)
     elif args.port:
@@ -1221,6 +1361,9 @@ def main() -> None:
         voice_timeout=args.voice_timeout,
         asr_model_dir=args.asr_model_dir,
         max_throttle=args.max_throttle,
+        yaw_left_sign=args.yaw_left_sign,
+        beep_enabled=not args.no_beep,
+        tts_enabled=args.tts,
         dry_run=args.dry_run,
     )
     if not args.no_warmup:

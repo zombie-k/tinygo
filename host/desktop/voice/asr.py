@@ -13,12 +13,15 @@ import array
 import atexit
 import importlib
 import importlib.util
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional, Tuple, Union
 
@@ -37,6 +40,54 @@ _ACTIVE_PROCS: set[subprocess.Popen] = set()
 
 class ASRError(RuntimeError):
     """录音或本地 ASR 失败（携带可操作的安装/下载指引）。"""
+
+
+class AudioGateError(ASRError):
+    """音频前端质量门控拒答（过短、纯静音或按键咔哒声，0ms 拦截不送 ASR）。"""
+
+
+@dataclass(frozen=True)
+class AudioGate:
+    """纯标准库音频前端门控（零 numpy 依赖；传入 min_rms=0 / min_duration_s=0 可按需旁路）。"""
+
+    min_duration_s: float = 0.20
+    min_peak: float = 0.015
+    min_rms: float = 0.004
+    click_max_duration_s: float = 0.35
+    click_edge_ms: float = 30.0
+
+    @staticmethod
+    def _peak_rms(samples: List[float]) -> Tuple[float, float]:
+        if not samples:
+            return 0.0, 0.0
+        peak = 0.0
+        sq_sum = 0.0
+        for s in samples:
+            a = -s if s < 0.0 else s
+            if a > peak:
+                peak = a
+            sq_sum += s * s
+        return peak, math.sqrt(sq_sum / len(samples))
+
+    def check(self, pcm: bytes, sample_rate: int = SAMPLE_RATE) -> Tuple[bool, str, List[float]]:
+        """校验 S16_LE PCM 质量，返回 (ok, reject_reason, float_samples)。"""
+        if sample_rate <= 0:
+            raise ValueError("sample_rate 必须大于 0")
+        samples = pcm16_to_float32(pcm)
+        dur_s = len(samples) / float(sample_rate)
+        if not samples or (self.min_duration_s > 0 and dur_s < self.min_duration_s):
+            return False, "录音过短，请按住说完再松开", samples
+        if self.min_rms > 0 and self.min_peak > 0:
+            peak, rms = self._peak_rms(samples)
+            if peak < self.min_peak and rms < self.min_rms:
+                return False, "未检测到有效人声（请检查麦克风）", samples
+            if self.click_max_duration_s > 0 and dur_s < self.click_max_duration_s:
+                edge_n = int(round(sample_rate * (self.click_edge_ms / 1000.0)))
+                if len(samples) > 2 * edge_n:
+                    mid_peak, mid_rms = self._peak_rms(samples[edge_n : len(samples) - edge_n])
+                    if mid_peak < self.min_peak and mid_rms < self.min_rms:
+                        return False, "未检测到有效人声（按键咔哒声已过滤）", samples
+        return True, "", samples
 
 
 def _terminate_proc(proc: Optional[subprocess.Popen]) -> None:
@@ -399,11 +450,23 @@ class LocalASR:
         num_threads: int = 2,
         language: str = "auto",
         use_itn: bool = True,
+        gate: Optional[AudioGate] = None,
+        min_duration_s: Optional[float] = None,
+        min_peak: Optional[float] = None,
+        min_rms: Optional[float] = None,
     ) -> None:
         self.model_dir = resolve_model_dir(model_dir)
         self.num_threads = max(1, int(num_threads))
         self.language = str(language or "auto")
         self.use_itn = bool(use_itn)
+        base_gate = gate or AudioGate()
+        self.gate = AudioGate(
+            min_duration_s=base_gate.min_duration_s if min_duration_s is None else float(min_duration_s),
+            min_peak=base_gate.min_peak if min_peak is None else float(min_peak),
+            min_rms=base_gate.min_rms if min_rms is None else float(min_rms),
+            click_max_duration_s=base_gate.click_max_duration_s,
+            click_edge_ms=base_gate.click_edge_ms,
+        )
         self._lock = threading.Lock()
         self._recognizer: Any = None
 
@@ -464,14 +527,40 @@ class LocalASR:
                 raise ASRError(f"加载 SenseVoice 模型失败: {exc}") from exc
             return self._recognizer
 
-    def transcribe_pcm16(self, pcm: bytes, sample_rate: int = SAMPLE_RATE) -> str:
-        """将 16kHz 单声道 S16_LE PCM 字节识别为中文/中英混合文本。"""
+    def warmup(self) -> Optional[float]:
+        """仅当 sherpa_onnx 与模型文件就绪时预加载 CPU 识别器，返回耗时(ms)；缺失依赖/模型静默返回 None。"""
+        ok, _ = self.availability()
+        if not ok:
+            return None
+        t0 = time.monotonic()
+        self._ensure_recognizer()
+        return (time.monotonic() - t0) * 1000.0
+
+    def transcribe_pcm16(
+        self,
+        pcm: bytes,
+        sample_rate: int = SAMPLE_RATE,
+        *,
+        min_duration_s: Optional[float] = None,
+        min_peak: Optional[float] = None,
+        min_rms: Optional[float] = None,
+    ) -> str:
+        """将 16kHz 单声道 S16_LE PCM 字节经音频门控后识别为中文/中英混合文本。"""
         if sample_rate <= 0:
             raise ValueError("sample_rate 必须大于 0")
+        gate = self.gate
+        if min_duration_s is not None or min_peak is not None or min_rms is not None:
+            gate = AudioGate(
+                min_duration_s=gate.min_duration_s if min_duration_s is None else float(min_duration_s),
+                min_peak=gate.min_peak if min_peak is None else float(min_peak),
+                min_rms=gate.min_rms if min_rms is None else float(min_rms),
+                click_max_duration_s=gate.click_max_duration_s,
+                click_edge_ms=gate.click_edge_ms,
+            )
+        ok, reject_msg, samples = gate.check(pcm, sample_rate=sample_rate)
+        if not ok:
+            raise AudioGateError(reject_msg)
         rec = self._ensure_recognizer()
-        samples = pcm16_to_float32(pcm)
-        if len(samples) < int(sample_rate * 0.05):
-            return ""
         stream = rec.create_stream()
         stream.accept_waveform(int(sample_rate), samples)
         rec.decode_stream(stream)

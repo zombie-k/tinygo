@@ -39,12 +39,14 @@ NoPen = _qenum(Qt, "NoPen", "PenStyle")
 NoBrush = _qenum(Qt, "NoBrush", "BrushStyle")
 NoFocus = _qenum(Qt, "NoFocus", "FocusPolicy")
 ClickFocus = _qenum(Qt, "ClickFocus", "FocusPolicy")
+NoModifier = _qenum(Qt, "NoModifier", "KeyboardModifier")
 Antialiasing = _qenum(QtGui.QPainter, "Antialiasing", "RenderHint")
 EV_KEY_PRESS = _qenum(QtCore.QEvent, "KeyPress", "Type")
 EV_KEY_RELEASE = _qenum(QtCore.QEvent, "KeyRelease", "Type")
+EV_WINDOW_DEACTIVATE = _qenum(QtCore.QEvent, "WindowDeactivate", "Type")
 
 KEY = {name: _qenum(Qt, name, "Key") for name in (
-    "Key_Space", "Key_Escape", "Key_W", "Key_A", "Key_S", "Key_D", "Key_Up", "Key_Down", "Key_Left", "Key_Right",
+    "Key_Space", "Key_Escape", "Key_V", "Key_W", "Key_A", "Key_S", "Key_D", "Key_Up", "Key_Down", "Key_Left", "Key_Right",
 )}
 DRIVE_KEYS = {
     KEY["Key_W"]: "fwd", KEY["Key_Up"]: "fwd",
