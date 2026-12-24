@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -16,28 +17,106 @@ except ImportError:
     from ..ui.styles import caps_ui_state, vision_ui_state
 
 from .asr import LocalASR, PTTRecorder, SAMPLE_RATE
-from .fastpath import match_fastpath
+from .normalizer import normalize_text
 from .planner import CommandPlanner
+from .rule_nlu import detect_clause_subject, parse_rule_nlu, split_clauses
 from .schema import (
+    CHASSIS_MODE_KWS,
     CHASSIS_MODE_TO_ID,
+    CHASSIS_SUBJECT_KWS,
+    FAILSAFE_REJECT_MSG,
+    GIMBAL_SUBJECT_KWS,
+    OP_DOMAIN,
+    PERIPHERAL_SUBJECT_KWS,
+    ROTATE_DEG_MAX,
+    ROTATE_DEG_MIN,
     SONAR_CENTER,
+    SONAR_SUBJECT_KWS,
+    SUBJECT_REGISTRY,
+    TRACK_MODE_PHRASES,
     VALID_CENTER_TARGETS,
     VALID_STRATEGIES,
     VALID_TRACK_MODES,
     VALID_VISION_MODES,
+    VISION_ONLY_KWS,
     VoiceLimits,
     VoicePlan,
     default_gimbal_center,
     format_steps_reply,
+    is_failsafe_unlock_phrase,
+)
+from .state_gate import check_pre_llm_gate
+
+_MOTION_HINT_KWS = (
+    "前进", "往前", "向前", "前行", "直行", "直走", "走两步", "开走",
+    "后退", "往后", "向后", "倒车", "退后", "倒退",
+    "左转", "右转", "左旋", "右旋", "左偏", "右偏", "转弯", "拐弯", "往左", "往右", "向左", "向右",
+    "转圈", "调头", "掉头", "转身", "旋转", "移动",
 )
 
-# 仅当原始指令中明确表达追踪方式时才允许 LLM 输出 track_mode，避免“云台抬头再开启追踪”误篡改车端当前 track_mode
-_TRACK_MODE_PHRASES = (
-    "级联", "cascade", "gimbal", "chassis", "track_mode",
-    "云台追踪", "云台跟随", "用云台追", "用云台跟", "纯云台",
-    "底盘追踪", "底盘跟随", "用底盘追", "用底盘跟", "纯底盘",
-    "切到云台", "切到底盘", "换云台", "换底盘",
-)
+_LEFT_DIR_KWS = ("左转", "左旋", "左偏", "向左", "往左", "左拐", "左前方", "左后方")
+_RIGHT_DIR_KWS = ("右转", "右旋", "右偏", "向右", "往右", "右拐", "右前方", "右后方")
+_DURATION_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?秒|半秒")
+_ANGLE_OR_ROTATE_TOKEN_RE = re.compile(r"\d+(?:度|°)|调头|掉头|转圈|转一圈|转身|向后转|半圈|一圈")
+
+
+def wrap180(angle_deg: float) -> float:
+    """将角度差规约到 (-180.0, 180.0]，兼容 ±180° 与 0~360° 跨界跳变。"""
+    d = (float(angle_deg) + 180.0) % 360.0 - 180.0
+    return 180.0 if d <= -180.0 else d
+
+
+def _extract_chassis_clauses(norm_text: str) -> List[str]:
+    """基于统一 SUBJECT_REGISTRY 与主体继承，提取属于底盘运动的分句列表。"""
+    clauses = split_clauses(norm_text)
+    if not clauses:
+        return []
+    out: List[str] = []
+    inherited: Optional[str] = None
+    for c in clauses:
+        subj = detect_clause_subject(c)
+        eff = subj if subj is not None else (inherited if inherited in ("gimbal", "sonar") else None)
+        if eff not in ("gimbal", "sonar") and not any(k in c for k in PERIPHERAL_SUBJECT_KWS):
+            if any(k in c for k in (*CHASSIS_SUBJECT_KWS, *_MOTION_HINT_KWS)):
+                out.append(c)
+        inherited = eff if eff is not None else subj
+    return out
+
+
+def _allows_chassis_motion_text(norm_text: str) -> bool:
+    """统一底盘运动双向防串台守卫（同时覆盖 drive 与 rotate）：
+    原句含云台/声呐词时，仅当存在独立非外设且显式属于底盘运动的分句时放行。
+    """
+    if not norm_text or not any(k in norm_text for k in PERIPHERAL_SUBJECT_KWS):
+        return True
+    for c in _extract_chassis_clauses(norm_text):
+        if any(k in c for k in CHASSIS_SUBJECT_KWS):
+            return True
+    return False
+
+
+def _clause_direction_hint(clause: str) -> Optional[str]:
+    has_l = any(k in clause for k in _LEFT_DIR_KWS)
+    has_r = any(k in clause for k in _RIGHT_DIR_KWS)
+    if has_l and not has_r:
+        return "left"
+    if has_r and not has_l:
+        return "right"
+    return None
+
+
+def _clause_is_duration_only(clause: str) -> bool:
+    """判断分句是否明确给出时长(秒)且不含角度/调头/转圈，用于拦截 rotate 幻觉。"""
+    return bool(_DURATION_TOKEN_RE.search(clause) and not _ANGLE_OR_ROTATE_TOKEN_RE.search(clause))
+
+
+def _is_immediate_safety_plan(plan: Optional[VoicePlan]) -> bool:
+    return bool(
+        plan is not None
+        and plan.ok
+        and len(plan.steps) == 1
+        and plan.steps[0].get("op") in ("stop", "disarm")
+    )
 
 
 def _as_int(val: Any) -> Optional[int]:
@@ -126,20 +205,53 @@ class SafetyValidator:
         eff_mode = int(tel.get("mode", 0))
         eff_armed = bool(tel.get("armed", False))
         eff_failsafe = bool(tel.get("failsafe", False))
+        eff_obstacle = bool(tel.get("obstacle", False))
         eff_uart_drive = bool(snap.get("uart_drive", False))
         eff_stationary = bool(caps["stationary"])
         virt_p, virt_y = _current_gimbal_angles(snap)
+        raw_sonar = tel.get("sonar_deg", snap.get("sonar_angle", SONAR_CENTER))
+        virt_sonar = int(raw_sonar) if isinstance(raw_sonar, (int, float)) and 0 <= int(raw_sonar) <= 180 else SONAR_CENTER
+        raw_level = snap.get("level", 40)
+        virt_level = int(raw_level) if isinstance(raw_level, (int, float)) else 40
 
         out: List[Dict[str, Any]] = []
         total_drive_s = 0.0
         clamped = False
         raw_lower = str(raw_text or "").lower()
-        explicit_track_kw = (not raw_lower) or any(k in raw_lower for k in _TRACK_MODE_PHRASES)
+        norm_text = normalize_text(raw_text).norm if raw_text else ""
+        check_text = norm_text or raw_lower
+        chassis_clauses = _extract_chassis_clauses(check_text) if check_text else []
+        turning_clauses = [c for c in chassis_clauses if _clause_direction_hint(c) is not None]
+        chassis_clause_idx = 0
+        turning_clause_idx = 0
+
+        gimbal_kws = SUBJECT_REGISTRY["gimbal"]["keywords"]
+        sonar_kws = SUBJECT_REGISTRY["sonar"]["keywords"]
+        explicit_track_kw = (not check_text) or any(k in check_text for k in TRACK_MODE_PHRASES)
+        explicit_gimbal_kw = (not check_text) or any(k in check_text for k in gimbal_kws)
+        explicit_sonar_kw = (not check_text) or any(k in check_text for k in sonar_kws)
+        is_vision_only_text = (
+            bool(check_text)
+            and any(k in check_text for k in VISION_ONLY_KWS)
+            and not any(k in check_text for k in CHASSIS_MODE_KWS)
+        )
+        has_vision_step = any(
+            isinstance(s, dict) and str(s.get("op") or "").strip().lower() == "vision"
+            for s in plan.steps
+        )
 
         for raw_step in plan.steps:
             if not isinstance(raw_step, dict):
                 return False, [], "步骤格式非法", False
             op = str(raw_step.get("op") or "").strip().lower()
+            if op not in OP_DOMAIN:
+                return False, [], f"不支持的操作类型: {op}", False
+
+            # 不变量 5：原句仅切换视觉模式时，隔离/剥离 LLM 误夹带的底盘 mode（置前于 OwnerVision 判据）
+            if op == "mode" and is_vision_only_text:
+                if has_vision_step:
+                    continue
+                return False, [], "仅请求切换视觉模式，已拦截误改底盘模式", False
 
             if op == "stop":
                 out.append({"op": "stop"})
@@ -177,7 +289,6 @@ class SafetyValidator:
                 tmode = str(raw_step.get("track_mode") or "").strip().lower()
                 if tmode and tmode not in VALID_TRACK_MODES:
                     return False, [], f"非法追踪方式: {tmode}", False
-                # 防坑：用户未明确提及云台/级联/底盘追踪方式时，剥离 LLM 多余输出的 track_mode
                 if tmode and not explicit_track_kw:
                     tmode = ""
                 reset_tr = bool(raw_step.get("reset_tracker", False))
@@ -214,10 +325,13 @@ class SafetyValidator:
                 return False, [], "视觉追踪中，请先说“别跟了”再直控小车", False
 
             if op == "drive":
+                # 不变量 2：补齐 drive 外设主体守卫（“云台左转两秒”禁动底盘）
+                if not _allows_chassis_motion_text(check_text):
+                    return False, [], "原句包含云台/声呐词，已拦截误触底盘移动", False
                 if not caps["offboard"]:
                     return False, [], "当前固件未启用 Offboard 能力 (CAP_OFFBOARD=0)", False
                 if eff_failsafe:
-                    return False, [], "当前处于故障锁存(Failsafe)，请确认安全后重新武装", False
+                    return False, [], FAILSAFE_REJECT_MSG, False
                 need_auto_arm = not (eff_mode == pgen.MODE_OFFBOARD and eff_armed and eff_uart_drive)
                 if need_auto_arm:
                     if not auto_arm:
@@ -234,6 +348,22 @@ class SafetyValidator:
                     trn_raw = 0
                 thr, c1 = _clamp_int(thr_raw, -self.limits.max_reverse_throttle, self.limits.max_forward_throttle)
                 trn, c2 = _clamp_int(trn_raw, -self.limits.max_turn, self.limits.max_turn)
+
+                # 前方遇障拦截纯前进（若前序已有倒车/旋转脱困步骤则放行）
+                if thr > 0 and eff_obstacle:
+                    return False, [], "前方遇障已拦截前进，请倒车或原地转向脱困", False
+
+                # 不变量 6：分句级方向一致校验（含复合句中的转向 drive）
+                if trn != 0 and turning_clauses:
+                    c_dir = _clause_direction_hint(
+                        turning_clauses[min(turning_clause_idx, len(turning_clauses) - 1)]
+                    )
+                    turning_clause_idx += 1
+                    if c_dir == "left" and trn > 0:
+                        return False, [], "原句方向为左转，已拦截反向右转", False
+                    if c_dir == "right" and trn < 0:
+                        return False, [], "原句方向为右转，已拦截反向左转", False
+                chassis_clause_idx += 1
 
                 dur_raw = _as_float(raw_step.get("duration_s"))
                 if dur_raw is None:
@@ -255,17 +385,110 @@ class SafetyValidator:
                 if need_auto_arm:
                     step["auto_arm"] = True
                 out.append(step)
-                eff_stationary = True  # drive 步结束会自动归零停车
+                if thr < 0 or (thr == 0 and trn != 0):
+                    eff_obstacle = False
+                eff_stationary = True
+                continue
+
+            if op == "rotate":
+                # 不变量 2：底盘动作双向防串台
+                if not _allows_chassis_motion_text(check_text):
+                    return False, [], "原句包含云台/声呐词，已拦截误触底盘旋转", False
+                # 不变量 3：时长 vs 角度一致性守卫（“向左拐弯两秒”禁出 rotate）
+                if check_text:
+                    rel_clause = (
+                        chassis_clauses[min(chassis_clause_idx, len(chassis_clauses) - 1)]
+                        if chassis_clauses else check_text
+                    )
+                    if _clause_is_duration_only(rel_clause):
+                        return False, [], "原句指定的是持续时长(秒)而非角度，已拦截误用定角旋转", False
+                if not caps["offboard"]:
+                    return False, [], "当前固件未启用 Offboard 能力 (CAP_OFFBOARD=0)", False
+                if not caps["imu"]:
+                    return False, [], "当前固件未装配 IMU (CAP_IMU=0)，无法执行定角旋转", False
+                if not tel.get("imu_ok", False):
+                    return False, [], "IMU 未就绪或故障 (imu_ok=False)，无法执行定角旋转", False
+                if eff_failsafe:
+                    return False, [], FAILSAFE_REJECT_MSG, False
+                need_auto_arm = not (eff_mode == pgen.MODE_OFFBOARD and eff_armed and eff_uart_drive)
+                if need_auto_arm:
+                    if not auto_arm:
+                        return False, [], "当前未武装或非 Offboard 保活态，请先点击 Offboard+Arm 或开启自动武装", False
+                    eff_mode = pgen.MODE_OFFBOARD
+                    eff_armed = True
+                    eff_uart_drive = True
+
+                raw_l = raw_step.get("left_deg")
+                raw_r = raw_step.get("right_deg")
+                lv = 0
+                rv = 0
+                if raw_l is not None:
+                    parsed_l = _as_int(raw_l)
+                    if parsed_l is None or parsed_l < 0:
+                        return False, [], "旋转角度参数非法，需为 1..360 正整数", False
+                    lv = parsed_l
+                if raw_r is not None:
+                    parsed_r = _as_int(raw_r)
+                    if parsed_r is None or parsed_r < 0:
+                        return False, [], "旋转角度参数非法，需为 1..360 正整数", False
+                    rv = parsed_r
+                if lv > 0 and rv > 0:
+                    return False, [], "旋转步骤不能同时指定左转和右转角度", False
+                if lv <= 0 and rv <= 0:
+                    return False, [], "旋转角度必须为 1..360 正整数", False
+
+                # 不变量 6：分句级方向一致校验（同时覆盖单句与复合句）
+                if turning_clauses:
+                    c_dir = _clause_direction_hint(
+                        turning_clauses[min(turning_clause_idx, len(turning_clauses) - 1)]
+                    )
+                    turning_clause_idx += 1
+                    if c_dir == "left" and rv > 0:
+                        return False, [], "原句方向为左转，已拦截反向右转", False
+                    if c_dir == "right" and lv > 0:
+                        return False, [], "原句方向为右转，已拦截反向左转", False
+                chassis_clause_idx += 1
+
+                if lv > 0:
+                    deg, c = _clamp_int(lv, ROTATE_DEG_MIN, ROTATE_DEG_MAX)
+                    step = {"op": "rotate", "left_deg": deg}
+                else:
+                    deg, c = _clamp_int(rv, ROTATE_DEG_MIN, ROTATE_DEG_MAX)
+                    step = {"op": "rotate", "right_deg": deg}
+                clamped = clamped or c
+                if need_auto_arm:
+                    step["auto_arm"] = True
+                out.append(step)
+                eff_obstacle = False
+                eff_stationary = True
                 continue
 
             if op == "gimbal":
+                # 不变量 1：外设显式授权守卫
+                if not explicit_gimbal_kw:
+                    return False, [], "未指定云台，已拦截误动云台", False
                 if not caps["gimbal"]:
                     return False, [], "当前固件未装配二维云台 (CAP_GIMBAL=0)", False
-                has_any = any(raw_step.get(k) is not None for k in ("up", "down", "left", "right", "yaw", "pitch"))
+                level_horizon = bool(raw_step.get("level_horizon", False))
+                has_any = level_horizon or any(
+                    raw_step.get(k) is not None for k in ("up", "down", "left", "right", "yaw", "pitch")
+                )
                 if not has_any:
                     return False, [], "云台指令缺少方向或角度参数", False
 
+                # 不变量 4：云台绝对角与相对微调互斥校验
+                up_raw = _as_int(raw_step.get("up")) or 0
+                down_raw = _as_int(raw_step.get("down")) or 0
+                left_raw = _as_int(raw_step.get("left")) or 0
+                right_raw = _as_int(raw_step.get("right")) or 0
+                if (raw_step.get("pitch") is not None or level_horizon) and (up_raw > 0 or down_raw > 0):
+                    return False, [], "云台俯仰角不能同时指定绝对值与相对微调", False
+                if raw_step.get("yaw") is not None and (left_raw > 0 or right_raw > 0):
+                    return False, [], "云台水平角不能同时指定绝对值与相对微调", False
+
                 target_p, target_y = virt_p, virt_y
+                if level_horizon:
+                    target_p = default_gimbal_center(snap.get("fw_caps"))[0]
                 if raw_step.get("pitch") is not None:
                     pv = _as_int(raw_step.get("pitch"))
                     if pv is None:
@@ -278,10 +501,10 @@ class SafetyValidator:
                     target_y = yv
 
                 # 硬件反极性确定性换算：Pitch- 抬头 / Pitch+ 低头；Yaw- 左转 / Yaw+ 右转
-                up = max(0, _as_int(raw_step.get("up")) or 0)
-                down = max(0, _as_int(raw_step.get("down")) or 0)
-                left = max(0, _as_int(raw_step.get("left")) or 0)
-                right = max(0, _as_int(raw_step.get("right")) or 0)
+                up = max(0, up_raw)
+                down = max(0, down_raw)
+                left = max(0, left_raw)
+                right = max(0, right_raw)
                 target_p = target_p - up + down
                 target_y = target_y - left + right
 
@@ -293,13 +516,20 @@ class SafetyValidator:
                 continue
 
             if op == "sonar":
+                # 不变量 1：外设显式授权守卫
+                if not explicit_sonar_kw:
+                    return False, [], "未指定声呐，已拦截误动声呐", False
                 if not caps["sonar_servo"]:
                     return False, [], "当前固件未装配声呐扫描舵机 (CAP_SONAR_SERVO=0)", False
+                delta_raw = _as_int(raw_step.get("delta"))
                 ang_raw = _as_int(raw_step.get("angle"))
+                if delta_raw is not None and ang_raw is None:
+                    ang_raw = virt_sonar + delta_raw
                 if ang_raw is None:
                     return False, [], "声呐指令缺少角度参数", False
                 ang, ca = _clamp_int(ang_raw, self.limits.sonar_min, self.limits.sonar_max)
                 clamped = clamped or ca
+                virt_sonar = ang
                 out.append({"op": "sonar", "angle": ang})
                 continue
 
@@ -307,6 +537,11 @@ class SafetyValidator:
                 target = str(raw_step.get("target") or "all").strip().lower()
                 if target not in VALID_CENTER_TARGETS:
                     return False, [], f"非法回中目标: {target}", False
+                # 不变量 1：无云台/声呐词禁出 center(gimbal) / center(sonar)
+                if target == "gimbal" and not explicit_gimbal_kw:
+                    return False, [], "未指定云台，已拦截误动云台回中", False
+                if target == "sonar" and not explicit_sonar_kw:
+                    return False, [], "未指定声呐，已拦截误动声呐回中", False
                 if target == "gimbal" and not caps["gimbal"]:
                     return False, [], "当前固件未装配二维云台 (CAP_GIMBAL=0)", False
                 if target == "sonar" and not caps["sonar_servo"]:
@@ -317,6 +552,8 @@ class SafetyValidator:
                     return False, [], "当前固件无可回中外设", False
                 if target in ("all", "gimbal"):
                     virt_p, virt_y = default_gimbal_center(snap.get("fw_caps"))
+                if target in ("all", "sonar"):
+                    virt_sonar = SONAR_CENTER
                 out.append({"op": "center", "target": target})
                 continue
 
@@ -327,7 +564,21 @@ class SafetyValidator:
                 mid = CHASSIS_MODE_TO_ID[cm]
                 if not caps["mode_enabled"].get(mid, False):
                     return False, [], f"当前固件不支持模式: {cm}", False
-                out.append({"op": "mode", "chassis_mode": cm})
+                clear_fs = bool(raw_step.get("clear_failsafe", False))
+                # 决策 1-B：Failsafe 锁存期间严禁普通 mode:offboard 或 LLM 输出清锁，仅放行规则层精确匹配的专用清锁口令
+                if cm == "offboard" and eff_failsafe:
+                    authorized_unlock = (
+                        clear_fs
+                        and plan.source == "fastpath"
+                        and bool(check_text)
+                        and is_failsafe_unlock_phrase(check_text)
+                    )
+                    if not authorized_unlock:
+                        return False, [], FAILSAFE_REJECT_MSG, False
+                step = {"op": "mode", "chassis_mode": cm}
+                if cm == "offboard" and clear_fs and plan.source == "fastpath":
+                    step["clear_failsafe"] = True
+                out.append(step)
                 if cm == "offboard":
                     eff_mode = pgen.MODE_OFFBOARD
                     eff_armed = True
@@ -352,15 +603,20 @@ class SafetyValidator:
                 continue
 
             if op == "level":
+                delta_raw = _as_int(raw_step.get("delta"))
                 lv_raw = _as_int(raw_step.get("level"))
+                if delta_raw is not None and lv_raw is None:
+                    lv_raw = virt_level + delta_raw
                 if lv_raw is None:
                     return False, [], "速度档指令缺少数值", False
                 lv, cl = _clamp_int(lv_raw, self.limits.level_min, self.limits.level_max)
                 clamped = clamped or cl
+                virt_level = lv
                 out.append({"op": "level", "level": lv})
                 continue
 
-            return False, [], f"不支持的操作类型: {op}", False
+        if not out:
+            return False, [], "未解析出可执行步骤", False
 
         return True, out, "", clamped
 
@@ -368,9 +624,26 @@ class SafetyValidator:
 class StepExecutor:
     """单工可打断步骤执行器：建立在 GroundStation 150ms 保活之上，支持 50ms 切片监控与障碍中止。"""
 
-    def __init__(self, gs: Any, *, slice_s: float = 0.05) -> None:
+    def __init__(
+        self,
+        gs: Any,
+        *,
+        limits: Optional[VoiceLimits] = None,
+        slice_s: float = 0.05,
+        rotate_timeout_s: float = 18.0,
+        rotate_no_progress_s: float = 1.2,
+        rotate_stale_s: float = 0.6,
+        rotate_settle_s: float = 0.16,
+        rotate_max_pulses: int = 10,
+    ) -> None:
         self.gs = gs
+        self.limits = limits or VoiceLimits()
         self.slice_s = max(0.01, float(slice_s))
+        self.rotate_timeout_s = max(0.1, float(rotate_timeout_s))
+        self.rotate_no_progress_s = max(0.1, float(rotate_no_progress_s))
+        self.rotate_stale_s = max(0.1, float(rotate_stale_s))
+        self.rotate_settle_s = max(0.02, float(rotate_settle_s))
+        self.rotate_max_pulses = max(1, int(rotate_max_pulses))
         self._lock = threading.Lock()
         self._exec_gen = 0
         self._cancel_evt = threading.Event()
@@ -547,6 +820,36 @@ class StepExecutor:
                     executed += 1
                     continue
 
+                if op == "rotate":
+                    if step.get("auto_arm"):
+                        if not self.gs.enter_link_and_arm():
+                            return ExecutionResult(
+                                ok=False, reply="自动进入 Offboard+Arm 失败", status="aborted",
+                                source=source, latency_ms=latency_ms, steps=steps,
+                                executed_steps=executed, clamped=clamped,
+                            )
+                        if not self._wait_for_offboard_armed(gen, evt, timeout_s=1.0):
+                            return ExecutionResult(
+                                ok=False, reply="等待 Offboard+Arm 遥测确认超时", status="aborted",
+                                source=source, latency_ms=latency_ms, steps=steps,
+                                executed_steps=executed, clamped=clamped,
+                            )
+
+                    if "left_deg" in step:
+                        direction, target_deg = "left", int(step["left_deg"])
+                    else:
+                        direction, target_deg = "right", int(step["right_deg"])
+                    abort_reason = self._run_rotate_step(gen, evt, direction, target_deg)
+                    if abort_reason is not None:
+                        st = "cancelled" if abort_reason == "指令已取消" else "aborted"
+                        return ExecutionResult(
+                            ok=False, reply=abort_reason, status=st,
+                            source=source, latency_ms=latency_ms, steps=steps,
+                            executed_steps=executed, clamped=clamped,
+                        )
+                    executed += 1
+                    continue
+
                 if op == "gimbal":
                     self.gs.set_gimbal_angle(int(step["pitch"]), int(step["yaw"]))
                     executed += 1
@@ -659,6 +962,167 @@ class StepExecutor:
         finally:
             self._safe_zero_drive()
 
+    def _run_rotate_step(
+        self, gen: int, evt: threading.Event, direction: str, target_deg: int
+    ) -> Optional[str]:
+        """基于 IMU yaw_deg 的原地定角闭环旋转（大误差连续慢转 + <=20° 短脉冲微调）。"""
+        snap = self.gs.snapshot()
+        tel = snap.get("telemetry") or {}
+        caps = caps_ui_state(snap)
+        if not snap.get("connected"):
+            return "连接已断开，已中止旋转"
+        if vision_ui_state(snap)["vision_owned"]:
+            return "视觉已接管控制权，已中止旋转"
+        if tel.get("failsafe"):
+            return f"触发故障保护({tel.get('failsafe_reason_name', 'FAILSAFE')})，已中止旋转"
+        if tel.get("mode") != pgen.MODE_OFFBOARD or not tel.get("armed") or not snap.get("uart_drive"):
+            return "未处于 Offboard+Armed 保活态，已中止旋转"
+        if not caps["imu"]:
+            return "当前固件未装配 IMU (CAP_IMU=0)，无法执行定角旋转"
+        if not tel.get("imu_ok", False):
+            return "IMU 未就绪或故障 (imu_ok=False)，无法执行定角旋转"
+        init_age = snap.get("telemetry_age_s")
+        if init_age is not None and float(init_age) > self.rotate_stale_s:
+            return "遥测断流，已中止旋转"
+
+        lim = self.limits
+        yaw_left_sign = 1 if int(lim.yaw_left_sign) >= 0 else -1
+        tol = max(0.2, float(lim.rotate_tol_deg))
+        max_turn = max(1, int(lim.max_turn))
+        spot_turn = max(1, min(int(lim.rotate_spot_turn), max_turn))
+        pulse_min_turn = max(1, min(int(lim.rotate_pulse_min_turn), max_turn))
+        pulse_base_s = max(0.03, float(lim.rotate_pulse_ms) / 1000.0)
+        fine_band_deg = 20.0
+
+        # dir_sign=+1 表示左转目标（cmd turn<0），-1 表示右转目标（cmd turn>0）
+        dir_sign = 1 if direction == "left" else -1
+        cmd_turn_sign = -dir_sign
+        expected_yaw_sign = dir_sign * yaw_left_sign
+
+        start_mono = time.monotonic()
+        hard_timeout = min(self.rotate_timeout_s, max(4.0, target_deg / 20.0 + 4.0))
+        hard_deadline = start_mono + hard_timeout
+
+        prev_yaw = float(tel.get("yaw_deg", 0.0))
+        turned_deg = 0.0
+        err_deg = float(target_deg)
+        best_abs_err = abs(err_deg)
+        last_progress_mono = start_mono
+        last_rx_count = snap.get("telemetry_rx_count")
+        last_rx_mono = start_mono
+        reverse_guard_deg = max(8.0, tol * 3.0)
+
+        def _poll() -> Optional[str]:
+            nonlocal prev_yaw, turned_deg, err_deg, best_abs_err
+            nonlocal last_progress_mono, last_rx_count, last_rx_mono
+            if self._is_cancelled(gen, evt):
+                return "指令已取消"
+            now = time.monotonic()
+            s = self.gs.snapshot()
+            t = s.get("telemetry") or {}
+            if not s.get("connected"):
+                return "连接已断开，已中止旋转"
+            if vision_ui_state(s)["vision_owned"]:
+                return "视觉已接管控制权，已中止旋转"
+            if t.get("failsafe"):
+                return f"触发故障保护({t.get('failsafe_reason_name', 'FAILSAFE')})，已中止旋转"
+            if t.get("mode") != pgen.MODE_OFFBOARD or not t.get("armed") or not s.get("uart_drive"):
+                return "已退出 Offboard/Armed 状态，已中止旋转"
+            if not t.get("imu_ok", False):
+                return "IMU 状态异常 (imu_ok=False)，已中止旋转"
+
+            rx_count = s.get("telemetry_rx_count")
+            if rx_count is not None and rx_count != last_rx_count:
+                last_rx_count = rx_count
+                last_rx_mono = now
+            age = s.get("telemetry_age_s")
+            if (age is not None and float(age) > self.rotate_stale_s) or (
+                rx_count is not None and (now - last_rx_mono) > self.rotate_stale_s
+            ):
+                return "遥测断流，已中止旋转"
+
+            cur_yaw = float(t.get("yaw_deg", prev_yaw))
+            step_delta = wrap180(cur_yaw - prev_yaw)
+            prev_yaw = cur_yaw
+            turned_deg += step_delta * expected_yaw_sign
+            err_deg = float(target_deg) - turned_deg
+
+            if abs(err_deg) <= best_abs_err - 0.8:
+                best_abs_err = abs(err_deg)
+                last_progress_mono = now
+
+            if now >= hard_deadline:
+                return "定角旋转超时，已中止"
+            if turned_deg < -reverse_guard_deg:
+                return "偏航角变化方向与预期相反（请检查 --yaw-left-sign 极性），已中止旋转"
+            if (now - last_progress_mono) >= self.rotate_no_progress_s:
+                return "旋转无进展（可能卡轮或最小起步 turn 过小），已中止旋转"
+            return None
+
+        def _settle_wait() -> Optional[str]:
+            """归零停顿，等待底盘停稳并收到新遥测帧。"""
+            rx_mark = last_rx_count
+            t_start = time.monotonic()
+            t_min = t_start + self.rotate_settle_s
+            t_max = t_start + max(self.rotate_settle_s, 0.25)
+            while True:
+                err_msg = _poll()
+                if err_msg is not None:
+                    return err_msg
+                now = time.monotonic()
+                got_fresh = (rx_mark is None) or (last_rx_count != rx_mark)
+                if now >= t_min and (got_fresh or now >= t_max):
+                    return None
+                evt.wait(min(self.slice_s, max(0.01, t_max - now)))
+
+        try:
+            # 1. 大误差档（>20°）：连续慢转，临近 20° 边界前自动切入点动微调
+            if abs(err_deg) > fine_band_deg:
+                slow_turn = max(pulse_min_turn, int(round(spot_turn * 0.85)))
+                while abs(err_deg) > fine_band_deg:
+                    eff_sign = cmd_turn_sign if err_deg > 0 else -cmd_turn_sign
+                    mag = spot_turn if abs(err_deg) > 45.0 else min(spot_turn, slow_turn)
+                    self.gs.set_drive_target(0, eff_sign * mag)
+                    evt.wait(self.slice_s)
+                    err_msg = _poll()
+                    if err_msg is not None:
+                        return err_msg
+                self.gs.set_drive_target(0, 0)
+                err_msg = _settle_wait()
+                if err_msg is not None:
+                    return err_msg
+
+            # 2. 小误差档（<=20°，含 10°）：短脉冲 -> 归零等新遥测稳定 -> 仍超死区再补脉冲（限次数防震荡）
+            pulses_used = 0
+            while abs(err_deg) > tol:
+                if pulses_used >= self.rotate_max_pulses:
+                    return f"微调达到最大补脉冲次数({self.rotate_max_pulses})，当前残差{err_deg:+.1f}°，已停止防震荡"
+                pulses_used += 1
+                eff_sign = cmd_turn_sign if err_deg > 0 else -cmd_turn_sign
+                scale = max(0.5, min(1.5, abs(err_deg) / 8.0))
+                pulse_dur = max(0.04, pulse_base_s * scale)
+
+                self.gs.set_drive_target(0, eff_sign * pulse_min_turn)
+                p_end = time.monotonic() + pulse_dur
+                while True:
+                    rem = p_end - time.monotonic()
+                    if rem <= 0:
+                        break
+                    evt.wait(min(self.slice_s, rem))
+                    err_msg = _poll()
+                    if err_msg is not None:
+                        return err_msg
+                    if abs(err_deg) <= tol:
+                        break
+
+                self.gs.set_drive_target(0, 0)
+                err_msg = _settle_wait()
+                if err_msg is not None:
+                    return err_msg
+            return None
+        finally:
+            self._safe_zero_drive()
+
 
 class VoiceController:
     """语音/文本控车统一门面：FastPath(0ms) -> Planner -> SafetyValidator -> StepExecutor。
@@ -683,7 +1147,7 @@ class VoiceController:
         self.gs = gs
         self.planner = planner
         self.validator = SafetyValidator(limits=limits)
-        self.executor = StepExecutor(gs, slice_s=slice_s)
+        self.executor = StepExecutor(gs, limits=self.validator.limits, slice_s=slice_s)
         self.auto_arm = bool(auto_arm)
         self.dry_run = bool(dry_run)
         self._asr = asr
@@ -927,8 +1391,8 @@ class VoiceController:
             use_auto_arm = self.auto_arm if auto_arm is None else bool(auto_arm)
 
         # 急停/撤防在调用线程即刻取消旧执行队列，真正做到 0ms 响应
-        fp = match_fastpath(raw)
-        if fp is not None:
+        fp = parse_rule_nlu(raw, limits=self.validator.limits)
+        if _is_immediate_safety_plan(fp):
             self.executor.cancel_all(zero_drive=False)
 
         threading.Thread(
@@ -937,6 +1401,34 @@ class VoiceController:
             daemon=True,
             name="voice-exec",
         ).start()
+
+    def _effective_snapshot(self) -> Dict[str, Any]:
+        snap = self.gs.snapshot()
+        if self.dry_run and not snap.get("connected"):
+            # 未连车预演试麦时使用兼容离线快照（含模拟 UDP/agent），跑通全链路限幅、视觉与极性换算
+            return {
+                **snap,
+                "connected": True,
+                "is_udp": True,
+                "uart_drive": True,
+                "agent": {
+                    "ok": True,
+                    "owner": "pc",
+                    "has_vision": True,
+                    "has_detector": True,
+                    "vision_mode": "detect",
+                    "track_mode": "cascade",
+                },
+                "telemetry": {
+                    **(snap.get("telemetry") or {}),
+                    "mode": pgen.MODE_OFFBOARD,
+                    "armed": True,
+                    "failsafe": False,
+                    "obstacle": False,
+                    "imu_ok": True,
+                },
+            }
+        return snap
 
     def _is_stale(self, sgen: int) -> bool:
         with self._lock:
@@ -964,18 +1456,36 @@ class VoiceController:
         if not raw:
             return ExecutionResult(ok=False, reply="空指令", status="rejected", source="local")
 
-        # 1. 0ms Fast-Path 安全拦截（急停 / 撤防）
-        plan = prefast if prefast is not None else match_fastpath(raw)
-        if plan is not None:
+        # Stage 2: 文本归一化
+        nt = normalize_text(raw)
+
+        # Stage 3 & 5: 0ms 安全急停/撤防 + 确定性分句槽位 NLU
+        plan = prefast if prefast is not None else parse_rule_nlu(raw, limits=self.validator.limits, normalized=nt)
+        if _is_immediate_safety_plan(plan):
             self.executor.cancel_all(zero_drive=False)
-        else:
-            # 普通新指令先取消旧动作并归零（dry_run 模式严禁向串口/UDP 发帧）
-            self.executor.cancel_all(zero_drive=not self.dry_run)
+
+        snap = self._effective_snapshot()
+
+        if plan is None:
             if self._is_stale(sgen):
                 return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source="local")
+            # Stage 6: 状态感知前置门控（在调用 LLM 前 0ms 拦截不可执行状态）
+            gate_err = check_pre_llm_gate(nt.norm, snap, auto_arm=use_auto_arm)
+            if gate_err is not None:
+                return self._finish(
+                    ExecutionResult(
+                        ok=False,
+                        reply=gate_err,
+                        status="rejected",
+                        source="local",
+                        latency_ms=0.0,
+                    ),
+                    raw,
+                )
+            # Stage 7: 无状态 LLM 兜底（传归一化文本提升命中率）
             self._set_status("planning", f"解析中：{raw}", text=raw, source="llm")
             try:
-                plan = self.planner.plan(raw)
+                plan = self.planner.plan(nt.norm or raw)
             except Exception as exc:  # noqa: BLE001
                 if self._is_stale(sgen):
                     return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source="local")
@@ -987,21 +1497,8 @@ class VoiceController:
         if self._is_stale(sgen):
             return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
 
-        # 2. 本地二次校验、室内限幅与能力防呆
-        snap = self.gs.snapshot()
-        if self.dry_run and not snap.get("connected"):
-            # 未连车预演试麦时使用兼容离线快照，跑通全链路限幅与极性换算
-            snap = {
-                **snap,
-                "connected": True,
-                "uart_drive": True,
-                "telemetry": {
-                    **(snap.get("telemetry") or {}),
-                    "mode": pgen.MODE_OFFBOARD,
-                    "armed": True,
-                    "failsafe": False,
-                },
-            }
+        # Stage 8: 统一主体守卫 + SafetyValidator V2
+        snap = self._effective_snapshot()
         ok, steps, err, clamped = self.validator.validate(plan, snap, raw_text=raw, auto_arm=use_auto_arm)
         if not ok:
             return self._finish(
@@ -1018,7 +1515,11 @@ class VoiceController:
         if self._is_stale(sgen):
             return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
 
-        # 3. 预演模式直接返回计划（零控制帧下发）；实控模式执行已校验步骤
+        # 决策 2-B：仅在新有效指令校验通过后才打断前序执行队列（急停已在前面 0ms 抢占）
+        if not _is_immediate_safety_plan(plan):
+            self.executor.cancel_all(zero_drive=not self.dry_run)
+
+        # Stage 9: 预演模式返回计划（零控制帧下发）；实控模式执行已校验步骤
         preview = format_steps_reply(steps, clamped=clamped)
         if self.dry_run:
             return self._finish(

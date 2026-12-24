@@ -50,15 +50,21 @@ def _clamp(v: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, int(v)))
 
 
+def _wrap180(deg: float) -> float:
+    d = (float(deg) + 180.0) % 360.0 - 180.0
+    return 180.0 if d <= -180.0 else d
+
+
 class DemoCarClient:
     """轻量离线小车仿真器：替代 GroundStation.client，不向 ground_station.py 注入任何仿真分支。"""
 
-    def __init__(self, *, car: str = "akeman", with_vision: bool = True) -> None:
+    def __init__(self, *, car: str = "akeman", with_vision: bool = True, yaw_left_sign: int = 1) -> None:
         car_norm = str(car or "akeman").strip().lower()
         if car_norm not in ("akeman", "arcade"):
             car_norm = "akeman"
         self.car = car_norm
         self.with_vision = bool(with_vision)
+        self.yaw_left_sign = 1 if int(yaw_left_sign) >= 0 else -1
         self.fw_caps = AKEMAN_CAPS if car_norm == "akeman" else ARCADE_CAPS
         self._default_pitch = GIMBAL_PITCH_CENTER_AKEMAN if car_norm == "akeman" else GIMBAL_PITCH_CENTER_ARCADE
 
@@ -95,6 +101,7 @@ class DemoCarClient:
         self._yaw_tgt = float(GIMBAL_YAW_CENTER)
         self._sonar_angle = 90
         self._distance_mm = 1200
+        self._imu_ok = True
         self._imu_yaw_deg = 0.0
         self._telemetry_enabled = True
         self._last_link_mono = 0.0
@@ -121,6 +128,16 @@ class DemoCarClient:
         """注入超声波障碍距离（<350mm 触发 Offboard 前向防撞门控与 obstacle 标志）。"""
         with self._lock:
             self._distance_mm = _clamp(mm, 20, 0xFFFF)
+
+    def set_imu_state(self, *, ok: Optional[bool] = None, yaw_deg: Optional[float] = None) -> None:
+        """测试辅助：设置仿真 IMU 健康标志或偏航初始角（自动规约到 ±180°）。"""
+        with self._lock:
+            if ok is not None:
+                self._imu_ok = bool(ok)
+            if yaw_deg is not None:
+                self._imu_yaw_deg = _wrap180(yaw_deg)
+            if self._connected:
+                self._emit_telemetry_locked()
 
     # ------------------------------------------------------------------ SerialClient 鸭子接口
     @property
@@ -165,7 +182,7 @@ class DemoCarClient:
 
     def _emit_telemetry_locked(self) -> None:
         obstacle = self._distance_mm < 350
-        flags = proto.FLAG_IMU_OK
+        flags = proto.FLAG_IMU_OK if self._imu_ok else 0
         if self._armed:
             flags |= proto.FLAG_ARMED
         if obstacle:
@@ -189,7 +206,7 @@ class DemoCarClient:
             self._distance_mm,
             0,
             0,
-            int(round(self._imu_yaw_deg * 100.0)),
+            int(round(_wrap180(self._imu_yaw_deg) * 100.0)),
             self._speed_l,
             self._speed_r,
             failsafe_reason=self._failsafe_reason,
@@ -349,7 +366,7 @@ class DemoCarClient:
             if dev == proto.DEV_SYSTEM and cmd == proto.CMD_SYSTEM_PING:
                 return bytes([proto.RESULT_OK])
             if dev == proto.DEV_SYSTEM and cmd == proto.CMD_SYSTEM_STATUS:
-                flags = proto.FLAG_IMU_OK | (proto.FLAG_ARMED if self._armed else 0) | (proto.FLAG_FAILSAFE if self._failsafe else 0)
+                flags = (proto.FLAG_IMU_OK if self._imu_ok else 0) | (proto.FLAG_ARMED if self._armed else 0) | (proto.FLAG_FAILSAFE if self._failsafe else 0)
                 return bytes([
                     proto.RESULT_OK,
                     self._mode,
@@ -495,11 +512,13 @@ class DemoCarClient:
                     else:
                         setattr(self, attr_cur, cur + (max_step_deg if diff > 0 else -max_step_deg))
 
-                # 轮速与偏航积分
+                # 轮速与偏航积分（左转 turn<0 时按 yaw_left_sign 积分，并与固件 WrapYawCenti 对齐 ±180°）
                 if self._armed and not self._failsafe:
                     self._speed_l = int(self._pwm_l * 3.5)
                     self._speed_r = int(self._pwm_r * 3.5)
-                    self._imu_yaw_deg += (self._turn / 100.0) * 90.0 * dt
+                    self._imu_yaw_deg = _wrap180(
+                        self._imu_yaw_deg - self.yaw_left_sign * (self._turn / 100.0) * 90.0 * dt
+                    )
                 else:
                     self._speed_l = 0
                     self._speed_r = 0

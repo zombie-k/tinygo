@@ -44,11 +44,12 @@ def _print_state(gs: GroundStation) -> None:
         f" owner={ag.get('owner','-')} vision={ag.get('vision_mode','-')} track={ag.get('track_mode','-')}"
         if snap.get("is_udp") else ""
     )
+    fs_hint = " [故障锁存: 输入 :arm 清除并武装]" if tel.get("failsafe") else ""
     print(
         f"  [STATE] mode={tel['mode_name']} armed={tel['armed']} fs={tel['failsafe']} "
-        f"T={tel['throttle']:+d}/S={tel['turn']:+d} "
+        f"T={tel['throttle']:+d}/S={tel['turn']:+d} yaw={tel['yaw_deg']:+.1f}° "
         f"gimbal=(P{tel['pitch_deg']}°,Y{tel['gimbal_yaw_deg']}°) sonar={tel['sonar_deg']}° "
-        f"lvl={snap['level']}{vis_txt}"
+        f"lvl={snap['level']}{vis_txt}{fs_hint}"
     )
 
 
@@ -69,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-forward", type=int, default=45, help="最大前进油门上限（默认 45）")
     ap.add_argument("--max-reverse", type=int, default=30, help="最大后退油门上限（默认 30）")
     ap.add_argument("--max-turn", type=int, default=80, help="最大转向幅值上限（默认 80）")
+    ap.add_argument("--yaw-left-sign", type=int, choices=(-1, 1), default=1, help="左转时 IMU yaw_deg 变化极性（+1=左转递增，-1=左转递减，默认 1）")
     ap.add_argument("--no-warmup", action="store_true", help="跳过启动时的 Ollama KV 缓存预热")
     ap.add_argument("--cmd", action="append", default=[], help="非交互顺序执行指定文本指令（可重复传入多次）")
     return ap
@@ -120,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         max_forward_throttle=args.max_forward,
         max_reverse_throttle=args.max_reverse,
         max_turn=args.max_turn,
+        yaw_left_sign=args.yaw_left_sign,
     )
     try:
         limits = scale_voice_limits(args.max_throttle, base=base_limits)
@@ -189,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
             f"limits=(fwd<={limits.max_forward_throttle}, rev<={limits.max_reverse_throttle}, turn<={limits.max_turn})\n"
             f"{mic_hint}输入中文指令回车执行；输入 :state 查看状态，:arm 手动武装，:quit 退出。"
         )
+        if not args.dry_run and gs.snapshot().get("connected") and (gs.snapshot().get("telemetry") or {}).get("failsafe"):
+            print("  [WARN] 当前车辆处于故障锁存(fs=True)，移动前请确认安全并输入 :arm 清除锁存并进入 Offboard 武装。")
         prompt = "car[mic]> " if args.mic else "car> "
         while True:
             try:
