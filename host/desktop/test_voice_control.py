@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
+import socket
 import struct
 import sys
 import tempfile
@@ -12,7 +14,6 @@ import threading
 import time
 import types
 import unittest
-import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest import mock
@@ -33,8 +34,9 @@ from voice.asr import (  # noqa: E402
     pcm16_to_float32,
     resolve_model_dir,
 )
+from voice.context import ShortTermContext  # noqa: E402
 from voice.demo_client import AKEMAN_CAPS, ARCADE_CAPS, DemoCarClient  # noqa: E402
-from voice.executor import SafetyValidator, StepExecutor, VoiceController, wrap180  # noqa: E402
+from voice.executor import QueryResponder, SafetyValidator, StepExecutor, VoiceController, wrap180  # noqa: E402
 from voice.fastpath import match_fastpath  # noqa: E402
 from voice.normalizer import normalize_text  # noqa: E402
 from voice.planner import OllamaPlanner  # noqa: E402
@@ -708,71 +710,163 @@ class SchemaAndValidatorTest(unittest.TestCase):
 
 
 class OllamaPlannerTest(unittest.TestCase):
-    def test_planner_request_format_and_option_b_response(self) -> None:
-        captured: Dict[str, Any] = {}
+    def _make_fake_conn_cls(self, captured: Dict[str, Any], responses: List[Dict[str, Any]]):
+        idx = {"i": 0}
 
         class _FakeResp:
-            def __init__(self, body: dict) -> None:
-                self._data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            def __init__(self, body: bytes, status: int = 200, reason: str = "OK") -> None:
+                self._data = body
+                self.status = status
+                self.reason = reason
 
             def read(self) -> bytes:
                 return self._data
 
-            def __enter__(self):
-                return self
+        class _FakeConn:
+            def __init__(self, host: str, port: int, timeout: float = 15.0) -> None:
+                captured.setdefault("timeouts", []).append(timeout)
+                captured["host"] = host
+                captured["port"] = port
+                self.closed = False
+                self.sock = None
 
-            def __exit__(self, *args):
-                return False
+            def request(self, method: str, path: str, body: bytes = b"", headers: Optional[Dict[str, str]] = None) -> None:
+                captured["method"] = method
+                captured["path"] = path
+                captured["headers"] = headers or {}
+                captured["payload"] = json.loads(body.decode("utf-8"))
 
-        def _fake_urlopen(req, timeout=15.0):
-            captured["url"] = req.full_url
-            captured["timeout"] = timeout
-            captured["payload"] = json.loads(req.data.decode("utf-8"))
-            return _FakeResp({
-                "message": {"content": json.dumps({"ok": True, "steps": [{"op": "sonar", "angle": 180}]})}
-            })
+            def getresponse(self):
+                spec = responses[min(idx["i"], len(responses) - 1)]
+                idx["i"] += 1
+                if "exc" in spec:
+                    raise spec["exc"]
+                raw = json.dumps(spec["body"], ensure_ascii=False).encode("utf-8")
+                return _FakeResp(raw, status=spec.get("status", 200), reason=spec.get("reason", "OK"))
 
-        planner = OllamaPlanner(model="qwen2.5:3b", base_url="http://127.0.0.1:11434", timeout_s=8.0)
-        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            def close(self) -> None:
+                self.closed = True
+
+        return _FakeConn
+
+    def test_planner_request_format_json_num_ctx_1024_and_fence_strip(self) -> None:
+        captured: Dict[str, Any] = {}
+        fake_cls = self._make_fake_conn_cls(
+            captured,
+            [
+                # 1. warmup（走 cold_timeout_s）
+                {"body": {"message": {"content": json.dumps({"ok": True, "steps": [{"op": "stop"}]})}}},
+                # 2. plan（走热态 timeout_s，并测试 Markdown 代码块剥离）
+                {"body": {"message": {"content": '```json\n{"ok": true, "steps": [{"op": "sonar", "angle": 180}]}\n```'}}},
+            ],
+        )
+
+        planner = OllamaPlanner(
+            model="qwen2.5:3b",
+            base_url="http://127.0.0.1:11434",
+            timeout_s=8.0,
+            cold_timeout_s=45.0,
+        )
+        with mock.patch("http.client.HTTPConnection", fake_cls):
+            planner.warmup()
             plan = planner.plan("声呐看左边")
 
-        self.assertEqual(captured["url"], "http://127.0.0.1:11434/api/chat")
-        self.assertEqual(captured["timeout"], 8.0)
+        self.assertEqual(captured["host"], "127.0.0.1")
+        self.assertEqual(captured["port"], 11434)
+        self.assertEqual(captured["path"], "/api/chat")
+        self.assertEqual(captured["timeouts"], [45.0, 8.0])
         self.assertEqual(captured["payload"]["model"], "qwen2.5:3b")
         self.assertFalse(captured["payload"]["stream"])
         self.assertEqual(captured["payload"]["keep_alive"], "30m")
         self.assertEqual(captured["payload"]["options"]["temperature"], 0)
-        self.assertEqual(captured["payload"]["options"]["num_ctx"], 2048)
-        self.assertEqual(captured["payload"]["format"], OLLAMA_JSON_SCHEMA)
+        self.assertEqual(captured["payload"]["options"]["num_ctx"], 1024)
+        self.assertEqual(captured["payload"]["format"], "json")
         self.assertEqual(captured["payload"]["messages"][0]["content"], SYSTEM_PROMPT)
 
         self.assertTrue(plan.ok)
         self.assertEqual(plan.steps, [{"op": "sonar", "angle": 180}])
         self.assertEqual(plan.reason, "")
 
-    def test_planner_error_and_reject_handling(self) -> None:
-        planner = OllamaPlanner(base_url="http://127.0.0.1:11434")
-        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")):
+    def test_planner_strict_validation_errors_and_abort_inflight(self) -> None:
+        captured: Dict[str, Any] = {}
+        planner = OllamaPlanner(base_url="http://127.0.0.1:11434", timeout_s=5.0, cold_timeout_s=5.0)
+
+        # 1. 连接错误
+        err_cls = self._make_fake_conn_cls(captured, [{"exc": OSError("connection refused")}])
+        with mock.patch("http.client.HTTPConnection", err_cls):
             with self.assertRaises(RuntimeError) as ctx:
                 planner.plan("前进一秒")
         self.assertIn("无法连接 Ollama", str(ctx.exception))
 
-        class _RejectResp:
-            def read(self) -> bytes:
-                return json.dumps({
-                    "message": {"content": json.dumps({"ok": False, "steps": [], "reason": "仅支持小车控制"})}
-                }).encode("utf-8")
+        # 2. 合法拒答 + 严格键名/类型拦截（禁 clear_failsafe、禁非 bool ok、禁 query）
+        val_cls = self._make_fake_conn_cls(
+            captured,
+            [
+                {"body": {"message": {"content": json.dumps({"ok": False, "steps": [], "reason": "仅支持小车控制"})}}},
+                {"body": {"message": {"content": json.dumps({"ok": True, "steps": [{"op": "mode", "chassis_mode": "offboard", "clear_failsafe": True}]})}}},
+                {"body": {"message": {"content": json.dumps({"ok": "yes", "steps": []})}}},
+                {"body": {"message": {"content": json.dumps({"ok": True, "steps": [{"op": "query", "topic": "mode"}]})}}},
+                {"body": {"message": {"content": json.dumps({"ok": True, "steps": [{"op": "drive", "throttle": True}]})}}},
+            ],
+        )
+        with mock.patch("http.client.HTTPConnection", val_cls):
+            p_rej = planner.plan("今天天气怎么样")
+            self.assertFalse(p_rej.ok)
+            self.assertEqual(p_rej.reason, "仅支持小车控制")
 
-            def __enter__(self):
-                return self
+            p_bad_key = planner.plan("清除故障")
+            self.assertFalse(p_bad_key.ok)
+            self.assertIn("非法字段", p_bad_key.reason)
 
-            def __exit__(self, *args):
-                return False
+            p_bad_ok = planner.plan("test")
+            self.assertFalse(p_bad_ok.ok)
+            self.assertIn("布尔字段 ok", p_bad_ok.reason)
 
-        with mock.patch("urllib.request.urlopen", return_value=_RejectResp()):
-            plan = planner.plan("今天天气怎么样")
-        self.assertFalse(plan.ok)
-        self.assertEqual(plan.reason, "仅支持小车控制")
+            p_bad_op = planner.plan("现在什么模式")
+            self.assertFalse(p_bad_op.ok)
+            self.assertIn("非法操作类型", p_bad_op.reason)
+
+            p_bad_type = planner.plan("往前走")
+            self.assertFalse(p_bad_type.ok)
+            self.assertIn("类型非法", p_bad_type.reason)
+
+        # 3. abort_inflight() 立即关闭在途 socket 并唤醒阻塞的 plan()
+        started = threading.Event()
+        unblocked = threading.Event()
+
+        class _BlockingConn:
+            def __init__(self, host: str, port: int, timeout: float = 15.0) -> None:
+                self.sock = None
+
+            def request(self, method: str, path: str, body: bytes = b"", headers: Optional[Dict[str, str]] = None) -> None:
+                started.set()
+
+            def getresponse(self):
+                unblocked.wait(timeout=3.0)
+                raise OSError("socket closed by abort")
+
+            def close(self) -> None:
+                unblocked.set()
+
+        err_box: List[str] = []
+        with mock.patch("http.client.HTTPConnection", _BlockingConn):
+            th = threading.Thread(
+                target=lambda: self._capture_err(planner, "往前蹭一下", err_box),
+                daemon=True,
+            )
+            th.start()
+            self.assertTrue(started.wait(timeout=1.0))
+            closed = planner.abort_inflight()
+            self.assertEqual(closed, 1)
+            th.join(timeout=1.5)
+        self.assertTrue(err_box and "主动中止" in err_box[0])
+
+    @staticmethod
+    def _capture_err(planner: OllamaPlanner, text: str, box: List[str]) -> None:
+        try:
+            planner.plan(text)
+        except Exception as exc:  # noqa: BLE001
+            box.append(str(exc))
 
 
 class DemoEndToEndTest(unittest.TestCase):
@@ -1803,6 +1897,352 @@ class Phase1V2ArchitectureTest(unittest.TestCase):
             th.join(timeout=0.5)
         finally:
             gs.close()
+
+
+class Phase2V2CapabilitiesTest(unittest.TestCase):
+    """V2 Phase 2 专项单测：只读 query、reset_yaw、短程上下文(15s TTL/强清空/5-A)、drive 断流与多步部分失败归因。"""
+
+    def _base_snap(self, **ov) -> Dict[str, Any]:
+        snap: Dict[str, Any] = {
+            "connected": True,
+            "is_udp": True,
+            "port": "udp://192.168.1.50:9000",
+            "telemetry_age_s": 0.08,
+            "telemetry_rx_count": 10,
+            "fw_caps": AKEMAN_CAPS,
+            "uart_drive": True,
+            "level": 40,
+            "sonar_angle": 90,
+            "closed_loop": True,
+            "agent": {
+                "ok": True,
+                "owner": "pc",
+                "has_vision": True,
+                "has_detector": True,
+                "vision_mode": "detect",
+                "track_mode": "cascade",
+            },
+            "telemetry": {
+                "mode": proto.MODE_OFFBOARD,
+                "mode_name": "OFFBOARD",
+                "armed": True,
+                "failsafe": False,
+                "failsafe_reason_name": "NONE",
+                "obstacle": False,
+                "distance_mm": 420,
+                "ir_mask": 0,
+                "imu_ok": True,
+                "ps2_ok": False,
+                "yaw_deg": 12.4,
+                "speed_l": 0,
+                "speed_r": 0,
+                "closed_loop": True,
+                "has_ext": True,
+                "has_gimbal_yaw": True,
+                "flags2": proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_CLOSED_LOOP,
+                "pwm_l": 0,
+                "pwm_r": 0,
+                "pitch_deg": 65,
+                "gimbal_yaw_deg": 90,
+                "sonar_deg": 90,
+            },
+        }
+        for k, v in ov.items():
+            if k == "telemetry":
+                snap["telemetry"].update(v)
+            elif k == "agent":
+                snap["agent"].update(v)
+            else:
+                snap[k] = v
+        return snap
+
+    def test_query_responder_all_topics_invalid_readings_and_battery_honesty(self) -> None:
+        snap = self._base_snap()
+        self.assertIn("OFFBOARD", QueryResponder.format("overview", snap))
+        self.assertIn("OFFBOARD", QueryResponder.format("mode", snap))
+        self.assertIn("420mm", QueryResponder.format("distance", snap))
+        self.assertIn("俯仰 65°", QueryResponder.format("gimbal", snap))
+        self.assertIn("90°（正前）", QueryResponder.format("sonar", snap))
+        self.assertIn("+12.4°", QueryResponder.format("imu", snap))
+        self.assertIn("速度档 40", QueryResponder.format("speed", snap))
+        self.assertIn("udp://192.168.1.50:9000", QueryResponder.format("link", snap))
+
+        # 电量必须如实说明未接入，严禁出现任何数字百分比/电压
+        bat_reply = QueryResponder.format("battery", snap)
+        self.assertEqual(bat_reply, "当前固件遥测未接入电池电压检测，无法查询电量")
+        self.assertFalse(any(ch.isdigit() for ch in bat_reply))
+
+        # distance_mm == 0xFFFF 与无效角度如实说明
+        snap_inv = self._base_snap(
+            telemetry={
+                "distance_mm": 0xFFFF,
+                "ir_mask": 0x03,
+                "pitch_deg": proto.ANGLE_INVALID,
+                "gimbal_yaw_deg": proto.ANGLE_INVALID,
+                "sonar_deg": proto.ANGLE_INVALID,
+                "imu_ok": False,
+            }
+        )
+        self.assertIn("无有效回波", QueryResponder.format("distance", snap_inv))
+        self.assertIn("左右红外均触发", QueryResponder.format("distance", snap_inv))
+        self.assertIn("无效读数", QueryResponder.format("gimbal", snap_inv))
+        self.assertIn("无效读数", QueryResponder.format("sonar", snap_inv))
+        self.assertIn("imu_ok=False", QueryResponder.format("imu", snap_inv))
+        self.assertIn("无有效回波", QueryResponder.format("overview", snap_inv))
+
+    def test_query_0ms_passthrough_in_all_locked_states_and_zero_writes(self) -> None:
+        gs, demo = _make_demo_gs("akeman", with_vision=True)
+        try:
+            planner = _StubPlanner({})
+            ctrl = VoiceController(gs, planner, auto_arm=False, slice_s=0.02)
+
+            # 1. RC 未武装态查状态与电量：0 写帧，0 LLM
+            tx0 = gs.snapshot()["stats"]["tx"]
+            r_mode = ctrl.execute_text("现在什么模式")
+            r_bat = ctrl.execute_text("电量多少")
+            self.assertTrue(r_mode.ok and r_mode.source == "fastpath")
+            self.assertIn("RC", r_mode.reply)
+            self.assertTrue(r_bat.ok and "未接入电池" in r_bat.reply)
+            self.assertEqual(gs.snapshot()["stats"]["tx"], tx0)
+            self.assertEqual(planner.calls, [])
+
+            # 2. Failsafe 锁存态放行只读查询
+            self.assertTrue(ctrl.execute_text("急停").ok)
+            self.assertTrue(_wait_cond(lambda: gs.snapshot()["telemetry"]["failsafe"]))
+            tx1 = gs.snapshot()["stats"]["tx"]
+            r_fs = ctrl.execute_text("前面离障碍物多远")
+            self.assertTrue(r_fs.ok and r_fs.source == "fastpath")
+            self.assertIn("1200mm", r_fs.reply)
+            self.assertEqual(gs.snapshot()["stats"]["tx"], tx1)
+
+            # 3. OwnerVision 接管态放行只读查询
+            self.assertTrue(ctrl.execute_text("开启视觉追踪").ok)
+            self.assertTrue(_wait_cond(lambda: (gs.snapshot().get("agent") or {}).get("owner") == "vision"))
+            tx2 = gs.snapshot()["stats"]["tx"]
+            r_vis = ctrl.execute_text("云台现在几度")
+            self.assertTrue(r_vis.ok and "俯仰" in r_vis.reply)
+            self.assertEqual(gs.snapshot()["stats"]["tx"], tx2)
+
+            # 4. disconnected 状态放行只读查询
+            gs.disconnect()
+            r_disc_link = ctrl.execute_text("连上了吗")
+            r_disc_bat = ctrl.execute_text("电量多少")
+            r_disc_dist = ctrl.execute_text("前面多远")
+            self.assertTrue(r_disc_link.ok and "未连接" in r_disc_link.reply)
+            self.assertTrue(r_disc_bat.ok and "未接入电池" in r_disc_bat.reply)
+            self.assertTrue(r_disc_dist.ok and "未连接" in r_disc_dist.reply)
+            self.assertEqual(planner.calls, [])
+        finally:
+            gs.close()
+
+    def test_reset_yaw_gates_and_demo_execution(self) -> None:
+        val = SafetyValidator()
+        plan = parse_rule_nlu("重置偏航角")
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan.steps, [{"op": "reset_yaw"}])
+        self.assertEqual(parse_rule_nlu("陀螺仪归零").steps, [{"op": "reset_yaw"}])
+        self.assertEqual(parse_rule_nlu("偏航清零").steps, [{"op": "reset_yaw"}])
+
+        # 门控校验：disconnected / OwnerVision / CAP_IMU=0 / imu_ok=False
+        self.assertFalse(val.validate(plan, self._base_snap(connected=False), raw_text="重置偏航角")[0])
+        ok_vis, _s, err_vis, _c = val.validate(
+            plan, self._base_snap(agent={"owner": "vision", "vision_mode": "track"}), raw_text="重置偏航角"
+        )
+        self.assertFalse(ok_vis)
+        self.assertIn("别跟了", err_vis)
+        ok_cap, _s, err_cap, _c = val.validate(
+            plan, self._base_snap(fw_caps=AKEMAN_CAPS & ~proto.CAP_IMU), raw_text="重置偏航角"
+        )
+        self.assertFalse(ok_cap)
+        self.assertIn("CAP_IMU=0", err_cap)
+        ok_bad, _s, err_bad, _c = val.validate(
+            plan, self._base_snap(telemetry={"imu_ok": False}), raw_text="重置偏航角"
+        )
+        self.assertFalse(ok_bad)
+        self.assertIn("imu_ok=False", err_bad)
+
+        # DemoCarClient 闭环调用 gs.reset_yaw() 将 yaw_deg 清零
+        gs, demo = _make_demo_gs("akeman", with_vision=True)
+        try:
+            demo.set_imu_state(yaw_deg=42.5)
+            self.assertTrue(_wait_cond(lambda: abs(gs.snapshot()["telemetry"]["yaw_deg"] - 42.5) < 1.0))
+            ctrl = VoiceController(gs, _StubPlanner({}), slice_s=0.02)
+            res = ctrl.execute_text("重置偏航角")
+            self.assertTrue(res.ok, res.reply)
+            self.assertTrue(_wait_cond(lambda: abs(gs.snapshot()["telemetry"]["yaw_deg"]) < 0.5))
+        finally:
+            gs.close()
+
+    def test_short_term_context_ttl_clearing_and_whitelist_rules(self) -> None:
+        now = [100.0]
+        ctx = ShortTermContext(ttl_s=15.0, clock=lambda: now[0])
+        snap = self._base_snap()
+        val = SafetyValidator()
+
+        # 1. gimbal 继承主体（“再高一点”免重复“云台”），且 15s 后过期自动清空
+        ctx.record_execution([{"op": "gimbal", "pitch": 45, "yaw": 90}], raw_steps=[{"op": "gimbal", "up": 20}], snap=snap)
+        p_up = ctx.resolve("再高一点", snap=snap)
+        self.assertIsNotNone(p_up)
+        self.assertEqual(p_up.context_subject, "gimbal")
+        ok, steps, err, _c = val.validate(p_up, snap, raw_text="再高一点")
+        self.assertTrue(ok, err)
+        self.assertEqual(steps, [{"op": "gimbal", "pitch": 55, "yaw": 90}])
+
+        # 同一条相对云台支持“再来一次”
+        p_rep = ctx.resolve("再来一次", snap=snap)
+        self.assertIsNotNone(p_rep)
+        self.assertTrue(p_rep.ok)
+        self.assertEqual(p_rep.steps, [{"op": "gimbal", "up": 20}])
+
+        # 推进 15.1s -> TTL 过期自动清空
+        now[0] += 15.1
+        self.assertIsNone(ctx.resolve("再高一点", snap=snap))
+
+        # 2. 决策 5-A：“快一点/慢一点”仅在上轮为 level 时生效
+        ctx.record_execution([{"op": "drive", "throttle": 30, "turn": 0, "duration_s": 1.0}], snap=snap)
+        self.assertIsNone(ctx.resolve("快一点", snap=snap))
+        ctx.record_execution([{"op": "level", "level": 40}], snap=snap)
+        p_fast = ctx.resolve("快一点", snap=snap)
+        self.assertIsNotNone(p_fast)
+        self.assertEqual(p_fast.steps, [{"op": "level", "delta": 10}])
+
+        # 3. 安全重复黑名单：rotate 360° 禁止“再来一次”
+        ctx.record_execution([{"op": "rotate", "right_deg": 360}], snap=snap)
+        p_rep360 = ctx.resolve("再来一次", snap=snap)
+        self.assertIsNotNone(p_rep360)
+        self.assertFalse(p_rep360.ok)
+
+        # 4. 反向微退仅限上轮前进 drive
+        ctx.record_execution([{"op": "drive", "throttle": -25, "turn": 0, "duration_s": 1.0}], snap=snap)
+        self.assertFalse(ctx.resolve("退回来", snap=snap).ok)
+        ctx.record_execution([{"op": "drive", "throttle": 35, "turn": 0, "duration_s": 1.5}], snap=snap)
+        p_back = ctx.resolve("退回来", snap=snap)
+        self.assertTrue(p_back.ok)
+        self.assertLess(p_back.steps[0]["throttle"], 0)
+
+        # 5. 强安全清空：mode 切换 / failsafe / OwnerVision / disconnect / stop / disarm
+        for label, bad_snap in (
+            ("mode_switch", self._base_snap(telemetry={"mode": proto.MODE_RC})),
+            ("failsafe", self._base_snap(telemetry={"failsafe": True})),
+            ("owner_vision", self._base_snap(agent={"owner": "vision", "vision_mode": "track"})),
+            ("disconnect", self._base_snap(connected=False)),
+        ):
+            ctx.record_execution([{"op": "level", "level": 40}], snap=snap)
+            self.assertIsNotNone(ctx.get(), label)
+            ctx.sync_state(bad_snap)
+            self.assertIsNone(ctx.get(), f"{label} should clear context")
+
+        for clr_op in ("stop", "disarm"):
+            ctx.record_execution([{"op": "level", "level": 40}], snap=snap)
+            ctx.record_execution([{"op": clr_op}], snap=snap)
+            self.assertIsNone(ctx.get(), f"{clr_op} should clear context")
+
+    def test_drive_stale_telemetry_timeout_and_multistep_partial_failure_attribution(self) -> None:
+        # 1. _run_drive_step 遥测断流超时检测（drive_stale_s）
+        class _StaleDriveGS:
+            def __init__(self) -> None:
+                self.zero_called = False
+                self.rx_count = 5
+
+            def set_drive_target(self, thr: int, trn: int) -> None:
+                if thr == 0 and trn == 0:
+                    self.zero_called = True
+
+            def snapshot(self) -> Dict[str, Any]:
+                return {
+                    "connected": True,
+                    "is_udp": False,
+                    "uart_drive": True,
+                    "telemetry_rx_count": self.rx_count,  # 固定不变模拟断流
+                    "telemetry_age_s": 0.05,
+                    "telemetry": {
+                        "mode": proto.MODE_OFFBOARD,
+                        "armed": True,
+                        "failsafe": False,
+                        "obstacle": False,
+                    },
+                }
+
+        stale_gs = _StaleDriveGS()
+        exe = StepExecutor(stale_gs, slice_s=0.02, drive_stale_s=0.12)
+        res = exe.execute_steps([{"op": "drive", "throttle": 30, "turn": 0, "duration_s": 2.0}], source="fastpath")
+        self.assertFalse(res.ok)
+        self.assertEqual(res.status, "aborted")
+        self.assertIn("遥测断流", res.reply)
+        self.assertTrue(stale_gs.zero_called)
+
+        # 2. 多步复合动作部分失败归因 + 无条件归零
+        gs, demo = _make_demo_gs("akeman", with_vision=False)
+        try:
+            self.assertTrue(gs.enter_link_and_arm())
+            self.assertTrue(_wait_cond(lambda: gs.snapshot()["telemetry"]["armed"]))
+            exe2 = StepExecutor(gs, slice_s=0.02)
+
+            # 第 1 步短 wait(0.15s) 期间注入障碍，第 2 步前进立即中止并带分步归因
+            def _inject_obs() -> None:
+                time.sleep(0.06)
+                demo.set_obstacle_distance(150)
+
+            threading.Thread(target=_inject_obs, daemon=True).start()
+            res2 = exe2.execute_steps(
+                [
+                    {"op": "wait", "duration_s": 0.18},
+                    {"op": "drive", "throttle": 35, "turn": 0, "duration_s": 1.0},
+                ],
+                source="fastpath",
+            )
+            self.assertFalse(res2.ok)
+            self.assertEqual(res2.status, "aborted")
+            self.assertEqual(res2.executed_steps, 1)
+            self.assertIn("已完成 1/2 步", res2.reply)
+            self.assertIn("第 2 步中止", res2.reply)
+            self.assertIn("前方遇障已停车", res2.reply)
+            self.assertEqual(gs.snapshot()["cmd_throttle"], 0)
+            self.assertEqual(gs.snapshot()["cmd_turn"], 0)
+        finally:
+            gs.close()
+
+    def test_controller_cancel_all_aborts_inflight_planner_and_clears_context(self) -> None:
+        gs, _demo = _make_demo_gs("akeman", with_vision=False)
+        try:
+            started = threading.Event()
+            aborted = threading.Event()
+
+            class _AbortableStubPlanner:
+                def plan(self, text: str, *, state: Optional[Dict[str, Any]] = None, jpeg: bytes = b"") -> VoicePlan:
+                    started.set()
+                    aborted.wait(timeout=3.0)
+                    raise RuntimeError("Ollama 请求已主动中止")
+
+                def abort_inflight(self) -> int:
+                    aborted.set()
+                    return 1
+
+            ctrl = VoiceController(gs, _AbortableStubPlanner(), slice_s=0.02)
+            self.assertTrue(gs.enter_link_and_arm())
+            self.assertTrue(_wait_cond(lambda: gs.snapshot()["telemetry"]["armed"]))
+            self.assertTrue(ctrl.execute_text("速度档调到50").ok)
+            self.assertIsNotNone(ctrl.context.get())
+
+            ctrl.submit_text("让小车小心翼翼向前蹭一小段距离")
+            self.assertTrue(started.wait(timeout=1.0))
+            ctrl.cancel_all()
+            self.assertTrue(aborted.is_set())
+            self.assertIsNone(ctrl.context.get())
+        finally:
+            gs.close()
+
+    def test_vision_subject_guard_blocks_chitchat_hallucination(self) -> None:
+        val = SafetyValidator()
+        snap = self._base_snap()
+        ok, steps, err, _c = val.validate(
+            VoicePlan(ok=True, steps=[{"op": "vision", "vision_mode": "stream"}], source="llm"),
+            snap,
+            raw_text="帮我写一首关于春天的五言绝句",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(steps, [])
+        self.assertIn("拦截误触视觉", err)
 
 
 if __name__ == "__main__":

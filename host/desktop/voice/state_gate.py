@@ -49,6 +49,8 @@ _ROTATE_HINT_RE = re.compile(r"\d+度|调头|转圈|转身|向后转")
 _DURATION_HINT_RE = re.compile(r"\d+(?:\.\d+)?秒")
 _STEER_GATE_KWS = ("阿克曼", "差速", "转向策略", "转向模式", "前轮")
 _DIRECT_CTRL_EXTRA_KWS = ("回中", "归中", "居中", "复位", "速度档", "档位", "限速")
+_IMU_KWS = ("偏航", "陀螺仪", "yaw", "imu")
+_RESET_VERBS = ("重置", "归零", "清零", "复位", "校准")
 
 
 def check_pre_llm_gate(
@@ -84,6 +86,7 @@ def check_pre_llm_gate(
     has_steer = any(k in norm for k in _STEER_GATE_KWS)
     has_mode = any(k in norm for k in CHASSIS_MODE_KWS)
     has_offboard = ("offboard" in norm) or ("外部控制" in norm) or ("板外" in norm)
+    has_reset_yaw = any(k in norm for k in _IMU_KWS) and any(v in norm for v in _RESET_VERBS)
     has_extra_direct = any(k in norm for k in _DIRECT_CTRL_EXTRA_KWS) and ("跟踪器" not in norm and "追踪器" not in norm)
 
     # 逐分句结合主体继承区分底盘运动 vs 外设动作，避免“云台抬头20度再左转30度”误算为底盘运动
@@ -101,7 +104,7 @@ def check_pre_llm_gate(
         for c in chassis_motion_clauses
     )
     has_direct_ctrl = (
-        has_chassis_motion or has_gimbal or has_sonar or has_steer or has_mode or has_extra_direct or is_unlock
+        has_chassis_motion or has_gimbal or has_sonar or has_steer or has_mode or has_extra_direct or has_reset_yaw or is_unlock
     )
 
     # 1. OwnerVision 仲裁（防误杀：含显式退权词的复合句放行）
@@ -131,6 +134,11 @@ def check_pre_llm_gate(
             return "当前固件未装配 IMU (CAP_IMU=0)，无法执行定角旋转"
         if not tel.get("imu_ok", False):
             return "IMU 未就绪或故障 (imu_ok=False)，无法执行定角旋转"
+    if has_reset_yaw:
+        if not caps["imu"]:
+            return "当前固件未装配 IMU (CAP_IMU=0)，无法重置偏航角"
+        if not tel.get("imu_ok", False):
+            return "IMU 未就绪或故障 (imu_ok=False)，无法重置偏航角"
 
     # 4. 未武装门控（auto_arm=False）
     if has_chassis_motion and not auto_arm and not has_offboard and not is_unlock:

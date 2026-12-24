@@ -62,7 +62,7 @@ echo "== protocol: schema check =="
 python3 scripts/gen-protocol.py --check
 
 echo "== python: syntax =="
-python3 -m py_compile host/desktop/*.py host/desktop/ui/*.py host/bluetooth/*.py vision/sim/*.py scripts/gen-protocol.py scripts/quantize-yolo-int8.py scripts/pi-gpio-check.py
+python3 -m py_compile host/desktop/*.py host/desktop/ui/*.py host/desktop/voice/*.py host/bluetooth/*.py vision/sim/*.py scripts/gen-protocol.py scripts/quantize-yolo-int8.py scripts/pi-gpio-check.py scripts/eval-voice-nlu.py
 
 echo "== python: desktop self-test =="
 python3 host/desktop/main.py --self-test
@@ -74,6 +74,9 @@ echo "== python: protocol/bluetooth/sim unit tests =="
 python3 -m unittest discover -s host/desktop -p 'test_*.py'
 python3 -m unittest discover -s host/bluetooth -p 'test_*.py'
 python3 -m unittest discover -s vision/sim -p 'test_*.py'
+
+echo "== python: voice NLU V2 rules-only regression =="
+python3 scripts/eval-voice-nlu.py --mode rules-only
 
 # 6) 示例不参与双车生产构建；单独用 scripts/build-examples.sh 验证。
 echo "== OK =="

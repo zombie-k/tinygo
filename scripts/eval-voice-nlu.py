@@ -23,8 +23,9 @@ if str(_DESKTOP_DIR) not in sys.path:
     sys.path.insert(0, str(_DESKTOP_DIR))
 
 import protocol_gen as pgen  # noqa: E402
+from voice.context import ShortTermContext  # noqa: E402
 from voice.demo_client import AKEMAN_CAPS, ARCADE_CAPS  # noqa: E402
-from voice.executor import SafetyValidator  # noqa: E402
+from voice.executor import QueryResponder, SafetyValidator  # noqa: E402
 from voice.normalizer import normalize_text  # noqa: E402
 from voice.planner import OllamaPlanner  # noqa: E402
 from voice.rule_nlu import parse_rule_nlu  # noqa: E402
@@ -222,7 +223,21 @@ def run_eval(
         t0 = time.monotonic()
 
         nt = normalize_text(text)
-        plan = parse_rule_nlu(text, limits=limits, normalized=nt)
+        plan: Optional[VoicePlan] = None
+        prev_ctx = case.get("prev_context")
+        if isinstance(prev_ctx, dict):
+            ctx = ShortTermContext()
+            prev_snap = _build_state_preset(case["prev_state_preset"]) if case.get("prev_state_preset") else snap
+            ctx.set_context(
+                str(prev_ctx.get("op") or ""),
+                dict(prev_ctx.get("params") or {}),
+                str(prev_ctx.get("subject") or ""),
+                age_s=float(case.get("prev_context_age_s", 0.0)),
+                snap=prev_snap,
+            )
+            plan = ctx.resolve(nt.norm, snap=snap, limits=limits)
+        if plan is None:
+            plan = parse_rule_nlu(text, limits=limits, normalized=nt)
         llm_called = False
         gate_rejected = False
         actual_ok = False
@@ -249,7 +264,12 @@ def run_eval(
             ok_val, steps, err, _clamped = validator.validate(plan, snap, raw_text=text, auto_arm=auto_arm)
             actual_ok = ok_val
             actual_steps = steps
-            actual_reply = err if not ok_val else ""
+            if not ok_val:
+                actual_reply = err
+            elif steps and all(s.get("op") == "query" for s in steps):
+                actual_reply = QueryResponder.format_steps(steps, snap)
+            else:
+                actual_reply = ""
 
         wall_ms = round((time.monotonic() - t0) * 1000.0, 2)
         latencies_all.append(wall_ms)
@@ -436,7 +456,7 @@ def _print_report(report: Dict[str, Any], baseline: Optional[Dict[str, Any]] = N
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="TinyGo 语音 NLU V2 自动化评测脚本")
     ap.add_argument("--mode", choices=("rules-only", "hybrid"), default="rules-only")
-    ap.add_argument("--phase", choices=("1", "2", "all"), default="1")
+    ap.add_argument("--phase", choices=("1", "2", "all"), default="all")
     ap.add_argument("--model", default="qwen2.5:3b")
     ap.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     ap.add_argument("--timeout", type=float, default=45.0)

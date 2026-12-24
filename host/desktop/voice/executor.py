@@ -17,6 +17,7 @@ except ImportError:
     from ..ui.styles import caps_ui_state, vision_ui_state
 
 from .asr import LocalASR, PTTRecorder, SAMPLE_RATE
+from .context import DEFAULT_CONTEXT_TTL_S, ShortTermContext
 from .normalizer import normalize_text
 from .planner import CommandPlanner
 from .rule_nlu import detect_clause_subject, parse_rule_nlu, split_clauses
@@ -35,6 +36,7 @@ from .schema import (
     SUBJECT_REGISTRY,
     TRACK_MODE_PHRASES,
     VALID_CENTER_TARGETS,
+    VALID_QUERY_TOPICS,
     VALID_STRATEGIES,
     VALID_TRACK_MODES,
     VALID_VISION_MODES,
@@ -42,6 +44,7 @@ from .schema import (
     VoiceLimits,
     VoicePlan,
     default_gimbal_center,
+    format_step_reply,
     format_steps_reply,
     is_failsafe_unlock_phrase,
 )
@@ -119,6 +122,161 @@ def _is_immediate_safety_plan(plan: Optional[VoicePlan]) -> bool:
     )
 
 
+def _is_pure_query_steps(steps: List[Dict[str, Any]]) -> bool:
+    return bool(steps) and all(
+        isinstance(s, dict) and str(s.get("op") or "").strip().lower() == "query"
+        for s in steps
+    )
+
+
+_MODE_ID_NAMES = {
+    pgen.MODE_RC: "RC",
+    pgen.MODE_AUTO_LINE: "AUTO_LINE",
+    pgen.MODE_AUTO_AVOID: "AUTO_AVOID",
+    pgen.MODE_OFFBOARD: "OFFBOARD",
+}
+_VISION_MODE_CN = {"track": "视觉追踪", "detect": "仅检测", "stream": "纯图传"}
+
+
+class QueryResponder:
+    """0ms 本地只读状态查询格式化器：直接读取 GroundStation.snapshot()，全程零写动作。"""
+
+    BATTERY_UNSUPPORTED_MSG = "当前固件遥测未接入电池电压检测，无法查询电量"
+
+    @staticmethod
+    def _sonar_dir_label(ang: int) -> str:
+        if ang >= 160:
+            return "正左"
+        if ang >= 115:
+            return "左前"
+        if ang >= 65:
+            return "正前"
+        if ang >= 25:
+            return "右前"
+        return "正右"
+
+    @classmethod
+    def format(cls, topic: str, snap: Dict[str, Any]) -> str:
+        t = str(topic or "overview").strip().lower()
+        if t == "battery":
+            return cls.BATTERY_UNSUPPORTED_MSG
+
+        connected = bool(snap.get("connected"))
+        tel = snap.get("telemetry") or {}
+        caps = caps_ui_state(snap)
+        vis = vision_ui_state(snap)
+
+        if t == "link":
+            if not connected:
+                return "当前未连接小车"
+            port = snap.get("port") or ("UDP" if snap.get("is_udp") else "串口")
+            age = snap.get("telemetry_age_s")
+            age_txt = f"遥测正常({float(age):.2f}s前)" if age is not None else "尚未收到遥测"
+            ps2_txt = "PS2已连" if tel.get("ps2_ok") else "PS2未连"
+            return f"已连接 {port}，{age_txt}，{ps2_txt}"
+
+        if not connected:
+            return "当前未连接小车，无法查询实时遥测状态"
+
+        mode_name = str(tel.get("mode_name") or _MODE_ID_NAMES.get(tel.get("mode"), f"M{tel.get('mode', '?')}"))
+        armed_txt = "已武装" if tel.get("armed") else "未武装"
+        fs_txt = f"，故障锁存({tel.get('failsafe_reason_name', 'FAILSAFE')})" if tel.get("failsafe") else ""
+        owner_txt = "视觉" if vis["vision_owned"] else "PC"
+        vmode_txt = _VISION_MODE_CN.get(vis["vision_mode"], vis["vision_mode"] or "未启用")
+
+        if t == "mode":
+            vis_part = f"，视觉{vmode_txt}" if (vis["is_udp"] and vis["has_vision"]) else ""
+            return f"当前底盘模式 {mode_name}（{armed_txt}{fs_txt}），控制权 {owner_txt}{vis_part}"
+
+        if t == "distance":
+            raw_dist = tel.get("distance_mm", 0xFFFF)
+            dist_val = _as_int(raw_dist)
+            if dist_val is None or dist_val >= 0xFFFF or dist_val < 0:
+                dist_txt = "前方超声无有效回波（无效读数）"
+            else:
+                dist_txt = f"前方超声距离 {dist_val}mm（{dist_val / 10.0:.1f}cm）"
+            obs_txt = "前方遇障" if tel.get("obstacle") else "无近距障碍"
+            ir_mask = int(tel.get("ir_mask", tel.get("ir", 0)) or 0)
+            ir_l = bool(ir_mask & 0x01)
+            ir_r = bool(ir_mask & 0x02)
+            if ir_l and ir_r:
+                ir_txt = "左右红外均触发"
+            elif ir_l:
+                ir_txt = "左红外触发"
+            elif ir_r:
+                ir_txt = "右红外触发"
+            else:
+                ir_txt = "左右红外均空闲"
+            return f"{dist_txt}，{obs_txt}，{ir_txt}"
+
+        if t == "gimbal":
+            if not caps["gimbal"]:
+                return "当前固件未装配二维云台 (CAP_GIMBAL=0)"
+            if not tel.get("has_ext"):
+                return "当前遥测未上报云台角度（无效读数）"
+            raw_p = _as_int(tel.get("pitch_deg", pgen.ANGLE_INVALID))
+            raw_y = _as_int(tel.get("gimbal_yaw_deg", pgen.ANGLE_INVALID))
+            p_ok = raw_p is not None and 0 <= raw_p <= 180
+            y_ok = bool(tel.get("has_gimbal_yaw")) and raw_y is not None and 0 <= raw_y <= 180
+            if p_ok and y_ok:
+                return f"云台当前俯仰 {raw_p}°、水平 {raw_y}°"
+            if p_ok:
+                return f"云台当前俯仰 {raw_p}°，水平角为无效读数"
+            if y_ok:
+                return f"云台俯仰角为无效读数，当前水平 {raw_y}°"
+            return "云台当前俯仰与水平角均为无效读数"
+
+        if t == "sonar":
+            if not caps["sonar_servo"]:
+                return "当前固件未装配声呐扫描舵机 (CAP_SONAR_SERVO=0)"
+            raw_s = tel.get("sonar_deg") if tel.get("has_ext") else snap.get("sonar_angle")
+            s_val = _as_int(raw_s)
+            if s_val is None or not (0 <= s_val <= 180):
+                return "声呐舵机当前角度为无效读数"
+            return f"声呐舵机当前 {s_val}°（{cls._sonar_dir_label(s_val)}）"
+
+        if t == "imu":
+            if not caps["imu"]:
+                return "当前固件未装配 IMU (CAP_IMU=0)"
+            if not tel.get("imu_ok", False):
+                return "IMU 未就绪或故障 (imu_ok=False)，偏航角为无效读数"
+            yaw = _as_float(tel.get("yaw_deg"))
+            if yaw is None:
+                return "IMU 偏航角为无效读数"
+            return f"IMU 正常，当前偏航角 {yaw:+.1f}°"
+
+        if t == "speed":
+            lvl = snap.get("level", tel.get("level", 0))
+            st_flag = caps["steer_strategy"]
+            steer_txt = "阿克曼(AK)" if st_flag is True else ("差速(AR)" if st_flag is False else "未知")
+            cl = bool(tel.get("closed_loop", snap.get("closed_loop", False)))
+            sl = int(tel.get("speed_l", 0) or 0)
+            sr = int(tel.get("speed_r", 0) or 0)
+            return f"速度档 {lvl}，转向策略 {steer_txt}，速度闭环{'开' if cl else '关'}，当前轮速 {sl}/{sr}"
+
+        # overview（汇总状态）
+        raw_dist = _as_int(tel.get("distance_mm", 0xFFFF))
+        if raw_dist is None or raw_dist >= 0xFFFF or raw_dist < 0:
+            dist_brief = "障碍无有效回波"
+        else:
+            dist_brief = f"障碍{raw_dist}mm"
+        raw_p = _as_int(tel.get("pitch_deg", pgen.ANGLE_INVALID))
+        raw_y = _as_int(tel.get("gimbal_yaw_deg", pgen.ANGLE_INVALID))
+        if tel.get("has_ext") and raw_p is not None and 0 <= raw_p <= 180:
+            y_part = f"/Y{raw_y}°" if (tel.get("has_gimbal_yaw") and raw_y is not None and 0 <= raw_y <= 180) else "/Y无效"
+            gm_brief = f"云台P{raw_p}°{y_part}"
+        else:
+            gm_brief = "云台无效读数"
+        parts = [f"{mode_name}({armed_txt}{fs_txt})", dist_brief, gm_brief]
+        if vis["is_udp"] and vis["has_vision"]:
+            parts.append(f"视觉{vmode_txt}({owner_txt})")
+        return " · ".join(parts)
+
+    @classmethod
+    def format_steps(cls, steps: List[Dict[str, Any]], snap: Dict[str, Any]) -> str:
+        return "；".join(cls.format(str(s.get("topic") or "overview"), snap) for s in steps)
+
+
 def _as_int(val: Any) -> Optional[int]:
     if isinstance(val, bool):
         return None
@@ -188,7 +346,8 @@ class SafetyValidator:
         raw_text: str = "",
         auto_arm: bool = False,
     ) -> Tuple[bool, List[Dict[str, Any]], str, bool]:
-        if not snap.get("connected"):
+        pure_query = bool(plan.ok and _is_pure_query_steps(plan.steps))
+        if not pure_query and not snap.get("connected"):
             return False, [], "尚未连接小车，无法执行指令", False
         if not plan.ok:
             return False, [], plan.reason or "不支持或无法理解该指令", False
@@ -227,9 +386,13 @@ class SafetyValidator:
 
         gimbal_kws = SUBJECT_REGISTRY["gimbal"]["keywords"]
         sonar_kws = SUBJECT_REGISTRY["sonar"]["keywords"]
+        vision_kws = SUBJECT_REGISTRY["vision"]["keywords"]
+        # 仅规则/本地短程上下文可授予外设隐式指代权限，LLM 永远受外设显式关键词硬守卫约束
+        ctx_subj = plan.context_subject if plan.source == "fastpath" else ""
         explicit_track_kw = (not check_text) or any(k in check_text for k in TRACK_MODE_PHRASES)
-        explicit_gimbal_kw = (not check_text) or any(k in check_text for k in gimbal_kws)
-        explicit_sonar_kw = (not check_text) or any(k in check_text for k in sonar_kws)
+        explicit_gimbal_kw = (not check_text) or (ctx_subj == "gimbal") or any(k in check_text for k in gimbal_kws)
+        explicit_sonar_kw = (not check_text) or (ctx_subj == "sonar") or any(k in check_text for k in sonar_kws)
+        explicit_vision_kw = (not check_text) or any(k in check_text for k in vision_kws)
         is_vision_only_text = (
             bool(check_text)
             and any(k in check_text for k in VISION_ONLY_KWS)
@@ -252,6 +415,13 @@ class SafetyValidator:
                 if has_vision_step:
                     continue
                 return False, [], "仅请求切换视觉模式，已拦截误改底盘模式", False
+
+            if op == "query":
+                topic = str(raw_step.get("topic") or "overview").strip().lower()
+                if topic not in VALID_QUERY_TOPICS:
+                    return False, [], f"不支持的查询主题: {topic}", False
+                out.append({"op": "query", "topic": topic})
+                continue
 
             if op == "stop":
                 out.append({"op": "stop"})
@@ -281,6 +451,8 @@ class SafetyValidator:
                 continue
 
             if op == "vision":
+                if not explicit_vision_kw:
+                    return False, [], "未指定视觉相关指令，已拦截误触视觉模式", False
                 if not (vis["is_udp"] and vis["has_vision"]):
                     return False, [], "仅 UDP 连接树莓派且启用视觉插件时支持视觉指令", False
                 vmode = str(raw_step.get("vision_mode") or "").strip().lower()
@@ -615,6 +787,14 @@ class SafetyValidator:
                 out.append({"op": "level", "level": lv})
                 continue
 
+            if op == "reset_yaw":
+                if not caps["imu"]:
+                    return False, [], "当前固件未装配 IMU (CAP_IMU=0)，无法重置偏航角", False
+                if not tel.get("imu_ok", False):
+                    return False, [], "IMU 未就绪或故障 (imu_ok=False)，无法重置偏航角", False
+                out.append({"op": "reset_yaw"})
+                continue
+
         if not out:
             return False, [], "未解析出可执行步骤", False
 
@@ -630,6 +810,7 @@ class StepExecutor:
         *,
         limits: Optional[VoiceLimits] = None,
         slice_s: float = 0.05,
+        drive_stale_s: float = 0.8,
         rotate_timeout_s: float = 18.0,
         rotate_no_progress_s: float = 1.2,
         rotate_stale_s: float = 0.6,
@@ -639,6 +820,7 @@ class StepExecutor:
         self.gs = gs
         self.limits = limits or VoiceLimits()
         self.slice_s = max(0.01, float(slice_s))
+        self.drive_stale_s = max(0.1, float(drive_stale_s))
         self.rotate_timeout_s = max(0.1, float(rotate_timeout_s))
         self.rotate_no_progress_s = max(0.1, float(rotate_no_progress_s))
         self.rotate_stale_s = max(0.1, float(rotate_stale_s))
@@ -708,6 +890,14 @@ class StepExecutor:
             evt.wait(0.02)
         return not vision_ui_state(self.gs.snapshot())["vision_owned"]
 
+    @staticmethod
+    def _format_abort_reply(step_idx: int, total: int, done_labels: List[str], reason: str) -> str:
+        if total <= 1:
+            return reason
+        if done_labels:
+            return f"已完成 {len(done_labels)}/{total} 步（{' → '.join(done_labels)}），第 {step_idx + 1} 步中止：{reason}"
+        return f"第 1/{total} 步中止：{reason}"
+
     def execute_steps(
         self,
         steps: List[Dict[str, Any]],
@@ -715,6 +905,7 @@ class StepExecutor:
         clamped: bool = False,
         source: str = "llm",
         latency_ms: float = 0.0,
+        on_progress: Optional[Callable[[int, int, str], None]] = None,
     ) -> ExecutionResult:
         with self._lock:
             self._exec_gen += 1
@@ -724,27 +915,47 @@ class StepExecutor:
             self._cancel_evt = evt
             self._running = True
 
+        total = len(steps)
         executed = 0
+        done_labels: List[str] = []
         relinquished_vision = False
+
+        def _abort(step_idx: int, reason: str, status: str = "aborted") -> ExecutionResult:
+            self._safe_zero_drive()
+            return ExecutionResult(
+                ok=False,
+                reply=self._format_abort_reply(step_idx, total, done_labels, reason),
+                status=status,
+                source=source,
+                latency_ms=latency_ms,
+                steps=steps,
+                executed_steps=executed,
+                clamped=clamped,
+            )
+
         try:
-            for step in steps:
+            for idx, step in enumerate(steps):
                 if self._is_cancelled(gen, evt):
-                    return ExecutionResult(
-                        ok=False, reply="指令已取消", status="cancelled",
-                        source=source, latency_ms=latency_ms, steps=steps,
-                        executed_steps=executed, clamped=clamped,
-                    )
+                    return _abort(idx, "指令已取消", status="cancelled")
                 op = step["op"]
+                step_label = format_step_reply(step)
+                if on_progress is not None:
+                    try:
+                        on_progress(idx + 1, total, step_label)
+                    except Exception:
+                        pass
 
                 if op == "stop":
                     self.gs.emergency_stop()
                     executed += 1
+                    done_labels.append(step_label)
                     relinquished_vision = True
                     continue
 
                 if op == "disarm":
                     self.gs.set_ready(False)
                     executed += 1
+                    done_labels.append(step_label)
                     relinquished_vision = True
                     continue
 
@@ -752,16 +963,13 @@ class StepExecutor:
                     deadline = time.monotonic() + float(step["duration_s"])
                     while True:
                         if self._is_cancelled(gen, evt):
-                            return ExecutionResult(
-                                ok=False, reply="指令已取消", status="cancelled",
-                                source=source, latency_ms=latency_ms, steps=steps,
-                                executed_steps=executed, clamped=clamped,
-                            )
+                            return _abort(idx, "指令已取消", status="cancelled")
                         rem = deadline - time.monotonic()
                         if rem <= 0:
                             break
                         evt.wait(min(self.slice_s, rem))
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "vision":
@@ -776,6 +984,7 @@ class StepExecutor:
                     if vmode in ("stream", "detect"):
                         relinquished_vision = True
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 # 若前一步刚刚退出视觉追踪，等待短暂退权收敛后再发直控命令
@@ -785,26 +994,14 @@ class StepExecutor:
 
                 snap_now = self.gs.snapshot()
                 if vision_ui_state(snap_now)["vision_owned"]:
-                    return ExecutionResult(
-                        ok=False, reply="视觉追踪接管中，已中止后续动作", status="aborted",
-                        source=source, latency_ms=latency_ms, steps=steps,
-                        executed_steps=executed, clamped=clamped,
-                    )
+                    return _abort(idx, "视觉追踪接管中，已中止后续动作", status="aborted")
 
                 if op == "drive":
                     if step.get("auto_arm"):
                         if not self.gs.enter_link_and_arm():
-                            return ExecutionResult(
-                                ok=False, reply="自动进入 Offboard+Arm 失败", status="aborted",
-                                source=source, latency_ms=latency_ms, steps=steps,
-                                executed_steps=executed, clamped=clamped,
-                            )
+                            return _abort(idx, "自动进入 Offboard+Arm 失败", status="aborted")
                         if not self._wait_for_offboard_armed(gen, evt, timeout_s=1.0):
-                            return ExecutionResult(
-                                ok=False, reply="等待 Offboard+Arm 遥测确认超时", status="aborted",
-                                source=source, latency_ms=latency_ms, steps=steps,
-                                executed_steps=executed, clamped=clamped,
-                            )
+                            return _abort(idx, "等待 Offboard+Arm 遥测确认超时", status="aborted")
 
                     thr = int(step["throttle"])
                     trn = int(step["turn"])
@@ -812,28 +1009,17 @@ class StepExecutor:
                     abort_reason = self._run_drive_step(gen, evt, thr, trn, dur)
                     if abort_reason is not None:
                         st = "cancelled" if abort_reason == "指令已取消" else "aborted"
-                        return ExecutionResult(
-                            ok=False, reply=abort_reason, status=st,
-                            source=source, latency_ms=latency_ms, steps=steps,
-                            executed_steps=executed, clamped=clamped,
-                        )
+                        return _abort(idx, abort_reason, status=st)
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "rotate":
                     if step.get("auto_arm"):
                         if not self.gs.enter_link_and_arm():
-                            return ExecutionResult(
-                                ok=False, reply="自动进入 Offboard+Arm 失败", status="aborted",
-                                source=source, latency_ms=latency_ms, steps=steps,
-                                executed_steps=executed, clamped=clamped,
-                            )
+                            return _abort(idx, "自动进入 Offboard+Arm 失败", status="aborted")
                         if not self._wait_for_offboard_armed(gen, evt, timeout_s=1.0):
-                            return ExecutionResult(
-                                ok=False, reply="等待 Offboard+Arm 遥测确认超时", status="aborted",
-                                source=source, latency_ms=latency_ms, steps=steps,
-                                executed_steps=executed, clamped=clamped,
-                            )
+                            return _abort(idx, "等待 Offboard+Arm 遥测确认超时", status="aborted")
 
                     if "left_deg" in step:
                         direction, target_deg = "left", int(step["left_deg"])
@@ -842,22 +1028,21 @@ class StepExecutor:
                     abort_reason = self._run_rotate_step(gen, evt, direction, target_deg)
                     if abort_reason is not None:
                         st = "cancelled" if abort_reason == "指令已取消" else "aborted"
-                        return ExecutionResult(
-                            ok=False, reply=abort_reason, status=st,
-                            source=source, latency_ms=latency_ms, steps=steps,
-                            executed_steps=executed, clamped=clamped,
-                        )
+                        return _abort(idx, abort_reason, status=st)
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "gimbal":
                     self.gs.set_gimbal_angle(int(step["pitch"]), int(step["yaw"]))
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "sonar":
                     self.gs.set_sonar_angle(int(step["angle"]))
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "center":
@@ -871,31 +1056,37 @@ class StepExecutor:
                     if target in ("all", "steering") and caps["steer_servo"]:
                         self.gs.center_steering()
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "mode":
                     cm = step["chassis_mode"]
                     if cm == "offboard":
                         if not self.gs.enter_link_and_arm():
-                            return ExecutionResult(
-                                ok=False, reply="进入 Offboard+Arm 失败", status="aborted",
-                                source=source, latency_ms=latency_ms, steps=steps,
-                                executed_steps=executed, clamped=clamped,
-                            )
+                            return _abort(idx, "进入 Offboard+Arm 失败", status="aborted")
                         self._wait_for_offboard_armed(gen, evt, timeout_s=1.0)
                     else:
                         self.gs.set_mode(CHASSIS_MODE_TO_ID[cm])
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "steer":
                     self.gs.set_steer_strategy(step["strategy"] == "ak")
                     executed += 1
+                    done_labels.append(step_label)
                     continue
 
                 if op == "level":
                     self.gs.set_level(int(step["level"]))
                     executed += 1
+                    done_labels.append(step_label)
+                    continue
+
+                if op == "reset_yaw":
+                    self.gs.reset_yaw()
+                    executed += 1
+                    done_labels.append(step_label)
                     continue
 
             return ExecutionResult(
@@ -909,9 +1100,10 @@ class StepExecutor:
                 clamped=clamped,
             )
         except Exception as exc:  # noqa: BLE001
+            self._safe_zero_drive()
             return ExecutionResult(
                 ok=False,
-                reply=f"执行异常: {exc}",
+                reply=self._format_abort_reply(executed, total, done_labels, f"执行异常: {exc}"),
                 status="error",
                 source=source,
                 latency_ms=latency_ms,
@@ -927,15 +1119,21 @@ class StepExecutor:
     def _run_drive_step(
         self, gen: int, evt: threading.Event, throttle: int, turn: int, duration_s: float
     ) -> Optional[str]:
-        """执行单个 drive 步骤，50ms 切片监控取消/Failsafe/离态/前向遇障，结束必归零停车。"""
+        """执行单个 drive 步骤，50ms 切片监控取消/Failsafe/离态/遥测断流/前向遇障，结束必归零停车。"""
         snap = self.gs.snapshot()
         tel = snap.get("telemetry") or {}
         if tel.get("failsafe") or tel.get("mode") != pgen.MODE_OFFBOARD or not tel.get("armed") or not snap.get("uart_drive"):
             return "未处于 Offboard+Armed 保活态，已中止移动"
         if throttle > 0 and tel.get("obstacle"):
             return "前方遇障已停车"
+        init_age = snap.get("telemetry_age_s")
+        if init_age is not None and float(init_age) > self.drive_stale_s:
+            return "遥测断流，已中止移动"
 
-        deadline = time.monotonic() + duration_s
+        start_mono = time.monotonic()
+        deadline = start_mono + duration_s
+        last_rx_count = snap.get("telemetry_rx_count")
+        last_rx_mono = start_mono
         try:
             self.gs.set_drive_target(throttle, turn)
             while True:
@@ -947,6 +1145,7 @@ class StepExecutor:
                 evt.wait(min(self.slice_s, rem))
                 if self._is_cancelled(gen, evt):
                     return "指令已取消"
+                now = time.monotonic()
                 snap = self.gs.snapshot()
                 tel = snap.get("telemetry") or {}
                 if not snap.get("connected"):
@@ -957,6 +1156,15 @@ class StepExecutor:
                     return f"触发故障保护({tel.get('failsafe_reason_name', 'FAILSAFE')})，已中止移动"
                 if tel.get("mode") != pgen.MODE_OFFBOARD or not tel.get("armed") or not snap.get("uart_drive"):
                     return "已退出 Offboard/Armed 状态，已中止移动"
+                rx_count = snap.get("telemetry_rx_count")
+                if rx_count is not None and rx_count != last_rx_count:
+                    last_rx_count = rx_count
+                    last_rx_mono = now
+                age = snap.get("telemetry_age_s")
+                if (age is not None and float(age) > self.drive_stale_s) or (
+                    rx_count is not None and (now - last_rx_mono) > self.drive_stale_s
+                ):
+                    return "遥测断流，已中止移动"
                 if throttle > 0 and tel.get("obstacle"):
                     return "前方遇障已停车"
         finally:
@@ -1139,6 +1347,9 @@ class VoiceController:
         auto_arm: bool = False,
         dry_run: bool = False,
         slice_s: float = 0.05,
+        drive_stale_s: float = 0.8,
+        context_ttl_s: float = DEFAULT_CONTEXT_TTL_S,
+        context: Optional[ShortTermContext] = None,
         asr: Optional[Any] = None,
         recorder: Optional[Any] = None,
         asr_model_dir: Optional[str] = None,
@@ -1147,7 +1358,13 @@ class VoiceController:
         self.gs = gs
         self.planner = planner
         self.validator = SafetyValidator(limits=limits)
-        self.executor = StepExecutor(gs, limits=self.validator.limits, slice_s=slice_s)
+        self.executor = StepExecutor(
+            gs,
+            limits=self.validator.limits,
+            slice_s=slice_s,
+            drive_stale_s=drive_stale_s,
+        )
+        self.context = context if context is not None else ShortTermContext(ttl_s=context_ttl_s)
         self.auto_arm = bool(auto_arm)
         self.dry_run = bool(dry_run)
         self._asr = asr
@@ -1168,7 +1385,16 @@ class VoiceController:
         )
         self._last_source = ""
         self._last_latency_ms = 0.0
+        self._step_progress = ""
         self._warmup_done = False
+
+    def _abort_planner_inflight(self) -> None:
+        abort_fn = getattr(self.planner, "abort_inflight", None)
+        if callable(abort_fn):
+            try:
+                abort_fn()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _set_status(
         self,
@@ -1178,6 +1404,7 @@ class VoiceController:
         text: Optional[str] = None,
         source: str = "",
         latency_ms: float = 0.0,
+        step_progress: Optional[str] = None,
     ) -> None:
         with self._lock:
             self._seq += 1
@@ -1187,6 +1414,10 @@ class VoiceController:
                 self._last_text = text
             self._last_source = source
             self._last_latency_ms = latency_ms
+            if step_progress is not None:
+                self._step_progress = step_progress
+            elif state != "running":
+                self._step_progress = ""
 
     def status_snapshot(self) -> Dict[str, Any]:
         """线程安全状态快照（供 Qt 60ms 刷新定时器只读消费，后台线程绝不触碰 Qt 控件）。"""
@@ -1198,6 +1429,7 @@ class VoiceController:
                 "reply": self._last_reply,
                 "source": self._last_source,
                 "latency_ms": self._last_latency_ms,
+                "step_progress": self._step_progress,
                 "auto_arm": self.auto_arm,
                 "dry_run": self.dry_run,
                 "recording": self._recording,
@@ -1333,7 +1565,7 @@ class VoiceController:
         self._run_pipeline(text, sgen, use_auto_arm)
 
     def cancel_all(self, *, zero_drive: bool = True, reason: str = "已取消语音队列") -> None:
-        """打断在途 PTT 录音、ASR 转写、LLM 解析与步骤执行。"""
+        """打断在途 PTT 录音、ASR 转写、LLM 解析（主动断连中止 GPU 推理）与步骤执行，并清空短程上下文。"""
         with self._lock:
             self._submit_gen += 1
             was_rec = self._recording
@@ -1344,6 +1576,8 @@ class VoiceController:
                 or self._state in ("recording", "transcribing", "planning", "running")
                 or self.executor.running
             )
+        self.context.clear()
+        self._abort_planner_inflight()
         if rec is not None:
             try:
                 rec.abort()
@@ -1390,14 +1624,17 @@ class VoiceController:
             sgen = self._submit_gen
             use_auto_arm = self.auto_arm if auto_arm is None else bool(auto_arm)
 
-        # 急停/撤防在调用线程即刻取消旧执行队列，真正做到 0ms 响应
+        # 急停/撤防在调用线程即刻取消旧执行队列并中止在途 LLM，真正做到 0ms 响应
         fp = parse_rule_nlu(raw, limits=self.validator.limits)
-        if _is_immediate_safety_plan(fp):
+        prefast = fp if _is_immediate_safety_plan(fp) else None
+        if prefast is not None:
+            self.context.clear()
+            self._abort_planner_inflight()
             self.executor.cancel_all(zero_drive=False)
 
         threading.Thread(
             target=self._run_pipeline,
-            args=(raw, sgen, use_auto_arm, fp),
+            args=(raw, sgen, use_auto_arm, prefast),
             daemon=True,
             name="voice-exec",
         ).start()
@@ -1458,13 +1695,21 @@ class VoiceController:
 
         # Stage 2: 文本归一化
         nt = normalize_text(raw)
-
-        # Stage 3 & 5: 0ms 安全急停/撤防 + 确定性分句槽位 NLU
-        plan = prefast if prefast is not None else parse_rule_nlu(raw, limits=self.validator.limits, normalized=nt)
-        if _is_immediate_safety_plan(plan):
-            self.executor.cancel_all(zero_drive=False)
-
         snap = self._effective_snapshot()
+        self.context.sync_state(snap)
+
+        # Stage 3 & 4 & 5: 0ms 安全急停 -> 短程上下文指代(15s TTL) -> 确定性分句槽位 NLU
+        if prefast is not None:
+            plan: Optional[VoicePlan] = prefast
+        else:
+            plan = self.context.resolve(nt.norm, snap=snap, limits=self.validator.limits)
+            if plan is None:
+                plan = parse_rule_nlu(raw, limits=self.validator.limits, normalized=nt)
+
+        if _is_immediate_safety_plan(plan):
+            self.context.clear()
+            self._abort_planner_inflight()
+            self.executor.cancel_all(zero_drive=False)
 
         if plan is None:
             if self._is_stale(sgen):
@@ -1498,8 +1743,10 @@ class VoiceController:
             return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
 
         # Stage 8: 统一主体守卫 + SafetyValidator V2
-        snap = self._effective_snapshot()
-        ok, steps, err, clamped = self.validator.validate(plan, snap, raw_text=raw, auto_arm=use_auto_arm)
+        real_snap = self.gs.snapshot()
+        is_pure_query = bool(plan.ok and _is_pure_query_steps(plan.steps))
+        val_snap = real_snap if is_pure_query else self._effective_snapshot()
+        ok, steps, err, clamped = self.validator.validate(plan, val_snap, raw_text=raw, auto_arm=use_auto_arm)
         if not ok:
             return self._finish(
                 ExecutionResult(
@@ -1515,13 +1762,31 @@ class VoiceController:
         if self._is_stale(sgen):
             return ExecutionResult(ok=False, reply="指令已取消", status="cancelled", source=plan.source)
 
-        # 决策 2-B：仅在新有效指令校验通过后才打断前序执行队列（急停已在前面 0ms 抢占）
+        # 只读状态查询：0ms 本地答复，零写动作，不打断在途底盘运动且不覆盖短程上下文
+        if _is_pure_query_steps(steps):
+            answer = QueryResponder.format_steps(steps, real_snap)
+            return self._finish(
+                ExecutionResult(
+                    ok=True,
+                    reply=answer,
+                    status="done",
+                    source=plan.source,
+                    latency_ms=plan.latency_ms,
+                    steps=steps,
+                    executed_steps=len(steps),
+                    clamped=False,
+                ),
+                raw,
+            )
+
+        # 决策 2-B：仅在新有效写指令校验通过后才打断前序执行队列（急停已在前面 0ms 抢占）
         if not _is_immediate_safety_plan(plan):
             self.executor.cancel_all(zero_drive=not self.dry_run)
 
         # Stage 9: 预演模式返回计划（零控制帧下发）；实控模式执行已校验步骤
         preview = format_steps_reply(steps, clamped=clamped)
         if self.dry_run:
+            self.context.record_execution(steps, raw_steps=plan.steps, snap=val_snap)
             return self._finish(
                 ExecutionResult(
                     ok=True,
@@ -1537,10 +1802,27 @@ class VoiceController:
             )
 
         self._set_status("running", f"执行中：{preview}", text=raw, source=plan.source, latency_ms=plan.latency_ms)
+
+        def _on_progress(step_no: int, step_total: int, label: str) -> None:
+            prog = f"{step_no}/{step_total} {label}"
+            self._set_status(
+                "running",
+                f"执行中 [{step_no}/{step_total}] {label}",
+                text=raw,
+                source=plan.source,
+                latency_ms=plan.latency_ms,
+                step_progress=prog,
+            )
+
         res = self.executor.execute_steps(
             steps,
             clamped=clamped,
             source=plan.source,
             latency_ms=plan.latency_ms,
+            on_progress=_on_progress,
         )
+        if res.ok:
+            self.context.record_execution(steps, raw_steps=plan.steps, snap=self.gs.snapshot())
+        else:
+            self.context.clear()
         return self._finish(res, raw)

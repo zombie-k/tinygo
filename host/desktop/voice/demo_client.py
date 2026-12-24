@@ -474,6 +474,7 @@ class DemoCarClient:
 
             if dev == proto.DEV_IMU and cmd == proto.CMD_IMU_RESET_YAW:
                 self._imu_yaw_deg = 0.0
+                self._emit_telemetry_locked()
                 return bytes([proto.RESULT_OK])
 
             return bytes([proto.RESULT_OK])

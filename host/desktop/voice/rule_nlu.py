@@ -76,6 +76,60 @@ _ANY_CONTROL_KWS = (
     *CHASSIS_MODE_KWS,
     "左", "右", "前", "后", "停", "等", "回中", "归中", "居中", "复位",
     "模式", "速度", "档位", "限速", "撤防", "武装", "故障", "锁存",
+    "偏航", "陀螺仪", "imu", "yaw", "状态", "电量", "电池", "电压", "距离", "障碍", "连接", "连上",
+)
+
+# ─── 只读状态查询（100% 本地 0ms 接管，零写动作风险）───
+_QUERY_BATTERY_RE = re.compile(
+    r"(?:电量|电池|电压|还有多少电|剩多少电|电还有多少|多少电)"
+)
+_QUERY_LINK_RE = re.compile(
+    r"^(?:(?:现在|当前|小车)?(?:连上了吗|连上没|连着吗|在线吗|连接上了吗|断开了吗|断开没|"
+    r"(?:查看|查询|汇报|看看)?(?:连接|链路|串口|网络|通信|通讯|udp|ps2)(?:状态|情况|怎么样|正常吗)?)|"
+    r"ps2(?:连上了吗|连上没|在线吗|正常吗))$"
+)
+_QUERY_DISTANCE_RE = re.compile(
+    r"^(?:(?:前面|前方|前面离|前方离)?(?:障碍物?|超声|超声波|声呐)?(?:有多远|多远|距离(?:多少|是多少)?)|"
+    r"(?:前方|前面|当前)?(?:测距|超声距离|障碍距离)(?:多少|是多少)?|"
+    r"(?:前方|前面)?(?:有障碍物?吗|有没有障碍物?|有东西挡着吗|挡着了吗|空吗)|"
+    r"(?:左右)?红外(?:状态|触发了吗|正常吗|怎么样))$"
+)
+_QUERY_GIMBAL_RE = re.compile(
+    r"^(?:(?:当前|现在)?(?:云台|镜头|摄像头|相机)(?:现在|当前)?(?:几度|多少度|什么角度|角度(?:多少|是多少)?|朝哪(?:里|儿)?|在哪(?:里|儿)?|位置|状态)|"
+    r"(?:查询|查看|汇报)(?:当前)?(?:云台|镜头|摄像头)(?:角度|位置|状态)?)$"
+)
+_QUERY_SONAR_RE = re.compile(
+    r"^(?:(?:当前|现在)?(?:声呐|超声波?|雷达)(?:舵机)?(?:现在|当前)?(?:几度|多少度|什么角度|角度(?:多少|是多少)?|朝哪(?:里|儿)?|位置|状态)|"
+    r"(?:查询|查看|汇报)(?:当前)?(?:声呐|超声波?)(?:角度|位置|状态)?)$"
+)
+_QUERY_IMU_RE = re.compile(
+    r"^(?:(?:当前|现在)?(?:imu)?(?:偏航角?|yaw|陀螺仪)(?:现在|当前)?(?:多少|几度|是多少|角度(?:多少)?|读数|数值|正常吗|好不好|状态|怎么样)|"
+    r"(?:imu|陀螺仪)(?:正常吗|就绪了吗|好着吗|状态|怎么样)|"
+    r"(?:查询|查看|汇报)(?:当前)?(?:偏航角?|imu|陀螺仪)(?:状态|角度)?)$"
+)
+_QUERY_SPEED_RE = re.compile(
+    r"^(?:(?:现在|当前)?(?:速度档位?|档位|限速|速度|轮速|车速|转向策略|转向模式|速度闭环)(?:现在|当前)?(?:多少|几档|多快|是什么|怎么样|开着吗|状态)|"
+    r"(?:查询|查看|汇报)(?:当前)?(?:速度档位?|档位|速度|轮速|转向策略)|"
+    r"(?:现在|当前)多快)$"
+)
+_QUERY_MODE_RE = re.compile(
+    r"^(?:(?:现在|当前)?(?:处于|是)?(?:什么|啥)模式|"
+    r"(?:现在|当前)模式(?:是什么)?|"
+    r"(?:查询|查看|汇报)(?:当前)?模式|"
+    r"(?:小车|现在|当前)?(?:在干嘛|在干什么)|"
+    r"(?:当前|现在)?(?:控制权|谁在控(?:制)?|视觉模式)(?:是什么|归谁|怎么样)?|"
+    r"(?:现在|当前)?(?:武装了吗|解锁了吗|故障了吗|锁存了吗|在追踪吗|在跟踪吗))$"
+)
+_QUERY_OVERVIEW_RE = re.compile(
+    r"^(?:(?:汇报|报告|查看|查询|播报|说说|告诉我)(?:一下)?(?:当前|现在|小车|系统|整车)?(?:整体|全部|综合)?状态|"
+    r"(?:现在|当前)(?:是什么|什么|啥)状态|"
+    r"(?:当前|现在|系统|小车|整车)状态(?:怎么样|如何)?|"
+    r"(?:小车)?怎么样了|状态总览)$"
+)
+
+_RESET_YAW_RE = re.compile(
+    r"^(?:(?:重置|归零|清零|复位|校准)(?:imu)?(?:偏航角?|陀螺仪|yaw)|"
+    r"(?:imu)?(?:偏航角?|陀螺仪|yaw)(?:归零|清零|重置|复位))$"
 )
 
 # ─── 分句级槽位正则 ───
@@ -494,6 +548,28 @@ def _can_merge_gimbal(prev: Dict[str, Any], nxt: Dict[str, Any]) -> bool:
     return not (prev_v and nxt_v) and not (prev_h and nxt_h)
 
 
+def _parse_query(compact: str) -> Optional[VoicePlan]:
+    """100% 本地 0ms 识别 9 类只读状态查询，零写动作风险。"""
+    if not compact:
+        return None
+    # 明确含控制动词（如“调到50”“切到”“抬头20度”）时不误判为查询
+    if _QUERY_BATTERY_RE.search(compact):
+        return VoicePlan(ok=True, steps=[{"op": "query", "topic": "battery"}], source="fastpath", latency_ms=0.0)
+    for pat, topic in (
+        (_QUERY_LINK_RE, "link"),
+        (_QUERY_DISTANCE_RE, "distance"),
+        (_QUERY_GIMBAL_RE, "gimbal"),
+        (_QUERY_SONAR_RE, "sonar"),
+        (_QUERY_IMU_RE, "imu"),
+        (_QUERY_SPEED_RE, "speed"),
+        (_QUERY_MODE_RE, "mode"),
+        (_QUERY_OVERVIEW_RE, "overview"),
+    ):
+        if pat.match(compact):
+            return VoicePlan(ok=True, steps=[{"op": "query", "topic": topic}], source="fastpath", latency_ms=0.0)
+    return None
+
+
 def _parse_single_clause(
     clause: str,
     *,
@@ -520,7 +596,11 @@ def _parse_single_clause(
         if has_other_clauses or compact.startswith("等"):
             return [{"op": "wait", "duration_s": 0.5}], inherited_subject, None
 
-    # 3. 回中（含多目标拆分，置前于云台/声呐）
+    # 3. 偏航清零（置前于回中/云台，杜绝误判为 center）
+    if _RESET_YAW_RE.match(compact):
+        return [{"op": "reset_yaw"}], "imu", None
+
+    # 4. 回中（含多目标拆分，置前于云台/声呐）
     ctr = _parse_center_clause(compact)
     if ctr is not None:
         return ctr, None, None
@@ -646,6 +726,11 @@ def parse_rule_nlu(
             source="fastpath",
             latency_ms=0.0,
         )
+
+    # Stage 3.45: 只读状态查询（100% 本地 0ms 接管，支持任意连接/故障/视觉状态）
+    q_plan = _parse_query(compact_all)
+    if q_plan is not None:
+        return q_plan
 
     # Stage 3.5: 高危撞击 / 模糊无上下文短句 / 超长无控车词闲聊 -> 0ms 确定性拒答
     if _DANGEROUS_CRASH_RE.search(compact_all):

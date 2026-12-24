@@ -40,6 +40,20 @@ VALID_OPS = (
     "steer",
     "level",
     "wait",
+    "reset_yaw",
+    "query",
+)
+LLM_ALLOWED_OPS = frozenset(op for op in VALID_OPS if op != "query")
+VALID_QUERY_TOPICS = (
+    "overview",
+    "mode",
+    "distance",
+    "gimbal",
+    "sonar",
+    "imu",
+    "speed",
+    "link",
+    "battery",
 )
 VALID_CENTER_TARGETS = ("all", "gimbal", "sonar", "steering")
 VALID_CHASSIS_MODES = ("rc", "auto_line", "auto_avoid", "offboard")
@@ -72,7 +86,7 @@ CHASSIS_SUBJECT_KWS = (
 )
 STEER_SUBJECT_KWS = ("阿克曼", "差速", "转向策略", "转向模式", "前轮", "转向")
 VISION_SUBJECT_KWS = (
-    "视觉", "追踪", "跟踪", "跟随", "图传", "检测", "跟踪器",
+    "视觉", "追踪", "跟踪", "跟随", "跟着", "图传", "检测", "跟踪器",
     "级联", "cascade", "track", "detect", "stream",
 )
 VISION_ONLY_KWS = (
@@ -96,6 +110,7 @@ OP_DOMAIN: Dict[str, str] = {
     "stop": "safety",
     "disarm": "safety",
     "wait": "meta",
+    "query": "readonly",
     "drive": "chassis_motion",
     "rotate": "chassis_motion",
     "gimbal": "gimbal",
@@ -105,6 +120,7 @@ OP_DOMAIN: Dict[str, str] = {
     "vision": "vision",
     "steer": "steer",
     "level": "chassis_tune",
+    "reset_yaw": "imu",
 }
 
 SUBJECT_REGISTRY: Dict[str, Dict[str, Any]] = {
@@ -194,6 +210,7 @@ OLLAMA_JSON_SCHEMA: Dict[str, Any] = {
                     "reset_tracker": {"type": "boolean"},
                     "strategy": {"type": "string", "enum": list(VALID_STRATEGIES)},
                     "level": {"type": "integer"},
+                    "topic": {"type": "string", "enum": list(VALID_QUERY_TOPICS)},
                 },
             },
         },
@@ -201,37 +218,20 @@ OLLAMA_JSON_SCHEMA: Dict[str, Any] = {
     },
 }
 
-# System Prompt 必须逐字节固定以 100% 命中 Ollama KV 前缀缓存（严禁拼入动态遥测）
-SYSTEM_PROMPT = """你是STM32智能小车语音解析器，只输出紧凑JSON。
-规则：成功设ok=true且不输出reason；闲聊/危险/意图不明(如未指明目标模式)设ok=false,steps=[]并填简短reason(<=12字)。
-严禁脑补外设：未提云台/镜头禁止用gimbal，未提声呐/超声禁止用sonar，视觉切换禁止连带输出mode。
-op与参数（只填该op需要的字段，最多5步）：
-- drive: 控制车身/小车按时长移动(前进/后退/按秒原地转)。throttle(-30..45,正前进/负后退/0原地), turn(-80..80,负左转/正右转/0直行), duration_s(0.2..5,后退<=2,默认1)。慢=25,中=35,快=45,后退=-25,转向=45。直行时turn必须为0。
-- rotate: 底盘按角度原地闭环旋转(左转/右转N度、原地调头/掉头180度、原地转圈/转一圈360度；严禁用于云台/声呐)；只填正整数 left_deg(1..360) 或 right_deg(1..360) 之一。
-- gimbal: 仅限明确提云台/镜头/摄像头/抬头/低头；相对微调填正整数 up(抬头)/down(低头)/left(左转)/right(右转)，绝对角填 yaw(10..170,90前/<90左/>90右) 和/或 pitch(15..175,65前视/<90抬头/>90低头)。
-- sonar: 仅限明确提声呐/超声/雷达；angle(0..180；与云台相反：180正左,135左前,90正前,45右前,0正右)。
-- center: 回中 target="all"|"gimbal"|"sonar"|"steering"。
-- mode: 底盘模式 chassis_mode="rc"|"auto_line"|"auto_avoid"|"offboard"。
-- vision: 视觉模式 vision_mode="track"(追踪/跟踪/跟随/跟着我)|"detect"(仅检测/视觉检测)|"stream"(纯图传), reset_tracker=true。重要：仅当用户明确指定云台/级联/底盘追踪方式时才填 track_mode="gimbal"|"cascade"|"chassis"，未提及时严禁输出 track_mode。
-- steer: 转向策略 strategy="ak"(阿克曼)|"ar"(差速)。
-- level: 速度档 level(0..90)。
-- stop(急停) / disarm(撤防/退出追踪) / wait(duration_s)。
-示例：
-"慢慢往前走两秒"->{"ok":true,"steps":[{"op":"drive","throttle":25,"turn":0,"duration_s":2}]}
-"后退一秒半"->{"ok":true,"steps":[{"op":"drive","throttle":-25,"turn":0,"duration_s":1.5}]}
-"原地左转10度"->{"ok":true,"steps":[{"op":"rotate","left_deg":10}]}
-"原地调头"->{"ok":true,"steps":[{"op":"rotate","right_deg":180}]}
-"前进两秒再原地掉头"->{"ok":true,"steps":[{"op":"drive","throttle":35,"turn":0,"duration_s":2},{"op":"rotate","right_deg":180}]}
-"云台抬头20度再左转30度"->{"ok":true,"steps":[{"op":"gimbal","up":20,"left":30}]}
-"云台转到水平120度俯仰50度"->{"ok":true,"steps":[{"op":"gimbal","yaw":120,"pitch":50}]}
-"声呐看左边"->{"ok":true,"steps":[{"op":"sonar","angle":180}]}
-"声呐看右边"->{"ok":true,"steps":[{"op":"sonar","angle":0}]}
-"开启视觉跟踪"->{"ok":true,"steps":[{"op":"vision","vision_mode":"track"}]}
-"切视觉检测"->{"ok":true,"steps":[{"op":"vision","vision_mode":"detect"}]}
-"切到级联追踪"->{"ok":true,"steps":[{"op":"vision","vision_mode":"track","track_mode":"cascade"}]}
-"别跟了，撤防"->{"ok":true,"steps":[{"op":"disarm"}]}
-"切到差速模式"->{"ok":true,"steps":[{"op":"steer","strategy":"ar"}]}
-"切换视觉"->{"ok":false,"steps":[],"reason":"请说明具体视觉模式"}
+# System Prompt 必须逐字节固定以 100% 命中 Ollama KV 前缀缓存（严禁拼入动态遥测，实测 ~620 tokens）
+SYSTEM_PROMPT = """你是STM32智能小车语音解析器，只输出紧凑JSON：{"ok":true,"steps":[...]} 或 {"ok":false,"steps":[],"reason":"<=10字"}。
+规则：成功省略reason和0值字段；与控车无关(闲聊/写诗/问答/天气)或意图不明必设ok=false,steps=[]。
+严禁脑补：未提云台/镜头/摄像头禁止用gimbal，未提声呐/超声禁止用sonar，未提视觉/追踪/图传/检测禁止用vision，视觉切换禁带mode，未提追踪方式严禁输出 track_mode。
+op(最多5步)：
+- drive: 车身移动。throttle(-30..45,正=前进/向前/挪,负=后退/倒车/撤回/退回,0=原地转;慢25/中35/快45/退-25), turn(-80..80,负左/正右,直行省略), duration_s(0.2..5,后退<=2,默认1)。
+- rotate: 底盘原地定角旋转(原地转圈360/调头180,禁用于云台/声呐或按秒)。left_deg 或 right_deg(1..360)。
+- gimbal: 仅限云台/镜头/摄像头/抬头/低头/抬高/压低。相对: up(上/抬)/down(下/压)/left(左)/right(右)(正整数); 绝对: yaw(10..170,90前/<90左), pitch(15..175,65前/<90抬)。
+- sonar: 仅限声呐/超声/雷达。angle(0..180;180左/90前/0右)。
+- center(target="all"|"gimbal"|"sonar"|"steering") | mode(chassis_mode="rc"|"auto_line"|"auto_avoid"|"offboard") | vision(vision_mode="track"|"detect"|"stream",track_mode="gimbal"|"cascade"|"chassis",reset_tracker=true) | steer(strategy="ak"|"ar") | level(0..90) | reset_yaw | stop | disarm | wait(duration_s)。
+例：
+"往前挪一点"->{"ok":true,"steps":[{"op":"drive","throttle":25,"duration_s":0.8}]}
+"慢慢倒退一下"->{"ok":true,"steps":[{"op":"drive","throttle":-20,"duration_s":0.8}]}
+"云台往上抬看上面"->{"ok":true,"steps":[{"op":"gimbal","up":15}]}
 "今天天气怎样"->{"ok":false,"steps":[],"reason":"仅支持小车控制"}"""
 
 
@@ -279,6 +279,7 @@ class VoicePlan:
     source: str = "llm"       # "fastpath" | "llm"
     latency_ms: float = 0.0
     raw_json: str = ""
+    context_subject: str = ""  # 仅由本地 ShortTermContext 设置，用于短程外设指代授权
 
 
 def scale_voice_limits(
@@ -373,6 +374,10 @@ def format_step_reply(step: Dict[str, Any]) -> str:
         return f"速度档→{step['level']}"
     if op == "wait":
         return f"等待{_fmt_dur(float(step.get('duration_s', 0.5)))}"
+    if op == "reset_yaw":
+        return "重置偏航角(偏航清零)"
+    if op == "query":
+        return f"状态查询({step.get('topic', 'overview')})"
     return op
 
 
