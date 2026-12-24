@@ -77,8 +77,6 @@ QPushButton#btnStop { background-color: #b91c1c; border-color: #ef4444; font-wei
 QPushButton#btnStop:hover { background-color: #dc2626; }
 QPushButton#btnPrimary { background-color: #1d4ed8; border-color: #3b82f6; font-weight: 600; }
 QPushButton#btnPrimary:hover { background-color: #2563eb; }
-QPushButton#btnArm { background-color: #15803d; border-color: #22c55e; font-weight: 700; }
-QPushButton#btnArm:hover { background-color: #16a34a; }
 QPushButton#btnTeal { background-color: #0f766e; border-color: #14b8a6; font-weight: 600; }
 QPushButton#btnTeal:hover { background-color: #0d9488; }
 QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QLineEdit {
@@ -113,13 +111,14 @@ QSlider::sub-page:horizontal { background: #1d4ed8; border-radius: 3px; }
 QSlider::sub-page:horizontal:disabled { background: #334155; }
 QScrollArea { background-color: #0d1117; border: none; }
 QScrollArea > QWidget > QWidget, QWidget#qt_scrollarea_viewport, #scrollContent { background-color: #0d1117; }
-QScrollBar:vertical { background: #0b1018; width: 8px; margin: 0; border-radius: 4px; }
-QScrollBar::handle:vertical { background: #334155; min-height: 24px; border-radius: 4px; }
-QScrollBar::handle:vertical:hover { background: #475569; }
+QScrollBar:vertical, QScrollBar:horizontal { background: #0b1018; margin: 0; border-radius: 4px; }
+QScrollBar:vertical { width: 8px; }
+QScrollBar:horizontal { height: 8px; }
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: #334155; border-radius: 4px; }
+QScrollBar::handle:vertical { min-height: 24px; }
+QScrollBar::handle:horizontal { min-width: 24px; }
+QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { background: #475569; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
-QScrollBar:horizontal { background: #0b1018; height: 8px; margin: 0; border-radius: 4px; }
-QScrollBar::handle:horizontal { background: #334155; min-width: 24px; border-radius: 4px; }
-QScrollBar::handle:horizontal:hover { background: #475569; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
 QFrame#metricCard { background-color: #0b1018; border: 1px solid #223045; border-radius: 7px; }
 QFrame#lockBar { background-color: #0c1f3f; border: 1px solid #3b82f6; border-radius: 6px; }
@@ -174,7 +173,7 @@ def line_error(mask: int) -> Optional[int]:
 
 def vision_ui_state(snap: dict) -> dict:
     """从地面站快照推导 UDP 树莓派视觉与控制权 UI 状态（零 Qt 依赖）。"""
-    connected = bool(snap.get("connected", True))
+    connected = bool(snap.get("connected", False))
     is_udp = connected and bool(snap.get("is_udp"))
     ag = (snap.get("agent") or {}) if is_udp else {}
     has_vision = bool(ag.get("has_vision", False))
@@ -198,7 +197,7 @@ def vision_ui_state(snap: dict) -> dict:
     }
 
 
-def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
+def permission_state(snap: dict, *, vis: Optional[dict] = None) -> Tuple[str, str, bool, bool]:
     """按固件 control.HostAllows 与树莓派控制权规则推导当前权限。
 
     返回 (level, text, drive_ok, write_ok)：
@@ -211,7 +210,7 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
     tel = snap["telemetry"]
     offboard = tel["mode"] == 3
     armed = tel["armed"]
-    vision_owned = vision_ui_state(snap)["vision_owned"]
+    vision_owned = (vis if vis is not None else vision_ui_state(snap))["vision_owned"]
     raw_caps = snap.get("fw_caps")
     can_offboard = True if raw_caps is None else bool(int(raw_caps) & _pgen.CAP_OFFBOARD)
 
@@ -222,6 +221,13 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
                 "FAILSAFE：固件已触发故障锁存，且当前由视觉追踪接管。请先点击「一键切回 PC 接管」，确认安全后再重新进入 Offboard + Arm。",
                 False,
                 False,
+            )
+        if not can_offboard:
+            return (
+                "bad",
+                "FAILSAFE：固件已因超时/急停/堵转触发故障锁存。当前固件未启用 Offboard (CAP_OFFBOARD=0)，请确认安全后通过遥控器或切换模式恢复。",
+                False,
+                True,
             )
         return (
             "bad",
@@ -237,6 +243,9 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
             False,
         )
     if offboard and armed:
+        age = snap.get("telemetry_age_s")
+        if age is not None and float(age) > 1.5:
+            return ("warn", f"遥测超时 ({float(age):.1f}s)：Offboard+Armed 但未收到最新固件遥测，请检查链路。", False, True)
         if snap.get("uart_drive"):
             return ("ok", "PERM_DRIVE ✔ Offboard+Armed：摇杆/键盘/轮控实时生效（150ms 保活，固件 500ms 无帧自动停车）；"
                     "调参与舵机标定同样允许。", True, True)
@@ -261,11 +270,18 @@ def permission_state(snap: dict) -> Tuple[str, str, bool, bool]:
 
 
 def _is_stationary(snap: dict) -> bool:
-    """对齐 firmware/comm/chassis.go 静止门控：电机 PWM 与上位机下发驱动目标全为零。"""
+    """对齐 firmware/comm/chassis.go 静止门控：遥测新鲜、24B 扩展有效且 PWM/速度/下发目标全为零。"""
     tel = snap.get("telemetry") or {}
+    age = snap.get("telemetry_age_s")
+    if age is not None and float(age) > 1.5:
+        return False
+    if "has_ext" in tel and not tel.get("has_ext") and tel.get("armed"):
+        return False
     return (
         int(tel.get("pwm_l", 0)) == 0
         and int(tel.get("pwm_r", 0)) == 0
+        and int(tel.get("speed_l", 0)) == 0
+        and int(tel.get("speed_r", 0)) == 0
         and int(snap.get("cmd_throttle", 0)) == 0
         and int(snap.get("cmd_turn", 0)) == 0
         and int(snap.get("cmd_wheel_l", 0)) == 0
@@ -344,7 +360,12 @@ def caps_ui_state(snap: dict) -> dict:
     }
 
 
-def ui_control_matrix(snap: dict) -> dict:
+def ui_control_matrix(
+    snap: dict,
+    *,
+    vis: Optional[dict] = None,
+    caps: Optional[dict] = None,
+) -> dict:
     """前端唯一权威权限/使能/Tooltip 矩阵（零 Qt 依赖）。
 
     所有控制、模式切换、调参、舵机/云台、Auto-Tune 与视觉三态按钮的
@@ -358,8 +379,8 @@ def ui_control_matrix(snap: dict) -> dict:
     failsafe = bool(tel.get("failsafe", False))
     at_running = bool((snap.get("autotune") or {}).get("running", False))
 
-    vis = vision_ui_state(snap)
-    caps = caps_ui_state(snap)
+    vis = vis if vis is not None else vision_ui_state(snap)
+    caps = caps if caps is not None else caps_ui_state(snap)
     vision_owned = vis["vision_owned"]
     can_stream = vis["can_stream"]
     can_detect = vis["can_detect"]
@@ -427,9 +448,12 @@ def ui_control_matrix(snap: dict) -> dict:
         steer_switch_ctrl = (True, "切换底盘转向策略（CMD_CHASSIS_SET_STEER 0x09，静止态可切换 AK/AR）")
 
     # 4. 底盘与执行器 / 调参控件（连车且非 OwnerVision 即开放）
-    drive_controls_ctrl = (
-        (False, "视觉追踪接管中，PC 底盘直控已锁定") if vision_owned else (True, "")
-    )
+    if not connected:
+        drive_controls_ctrl = (False, "尚未连接设备")
+    elif vision_owned:
+        drive_controls_ctrl = (False, "视觉追踪接管中，PC 底盘直控已锁定")
+    else:
+        drive_controls_ctrl = (True, "")
     tune_ctrl = _write_gate(True, "", "调整速度档（Chassis.SetLevel 0x04）")
     steer_cmd_tip = "最近下发命令（24B 遥测无独立 ch0 回读）"
     steer_controls_ctrl = _write_gate(
@@ -489,46 +513,7 @@ def ui_control_matrix(snap: dict) -> dict:
     else:
         vision_track_ctrl = (True, "进入视觉追踪控车（Owner: VISION · 自动进入 Offboard + Arm）")
 
-    flat_key = (
-        connected,
-        mode_id,
-        armed,
-        failsafe,
-        vision_owned,
-        stationary,
-        at_running,
-        caps["known"],
-        caps["mask"],
-        caps["steer_strategy"],
-        vis["is_udp"],
-        vis["has_vision"],
-        vis["has_detector"],
-        vis["vision_mode"],
-        stop_ctrl,
-        read_ctrl,
-        disarm_ctrl,
-        offboard_arm_ctrl,
-        mode_ctrls[0],
-        mode_ctrls[1],
-        mode_ctrls[2],
-        mode_ctrls[3],
-        steer_switch_ctrl,
-        drive_controls_ctrl,
-        tune_ctrl,
-        steer_controls_ctrl,
-        gimbal_controls_ctrl,
-        sonar_controls_ctrl,
-        imu_ctrl,
-        line_ctrl,
-        encoders_ctrl,
-        tel_toggle_ctrl,
-        autotune_ctrl,
-        vision_stream_ctrl,
-        vision_detect_ctrl,
-        vision_track_ctrl,
-    )
-
-    return {
+    res = {
         "stop": stop_ctrl,
         "read": read_ctrl,
         "disarm": disarm_ctrl,
@@ -548,8 +533,15 @@ def ui_control_matrix(snap: dict) -> dict:
         "vision_stream": vision_stream_ctrl,
         "vision_detect": vision_detect_ctrl,
         "vision_track": vision_track_ctrl,
-        "flat_key": flat_key,
     }
+    res["flat_key"] = (
+        connected, mode_id, armed, failsafe, vision_owned, stationary, at_running,
+        caps["known"], caps["mask"], caps["steer_strategy"],
+        vis["is_udp"], vis["has_vision"], vis["has_detector"], vis["vision_mode"],
+        tuple(mode_ctrls[i] for i in range(4)),
+        tuple(v for k, v in res.items() if k != "mode"),
+    )
+    return res
 
 
 def build_port_options(

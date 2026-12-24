@@ -75,9 +75,26 @@ class _StubPlanner:
         return self.responses.get(text, VoicePlan(ok=False, steps=[], reason="未匹配桩指令"))
 
 
+class _VClock:
+    """确定性虚拟单调时钟，用于将耗时闭环/步进单测从真实墙钟提速至毫秒级。"""
+
+    def __init__(self, start: float = 0.0, on_advance=None) -> None:
+        self.t = float(start)
+        self._on_advance = on_advance
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, dt: float) -> None:
+        step = max(0.0, float(dt))
+        self.t += step
+        if self._on_advance is not None and step > 0.0:
+            self._on_advance(step)
+
+
 def _make_demo_gs(car: str = "akeman", with_vision: bool = True) -> tuple[GroundStation, DemoCarClient]:
-    gs = GroundStation()
-    demo = DemoCarClient(car=car, with_vision=with_vision)
+    gs = GroundStation(poll_interval_s=0.002)
+    demo = DemoCarClient(car=car, with_vision=with_vision, tick_s=0.002)
     gs.client = demo
     gs.connect_serial(f"demo://{car}", 115200)
     deadline = time.monotonic() + 1.5
@@ -85,7 +102,7 @@ def _make_demo_gs(car: str = "akeman", with_vision: bool = True) -> tuple[Ground
         snap = gs.snapshot()
         if snap["telemetry_rx_count"] > 0 and snap["fw_caps"] is not None:
             break
-        time.sleep(0.02)
+        time.sleep(0.002)
     return gs, demo
 
 
@@ -94,8 +111,69 @@ def _wait_cond(pred, timeout_s: float = 1.5) -> bool:
     while time.monotonic() < deadline:
         if pred():
             return True
-        time.sleep(0.02)
+        time.sleep(0.002)
     return bool(pred())
+
+
+def _plan(*steps: Dict[str, Any], source: str = "llm") -> VoicePlan:
+    return VoicePlan(ok=True, steps=list(steps), source=source)
+
+
+def _make_snap(**ov) -> Dict[str, Any]:
+    snap: Dict[str, Any] = {
+        "connected": True,
+        "is_udp": True,
+        "port": "udp://192.168.1.50:9000",
+        "telemetry_age_s": 0.08,
+        "telemetry_rx_count": 10,
+        "fw_caps": AKEMAN_CAPS,
+        "uart_drive": True,
+        "cmd_throttle": 0,
+        "cmd_turn": 0,
+        "cmd_wheel_l": 0,
+        "cmd_wheel_r": 0,
+        "level": 40,
+        "sonar_angle": 90,
+        "closed_loop": True,
+        "agent": {
+            "ok": True,
+            "owner": "pc",
+            "has_vision": True,
+            "has_detector": True,
+            "vision_mode": "detect",
+            "track_mode": "cascade",
+        },
+        "telemetry": {
+            "mode": proto.MODE_OFFBOARD,
+            "mode_name": "OFFBOARD",
+            "armed": True,
+            "failsafe": False,
+            "failsafe_reason_name": "NONE",
+            "obstacle": False,
+            "distance_mm": 420,
+            "ir_mask": 0,
+            "imu_ok": True,
+            "ps2_ok": False,
+            "yaw_deg": 12.4,
+            "speed_l": 0,
+            "speed_r": 0,
+            "closed_loop": True,
+            "has_ext": True,
+            "has_gimbal_yaw": True,
+            "flags2": proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_CLOSED_LOOP,
+            "pwm_l": 0,
+            "pwm_r": 0,
+            "pitch_deg": 65,
+            "gimbal_yaw_deg": 90,
+            "sonar_deg": 90,
+        },
+    }
+    for k, v in ov.items():
+        if k in ("telemetry", "agent") and isinstance(v, dict):
+            snap[k].update(v)
+        else:
+            snap[k] = v
+    return snap
 
 
 class FastPathTest(unittest.TestCase):
@@ -268,49 +346,7 @@ class FastPathTest(unittest.TestCase):
 
 
 class SchemaAndValidatorTest(unittest.TestCase):
-    def _base_snap(self, **ov) -> Dict[str, Any]:
-        snap: Dict[str, Any] = {
-            "connected": True,
-            "is_udp": True,
-            "fw_caps": AKEMAN_CAPS,
-            "uart_drive": True,
-            "cmd_throttle": 0,
-            "cmd_turn": 0,
-            "cmd_wheel_l": 0,
-            "cmd_wheel_r": 0,
-            "agent": {
-                "ok": True,
-                "owner": "pc",
-                "has_vision": True,
-                "has_detector": True,
-                "vision_mode": "detect",
-                "track_mode": "cascade",
-            },
-            "telemetry": {
-                "mode": proto.MODE_OFFBOARD,
-                "armed": True,
-                "failsafe": False,
-                "obstacle": False,
-                "imu_ok": True,
-                "yaw_deg": 0.0,
-                "has_ext": True,
-                "has_gimbal_yaw": True,
-                "flags2": proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN,
-                "pwm_l": 0,
-                "pwm_r": 0,
-                "pitch_deg": 65,
-                "gimbal_yaw_deg": 90,
-                "sonar_deg": 90,
-            },
-        }
-        for k, v in ov.items():
-            if k == "telemetry":
-                snap["telemetry"].update(v)
-            elif k == "agent":
-                snap["agent"].update(v)
-            else:
-                snap[k] = v
-        return snap
+    _base_snap = staticmethod(_make_snap)
 
     def test_schema_option_b_and_no_integer_bounds(self) -> None:
         self.assertEqual(OLLAMA_JSON_SCHEMA["required"], ["ok", "steps"])
@@ -318,103 +354,60 @@ class SchemaAndValidatorTest(unittest.TestCase):
         self.assertIn("reason", OLLAMA_JSON_SCHEMA["properties"])
         # 确保 GBNF 不包含 minimum/maximum 整数范围约束
         raw = json.dumps(OLLAMA_JSON_SCHEMA)
-        self.assertNotIn('"minimum"', raw)
-        self.assertNotIn('"maximum"', raw)
-        self.assertIn("严禁输出 track_mode", SYSTEM_PROMPT)
-        self.assertIn("原地转圈", SYSTEM_PROMPT)
-        self.assertIn("禁止用gimbal", SYSTEM_PROMPT)
-        self.assertIn("禁止用sonar", SYSTEM_PROMPT)
+        for bad_kw in ('"minimum"', '"maximum"'):
+            self.assertNotIn(bad_kw, raw)
+        for phrase in ("严禁输出 track_mode", "原地转圈", "禁止用gimbal", "禁止用sonar"):
+            self.assertIn(phrase, SYSTEM_PROMPT)
         lim = VoiceLimits()
-        self.assertEqual(lim.spot_turn, 45)
-        self.assertEqual(lim.u_turn_s, 2.0)
-        self.assertEqual(lim.spin_circle_s, 4.0)
+        self.assertEqual((lim.spot_turn, lim.u_turn_s, lim.spin_circle_s, lim.yaw_left_sign, lim.rotate_tol_deg, lim.rotate_loose_tol_deg), (45, 2.0, 4.0, -1, 3.0, 5.0))
         self.assertLessEqual(lim.spin_circle_s, lim.max_duration_s)
-        self.assertEqual(lim.yaw_left_sign, -1)
-        self.assertEqual(lim.rotate_tol_deg, 3.0)
-        self.assertEqual(lim.rotate_loose_tol_deg, 5.0)
-        self.assertIn("rotate", OLLAMA_JSON_SCHEMA["properties"]["steps"]["items"]["properties"]["op"]["enum"])
-        self.assertIn("left_deg", OLLAMA_JSON_SCHEMA["properties"]["steps"]["items"]["properties"])
-        self.assertIn("right_deg", OLLAMA_JSON_SCHEMA["properties"]["steps"]["items"]["properties"])
+        step_props = OLLAMA_JSON_SCHEMA["properties"]["steps"]["items"]["properties"]
+        self.assertIn("rotate", step_props["op"]["enum"])
+        self.assertIn("left_deg", step_props)
+        self.assertIn("right_deg", step_props)
 
     def test_indoor_hard_clamping_and_reverse_duration_cap(self) -> None:
-        val = SafetyValidator()
-        snap = self._base_snap()
-
-        ok, steps, err, clamped = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "drive", "throttle": 95, "turn": 100, "duration_s": 8.0}]),
-            snap,
-        )
-        self.assertTrue(ok, err)
-        self.assertTrue(clamped)
-        self.assertEqual(steps[0]["throttle"], 45)
-        self.assertEqual(steps[0]["turn"], 80)
-        self.assertEqual(steps[0]["duration_s"], 5.0)
-        self.assertIn("已限幅", format_steps_reply(steps, clamped=clamped))
-
-        # 倒车硬限幅：throttle >= -30 且 duration_s <= 2.0
-        ok, steps, err, clamped = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "drive", "throttle": -80, "turn": -100, "duration_s": 4.5}]),
-            snap,
-        )
-        self.assertTrue(ok, err)
-        self.assertTrue(clamped)
-        self.assertEqual(steps[0]["throttle"], -30)
-        self.assertEqual(steps[0]["turn"], -80)
-        self.assertEqual(steps[0]["duration_s"], 2.0)
+        val, snap = SafetyValidator(), self._base_snap()
+        for step, exp_thr, exp_trn, exp_dur, check_reply in (
+            ({"op": "drive", "throttle": 95, "turn": 100, "duration_s": 8.0}, 45, 80, 5.0, True),
+            ({"op": "drive", "throttle": -80, "turn": -100, "duration_s": 4.5}, -30, -80, 2.0, False),
+        ):
+            ok, steps, err, clamped = val.validate(_plan(step), snap)
+            self.assertTrue(ok, err)
+            self.assertTrue(clamped)
+            self.assertEqual((steps[0]["throttle"], steps[0]["turn"], steps[0]["duration_s"]), (exp_thr, exp_trn, exp_dur))
+            if check_reply:
+                self.assertIn("已限幅", format_steps_reply(steps, clamped=clamped))
 
         # 自定义上限覆盖
         val_custom = SafetyValidator(VoiceLimits(max_forward_throttle=35, max_reverse_throttle=20, max_turn=50))
-        ok, steps, _err, clamped = val_custom.validate(
-            VoicePlan(ok=True, steps=[{"op": "drive", "throttle": 40, "turn": -70, "duration_s": 1.0}]),
-            snap,
-        )
-        self.assertTrue(ok)
-        self.assertTrue(clamped)
+        ok, steps, _err, clamped = val_custom.validate(_plan({"op": "drive", "throttle": 40, "turn": -70, "duration_s": 1.0}), snap)
+        self.assertTrue(ok and clamped)
         self.assertEqual((steps[0]["throttle"], steps[0]["turn"]), (35, -50))
 
     def test_max_steps_and_total_drive_duration_rejected(self) -> None:
-        val = SafetyValidator()
-        snap = self._base_snap()
-
-        too_many = [{"op": "wait", "duration_s": 0.2}] * 6
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=too_many), snap)
-        self.assertFalse(ok)
-        self.assertIn("最多 5 步", err)
-
-        too_long = [{"op": "drive", "throttle": 25, "turn": 0, "duration_s": 4.0}] * 3
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=too_long), snap)
-        self.assertFalse(ok)
-        self.assertIn("累计移动时长", err)
+        val, snap = SafetyValidator(), self._base_snap()
+        for steps_in, kw in (
+            ([{"op": "wait", "duration_s": 0.2}] * 6, "最多 5 步"),
+            ([{"op": "drive", "throttle": 25, "turn": 0, "duration_s": 4.0}] * 3, "累计移动时长"),
+        ):
+            ok, _s, err, _c = val.validate(_plan(*steps_in), snap)
+            self.assertFalse(ok)
+            self.assertIn(kw, err)
 
     def test_gimbal_reverse_pitch_and_yaw_polarity_plus_clamping(self) -> None:
         val = SafetyValidator()
         snap = self._base_snap(telemetry={"pitch_deg": 70, "gimbal_yaw_deg": 100})
-
-        # 抬头 20° -> Pitch 减 20 = 50；左转 30° -> Yaw 减 30 = 70
-        ok, steps, err, clamped = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "up": 20, "left": 30}]),
-            snap,
-        )
-        self.assertTrue(ok, err)
-        self.assertFalse(clamped)
-        self.assertEqual(steps, [{"op": "gimbal", "pitch": 50, "yaw": 70}])
-
-        # 低头 15° -> Pitch 加 15 = 85；右转 25° -> Yaw 加 25 = 125
-        ok, steps, err, clamped = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "down": 15, "right": 25}]),
-            snap,
-        )
-        self.assertTrue(ok, err)
-        self.assertEqual(steps, [{"op": "gimbal", "pitch": 85, "yaw": 125}])
-
-        # 越界钳位 [15, 175] / [10, 170]
-        ok, steps, err, clamped = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "up": 200, "right": 200}]),
-            snap,
-        )
-        self.assertTrue(ok, err)
-        self.assertTrue(clamped)
-        self.assertEqual(steps, [{"op": "gimbal", "pitch": 15, "yaw": 170}])
+        for step, exp, exp_clamp in (
+            ({"op": "gimbal", "up": 20, "left": 30}, [{"op": "gimbal", "pitch": 50, "yaw": 70}], False),
+            ({"op": "gimbal", "down": 15, "right": 25}, [{"op": "gimbal", "pitch": 85, "yaw": 125}], None),
+            ({"op": "gimbal", "up": 200, "right": 200}, [{"op": "gimbal", "pitch": 15, "yaw": 170}], True),
+        ):
+            ok, steps, err, clamped = val.validate(_plan(step), snap)
+            self.assertTrue(ok, err)
+            if exp_clamp is not None:
+                self.assertEqual(clamped, exp_clamp)
+            self.assertEqual(steps, exp)
 
     def test_gimbal_default_center_by_car_type(self) -> None:
         self.assertEqual(default_gimbal_center(AKEMAN_CAPS), (65, 90))
@@ -422,30 +415,20 @@ class SchemaAndValidatorTest(unittest.TestCase):
         self.assertEqual(default_gimbal_center(None), (65, 90))
 
     def test_sonar_polarity_and_clamping(self) -> None:
-        val = SafetyValidator()
-        snap = self._base_snap()
-        # 180=正左, 0=正右；越界钳位到 [0, 180]
-        ok, steps, _e, clamped = val.validate(VoicePlan(ok=True, steps=[{"op": "sonar", "angle": 180}]), snap)
-        self.assertTrue(ok)
-        self.assertFalse(clamped)
-        self.assertEqual(steps, [{"op": "sonar", "angle": 180}])
-
-        ok, steps, _e, clamped = val.validate(VoicePlan(ok=True, steps=[{"op": "sonar", "angle": -20}]), snap)
-        self.assertTrue(ok)
-        self.assertTrue(clamped)
-        self.assertEqual(steps, [{"op": "sonar", "angle": 0}])
+        val, snap = SafetyValidator(), self._base_snap()
+        for ang, exp, exp_c in ((180, 180, False), (-20, 0, True)):
+            ok, steps, _e, clamped = val.validate(_plan({"op": "sonar", "angle": ang}), snap)
+            self.assertTrue(ok)
+            self.assertEqual(clamped, exp_c)
+            self.assertEqual(steps, [{"op": "sonar", "angle": exp}])
 
     def test_unarmed_policy_option_a(self) -> None:
         val = SafetyValidator()
         snap_rc = self._base_snap(uart_drive=False, telemetry={"mode": proto.MODE_RC, "armed": False})
-        plan = VoicePlan(ok=True, steps=[{"op": "drive", "throttle": 25, "turn": 0, "duration_s": 1.0}])
-
-        # 默认 auto_arm=False 拒绝执行
+        plan = _plan({"op": "drive", "throttle": 25, "turn": 0, "duration_s": 1.0})
         ok, _steps, err, _c = val.validate(plan, snap_rc, auto_arm=False)
         self.assertFalse(ok)
         self.assertIn("未武装", err)
-
-        # auto_arm=True 允许并标记 auto_arm=True
         ok, steps, err, _c = val.validate(plan, snap_rc, auto_arm=True)
         self.assertTrue(ok, err)
         self.assertTrue(steps[0].get("auto_arm"))
@@ -453,8 +436,6 @@ class SchemaAndValidatorTest(unittest.TestCase):
     def test_owner_vision_arbitration_option_a(self) -> None:
         val = SafetyValidator()
         snap_vis = self._base_snap(agent={"owner": "vision", "vision_mode": "track"})
-
-        # 直控命令全部拒绝
         for step in (
             {"op": "drive", "throttle": 25, "turn": 0, "duration_s": 1.0},
             {"op": "gimbal", "up": 15},
@@ -464,86 +445,50 @@ class SchemaAndValidatorTest(unittest.TestCase):
             {"op": "level", "level": 50},
             {"op": "mode", "chassis_mode": "rc"},
         ):
-            ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[step]), snap_vis)
+            ok, _s, err, _c = val.validate(_plan(step), snap_vis)
             self.assertFalse(ok, step)
             self.assertIn("别跟了", err)
-
-        # stop / disarm / vision 切换允许直接抢占
-        for step in (
-            {"op": "stop"},
-            {"op": "disarm"},
-            {"op": "vision", "vision_mode": "stream"},
-            {"op": "vision", "vision_mode": "detect"},
-        ):
-            ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[step]), snap_vis)
+        for step in ({"op": "stop"}, {"op": "disarm"}, {"op": "vision", "vision_mode": "stream"}, {"op": "vision", "vision_mode": "detect"}):
+            ok, _s, err, _c = val.validate(_plan(step), snap_vis)
             self.assertTrue(ok, f"{step}: {err}")
 
     def test_strip_unintended_track_mode_when_user_did_not_specify(self) -> None:
-        val = SafetyValidator()
-        snap = self._base_snap()
-        llm_plan = VoicePlan(ok=True, steps=[{"op": "vision", "vision_mode": "track", "track_mode": "gimbal"}])
-
-        # 未提及云台/级联/底盘 -> 必须剥离 track_mode
-        ok, steps, err, _c = val.validate(llm_plan, snap, raw_text="开启视觉追踪模式")
+        val, snap = SafetyValidator(), self._base_snap()
+        ok, steps, err, _c = val.validate(_plan({"op": "vision", "vision_mode": "track", "track_mode": "gimbal"}), snap, raw_text="开启视觉追踪模式")
         self.assertTrue(ok, err)
         self.assertEqual(steps, [{"op": "vision", "vision_mode": "track"}])
         self.assertNotIn("track_mode", steps[0])
 
-        # 复合句含“云台抬头”+“开启视觉追踪”时，也不得因“云台”二字误保留 track_mode
-        compound = VoicePlan(ok=True, steps=[
-            {"op": "gimbal", "up": 20},
-            {"op": "vision", "vision_mode": "track", "track_mode": "gimbal"},
-        ])
-        ok, steps, err, _c = val.validate(compound, snap, raw_text="云台抬头20度，然后开启视觉追踪")
+        ok, steps, err, _c = val.validate(
+            _plan({"op": "gimbal", "up": 20}, {"op": "vision", "vision_mode": "track", "track_mode": "gimbal"}),
+            snap, raw_text="云台抬头20度，然后开启视觉追踪",
+        )
         self.assertTrue(ok, err)
         self.assertEqual(steps[1], {"op": "vision", "vision_mode": "track"})
         self.assertNotIn("track_mode", steps[1])
 
-        # 明确提及“底盘追踪” -> 保留 track_mode
-        llm_chassis = VoicePlan(ok=True, steps=[{"op": "vision", "vision_mode": "track", "track_mode": "chassis"}])
-        ok, steps, err, _c = val.validate(llm_chassis, snap, raw_text="切换到底盘追踪")
+        ok, steps, err, _c = val.validate(_plan({"op": "vision", "vision_mode": "track", "track_mode": "chassis"}), snap, raw_text="切换到底盘追踪")
         self.assertTrue(ok, err)
         self.assertEqual(steps, [{"op": "vision", "vision_mode": "track", "track_mode": "chassis"}])
 
     def test_fw_caps_and_stationary_guard(self) -> None:
         val = SafetyValidator()
-        # arcade 无 CAP_STEER_SERVO
-        snap_arcade = self._base_snap(fw_caps=ARCADE_CAPS)
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[{"op": "steer", "strategy": "ak"}]), snap_arcade)
-        self.assertFalse(ok)
-        self.assertIn("无前轮转向舵机", err)
-
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[{"op": "center", "target": "steering"}]), snap_arcade)
-        self.assertFalse(ok)
-        self.assertIn("无前轮转向舵机", err)
-
-        # akeman 行进中禁切转向策略
-        snap_moving = self._base_snap(telemetry={"pwm_l": 30, "pwm_r": 30})
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[{"op": "steer", "strategy": "ar"}]), snap_moving)
-        self.assertFalse(ok)
-        self.assertIn("静止", err)
-
-        # 无云台时拒绝 gimbal
-        snap_no_gm = self._base_snap(fw_caps=AKEMAN_CAPS & ~proto.CAP_GIMBAL)
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[{"op": "gimbal", "up": 10}]), snap_no_gm)
-        self.assertFalse(ok)
-        self.assertIn("未装配二维云台", err)
+        for step, snap_ov, kw in (
+            ({"op": "steer", "strategy": "ak"}, {"fw_caps": ARCADE_CAPS}, "无前轮转向舵机"),
+            ({"op": "center", "target": "steering"}, {"fw_caps": ARCADE_CAPS}, "无前轮转向舵机"),
+            ({"op": "steer", "strategy": "ar"}, {"telemetry": {"pwm_l": 30, "pwm_r": 30}}, "静止"),
+            ({"op": "gimbal", "up": 10}, {"fw_caps": AKEMAN_CAPS & ~proto.CAP_GIMBAL}, "未装配二维云台"),
+        ):
+            ok, _s, err, _c = val.validate(_plan(step), self._base_snap(**snap_ov))
+            self.assertFalse(ok, (step, kw))
+            self.assertIn(kw, err)
 
     def test_peripheral_subject_guards_and_vision_mode_isolation(self) -> None:
-        val = SafetyValidator()
-        snap = self._base_snap()
-
-        # 1. 未提云台/镜头词时，硬拦截 LLM 误输出的 gimbal
+        val, snap = SafetyValidator(), self._base_snap()
         for text in ("原地转圈", "原地调头", "向前走两秒", "向右转"):
-            ok, _s, err, _c = val.validate(
-                VoicePlan(ok=True, steps=[{"op": "gimbal", "yaw": 120}]),
-                snap,
-                raw_text=text,
-            )
+            ok, _s, err, _c = val.validate(_plan({"op": "gimbal", "yaw": 120}), snap, raw_text=text)
             self.assertFalse(ok, text)
             self.assertIn("未指定云台，已拦截误动云台", err, text)
-
-        # 明确提云台/镜头/抬头/低头/俯仰时正常放行
         for text, step in (
             ("云台抬头20度", {"op": "gimbal", "up": 20}),
             ("镜头低头15度", {"op": "gimbal", "down": 15}),
@@ -552,166 +497,76 @@ class SchemaAndValidatorTest(unittest.TestCase):
             ("往下低一点", {"op": "gimbal", "down": 10}),
             ("俯仰角调到50度", {"op": "gimbal", "pitch": 50}),
         ):
-            ok, steps, err, _c = val.validate(VoicePlan(ok=True, steps=[step]), snap, raw_text=text)
+            ok, steps, err, _c = val.validate(_plan(step), snap, raw_text=text)
             self.assertTrue(ok, f"{text}: {err}")
             self.assertEqual(steps[0]["op"], "gimbal")
 
-        # 2. 未提声呐/超声词时，硬拦截 LLM 误输出的 sonar
         for text in ("原地调头", "原地转圈", "向前走两秒"):
-            ok, _s, err, _c = val.validate(
-                VoicePlan(ok=True, steps=[{"op": "sonar", "angle": 180}]),
-                snap,
-                raw_text=text,
-            )
+            ok, _s, err, _c = val.validate(_plan({"op": "sonar", "angle": 180}), snap, raw_text=text)
             self.assertFalse(ok, text)
             self.assertIn("未指定声呐，已拦截误动声呐", err, text)
-
-        # 明确提声呐/超声/雷达时正常放行
         for text in ("声呐看左边", "超声波转到右边", "雷达看正前"):
-            ok, steps, err, _c = val.validate(
-                VoicePlan(ok=True, steps=[{"op": "sonar", "angle": 180}]),
-                snap,
-                raw_text=text,
-            )
+            ok, steps, err, _c = val.validate(_plan({"op": "sonar", "angle": 180}), snap, raw_text=text)
             self.assertTrue(ok, f"{text}: {err}")
             self.assertEqual(steps, [{"op": "sonar", "angle": 180}])
 
-        # 3. 仅切换视觉模式时，剥离 LLM 误夹带的 mode:auto_line（即使当前处于 OwnerVision 追踪态也生效）
         snap_vis = self._base_snap(agent={"owner": "vision", "vision_mode": "track"})
         ok, steps, err, _c = val.validate(
-            VoicePlan(
-                ok=True,
-                steps=[
-                    {"op": "mode", "chassis_mode": "auto_line"},
-                    {"op": "vision", "vision_mode": "detect"},
-                ],
-            ),
-            snap_vis,
-            raw_text="请把模式切换成视觉检测",
+            _plan({"op": "mode", "chassis_mode": "auto_line"}, {"op": "vision", "vision_mode": "detect"}),
+            snap_vis, raw_text="请把模式切换成视觉检测",
         )
         self.assertTrue(ok, err)
         self.assertEqual(steps, [{"op": "vision", "vision_mode": "detect"}])
 
-        # 仅切视觉但 LLM 只吐出 mode（无 vision 步）-> 硬拒绝
-        ok, _s, err, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "mode", "chassis_mode": "auto_line"}]),
-            snap,
-            raw_text="请切到视觉检测",
-        )
+        ok, _s, err, _c = val.validate(_plan({"op": "mode", "chassis_mode": "auto_line"}), snap, raw_text="请切到视觉检测")
         self.assertFalse(ok)
         self.assertIn("拦截误改底盘模式", err)
 
-        # 原句明确同时提底盘模式与视觉模式 -> 两者均保留
         ok, steps, err, _c = val.validate(
-            VoicePlan(
-                ok=True,
-                steps=[
-                    {"op": "mode", "chassis_mode": "auto_line"},
-                    {"op": "vision", "vision_mode": "detect"},
-                ],
-            ),
-            snap,
-            raw_text="切自动循迹再开启视觉检测",
+            _plan({"op": "mode", "chassis_mode": "auto_line"}, {"op": "vision", "vision_mode": "detect"}),
+            snap, raw_text="切自动循迹再开启视觉检测",
         )
         self.assertTrue(ok, err)
-        self.assertEqual(len(steps), 2)
-        self.assertEqual(steps[0]["op"], "mode")
-        self.assertEqual(steps[1]["op"], "vision")
+        self.assertEqual([s["op"] for s in steps], ["mode", "vision"])
 
     def test_rotate_validation_clamping_imu_and_subject_guards(self) -> None:
-        val = SafetyValidator()
-        snap = self._base_snap()
-
-        # 1. 合法左/右定角旋转与 1..360 硬钳位（兼容 3B 模型多余的 0 值字段）
-        ok, steps, err, clamped = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "rotate", "left_deg": 10, "right_deg": 0}]),
-            snap,
-            raw_text="原地左转10度",
-        )
+        val, snap = SafetyValidator(), self._base_snap()
+        ok, steps, err, clamped = val.validate(_plan({"op": "rotate", "left_deg": 10, "right_deg": 0}), snap, raw_text="原地左转10度")
         self.assertTrue(ok, err)
         self.assertFalse(clamped)
         self.assertEqual(steps, [{"op": "rotate", "left_deg": 10}])
         self.assertEqual(format_steps_reply(steps), "原地左转10°")
 
-        ok, steps, err, clamped = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "rotate", "right_deg": 500}]),
-            snap,
-            raw_text="右转500度",
-        )
-        self.assertTrue(ok, err)
-        self.assertTrue(clamped)
+        ok, steps, err, clamped = val.validate(_plan({"op": "rotate", "right_deg": 500}), snap, raw_text="右转500度")
+        self.assertTrue(ok and clamped, err)
         self.assertEqual(steps, [{"op": "rotate", "right_deg": 360}])
         self.assertIn("已限幅", format_steps_reply(steps, clamped=clamped))
 
-        # 2. 非法数值：负数、零、同时给左右角 -> 拒绝
-        for bad in (
-            {"op": "rotate", "left_deg": -10},
-            {"op": "rotate", "right_deg": 0},
-            {"op": "rotate", "left_deg": 10, "right_deg": 20},
-            {"op": "rotate"},
-        ):
-            ok, _s, _err, _c = val.validate(VoicePlan(ok=True, steps=[bad]), snap)
-            self.assertFalse(ok, bad)
+        for bad in ({"op": "rotate", "left_deg": -10}, {"op": "rotate", "right_deg": 0}, {"op": "rotate", "left_deg": 10, "right_deg": 20}, {"op": "rotate"}):
+            self.assertFalse(val.validate(_plan(bad), snap)[0], bad)
 
-        # 3. 方向语义守卫：原句左转但模型写反 right_deg -> 拦截；反之亦然
-        ok, _s, err, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "rotate", "right_deg": 10}]),
-            snap,
-            raw_text="原地左转10度",
-        )
-        self.assertFalse(ok)
-        self.assertIn("拦截反向", err)
+        for step, raw_t in (({"op": "rotate", "right_deg": 10}, "原地左转10度"), ({"op": "rotate", "left_deg": 30}, "右转30度")):
+            ok, _s, err, _c = val.validate(_plan(step), snap, raw_text=raw_t)
+            self.assertFalse(ok)
+            self.assertIn("拦截反向", err)
 
-        ok, _s, err, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "rotate", "left_deg": 30}]),
-            snap,
-            raw_text="右转30度",
-        )
-        self.assertFalse(ok)
-        self.assertIn("拦截反向", err)
-
-        # 4. 主体词守卫双向保护：含云台/声呐词拦截底盘 rotate；不含外设词拦截舵机
         for text in ("云台左转30度", "镜头右转10度", "声呐左转45度", "云台抬头20度再左转30度"):
-            ok, _s, err, _c = val.validate(
-                VoicePlan(ok=True, steps=[{"op": "rotate", "left_deg": 30}]),
-                snap,
-                raw_text=text,
-            )
+            ok, _s, err, _c = val.validate(_plan({"op": "rotate", "left_deg": 30}), snap, raw_text=text)
             self.assertFalse(ok, text)
             self.assertIn("误触底盘旋转", err, text)
 
-        # 复合句含独立显式底盘旋转分句 -> 放行
-        ok, steps, err, _c = val.validate(
-            VoicePlan(
-                ok=True,
-                steps=[{"op": "gimbal", "up": 20}, {"op": "rotate", "left_deg": 90}],
-            ),
-            snap,
-            raw_text="云台抬头20度，然后原地左转90度",
-        )
+        ok, steps, err, _c = val.validate(_plan({"op": "gimbal", "up": 20}, {"op": "rotate", "left_deg": 90}), snap, raw_text="云台抬头20度，然后原地左转90度")
         self.assertTrue(ok, err)
         self.assertEqual(len(steps), 2)
         self.assertEqual(steps[1], {"op": "rotate", "left_deg": 90})
 
-        # 原句无云台/声呐词时拦截误动舵机
         for bad_step in ({"op": "gimbal", "left": 10}, {"op": "sonar", "angle": 150}):
-            ok, _s, _err, _c = val.validate(
-                VoicePlan(ok=True, steps=[bad_step]),
-                snap,
-                raw_text="原地左转10度",
-            )
-            self.assertFalse(ok, bad_step)
+            self.assertFalse(val.validate(_plan(bad_step), snap, raw_text="原地左转10度")[0], bad_step)
 
-        # 5. CAP_IMU=0 与 imu_ok=False 均硬拒绝
-        snap_no_imu = self._base_snap(fw_caps=AKEMAN_CAPS & ~proto.CAP_IMU)
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[{"op": "rotate", "left_deg": 10}]), snap_no_imu)
-        self.assertFalse(ok)
-        self.assertIn("CAP_IMU=0", err)
-
-        snap_bad_imu = self._base_snap(telemetry={"imu_ok": False})
-        ok, _s, err, _c = val.validate(VoicePlan(ok=True, steps=[{"op": "rotate", "left_deg": 10}]), snap_bad_imu)
-        self.assertFalse(ok)
-        self.assertIn("imu_ok=False", err)
+        for snap_ov, kw in (({"fw_caps": AKEMAN_CAPS & ~proto.CAP_IMU}, "CAP_IMU=0"), ({"telemetry": {"imu_ok": False}}, "imu_ok=False")):
+            ok, _s, err, _c = val.validate(_plan({"op": "rotate", "left_deg": 10}), self._base_snap(**snap_ov))
+            self.assertFalse(ok)
+            self.assertIn(kw, err)
 
 
 class OllamaPlannerTest(unittest.TestCase):
@@ -886,7 +741,8 @@ class DemoEndToEndTest(unittest.TestCase):
                 "开启视觉追踪": VoicePlan(ok=True, steps=[{"op": "vision", "vision_mode": "track", "track_mode": "gimbal"}]),
                 "云台低头10度": VoicePlan(ok=True, steps=[{"op": "gimbal", "down": 10}]),
             })
-            ctrl = VoiceController(gs, planner, auto_arm=False, slice_s=0.02)
+            vc = _VClock(on_advance=lambda dt: (demo.step(dt, emit_telemetry=True), gs._drain_serial()))
+            ctrl = VoiceController(gs, planner, auto_arm=False, slice_s=0.02, clock=vc.now, sleep=vc.sleep)
 
             # 1. 未武装时 auto_arm=False 应拒绝移动
             r_rej = ctrl.execute_text("往前走半秒")
@@ -1004,11 +860,13 @@ class DemoEndToEndTest(unittest.TestCase):
             # 2. 前方 200mm 障碍中止前进，但放行倒车脱困
             demo.set_obstacle_distance(200)
             self.assertTrue(_wait_cond(lambda: gs.snapshot()["telemetry"]["obstacle"]))
-            r_fwd = executor.execute_steps([{"op": "drive", "throttle": 25, "turn": 0, "duration_s": 0.5}])
+            vc_obs = _VClock(on_advance=lambda dt: (demo.step(dt, emit_telemetry=True), gs._drain_serial()))
+            ex_obs = StepExecutor(gs, slice_s=0.02, clock=vc_obs.now, sleep=vc_obs.sleep)
+            r_fwd = ex_obs.execute_steps([{"op": "drive", "throttle": 25, "turn": 0, "duration_s": 0.5}])
             self.assertFalse(r_fwd.ok)
             self.assertIn("前方遇障", r_fwd.reply)
 
-            r_rev = executor.execute_steps([{"op": "drive", "throttle": -25, "turn": 0, "duration_s": 0.2}])
+            r_rev = ex_obs.execute_steps([{"op": "drive", "throttle": -25, "turn": 0, "duration_s": 0.2}])
             self.assertTrue(r_rev.ok, r_rev.reply)
             self.assertEqual(gs.snapshot()["cmd_throttle"], 0)
         finally:
@@ -1021,7 +879,8 @@ class DemoEndToEndTest(unittest.TestCase):
                 "让小车小心往前蹭一下": VoicePlan(ok=True, steps=[{"op": "drive", "throttle": 25, "turn": 0, "duration_s": 0.2}]),
                 "云台转到50度": VoicePlan(ok=True, steps=[{"op": "gimbal", "pitch": 50, "yaw": 90}]),
             })
-            ctrl = VoiceController(gs, planner, auto_arm=True, slice_s=0.02)
+            vc = _VClock(on_advance=lambda dt: (_demo.step(dt, emit_telemetry=True), gs._drain_serial()))
+            ctrl = VoiceController(gs, planner, auto_arm=True, slice_s=0.02, clock=vc.now, sleep=vc.sleep)
 
             # 触发急停锁存 Failsafe
             self.assertTrue(ctrl.execute_text("急停").ok)
@@ -1357,12 +1216,12 @@ class ASRAndPhase4GuardrailsTest(unittest.TestCase):
             self.assertTrue(_wait_cond(lambda: gs.snapshot()["telemetry"]["sonar_deg"] == 180))
 
             # 3. ASR 后台转写期间调用 cancel_all()，过期转写结果必须被丢弃且不再执行
-            ctrl._asr = _FakeASR("声呐看左边", delay_s=0.15)
+            ctrl._asr = _FakeASR("声呐看左边", delay_s=0.03)
             calls_before = len(planner.calls)
             self.assertTrue(ctrl.start_ptt())
             self.assertTrue(ctrl.stop_ptt_and_submit())
             ctrl.cancel_all(reason="急停取消")
-            time.sleep(0.22)
+            time.sleep(0.05)
             self.assertEqual(len(planner.calls), calls_before)
             self.assertEqual(ctrl.status_snapshot()["state"], "cancelled")
         finally:
@@ -1449,8 +1308,10 @@ class _FakeRotateGS:
         stiction_turn: int = 0,
         coast_deg_per_100: float = 0.0,
         fixed_pulse_step_deg: float = 0.0,
+        clock=time.monotonic,
     ) -> None:
         self._lock = threading.Lock()
+        self._clock = clock
         self.yaw_deg = float(yaw_deg)
         self.yaw_left_sign = 1 if yaw_left_sign >= 0 else -1
         self.rate_dps_per_100 = float(rate_dps_per_100)
@@ -1471,7 +1332,7 @@ class _FakeRotateGS:
         self.cmd_turn = 0
         self.rx_count = 1
         self.telemetry_age_s: Optional[float] = 0.02
-        self._last_mono = time.monotonic()
+        self._last_mono = self._clock()
         self.drive_log: List[tuple[int, int]] = []
         self.logs: List[tuple[str, str]] = []
 
@@ -1481,7 +1342,7 @@ class _FakeRotateGS:
         return wrap180(v)
 
     def _integrate_locked(self) -> None:
-        now = time.monotonic()
+        now = self._clock()
         dt = max(0.0, now - self._last_mono)
         self._last_mono = now
         if self.auto_advance_rx:
@@ -1517,34 +1378,16 @@ class _FakeRotateGS:
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
             self._integrate_locked()
-            return {
-                "connected": self.connected,
-                "is_udp": False,
-                "agent": None,
-                "fw_caps": self.fw_caps,
-                "uart_drive": self.uart_drive,
-                "telemetry_rx_count": self.rx_count,
-                "telemetry_age_s": self.telemetry_age_s,
-                "cmd_throttle": self.cmd_throttle,
-                "cmd_turn": self.cmd_turn,
-                "telemetry": {
-                    "mode": self.mode,
-                    "armed": self.armed,
-                    "failsafe": self.failsafe,
+            return _make_snap(
+                connected=self.connected, is_udp=False, agent=None, fw_caps=self.fw_caps,
+                uart_drive=self.uart_drive, telemetry_rx_count=self.rx_count,
+                telemetry_age_s=self.telemetry_age_s, cmd_throttle=self.cmd_throttle, cmd_turn=self.cmd_turn,
+                telemetry={
+                    "mode": self.mode, "armed": self.armed, "failsafe": self.failsafe,
                     "failsafe_reason_name": "DISARMED" if self.failsafe else "NONE",
-                    "obstacle": False,
-                    "imu_ok": self.imu_ok,
-                    "yaw_deg": round(self.yaw_deg, 2),
-                    "has_ext": True,
-                    "has_gimbal_yaw": True,
-                    "flags2": proto.FLAG2_HAS_GIMBAL_YAW,
-                    "pwm_l": 0,
-                    "pwm_r": 0,
-                    "pitch_deg": 65,
-                    "gimbal_yaw_deg": 90,
-                    "sonar_deg": 90,
+                    "imu_ok": self.imu_ok, "yaw_deg": round(self.yaw_deg, 2),
                 },
-            }
+            )
 
     def log(self, level: str, msg: str) -> None:
         with self._lock:
@@ -1552,56 +1395,63 @@ class _FakeRotateGS:
 
 
 class ClosedLoopRotateTest(unittest.TestCase):
+    @staticmethod
+    def _mk_rot(gs_kw: Dict[str, Any], lim: Optional[VoiceLimits] = None, **ex_kw: Any):
+        vc = _VClock()
+        gs = _FakeRotateGS(clock=vc.now, **gs_kw)
+        ex = StepExecutor(gs, limits=lim, slice_s=0.015, clock=vc.now, sleep=vc.sleep, **ex_kw)
+        return gs, ex
+
+    @staticmethod
+    def _mk_vdemo(car: str = "akeman", **demo_kw: Any):
+        gs, vc = GroundStation(poll_interval_s=0.002), _VClock()
+        demo = DemoCarClient(car=car, clock=vc.now, auto_loop=False, **demo_kw)
+        gs.client = demo
+        gs.connect_serial(f"demo://{car}", 115200)
+        gs._drain_serial()
+
+        def _adv(dt: float) -> None:
+            demo.step(dt, emit_telemetry=True)
+            gs._drain_serial()
+            with gs._lock:
+                if gs.uart_drive:
+                    demo._last_link_mono = vc.now()
+
+        vc._on_advance = _adv
+        return gs, demo, vc
+
     def test_wrap180_boundaries_pm180_and_0_360(self) -> None:
-        self.assertAlmostEqual(wrap180(0.0), 0.0)
-        self.assertAlmostEqual(wrap180(10.0), 10.0)
-        self.assertAlmostEqual(wrap180(-10.0), -10.0)
-        self.assertAlmostEqual(wrap180(180.0), 180.0)
-        self.assertAlmostEqual(wrap180(-180.0), 180.0)
-        self.assertAlmostEqual(wrap180(360.0), 0.0)
-        self.assertAlmostEqual(wrap180(-360.0), 0.0)
-        self.assertAlmostEqual(wrap180(540.0), 180.0)
-        # ±180° 跨界
-        self.assertAlmostEqual(wrap180(-179.0 - 179.0), 2.0)
-        self.assertAlmostEqual(wrap180(179.0 - (-179.0)), -2.0)
-        # 0~360° 跨界
-        self.assertAlmostEqual(wrap180(1.0 - 359.0), 2.0)
-        self.assertAlmostEqual(wrap180(359.0 - 1.0), -2.0)
+        for val, exp in (
+            (0.0, 0.0), (10.0, 10.0), (-10.0, -10.0), (180.0, 180.0), (-180.0, 180.0),
+            (360.0, 0.0), (-360.0, 0.0), (540.0, 180.0),
+            (-179.0 - 179.0, 2.0), (179.0 - (-179.0), -2.0),
+            (1.0 - 359.0, 2.0), (359.0 - 1.0, -2.0),
+        ):
+            self.assertAlmostEqual(wrap180(val), exp)
 
     def test_pulse_trim_10deg_convergence_and_boundary_crossing(self) -> None:
         # 1. ±180° 边界起点 175° 左转 10° -> 应越过 +180° 收敛到 -175° ± 2° 且仅用短脉冲微调
-        gs = _FakeRotateGS(yaw_deg=175.0, yaw_left_sign=1, rate_dps_per_100=90.0, wrap_mode="pm180")
         lim = VoiceLimits(yaw_left_sign=1, rotate_tol_deg=2.0, rotate_pulse_min_turn=35, rotate_spot_turn=55, rotate_pulse_ms=100)
-        ex = StepExecutor(gs, limits=lim, slice_s=0.015, rotate_settle_s=0.04)
+        gs, ex = self._mk_rot(dict(yaw_deg=175.0, yaw_left_sign=1, rate_dps_per_100=90.0, wrap_mode="pm180"), lim, rotate_settle_s=0.04)
         res = ex.execute_steps([{"op": "rotate", "left_deg": 10}])
         self.assertTrue(res.ok, res.reply)
         self.assertLessEqual(abs(wrap180(gs.yaw_deg - (-175.0))), 2.0, f"yaw={gs.yaw_deg}")
         self.assertEqual(gs.cmd_turn, 0)
-        # 10° 必须走短脉冲（turn=-35 与 0 交替），绝不触发大误差连续档 55
         turns = [t for _thr, t in gs.drive_log]
         self.assertIn(-35, turns)
         self.assertIn(0, turns)
         self.assertNotIn(-55, turns)
 
         # 2. 0~360° 传感器起点 5° 右转 10° -> 越过 0°/360° 收敛到 355° ± 2°
-        gs360 = _FakeRotateGS(yaw_deg=5.0, yaw_left_sign=1, rate_dps_per_100=90.0, wrap_mode="0_360")
-        ex360 = StepExecutor(gs360, limits=lim, slice_s=0.015, rotate_settle_s=0.04)
+        gs360, ex360 = self._mk_rot(dict(yaw_deg=5.0, yaw_left_sign=1, rate_dps_per_100=90.0, wrap_mode="0_360"), lim, rotate_settle_s=0.04)
         res360 = ex360.execute_steps([{"op": "rotate", "right_deg": 10}])
         self.assertTrue(res360.ok, res360.reply)
         self.assertLessEqual(abs(wrap180(gs360.yaw_deg - 355.0)), 2.0, f"yaw={gs360.yaw_deg}")
         self.assertEqual(gs360.cmd_turn, 0)
 
     def test_pulse_trim_stiction_boost_convergence(self) -> None:
-        # 静摩擦死区：turn<45 完全推不动，起步 rotate_pulse_min_turn=35 需自动逐步加力突破死区并收敛
-        gs = _FakeRotateGS(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=70.0, stiction_turn=45)
-        lim = VoiceLimits(
-            yaw_left_sign=-1,
-            rotate_tol_deg=2.5,
-            rotate_pulse_min_turn=35,
-            rotate_spot_turn=45,
-            rotate_pulse_ms=100,
-        )
-        ex = StepExecutor(gs, limits=lim, slice_s=0.015, rotate_settle_s=0.03, rotate_no_progress_s=1.5)
+        lim = VoiceLimits(yaw_left_sign=-1, rotate_tol_deg=2.5, rotate_pulse_min_turn=35, rotate_spot_turn=45, rotate_pulse_ms=100)
+        gs, ex = self._mk_rot(dict(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=70.0, stiction_turn=45), lim, rotate_settle_s=0.03, rotate_no_progress_s=1.5)
         res = ex.execute_steps([{"op": "rotate", "right_deg": 10}])
         self.assertTrue(res.ok, res.reply)
         self.assertEqual(res.status, "done")
@@ -1615,36 +1465,19 @@ class ClosedLoopRotateTest(unittest.TestCase):
         self.assertTrue(any("[VOICE/rotate]" in m and "yaw " in m for _lv, m in gs.logs))
 
     def test_pulse_trim_overshoot_zero_crossing_damping_convergence(self) -> None:
-        # 1. 首拍大幅滑行过冲（超 ±5°）-> 锁死 turn 上限并缩小转向值温和回拉收敛，不陷入反复抖动
-        gs = _FakeRotateGS(
-            yaw_deg=0.0,
-            yaw_left_sign=-1,
-            rate_dps_per_100=120.0,
-            coast_deg_per_100=36.0,
-        )
-        lim = VoiceLimits(
-            yaw_left_sign=-1,
-            rotate_tol_deg=2.0,
-            rotate_loose_tol_deg=5.0,
-            rotate_pulse_min_turn=35,
-            rotate_spot_turn=45,
-            rotate_pulse_ms=110,
-        )
-        ex = StepExecutor(gs, limits=lim, slice_s=0.015, rotate_settle_s=0.03, rotate_no_progress_s=1.5)
+        lim = VoiceLimits(yaw_left_sign=-1, rotate_tol_deg=2.0, rotate_loose_tol_deg=5.0, rotate_pulse_min_turn=35, rotate_spot_turn=45, rotate_pulse_ms=110)
+        gs, ex = self._mk_rot(dict(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=120.0, coast_deg_per_100=36.0), lim, rotate_settle_s=0.03, rotate_no_progress_s=1.5)
         res = ex.execute_steps([{"op": "rotate", "right_deg": 10}])
         self.assertTrue(res.ok, res.reply)
         self.assertEqual(res.status, "done")
         self.assertLessEqual(abs(wrap180(gs.yaw_deg - 10.0)), 5.0, f"yaw={gs.yaw_deg}")
         self.assertEqual(gs.cmd_turn, 0)
         nonzero_turns = [t for _thr, t in gs.drive_log if t != 0]
-        # 发生过零反转（正负 turn 交替）且后续 turn 幅值被阻尼缩小
         self.assertTrue(any(t > 0 for t in nonzero_turns) and any(t < 0 for t in nonzero_turns), f"turns={nonzero_turns}")
         self.assertLess(min(abs(t) for t in nonzero_turns), 35, f"过零后应缩小 turn 阻尼: {nonzero_turns}")
 
-        # 2. 单拍过零即落入宽松容差(±5°)内 -> 立刻收口返回 [OK] 且绝不反打引发左右抖动
-        gs_damp = _FakeRotateGS(yaw_deg=0.0, yaw_left_sign=-1, fixed_pulse_step_deg=8.0)
         lim_damp = VoiceLimits(yaw_left_sign=-1, rotate_tol_deg=1.5, rotate_loose_tol_deg=5.0, rotate_pulse_min_turn=35, rotate_pulse_ms=60)
-        ex_damp = StepExecutor(gs_damp, limits=lim_damp, slice_s=0.015, rotate_settle_s=0.03, rotate_max_pulses=10)
+        gs_damp, ex_damp = self._mk_rot(dict(yaw_deg=0.0, yaw_left_sign=-1, fixed_pulse_step_deg=8.0), lim_damp, rotate_settle_s=0.03, rotate_max_pulses=10)
         res_damp = ex_damp.execute_steps([{"op": "rotate", "right_deg": 4}])
         self.assertTrue(res_damp.ok, res_damp.reply)
         self.assertEqual(res_damp.status, "done")
@@ -1655,41 +1488,27 @@ class ClosedLoopRotateTest(unittest.TestCase):
         self.assertEqual(len(damp_turns), 1, f"过零已落入±5°不应再反打抖动: {damp_turns}")
 
     def test_pulse_trim_unconverged_distinguishes_underturn_oscillation_and_loose_ok(self) -> None:
-        # 1. 欠转/推进不足：从未过零且残差仍 > loose_tol(5°) -> ABORTED，文案明确区分“未收敛/欠转”且含轨迹诊断
-        gs_under = _FakeRotateGS(yaw_deg=-60.0, yaw_left_sign=-1, fixed_pulse_step_deg=1.5)
         lim = VoiceLimits(yaw_left_sign=-1, rotate_tol_deg=2.0, rotate_loose_tol_deg=5.0, rotate_pulse_min_turn=35, rotate_pulse_ms=60)
-        ex_under = StepExecutor(gs_under, limits=lim, slice_s=0.015, rotate_settle_s=0.03, rotate_max_pulses=4, rotate_no_progress_s=2.0)
+        gs_under, ex_under = self._mk_rot(dict(yaw_deg=-60.0, yaw_left_sign=-1, fixed_pulse_step_deg=1.5), lim, rotate_settle_s=0.03, rotate_max_pulses=4, rotate_no_progress_s=2.0)
         r_under = ex_under.execute_steps([{"op": "rotate", "right_deg": 15}])
         self.assertFalse(r_under.ok)
         self.assertEqual(r_under.status, "aborted")
-        self.assertIn("未收敛/欠转", r_under.reply)
-        self.assertIn("推进不足", r_under.reply)
-        self.assertIn("未过零", r_under.reply)
+        for kw in ("未收敛/欠转", "推进不足", "未过零", "yaw -60.0°→", "参数(", "末4拍["):
+            self.assertIn(kw, r_under.reply)
         self.assertNotIn("过零震荡", r_under.reply)
-        self.assertIn("yaw -60.0°→", r_under.reply)
-        self.assertIn("参数(", r_under.reply)
-        self.assertIn("末4拍[", r_under.reply)
         self.assertEqual(gs_under.cmd_turn, 0)
 
-        # 2. 过零震荡：连续两次过零且残差仍 > loose_tol(5°) -> 提前止振 ABORTED（绝不连抖 10 拍），含轨迹诊断
-        gs_osc = _FakeRotateGS(yaw_deg=0.0, yaw_left_sign=-1, fixed_pulse_step_deg=14.0)
-        ex_osc = StepExecutor(gs_osc, limits=lim, slice_s=0.015, rotate_settle_s=0.03, rotate_max_pulses=10, rotate_no_progress_s=2.0)
+        gs_osc, ex_osc = self._mk_rot(dict(yaw_deg=0.0, yaw_left_sign=-1, fixed_pulse_step_deg=14.0), lim, rotate_settle_s=0.03, rotate_max_pulses=10, rotate_no_progress_s=2.0)
         r_osc = ex_osc.execute_steps([{"op": "rotate", "right_deg": 7}])
         self.assertFalse(r_osc.ok)
         self.assertEqual(r_osc.status, "aborted")
-        self.assertIn("过零震荡", r_osc.reply)
-        self.assertIn("提前止振", r_osc.reply)
+        for kw in ("过零震荡", "提前止振", "yaw +0.0°→", "参数(", "末2拍["):
+            self.assertIn(kw, r_osc.reply)
         self.assertNotIn("欠转", r_osc.reply)
-        self.assertIn("yaw +0.0°→", r_osc.reply)
-        self.assertIn("参数(", r_osc.reply)
-        self.assertIn("末2拍[", r_osc.reply)
         self.assertEqual(gs_osc.cmd_turn, 0)
-        osc_turns = [t for _thr, t in gs_osc.drive_log if t != 0]
-        self.assertEqual(len(osc_turns), 2, f"连续两次过零应立刻止振，不应连抖: {osc_turns}")
+        self.assertEqual(len([t for _thr, t in gs_osc.drive_log if t != 0]), 2)
 
-        # 3. 达最大拍数但终态残差在 ±5° 内 -> 友好返回 [OK] 带实测残差，而非误报 [ABORTED]
-        gs_ok = _FakeRotateGS(yaw_deg=-35.0, yaw_left_sign=-1, fixed_pulse_step_deg=1.5)
-        ex_ok = StepExecutor(gs_ok, limits=lim, slice_s=0.015, rotate_settle_s=0.03, rotate_max_pulses=4, rotate_no_progress_s=2.0)
+        gs_ok, ex_ok = self._mk_rot(dict(yaw_deg=-35.0, yaw_left_sign=-1, fixed_pulse_step_deg=1.5), lim, rotate_settle_s=0.03, rotate_max_pulses=4, rotate_no_progress_s=2.0)
         r_ok = ex_ok.execute_steps([{"op": "rotate", "right_deg": 10}])
         self.assertTrue(r_ok.ok, r_ok.reply)
         self.assertEqual(r_ok.status, "done")
@@ -1700,17 +1519,19 @@ class ClosedLoopRotateTest(unittest.TestCase):
 
     def test_rotate_stm32_slew_limit_no_left_right_oscillation(self) -> None:
         # 复现实车 akeman 固件物理特性：50ms 编码器速度环 + SlewLimit=25 + SetDrive(0,0) 清零 + 10Hz 遥测 + 静摩擦死区(<=25% PWM 不动)
+        vc = _VClock()
+
         class _STM32AkemanPlant(_FakeRotateGS):
             def __init__(self) -> None:
-                super().__init__(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=180.0)
+                super().__init__(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=180.0, clock=vc.now)
                 self._pwm = 0.0
-                self._next_enc = time.monotonic() + 0.05
-                self._next_tel = time.monotonic()
+                self._next_enc = self._clock() + 0.05
+                self._next_tel = self._clock()
                 self._pub_yaw = 0.0
                 self._pub_rx = 1
 
             def _step_plant_locked(self) -> None:
-                now = time.monotonic()
+                now = self._clock()
                 dt = max(0.0, now - self._last_mono)
                 self._last_mono = now
                 if self.cmd_turn == 0:
@@ -1749,38 +1570,15 @@ class ClosedLoopRotateTest(unittest.TestCase):
                 with self._lock:
                     self._step_plant_locked()
                     self.rx_count = self._pub_rx
-                    snap = {
-                        "connected": self.connected,
-                        "is_udp": False,
-                        "agent": None,
-                        "fw_caps": self.fw_caps,
-                        "uart_drive": self.uart_drive,
-                        "telemetry_rx_count": self._pub_rx,
-                        "telemetry_age_s": 0.02,
-                        "cmd_throttle": self.cmd_throttle,
-                        "cmd_turn": self.cmd_turn,
-                        "telemetry": {
-                            "mode": self.mode,
-                            "armed": self.armed,
-                            "failsafe": self.failsafe,
-                            "failsafe_reason_name": "NONE",
-                            "obstacle": False,
-                            "imu_ok": True,
-                            "yaw_deg": round(self._pub_yaw, 2),
-                            "has_ext": True,
-                            "has_gimbal_yaw": True,
-                            "flags2": proto.FLAG2_HAS_GIMBAL_YAW,
-                            "pwm_l": 0,
-                            "pwm_r": 0,
-                            "pitch_deg": 65,
-                            "gimbal_yaw_deg": 90,
-                            "sonar_deg": 90,
-                        },
-                    }
-                    return snap
+                    return _make_snap(
+                        connected=self.connected, is_udp=False, agent=None, fw_caps=self.fw_caps,
+                        uart_drive=self.uart_drive, telemetry_rx_count=self._pub_rx,
+                        telemetry_age_s=0.02, cmd_throttle=self.cmd_throttle, cmd_turn=self.cmd_turn,
+                        telemetry={"mode": self.mode, "armed": self.armed, "failsafe": self.failsafe, "yaw_deg": round(self._pub_yaw, 2)},
+                    )
 
         gs = _STM32AkemanPlant()
-        ex = StepExecutor(gs, limits=VoiceLimits(), slice_s=0.02, rotate_settle_s=0.10, rotate_no_progress_s=2.0)
+        ex = StepExecutor(gs, limits=VoiceLimits(), slice_s=0.02, rotate_settle_s=0.10, rotate_no_progress_s=2.0, clock=vc.now, sleep=vc.sleep)
         res = ex.execute_steps([{"op": "rotate", "right_deg": 30}])
         self.assertTrue(res.ok, res.reply)
         self.assertLessEqual(abs(wrap180(gs.yaw_deg - 30.0)), 5.0, f"yaw={gs.yaw_deg}, reply={res.reply}")
@@ -1791,137 +1589,96 @@ class ClosedLoopRotateTest(unittest.TestCase):
         self.assertEqual(gs.cmd_turn, 0)
 
     def test_yaw_left_sign_positive_negative_and_mismatch_abort(self) -> None:
-        # 1. yaw_left_sign=-1（左转 yaw 递减，右转 yaw 递增）正常收敛
-        gs_neg = _FakeRotateGS(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=120.0)
         lim_neg = VoiceLimits(yaw_left_sign=-1, rotate_tol_deg=2.0, rotate_pulse_min_turn=35, rotate_spot_turn=45, rotate_pulse_ms=90)
-        ex_neg = StepExecutor(gs_neg, limits=lim_neg, slice_s=0.015, rotate_settle_s=0.04)
-        r_l = ex_neg.execute_steps([{"op": "rotate", "left_deg": 10}])
-        self.assertTrue(r_l.ok, r_l.reply)
-        self.assertLessEqual(abs(wrap180(gs_neg.yaw_deg - (-10.0))), 2.0, f"yaw={gs_neg.yaw_deg}")
-
-        r_r = ex_neg.execute_steps([{"op": "rotate", "right_deg": 30}])
-        self.assertTrue(r_r.ok, r_r.reply)
-        self.assertLessEqual(abs(wrap180(gs_neg.yaw_deg - 20.0)), 2.0, f"yaw={gs_neg.yaw_deg}")
+        gs_neg, ex_neg = self._mk_rot(dict(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=120.0), lim_neg, rotate_settle_s=0.04)
+        for step, target in (({"op": "rotate", "left_deg": 10}, -10.0), ({"op": "rotate", "right_deg": 30}, 20.0)):
+            r = ex_neg.execute_steps([step])
+            self.assertTrue(r.ok, r.reply)
+            self.assertLessEqual(abs(wrap180(gs_neg.yaw_deg - target)), 2.0, f"yaw={gs_neg.yaw_deg}")
         self.assertEqual(gs_neg.cmd_turn, 0)
 
-        # 2. 极性配反（车体 -1 但配置 +1）立即触发反向护栏中止并归零
-        gs_flip = _FakeRotateGS(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=180.0)
-        ex_flip = StepExecutor(gs_flip, limits=VoiceLimits(yaw_left_sign=1), slice_s=0.015, rotate_settle_s=0.03)
+        gs_flip, ex_flip = self._mk_rot(dict(yaw_deg=0.0, yaw_left_sign=-1, rate_dps_per_100=180.0), VoiceLimits(yaw_left_sign=1), rotate_settle_s=0.03)
         r_flip = ex_flip.execute_steps([{"op": "rotate", "left_deg": 30}])
         self.assertFalse(r_flip.ok)
         self.assertEqual(r_flip.status, "aborted")
         self.assertIn("--yaw-left-sign", r_flip.reply)
         self.assertEqual(gs_flip.cmd_turn, 0)
 
-        # 3. CLI 参数默认 --yaw-left-sign=-1，且支持显式覆盖 +1
-        args_def = voice_cli.build_parser().parse_args(["--dry-run"])
-        self.assertEqual(args_def.yaw_left_sign, -1)
-        args_pos = voice_cli.build_parser().parse_args(["--dry-run", "--yaw-left-sign", "1"])
-        self.assertEqual(args_pos.yaw_left_sign, 1)
+        self.assertEqual(voice_cli.build_parser().parse_args(["--dry-run"]).yaw_left_sign, -1)
+        self.assertEqual(voice_cli.build_parser().parse_args(["--dry-run", "--yaw-left-sign", "1"]).yaw_left_sign, 1)
 
     def test_rotate_guardrails_no_progress_timeout_stale_imu_cancel_and_failsafe(self) -> None:
-        # 1. 卡轮/死区无进展 -> 中止并归零
-        gs_stuck = _FakeRotateGS(yaw_deg=0.0, stuck=True)
-        ex_stuck = StepExecutor(gs_stuck, slice_s=0.015, rotate_no_progress_s=0.2, rotate_settle_s=0.04)
-        r_stuck = ex_stuck.execute_steps([{"op": "rotate", "left_deg": 10}])
-        self.assertFalse(r_stuck.ok)
-        self.assertEqual(r_stuck.status, "aborted")
-        self.assertIn("无进展", r_stuck.reply)
-        self.assertEqual(gs_stuck.cmd_turn, 0)
+        # 1~3. 卡轮无进展 / 硬超时 / 遥测断流
+        for gs_kw, ex_kw, deg, kw in (
+            (dict(yaw_deg=0.0, stuck=True), dict(rotate_no_progress_s=0.2, rotate_settle_s=0.04), 10, "无进展"),
+            (dict(yaw_deg=0.0, rate_dps_per_100=40.0), dict(rotate_timeout_s=0.18, rotate_no_progress_s=2.0), 90, "超时"),
+            (dict(yaw_deg=0.0, auto_advance_rx=False), dict(rotate_stale_s=0.12, rotate_no_progress_s=2.0), 30, "遥测断流"),
+        ):
+            g, ex = self._mk_rot(gs_kw, **ex_kw)
+            r = ex.execute_steps([{"op": "rotate", "left_deg": deg}])
+            self.assertFalse(r.ok)
+            self.assertEqual(r.status, "aborted")
+            self.assertIn(kw, r.reply)
+            self.assertEqual(g.cmd_turn, 0)
 
-        # 2. 硬超时 -> 中止并归零（缓慢转动避免先触发无进展）
-        gs_slow = _FakeRotateGS(yaw_deg=0.0, rate_dps_per_100=40.0)
-        ex_to = StepExecutor(gs_slow, slice_s=0.015, rotate_timeout_s=0.18, rotate_no_progress_s=2.0)
-        r_to = ex_to.execute_steps([{"op": "rotate", "left_deg": 90}])
-        self.assertFalse(r_to.ok)
-        self.assertEqual(r_to.status, "aborted")
-        self.assertIn("超时", r_to.reply)
-        self.assertEqual(gs_slow.cmd_turn, 0)
+        # 4. IMU 不可用（CAP_IMU=0 / imu_ok=False）
+        for g_kw, kw in ((dict(fw_caps=AKEMAN_CAPS & ~proto.CAP_IMU), "CAP_IMU=0"), (dict(imu_ok=False), "imu_ok=False")):
+            r = StepExecutor(_FakeRotateGS(**g_kw), slice_s=0.015).execute_steps([{"op": "rotate", "left_deg": 10}])
+            self.assertFalse(r.ok)
+            self.assertIn(kw, r.reply)
 
-        # 3. 遥测断流（rx_count 停滞）-> 中止并归零
-        gs_stale = _FakeRotateGS(yaw_deg=0.0, auto_advance_rx=False)
-        ex_stale = StepExecutor(gs_stale, slice_s=0.015, rotate_stale_s=0.12, rotate_no_progress_s=2.0)
-        r_stale = ex_stale.execute_steps([{"op": "rotate", "left_deg": 30}])
-        self.assertFalse(r_stale.ok)
-        self.assertEqual(r_stale.status, "aborted")
-        self.assertIn("遥测断流", r_stale.reply)
-        self.assertEqual(gs_stale.cmd_turn, 0)
-
-        # 4. IMU 不可用（CAP_IMU=0 / imu_ok=False）-> 拒绝并归零
-        gs_no_cap = _FakeRotateGS(fw_caps=AKEMAN_CAPS & ~proto.CAP_IMU)
-        r_nc = StepExecutor(gs_no_cap, slice_s=0.015).execute_steps([{"op": "rotate", "left_deg": 10}])
-        self.assertFalse(r_nc.ok)
-        self.assertIn("CAP_IMU=0", r_nc.reply)
-
-        gs_bad_imu = _FakeRotateGS(imu_ok=False)
-        r_bi = StepExecutor(gs_bad_imu, slice_s=0.015).execute_steps([{"op": "rotate", "left_deg": 10}])
-        self.assertFalse(r_bi.ok)
-        self.assertIn("imu_ok=False", r_bi.reply)
-
-        # 5. 执行中 cancel_all() (exec_gen/Space) 立即归零打断
-        gs_can = _FakeRotateGS(yaw_deg=0.0, rate_dps_per_100=30.0)
-        ex_can = StepExecutor(gs_can, slice_s=0.015, rotate_no_progress_s=2.0)
-        holder: List[Any] = []
-        th = threading.Thread(
-            target=lambda: holder.append(ex_can.execute_steps([{"op": "rotate", "right_deg": 180}])),
-            daemon=True,
-        )
-        th.start()
-        self.assertTrue(_wait_cond(lambda: ex_can.running and gs_can.cmd_turn != 0))
-        ex_can.cancel_all()
-        th.join(timeout=0.5)
-        self.assertFalse(th.is_alive())
-        self.assertEqual(holder[0].status, "cancelled")
-        self.assertEqual(gs_can.cmd_turn, 0)
-
-        # 6. 执行中触发 failsafe 立即中止并归零
-        gs_fs = _FakeRotateGS(yaw_deg=0.0, rate_dps_per_100=30.0)
-        ex_fs = StepExecutor(gs_fs, slice_s=0.015, rotate_no_progress_s=2.0)
-        holder_fs: List[Any] = []
-        th_fs = threading.Thread(
-            target=lambda: holder_fs.append(ex_fs.execute_steps([{"op": "rotate", "right_deg": 180}])),
-            daemon=True,
-        )
-        th_fs.start()
-        self.assertTrue(_wait_cond(lambda: ex_fs.running and gs_fs.cmd_turn != 0))
-        gs_fs.failsafe = True
-        th_fs.join(timeout=0.5)
-        self.assertFalse(th_fs.is_alive())
-        self.assertEqual(holder_fs[0].status, "aborted")
-        self.assertIn("故障保护", holder_fs[0].reply)
-        self.assertEqual(gs_fs.cmd_turn, 0)
+        # 5~6. 执行中 cancel_all() 与 failsafe 均立即归零中止
+        for trigger, exp_status, exp_kw in (
+            ("cancel", "cancelled", None),
+            ("failsafe", "aborted", "故障保护"),
+        ):
+            g = _FakeRotateGS(yaw_deg=0.0, rate_dps_per_100=30.0)
+            ex = StepExecutor(g, slice_s=0.015, rotate_no_progress_s=2.0)
+            holder: List[Any] = []
+            th = threading.Thread(target=lambda: holder.append(ex.execute_steps([{"op": "rotate", "right_deg": 180}])), daemon=True)
+            th.start()
+            self.assertTrue(_wait_cond(lambda: ex.running and g.cmd_turn != 0))
+            if trigger == "cancel":
+                ex.cancel_all()
+            else:
+                g.failsafe = True
+            th.join(timeout=0.5)
+            self.assertFalse(th.is_alive())
+            self.assertEqual(holder[0].status, exp_status)
+            if exp_kw:
+                self.assertIn(exp_kw, holder[0].reply)
+            self.assertEqual(g.cmd_turn, 0)
 
     def test_demo_car_client_closed_loop_rotate_end_to_end(self) -> None:
-        gs, demo = _make_demo_gs("akeman", with_vision=True)
+        gs, demo, vc = self._mk_vdemo("akeman", with_vision=True)
         try:
             self.assertEqual(demo.yaw_left_sign, -1)
             planner = _StubPlanner({})
             lim = VoiceLimits(rotate_tol_deg=2.0, rotate_pulse_min_turn=35, rotate_spot_turn=45, rotate_pulse_ms=110)
             self.assertEqual(lim.yaw_left_sign, -1)
-            ctrl = VoiceController(gs, planner, limits=lim, auto_arm=True, slice_s=0.02)
+            ctrl = VoiceController(gs, planner, limits=lim, auto_arm=True, slice_s=0.02, clock=vc.now, sleep=vc.sleep)
 
-            # 1. 默认 yaw_left_sign=-1：“原地左转10度” 0ms Fast-Path -> 短脉冲微调收敛到 -10° ± 2.5°
             r10 = ctrl.execute_text("原地左转10度")
             self.assertTrue(r10.ok, r10.reply)
             self.assertEqual(r10.source, "fastpath")
             self.assertEqual(len(planner.calls), 0)
-            self.assertTrue(_wait_cond(lambda: gs.snapshot()["cmd_turn"] == 0))
-            yaw1 = gs.snapshot()["telemetry"]["yaw_deg"]
-            self.assertLessEqual(abs(wrap180(yaw1 - (-10.0))), 2.5, f"yaw1={yaw1}")
+            gs._drain_serial()
+            self.assertEqual(gs.snapshot()["cmd_turn"], 0)
+            self.assertLessEqual(abs(wrap180(gs.snapshot()["telemetry"]["yaw_deg"] - (-10.0))), 2.5)
 
-            # 2. 注入靠近 ±180° 边界起点 -172°，执行“左转30度” -> 跨 ±180° 收敛到 +158° ± 2.5°
             demo.set_imu_state(yaw_deg=-172.0)
-            self.assertTrue(_wait_cond(lambda: abs(gs.snapshot()["telemetry"]["yaw_deg"] - (-172.0)) < 0.5))
+            gs._drain_serial()
+            self.assertLess(abs(gs.snapshot()["telemetry"]["yaw_deg"] - (-172.0)), 0.5)
             r30 = ctrl.execute_text("左转30度")
             self.assertTrue(r30.ok, r30.reply)
             self.assertEqual(r30.source, "fastpath")
-            yaw2 = gs.snapshot()["telemetry"]["yaw_deg"]
-            self.assertLessEqual(abs(wrap180(yaw2 - 158.0)), 2.5, f"yaw2={yaw2}")
+            gs._drain_serial()
+            self.assertLessEqual(abs(wrap180(gs.snapshot()["telemetry"]["yaw_deg"] - 158.0)), 2.5)
             self.assertEqual(gs.snapshot()["cmd_turn"], 0)
 
-            # 3. 注入 imu_ok=False -> 定角旋转被硬拒绝
             demo.set_imu_state(ok=False)
-            self.assertTrue(_wait_cond(lambda: not gs.snapshot()["telemetry"]["imu_ok"]))
+            gs._drain_serial()
+            self.assertFalse(gs.snapshot()["telemetry"]["imu_ok"])
             r_no_imu = ctrl.execute_text("右转30度")
             self.assertFalse(r_no_imu.ok)
             self.assertEqual(r_no_imu.status, "rejected")
@@ -1929,19 +1686,15 @@ class ClosedLoopRotateTest(unittest.TestCase):
         finally:
             gs.close()
 
-        # 4. 显式覆盖 yaw_left_sign=+1（左转 yaw 递增）全链路收敛
-        gs_pos = GroundStation()
-        demo_pos = DemoCarClient(car="akeman", with_vision=False, yaw_left_sign=1)
-        gs_pos.client = demo_pos
-        gs_pos.connect_serial("demo://akeman", 115200)
+        gs_pos, _demo_pos, vc_pos = self._mk_vdemo("akeman", with_vision=False, yaw_left_sign=1)
         try:
-            self.assertTrue(_wait_cond(lambda: gs_pos.snapshot()["telemetry_rx_count"] > 0))
+            self.assertGreater(gs_pos.snapshot()["telemetry_rx_count"], 0)
             lim_pos = VoiceLimits(yaw_left_sign=1, rotate_tol_deg=2.0, rotate_pulse_min_turn=35, rotate_spot_turn=45, rotate_pulse_ms=110)
-            ctrl_pos = VoiceController(gs_pos, _StubPlanner({}), limits=lim_pos, auto_arm=True, slice_s=0.02)
+            ctrl_pos = VoiceController(gs_pos, _StubPlanner({}), limits=lim_pos, auto_arm=True, slice_s=0.02, clock=vc_pos.now, sleep=vc_pos.sleep)
             r_pos = ctrl_pos.execute_text("原地左转10度")
             self.assertTrue(r_pos.ok, r_pos.reply)
-            yaw_pos = gs_pos.snapshot()["telemetry"]["yaw_deg"]
-            self.assertLessEqual(abs(wrap180(yaw_pos - 10.0)), 2.5, f"yaw_pos={yaw_pos}")
+            gs_pos._drain_serial()
+            self.assertLessEqual(abs(wrap180(gs_pos.snapshot()["telemetry"]["yaw_deg"] - 10.0)), 2.5)
         finally:
             gs_pos.close()
 
@@ -1949,156 +1702,67 @@ class ClosedLoopRotateTest(unittest.TestCase):
 class Phase1V2ArchitectureTest(unittest.TestCase):
     """V2 Phase 1 专项单测：归一化、分句槽位、前置门控、统一主体守卫、决策 1-B/2-B/5-A 与离线预演。"""
 
-    def _base_snap(self, **ov) -> Dict[str, Any]:
-        snap: Dict[str, Any] = {
-            "connected": True,
-            "is_udp": True,
-            "fw_caps": AKEMAN_CAPS,
-            "uart_drive": True,
-            "level": 40,
-            "sonar_angle": 90,
-            "agent": {
-                "ok": True,
-                "owner": "pc",
-                "has_vision": True,
-                "has_detector": True,
-                "vision_mode": "detect",
-                "track_mode": "cascade",
-            },
-            "telemetry": {
-                "mode": proto.MODE_OFFBOARD,
-                "armed": True,
-                "failsafe": False,
-                "obstacle": False,
-                "imu_ok": True,
-                "yaw_deg": 0.0,
-                "has_ext": True,
-                "has_gimbal_yaw": True,
-                "flags2": proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN,
-                "pwm_l": 0,
-                "pwm_r": 0,
-                "pitch_deg": 65,
-                "gimbal_yaw_deg": 90,
-                "sonar_deg": 90,
-            },
-        }
-        for k, v in ov.items():
-            if k == "telemetry":
-                snap["telemetry"].update(v)
-            elif k == "agent":
-                snap["agent"].update(v)
-            else:
-                snap[k] = v
-        return snap
+    _base_snap = staticmethod(_make_snap)
 
     def test_normalizer_homophones_fillers_and_numbers(self) -> None:
-        self.assertEqual(normalize_text("嗯那个，声纳看左边吧！").norm, "声呐看左边")
-        self.assertEqual(normalize_text("帮我重置追踪器").norm, "复位跟踪器")
-        self.assertEqual(normalize_text("云太抬头二十度再左转三十度").norm, "云台抬头20度再左转30度")
-        self.assertEqual(normalize_text("切阿克门").norm, "切阿克曼")
-        self.assertEqual(normalize_text("差数模式").norm, "差速模式")
-        self.assertEqual(normalize_text("巡线模式").norm, "循迹模式")
-        self.assertEqual(normalize_text("避帐模式").norm, "避障模式")
-        self.assertEqual(normalize_text("切奥夫博德").norm, "切offboard")
-        self.assertEqual(normalize_text("倒车一秒半").norm, "倒车1.5秒")
-        self.assertEqual(normalize_text("前进 1 秒半").norm, "前进 1.5秒")
-        self.assertEqual(normalize_text("原地转半圈").norm, "原地转180度")
-        self.assertEqual(normalize_text("嗯啊那个").norm, "")
-        # 赘词剥空 -> 0ms 拒答
+        for raw_in, exp_norm in (
+            ("嗯那个，声纳看左边吧！", "声呐看左边"),
+            ("帮我重置追踪器", "复位跟踪器"),
+            ("云太抬头二十度再左转三十度", "云台抬头20度再左转30度"),
+            ("切阿克门", "切阿克曼"),
+            ("差数模式", "差速模式"),
+            ("巡线模式", "循迹模式"),
+            ("避帐模式", "避障模式"),
+            ("切奥夫博德", "切offboard"),
+            ("倒车一秒半", "倒车1.5秒"),
+            ("前进 1 秒半", "前进 1.5秒"),
+            ("原地转半圈", "原地转180度"),
+            ("嗯啊那个", ""),
+        ):
+            self.assertEqual(normalize_text(raw_in).norm, exp_norm, raw_in)
         p_empty = parse_rule_nlu("嗯啊那个")
         self.assertIsNotNone(p_empty)
         self.assertFalse(p_empty.ok)
 
     def test_stop_disambiguation_and_decision_5a_speed_reject(self) -> None:
-        # 独立喊“停/停下/停一下/暂停/暂停一下”必须走 0ms stop
         for s in ("停", "停下", "停一下", "暂停", "暂停一下"):
             p = parse_rule_nlu(s)
-            self.assertIsNotNone(p, s)
-            self.assertTrue(p.ok, s)
-            self.assertEqual(p.steps, [{"op": "stop"}], s)
-        # “停两秒再往前走” -> wait + drive，绝不触发 stop
+            self.assertTrue(p is not None and p.ok and p.steps == [{"op": "stop"}], s)
         p_wait = parse_rule_nlu("停两秒再往前走")
-        self.assertIsNotNone(p_wait)
-        self.assertTrue(p_wait.ok)
+        self.assertTrue(p_wait is not None and p_wait.ok)
         self.assertEqual(p_wait.steps[0], {"op": "wait", "duration_s": 2.0})
         self.assertEqual(p_wait.steps[1]["op"], "drive")
-        # 决策 5-A：无上下文“快一点/慢一点”安全拒答并引导
         for sp in ("快一点", "慢一点"):
             p_sp = parse_rule_nlu(sp)
-            self.assertIsNotNone(p_sp, sp)
-            self.assertFalse(p_sp.ok, sp)
-            self.assertIn("速度档", p_sp.reason, sp)
+            self.assertTrue(p_sp is not None and not p_sp.ok and "速度档" in p_sp.reason, sp)
 
     def test_unified_subject_guards_and_decision_1b_llm_block(self) -> None:
         self.assertIn("gimbal", SUBJECT_REGISTRY)
         self.assertEqual(OP_DOMAIN["drive"], "chassis_motion")
-        val = SafetyValidator()
-        snap = self._base_snap()
+        val, snap = SafetyValidator(), self._base_snap()
+        for steps_in, raw_t, kw in (
+            ([{"op": "drive", "throttle": 0, "turn": -45, "duration_s": 2.0}], "云台左转两秒", "误触底盘移动"),
+            ([{"op": "rotate", "left_deg": 90}], "向左拐弯两秒", "时长"),
+            ([{"op": "gimbal", "pitch": 50, "up": 20}], "云台抬头20度", "不能同时指定绝对值与相对微调"),
+            ([{"op": "drive", "throttle": 35, "turn": 0, "duration_s": 1.0}, {"op": "rotate", "right_deg": 90}], "前进一秒然后左转90度", "拦截反向"),
+        ):
+            ok, _s, err, _c = val.validate(_plan(*steps_in), snap, raw_text=raw_t)
+            self.assertFalse(ok, raw_t)
+            self.assertIn(kw, err)
 
-        # 1. 不变量 2：drive 补齐外设主体守卫（“云台左转两秒”禁动底盘）
-        ok, _s, err, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "drive", "throttle": 0, "turn": -45, "duration_s": 2.0}], source="llm"),
-            snap,
-            raw_text="云台左转两秒",
-        )
-        self.assertFalse(ok)
-        self.assertIn("误触底盘移动", err)
-
-        # 1b. 复合句外设+显式拐弯 -> 正常放行不误杀
         p_gm_curve = parse_rule_nlu("云台抬头20度，然后向右拐弯两秒")
         self.assertIsNotNone(p_gm_curve)
         ok_gc, steps_gc, err_gc, _c = val.validate(p_gm_curve, snap, raw_text="云台抬头20度，然后向右拐弯两秒")
         self.assertTrue(ok_gc, err_gc)
-        self.assertEqual(steps_gc[0]["op"], "gimbal")
-        self.assertEqual(steps_gc[1]["op"], "drive")
+        self.assertEqual((steps_gc[0]["op"], steps_gc[1]["op"]), ("gimbal", "drive"))
         self.assertGreater(steps_gc[1]["turn"], 0)
 
-        # 2. 不变量 3：时长 vs 角度一致性守卫（“向左拐弯两秒”禁出 rotate）
-        ok, _s, err, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "rotate", "left_deg": 90}], source="llm"),
-            snap,
-            raw_text="向左拐弯两秒",
-        )
-        self.assertFalse(ok)
-        self.assertIn("时长", err)
-
-        # 3. 不变量 4：云台绝对/相对互斥校验
-        ok, _s, err, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "pitch": 50, "up": 20}], source="llm"),
-            snap,
-            raw_text="云台抬头20度",
-        )
-        self.assertFalse(ok)
-        self.assertIn("不能同时指定绝对值与相对微调", err)
-
-        # 4. 不变量 6：复合句分句级方向一致校验
-        ok, _s, err, _c = val.validate(
-            VoicePlan(
-                ok=True,
-                steps=[{"op": "drive", "throttle": 35, "turn": 0, "duration_s": 1.0}, {"op": "rotate", "right_deg": 90}],
-                source="llm",
-            ),
-            snap,
-            raw_text="前进一秒然后左转90度",
-        )
-        self.assertFalse(ok)
-        self.assertIn("拦截反向", err)
-
-        # 5. 决策 1-B：即使 LLM 伪造 clear_failsafe=True，也必须被硬拒绝；仅规则层精确口令放行
         snap_fs = self._base_snap(uart_drive=False, telemetry={"armed": False, "failsafe": True})
-        ok, _s, _err, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "mode", "chassis_mode": "offboard", "clear_failsafe": True}], source="llm"),
-            snap_fs,
-            raw_text="确认安全清除故障并武装",
-        )
-        self.assertFalse(ok)
+        unlock_step = {"op": "mode", "chassis_mode": "offboard", "clear_failsafe": True}
+        self.assertFalse(val.validate(_plan(unlock_step, source="llm"), snap_fs, raw_text="确认安全清除故障并武装")[0])
         self.assertTrue(is_failsafe_unlock_phrase("确认安全清除故障并武装"))
         self.assertFalse(is_failsafe_unlock_phrase("清除故障"))
-        ok_rule, steps_rule, err_rule, _c = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "mode", "chassis_mode": "offboard", "clear_failsafe": True}], source="fastpath"),
-            snap_fs,
-            raw_text="确认安全清除故障并武装",
-        )
+        ok_rule, steps_rule, err_rule, _c = val.validate(_plan(unlock_step, source="fastpath"), snap_fs, raw_text="确认安全清除故障并武装")
         self.assertTrue(ok_rule, err_rule)
         self.assertEqual(steps_rule[0]["chassis_mode"], "offboard")
 
@@ -2151,93 +1815,30 @@ class Phase1V2ArchitectureTest(unittest.TestCase):
 class Phase2V2CapabilitiesTest(unittest.TestCase):
     """V2 Phase 2 专项单测：只读 query、reset_yaw、短程上下文(15s TTL/强清空/5-A)、drive 断流与多步部分失败归因。"""
 
-    def _base_snap(self, **ov) -> Dict[str, Any]:
-        snap: Dict[str, Any] = {
-            "connected": True,
-            "is_udp": True,
-            "port": "udp://192.168.1.50:9000",
-            "telemetry_age_s": 0.08,
-            "telemetry_rx_count": 10,
-            "fw_caps": AKEMAN_CAPS,
-            "uart_drive": True,
-            "level": 40,
-            "sonar_angle": 90,
-            "closed_loop": True,
-            "agent": {
-                "ok": True,
-                "owner": "pc",
-                "has_vision": True,
-                "has_detector": True,
-                "vision_mode": "detect",
-                "track_mode": "cascade",
-            },
-            "telemetry": {
-                "mode": proto.MODE_OFFBOARD,
-                "mode_name": "OFFBOARD",
-                "armed": True,
-                "failsafe": False,
-                "failsafe_reason_name": "NONE",
-                "obstacle": False,
-                "distance_mm": 420,
-                "ir_mask": 0,
-                "imu_ok": True,
-                "ps2_ok": False,
-                "yaw_deg": 12.4,
-                "speed_l": 0,
-                "speed_r": 0,
-                "closed_loop": True,
-                "has_ext": True,
-                "has_gimbal_yaw": True,
-                "flags2": proto.FLAG2_HAS_GIMBAL_YAW | proto.FLAG2_STEER_ACKERMANN | proto.FLAG2_CLOSED_LOOP,
-                "pwm_l": 0,
-                "pwm_r": 0,
-                "pitch_deg": 65,
-                "gimbal_yaw_deg": 90,
-                "sonar_deg": 90,
-            },
-        }
-        for k, v in ov.items():
-            if k == "telemetry":
-                snap["telemetry"].update(v)
-            elif k == "agent":
-                snap["agent"].update(v)
-            else:
-                snap[k] = v
-        return snap
+    _base_snap = staticmethod(_make_snap)
 
     def test_query_responder_all_topics_invalid_readings_and_battery_honesty(self) -> None:
         snap = self._base_snap()
-        self.assertIn("OFFBOARD", QueryResponder.format("overview", snap))
-        self.assertIn("OFFBOARD", QueryResponder.format("mode", snap))
-        self.assertIn("420mm", QueryResponder.format("distance", snap))
-        self.assertIn("俯仰 65°", QueryResponder.format("gimbal", snap))
-        self.assertIn("90°（正前）", QueryResponder.format("sonar", snap))
-        self.assertIn("+12.4°", QueryResponder.format("imu", snap))
-        self.assertIn("速度档 40", QueryResponder.format("speed", snap))
-        self.assertIn("udp://192.168.1.50:9000", QueryResponder.format("link", snap))
-
-        # 电量必须如实说明未接入，严禁出现任何数字百分比/电压
+        for topic, exp in (
+            ("overview", "OFFBOARD"), ("mode", "OFFBOARD"), ("distance", "420mm"),
+            ("gimbal", "俯仰 65°"), ("sonar", "90°（正前）"), ("imu", "+12.4°"),
+            ("speed", "速度档 40"), ("link", "udp://192.168.1.50:9000"),
+        ):
+            self.assertIn(exp, QueryResponder.format(topic, snap), topic)
         bat_reply = QueryResponder.format("battery", snap)
         self.assertEqual(bat_reply, "当前固件遥测未接入电池电压检测，无法查询电量")
         self.assertFalse(any(ch.isdigit() for ch in bat_reply))
 
-        # distance_mm == 0xFFFF 与无效角度如实说明
-        snap_inv = self._base_snap(
-            telemetry={
-                "distance_mm": 0xFFFF,
-                "ir_mask": 0x03,
-                "pitch_deg": proto.ANGLE_INVALID,
-                "gimbal_yaw_deg": proto.ANGLE_INVALID,
-                "sonar_deg": proto.ANGLE_INVALID,
-                "imu_ok": False,
-            }
-        )
-        self.assertIn("无有效回波", QueryResponder.format("distance", snap_inv))
-        self.assertIn("左右红外均触发", QueryResponder.format("distance", snap_inv))
-        self.assertIn("无效读数", QueryResponder.format("gimbal", snap_inv))
-        self.assertIn("无效读数", QueryResponder.format("sonar", snap_inv))
-        self.assertIn("imu_ok=False", QueryResponder.format("imu", snap_inv))
-        self.assertIn("无有效回波", QueryResponder.format("overview", snap_inv))
+        snap_inv = self._base_snap(telemetry={
+            "distance_mm": 0xFFFF, "ir_mask": 0x03,
+            "pitch_deg": proto.ANGLE_INVALID, "gimbal_yaw_deg": proto.ANGLE_INVALID,
+            "sonar_deg": proto.ANGLE_INVALID, "imu_ok": False,
+        })
+        for topic, exp in (
+            ("distance", "无有效回波"), ("distance", "左右红外均触发"), ("gimbal", "无效读数"),
+            ("sonar", "无效读数"), ("imu", "imu_ok=False"), ("overview", "无有效回波"),
+        ):
+            self.assertIn(exp, QueryResponder.format(topic, snap_inv), (topic, exp))
 
     def test_query_0ms_passthrough_in_all_locked_states_and_zero_writes(self) -> None:
         gs, demo = _make_demo_gs("akeman", with_vision=True)
@@ -2264,7 +1865,9 @@ class Phase2V2CapabilitiesTest(unittest.TestCase):
             self.assertIn("1200mm", r_fs.reply)
             self.assertEqual(gs.snapshot()["stats"]["tx"], tx1)
 
-            # 3. OwnerVision 接管态放行只读查询
+            # 3. OwnerVision 接管态放行只读查询（先清 Failsafe 锁存，CE-2 修复后 Failsafe 态禁直开追踪）
+            self.assertTrue(ctrl.execute_text("确认安全清除故障并武装").ok)
+            self.assertTrue(_wait_cond(lambda: not gs.snapshot()["telemetry"]["failsafe"]))
             self.assertTrue(ctrl.execute_text("开启视觉追踪").ok)
             self.assertTrue(_wait_cond(lambda: (gs.snapshot().get("agent") or {}).get("owner") == "vision"))
             tx2 = gs.snapshot()["stats"]["tx"]
@@ -2292,23 +1895,16 @@ class Phase2V2CapabilitiesTest(unittest.TestCase):
         self.assertEqual(parse_rule_nlu("陀螺仪归零").steps, [{"op": "reset_yaw"}])
         self.assertEqual(parse_rule_nlu("偏航清零").steps, [{"op": "reset_yaw"}])
 
-        # 门控校验：disconnected / OwnerVision / CAP_IMU=0 / imu_ok=False
-        self.assertFalse(val.validate(plan, self._base_snap(connected=False), raw_text="重置偏航角")[0])
-        ok_vis, _s, err_vis, _c = val.validate(
-            plan, self._base_snap(agent={"owner": "vision", "vision_mode": "track"}), raw_text="重置偏航角"
-        )
-        self.assertFalse(ok_vis)
-        self.assertIn("别跟了", err_vis)
-        ok_cap, _s, err_cap, _c = val.validate(
-            plan, self._base_snap(fw_caps=AKEMAN_CAPS & ~proto.CAP_IMU), raw_text="重置偏航角"
-        )
-        self.assertFalse(ok_cap)
-        self.assertIn("CAP_IMU=0", err_cap)
-        ok_bad, _s, err_bad, _c = val.validate(
-            plan, self._base_snap(telemetry={"imu_ok": False}), raw_text="重置偏航角"
-        )
-        self.assertFalse(ok_bad)
-        self.assertIn("imu_ok=False", err_bad)
+        for snap_kw, err_kw in (
+            (dict(connected=False), None),
+            (dict(agent={"owner": "vision", "vision_mode": "track"}), "别跟了"),
+            (dict(fw_caps=AKEMAN_CAPS & ~proto.CAP_IMU), "CAP_IMU=0"),
+            (dict(telemetry={"imu_ok": False}), "imu_ok=False"),
+        ):
+            ok, _s, err, _c = val.validate(plan, self._base_snap(**snap_kw), raw_text="重置偏航角")
+            self.assertFalse(ok)
+            if err_kw:
+                self.assertIn(err_kw, err)
 
         # DemoCarClient 闭环调用 gs.reset_yaw() 将 yaw_deg 清零
         gs, demo = _make_demo_gs("akeman", with_vision=True)
@@ -2413,7 +2009,8 @@ class Phase2V2CapabilitiesTest(unittest.TestCase):
                 }
 
         stale_gs = _StaleDriveGS()
-        exe = StepExecutor(stale_gs, slice_s=0.02, drive_stale_s=0.12)
+        vc_stale = _VClock()
+        exe = StepExecutor(stale_gs, slice_s=0.02, drive_stale_s=0.12, clock=vc_stale.now, sleep=vc_stale.sleep)
         res = exe.execute_steps([{"op": "drive", "throttle": 30, "turn": 0, "duration_s": 2.0}], source="fastpath")
         self.assertFalse(res.ok)
         self.assertEqual(res.status, "aborted")
@@ -2425,14 +2022,19 @@ class Phase2V2CapabilitiesTest(unittest.TestCase):
         try:
             self.assertTrue(gs.enter_link_and_arm())
             self.assertTrue(_wait_cond(lambda: gs.snapshot()["telemetry"]["armed"]))
-            exe2 = StepExecutor(gs, slice_s=0.02)
+            # 第 1 步短 wait(0.18s) 期间注入障碍，第 2 步前进立即中止并带分步归因
+            vc2 = _VClock()
+            injected = [False]
 
-            # 第 1 步短 wait(0.15s) 期间注入障碍，第 2 步前进立即中止并带分步归因
-            def _inject_obs() -> None:
-                time.sleep(0.06)
-                demo.set_obstacle_distance(150)
+            def _adv2(dt: float) -> None:
+                if not injected[0] and vc2.t >= 0.06:
+                    injected[0] = True
+                    demo.set_obstacle_distance(150)
+                demo.step(dt, emit_telemetry=True)
+                gs._drain_serial()
 
-            threading.Thread(target=_inject_obs, daemon=True).start()
+            vc2._on_advance = _adv2
+            exe2 = StepExecutor(gs, slice_s=0.02, clock=vc2.now, sleep=vc2.sleep)
             res2 = exe2.execute_steps(
                 [
                     {"op": "wait", "duration_s": 0.18},
@@ -2494,55 +2096,21 @@ class Phase2V2CapabilitiesTest(unittest.TestCase):
         self.assertIn("拦截误触视觉", err)
 
     def test_gimbal_relative_direction_consistency_blocks_inverted_llm_output(self) -> None:
-        val = SafetyValidator()
-        snap = self._base_snap()
-
-        # 1. “云台朝右下方偏一点”若 3B 误吐 up:10，必须被拦截
-        ok1, _, err1, _ = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "up": 10, "right": 10}], source="llm"),
-            snap,
-            raw_text="云台朝右下方偏一点",
-        )
-        self.assertFalse(ok1)
-        self.assertIn("向下", err1)
-        self.assertIn("拦截反向抬头", err1)
-
-        # 2. 水平反向同样拦截（右下方误吐 left:10）
-        ok2, _, err2, _ = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "down": 10, "left": 10}], source="llm"),
-            snap,
-            raw_text="云台朝右下方偏一点",
-        )
-        self.assertFalse(ok2)
-        self.assertIn("向右", err2)
-        self.assertIn("拦截反向左转", err2)
-
-        # 3. 方向一致时放行（down+right）
-        ok3, steps3, err3, _ = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "down": 10, "right": 10}], source="llm"),
-            snap,
-            raw_text="云台朝右下方偏一点",
-        )
-        self.assertTrue(ok3, err3)
-        self.assertEqual(steps3, [{"op": "gimbal", "pitch": 75, "yaw": 100}])
-
-        # 4. “云台往上抬一下”含“一下”不得误判为向下；且若误吐 down:15 必须拦截
-        ok4, steps4, err4, _ = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "up": 15}], source="llm"),
-            snap,
-            raw_text="云台往上抬一下",
-        )
-        self.assertTrue(ok4, err4)
-        self.assertEqual(steps4, [{"op": "gimbal", "pitch": 50, "yaw": 90}])
-
-        ok5, _, err5, _ = val.validate(
-            VoicePlan(ok=True, steps=[{"op": "gimbal", "down": 15}], source="llm"),
-            snap,
-            raw_text="云台往上抬一下",
-        )
-        self.assertFalse(ok5)
-        self.assertIn("向上", err5)
-        self.assertIn("拦截反向低头", err5)
+        val, snap = SafetyValidator(), self._base_snap()
+        for step, raw_t, exp_ok, exp_val in (
+            ({"op": "gimbal", "up": 10, "right": 10}, "云台朝右下方偏一点", False, ("向下", "拦截反向抬头")),
+            ({"op": "gimbal", "down": 10, "left": 10}, "云台朝右下方偏一点", False, ("向右", "拦截反向左转")),
+            ({"op": "gimbal", "down": 10, "right": 10}, "云台朝右下方偏一点", True, [{"op": "gimbal", "pitch": 75, "yaw": 100}]),
+            ({"op": "gimbal", "up": 15}, "云台往上抬一下", True, [{"op": "gimbal", "pitch": 50, "yaw": 90}]),
+            ({"op": "gimbal", "down": 15}, "云台往上抬一下", False, ("向上", "拦截反向低头")),
+        ):
+            ok, steps, err, _ = val.validate(_plan(step), snap, raw_text=raw_t)
+            self.assertEqual(ok, exp_ok, err)
+            if exp_ok:
+                self.assertEqual(steps, exp_val)
+            else:
+                for kw in exp_val:
+                    self.assertIn(kw, err)
 
     def test_stale_pipeline_does_not_record_context_after_cancel_all(self) -> None:
         gs, _demo = _make_demo_gs("akeman", with_vision=False)

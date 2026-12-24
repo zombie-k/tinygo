@@ -142,6 +142,10 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._last_voice_seq = -1                          # 已渲染到语音指令条的最新状态序号
         self._ptt_key_down = False                         # V 键按住说话状态标记（防重复触发与失焦粘滞）
         self._voice_trace_active = False                   # 3 段语音追踪条是否存在活动内容
+        self._closing = False                              # 窗口关闭标记（阻断关闭后建连重入）
+        self._io_threads: list[threading.Thread] = []      # 后台建连/断连线程追踪
+        self._label_cache: Dict[int, Tuple[str, str]] = {} # Python 侧 (text, style) 脏缓存，避免 C++ 样式重解析
+        self._last_tune_curve_key: Optional[Tuple[int, float]] = None
 
         self._build_ui(initial_port, initial_baud)
         self.pad.setFocus()  # 启动时不要把焦点留在可编辑串口框里，否则键盘驾驶被屏蔽
@@ -268,7 +272,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             "SetMode(Offboard) → SetReady(1) → 开启 150ms SetDrive 保活",
         )
         self.btn_disarm = self._make_btn(
-            "DISARM", lambda: self._safe(lambda: self.gs.set_ready(False)),
+            "DISARM", self._on_disarm,
             tip="System.SetReady(0)：安全撤防并停止保活（不锁存 Failsafe）",
         )
         self.btn_stop = self._make_btn("急停 STOP (Space)", self._on_stop, "btnStop", no_focus=True)
@@ -561,7 +565,8 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.lbl_out.setText(f"下发：T:{throttle:+d} / S:{turn:+d}")
         if immediate:
             self._pending.pop("drive", None)
-            self._safe(lambda: self.gs.set_drive_target(throttle, turn))
+            is_zero = (turn == 0 and throttle == 0)
+            self._safe(lambda: self.gs.set_drive_target(throttle, turn), urgent=is_zero)
         else:
             self._queue("drive", lambda: self.gs.set_drive_target(throttle, turn))
 
@@ -576,9 +581,9 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.pad.recenter(notify=True)
 
     def _set_drive_page(self, idx: int) -> None:
-        """切换 Drive / Wheel：两种命令互斥，切换时先把另一种归零。"""
-        self.stack_drive.setCurrentIndex(idx)
+        """切换 Drive / Wheel：两种命令互斥，先清按键再切页并把另一种归零。"""
         self._clear_keys()
+        self.stack_drive.setCurrentIndex(idx)
         self.pad.recenter(notify=False)
         self._zero_wheels(send=True)
         if idx == 0:
@@ -610,7 +615,11 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 self._apply_drive(0, 0, immediate=True)
 
     def _on_focus_changed(self, _old, new) -> None:
-        if self._keys and isinstance(new, (QtWidgets.QAbstractSpinBox, QtWidgets.QLineEdit)):
+        if self._keys and (
+            new is None
+            or isinstance(new, (QtWidgets.QAbstractSpinBox, QtWidgets.QLineEdit))
+            or not self.isActiveWindow()
+        ):
             self._clear_keys()
         if self._ptt_key_down and (
             new is None
@@ -622,12 +631,14 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802 - Qt API
         et = ev.type()
         if et == EV_WINDOW_DEACTIVATE:
+            self._clear_keys()
             if self._ptt_key_down:
                 self._abort_ptt_key()
             return False
         if et not in (EV_KEY_PRESS, EV_KEY_RELEASE):
             return False
         if not self.isActiveWindow():
+            self._clear_keys()
             if self._ptt_key_down:
                 self._abort_ptt_key()
             return False
@@ -721,6 +732,17 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self._last_ui_matrix_key = None
         self.vision_canvas.clear_media()
 
+    def _spawn_io(self, name: str, fn: Callable[[], None]) -> None:
+        def _run() -> None:
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001
+                self.gs.log("ERR", str(exc))
+
+        t = threading.Thread(target=_run, daemon=True, name=name)
+        self._io_threads = [x for x in self._io_threads if x.is_alive()] + [t]
+        t.start()
+
     def _on_connect_serial(self) -> None:
         port = self.cmb_port.currentText().strip()
         if port.lower().startswith("udp://"):
@@ -734,40 +756,30 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             except ValueError:
                 self.gs.log("ERR", f"非法波特率: {self.cmb_baud.currentText()}")
                 return
-        if port:
+        if port and not self._closing:
             self._reset_session_ui_cache()
             # 独立后台线程建链（不塞进 _cmd_q），避免 /dev/rfcomm0 阻塞 open() 卡死断开取消与其余命令
-            def _do_connect() -> None:
-                try:
-                    self.gs.connect_serial(port, baud)
-                except Exception as exc:  # noqa: BLE001
-                    self.gs.log("ERR", str(exc))
-
-            threading.Thread(target=_do_connect, daemon=True, name="qt-connect").start()
+            self._spawn_io("qt-connect", lambda: (None if self._closing else self.gs.connect_serial(port, baud)))
 
     def _on_disconnect(self) -> None:
         self._voice.cancel_all(zero_drive=False, reason="断开连接已取消语音队列")
         self._reset_drive_ui()
         self._drain_cmd_queue()
         self._reset_session_ui_cache()
-        # 直接并发触发 disconnect()，立刻递增 client._conn_gen 取消阻塞中的 serial.Serial()
-        def _do_disconnect() -> None:
-            try:
-                self.gs.disconnect()
-            except Exception as exc:  # noqa: BLE001
-                self.gs.log("ERR", str(exc))
-
-        threading.Thread(target=_do_disconnect, daemon=True, name="qt-disconnect").start()
+        self._spawn_io("qt-disconnect", self.gs.disconnect)
 
     def _reset_drive_ui(self) -> None:
-        self._pending.pop("drive", None)
-        self._pending.pop("wheel", None)
+        self._pending.clear()
         self._keys.clear()
         self._set_silent(self.chk_hold, False, checked=True)
         self.pad.hold = False
         self.pad.recenter(notify=False)
         self._zero_wheels(send=False)
         self.lbl_out.setText("下发：T:+0 / S:+0")
+
+    def _on_disarm(self) -> None:
+        self._reset_drive_ui()
+        self._safe(lambda: self.gs.set_ready(False), urgent=True)
 
     def _on_stop(self) -> None:
         self._ptt_key_down = False
@@ -835,18 +847,27 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.gs.log("ERR", f"导出 CSV 失败: {exc}")
 
     # ------------------------------------------------------------------ 周期刷新
-    @staticmethod
-    def _set_label(lb: QtWidgets.QLabel, text: str, style: str) -> None:
-        if lb.text() != text:
+    def _set_label(self, lb: QtWidgets.QLabel, text: str, style: str) -> None:
+        lid = id(lb)
+        prev = self._label_cache.get(lid)
+        if prev is not None and prev[0] == text and prev[1] == style:
+            return
+        if prev is None or prev[0] != text:
             lb.setText(text)
-        if lb.styleSheet() != style:
+        if prev is None or prev[1] != style:
             lb.setStyleSheet(style)
+        self._label_cache[lid] = (text, style)
 
     def _refresh(self) -> None:
         if self._keys and not self.isActiveWindow():
             self._clear_keys()  # 失焦时不会收到 KeyRelease，主动归零
 
-        snap = self.gs.snapshot()
+        scope_vis = (not self._scope_paused) and self.sc_spd.isVisible()
+        log_vis = self.txt_log.isVisible()
+        try:
+            snap = self.gs.snapshot(include_history=scope_vis, include_logs=log_vis)
+        except TypeError:
+            snap = self.gs.snapshot()
         cur_port = str(snap.get("port") or "").strip()
         if (
             self._persist_settings
@@ -954,7 +975,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         self.lbl_stats.setText(f"TX:{st['tx']}  RX:{st['rx']}  TEL:{tel_cnt}  ERR:{st['err']}")
 
         # ---- 单点权威权限横幅（含最近指令拒收告警）+ OwnerVision 边沿锁态
-        level, text, drive_ok, _tune_ok = permission_state(snap)
+        level, text, drive_ok, _tune_ok = permission_state(snap, vis=vis)
         reject = snap.get("last_cmd_reject")
         if reject:
             rej_msg = str(reject.get("msg") or "").strip()
@@ -976,7 +997,7 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.pad.update()
 
         # ---- 唯一前端权威权限/能力/视觉控制矩阵（全量扁平脏检测，零分散手写 setEnabled）
-        matrix = ui_control_matrix(snap)
+        matrix = ui_control_matrix(snap, vis=vis, caps=caps)
         if matrix["flat_key"] != self._last_ui_matrix_key:
             self._last_ui_matrix_key = matrix["flat_key"]
             self.lbl_caps_unknown.setVisible(not caps["known"])
@@ -992,10 +1013,25 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                     w.setEnabled(enabled)
                     w.setToolTip(reason)
 
-            _apply_ctrl((self.btn_stop,), matrix["stop"])
-            _apply_ctrl((self.btn_ping,), matrix["read"])
-            _apply_ctrl((self.btn_disarm,), matrix["disarm"])
-            _apply_ctrl((self.btn_link,), matrix["offboard_arm"])
+            for widgets, key in (
+                ((self.btn_stop,), "stop"),
+                ((self.btn_ping,), "read"),
+                ((self.btn_disarm,), "disarm"),
+                ((self.btn_link,), "offboard_arm"),
+                ((self.drive_controls,), "drive_controls"),
+                ((self.sl_lvl, self.sp_lvl), "tune"),
+                ((self.steer_controls,), "steer_controls"),
+                ((self.gimbal_controls,), "gimbal_controls"),
+                ((self.sonar_controls,), "sonar_controls"),
+                ((self.btn_yaw, self.sp_hkp, self.sp_hki, self.sp_hdb, self.btn_pid_heading), "imu_controls"),
+                ((self.sp_lkp, self.sp_lki, self.sp_lkd, self.btn_pid_line), "line_controls"),
+                ((self.chk_cl, self.sp_skp, self.sp_ski, self.sp_skd, self.btn_pid_speed, self.grp_enc, self.btn_ap_at), "encoder_controls"),
+                ((self.chk_tel,), "telemetry_toggle"),
+                ((self.btn_at,), "autotune"),
+                ((self.btn_view_fpv, self.btn_view_split), "vision_stream"),
+                ((self.btn_rst_tr, self.btn_rst_tr_tune, self.btn_apply_vis), "vision_detect"),
+            ):
+                _apply_ctrl(widgets, matrix[key])
             for mid, btn in self._mode_btns.items():
                 _apply_ctrl((btn,), matrix["mode"][mid])
 
@@ -1008,33 +1044,13 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 btn.setToolTip(sw_tip)
                 btn.setStyleSheet(active_qss if (caps["steer_servo"] and caps["steer_strategy"] is is_ak) else "")
 
-            _apply_ctrl((self.drive_controls,), matrix["drive_controls"])
-            _apply_ctrl((self.sl_lvl, self.sp_lvl), matrix["tune"])
-            _apply_ctrl((self.steer_controls,), matrix["steer_controls"])
-            _apply_ctrl((self.gimbal_controls,), matrix["gimbal_controls"])
-            _apply_ctrl((self.sonar_controls,), matrix["sonar_controls"])
-            _apply_ctrl((self.btn_yaw, self.sp_hkp, self.sp_hki, self.sp_hdb, self.btn_pid_heading), matrix["imu_controls"])
-            _apply_ctrl((self.sp_lkp, self.sp_lki, self.sp_lkd, self.btn_pid_line), matrix["line_controls"])
-            _apply_ctrl((self.chk_cl, self.sp_skp, self.sp_ski, self.sp_skd, self.btn_pid_speed, self.grp_enc, self.btn_ap_at), matrix["encoder_controls"])
-            _apply_ctrl((self.chk_tel,), matrix["telemetry_toggle"])
-            _apply_ctrl((self.btn_at,), matrix["autotune"])
-
-            _apply_ctrl((self.btn_view_fpv, self.btn_view_split), matrix["vision_stream"])
-            vis_specs = {
-                "stream": matrix["vision_stream"],
-                "detect": matrix["vision_detect"],
-                "track": matrix["vision_track"],
-            }
             can_stream = vis["can_stream"]
             for mk, btn in self._vision_mode_btns.items():
-                en, tip = vis_specs[mk]
-                btn.setEnabled(en)
-                btn.setToolTip(tip)
+                _apply_ctrl((btn,), matrix[f"vision_{mk}"])
                 btn.setStyleSheet(
                     f"background-color: {VISION_MODE_COLORS[mk]}; color: #ffffff; border: 2px solid #e2e8f0; font-weight: 700;"
                     if (can_stream and mk == vmode) else ""
                 )
-            _apply_ctrl((self.btn_rst_tr, self.btn_rst_tr_tune, self.btn_apply_vis), matrix["vision_detect"])
 
         # ---- 模式按钮高亮
         mode_hl_key = (bool(snap["connected"]), mode_id)
@@ -1047,42 +1063,38 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 )
 
         # ---- 后端状态静默回写（不触发 TX）
+        def _sync_pair(sl, sp, val: int, pending_key: str) -> None:
+            if not sl.isSliderDown() and not sp.hasFocus() and pending_key not in self._pending:
+                self._set_silent(sp, val)
+                self._set_silent(sl, val)
+
         lvl = int(snap["level"])
         if lvl != self._last_level_synced and not self.sl_lvl.isSliderDown() and not self.sp_lvl.hasFocus() and "level" not in self._pending:
             self._last_level_synced = lvl
-            for w in (self.sp_lvl, self.sl_lvl):
-                self._set_silent(w, lvl)
-        cl_val = bool(snap["closed_loop"])
-        if cl_val != self._last_cl_synced:
-            self._last_cl_synced = cl_val
-            self._set_silent(self.chk_cl, cl_val, checked=True)
-        tel_en = bool(snap.get("telemetry_enabled", True))
-        if tel_en != self._last_tel_synced:
-            self._last_tel_synced = tel_en
-            self._set_silent(self.chk_tel, tel_en, checked=True)
+            _sync_pair(self.sl_lvl, self.sp_lvl, lvl, "level")
+        for attr_cache, chk, val in (
+            ("_last_cl_synced", self.chk_cl, bool(snap["closed_loop"])),
+            ("_last_tel_synced", self.chk_tel, bool(snap.get("telemetry_enabled", True))),
+        ):
+            if val != getattr(self, attr_cache):
+                setattr(self, attr_cache, val)
+                self._set_silent(chk, val, checked=True)
         if not self.sp_pulse.hasFocus():
             self._set_silent(self.sp_pulse, int(snap.get("steer_pulse", 1500)))
-        steer = int(snap.get("steer_angle", 90))
-        if not self.sl_str.isSliderDown() and not self.sp_str.hasFocus() and "steer" not in self._pending:
-            for w in (self.sp_str, self.sl_str):
-                self._set_silent(w, steer)
-        sonar = int(snap.get("sonar_angle", 90))
-        if not self.sl_son.isSliderDown() and not self.sp_son.hasFocus() and "sonar" not in self._pending:
-            for w in (self.sp_son, self.sl_son):
-                self._set_silent(w, sonar)
-        gy = int(tel.get("gimbal_yaw_deg", 0xFF))
-        gp = int(tel.get("pitch_deg", 0xFF))
-        if tel.get("has_ext") and tel.get("has_gimbal_yaw") and 0 <= gy <= 180 and 0 <= gp <= 180:
-            self._set_label(self.lbl_gm_live, f"Y:{gy}° P:{gp}°", "color: #38bdf8; font-family: monospace; font-size: 12px;")
-        else:
-            self._set_label(self.lbl_gm_live, "Y:--° P:--°", "color: #94a3b8; font-family: monospace; font-size: 12px;")
-        if tel.get("has_ext") and tel.get("has_gimbal_yaw") and "gimbal" not in self._pending:
-            if 0 <= gy <= 180 and not self.sl_gm_y.isSliderDown() and not self.sp_gm_y.hasFocus():
-                for w in (self.sp_gm_y, self.sl_gm_y):
-                    self._set_silent(w, gy)
-            if 0 <= gp <= 180 and not self.sl_gm_p.isSliderDown() and not self.sp_gm_p.hasFocus():
-                for w in (self.sp_gm_p, self.sl_gm_p):
-                    self._set_silent(w, gp)
+        _sync_pair(self.sl_str, self.sp_str, int(snap.get("steer_angle", 90)), "steer")
+        _sync_pair(self.sl_son, self.sp_son, int(snap.get("sonar_angle", 90)), "sonar")
+        gy, gp = int(tel.get("gimbal_yaw_deg", 0xFF)), int(tel.get("pitch_deg", 0xFF))
+        gm_live_ok = bool(tel.get("has_ext") and tel.get("has_gimbal_yaw") and 0 <= gy <= 180 and 0 <= gp <= 180)
+        self._set_label(
+            self.lbl_gm_live,
+            f"Y:{gy}° P:{gp}°" if gm_live_ok else "Y:--° P:--°",
+            f"color: {'#38bdf8' if gm_live_ok else '#94a3b8'}; font-family: monospace; font-size: 12px;",
+        )
+        if tel.get("has_ext") and tel.get("has_gimbal_yaw"):
+            if 0 <= gy <= 180:
+                _sync_pair(self.sl_gm_y, self.sp_gm_y, gy, "gimbal")
+            if 0 <= gp <= 180:
+                _sync_pair(self.sl_gm_p, self.sp_gm_p, gp, "gimbal")
 
         # ---- 3x2 数值卡
         dist = tel["distance_mm"]
@@ -1125,32 +1137,26 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
             self.sc_dst.set_series([("Sonar", "#fbbf24", h["dist"])])
             self.sc_yaw.set_series([("Yaw", "#a78bfa", h["yaw"])])
 
-        # ---- Auto-Tune
+        # ---- Auto-Tune（仅当曲线内容变化时重绘）
         self.lbl_tune.setText(at["status"])
-        if at["curve_y"] and self.sc_tune.isVisible():
-            self.sc_tune.set_series([("Step", "#14b8a6", at["curve_y"])], ref_y=at["curve_sp"])
+        curve_y = at["curve_y"]
+        if curve_y and self.sc_tune.isVisible():
+            ckey = (id(curve_y), float(at["curve_sp"]))
+            if ckey != self._last_tune_curve_key:
+                self._last_tune_curve_key = ckey
+                self.sc_tune.set_series([("Step", "#14b8a6", curve_y)], ref_y=at["curve_sp"])
 
         # ---- 视觉流与树莓派中枢状态刷新
         ag = (snap.get("agent") or {}) if is_udp else {}
         if is_udp:
+            hdr = f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · "
             if not has_vis:
-                self._set_label(
-                    self.lbl_agent,
-                    f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉插件: 纯中继（未启用摄像头）",
-                    BANNER_STYLES["off"],
-                )
+                ag_txt, ag_lv = hdr + "视觉插件: 纯中继（未启用摄像头）", "off"
             elif not has_det:
-                self._set_label(
-                    self.lbl_agent,
-                    f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉形态: {vmode.upper()}（纯图传，未加载 ONNX 模型）",
-                    BANNER_STYLES["warn"],
-                )
+                ag_txt, ag_lv = hdr + f"视觉形态: {vmode.upper()}（纯图传，未加载 ONNX 模型）", "warn"
             else:
-                self._set_label(
-                    self.lbl_agent,
-                    f"树莓派中枢已连接（{snap['port']}） · 当前控制权: {owner} · 视觉形态: {vmode.upper()} · 跟踪: {tmode}",
-                    BANNER_STYLES["ok"] if vmode == "track" else BANNER_STYLES["warn"],
-                )
+                ag_txt, ag_lv = hdr + f"视觉形态: {vmode.upper()} · 跟踪: {tmode}", ("ok" if vmode == "track" else "warn")
+            self._set_label(self.lbl_agent, ag_txt, BANNER_STYLES[ag_lv])
             if ag and has_det and not self._agent_synced_once:
                 self._agent_synced_once = True
                 if tmode in ("gimbal", "cascade", "chassis"):
@@ -1185,103 +1191,95 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
         vs = self._voice.status_snapshot()
         if vs["seq"] != self._last_voice_seq:
             self._last_voice_seq = vs["seq"]
-            st_key = vs["state"]
-            src = vs.get("source", "")
+            st_key, src = vs["state"], vs.get("source", "")
             ms_val = float(vs.get("latency_ms", 0.0) or 0.0)
             ms_tag = f" ({ms_val:.0f}ms)" if ms_val > 0 else (" (0ms)" if src == "fastpath" else "")
-            self.lbl_voice_status.setText(f"{vs['reply']}{ms_tag}")
             v_color = {
-                "done": "#6ee7b7",
-                "recording": "#f87171",
-                "transcribing": "#60a5fa",
-                "planning": "#93c5fd",
-                "running": "#38bdf8",
-                "rejected": "#fcd34d",
-                "aborted": "#fcd34d",
-                "cancelled": "#fcd34d",
-                "error": "#fca5a5",
+                "done": "#6ee7b7", "recording": "#f87171", "transcribing": "#60a5fa",
+                "planning": "#93c5fd", "running": "#38bdf8",
+                "rejected": "#fcd34d", "aborted": "#fcd34d", "cancelled": "#fcd34d", "error": "#fca5a5",
             }.get(st_key, "#94a3b8")
-            self.lbl_voice_status.setStyleSheet(f"color: {v_color}; font-size: 12px;")
+            self._set_label(self.lbl_voice_status, f"{vs['reply']}{ms_tag}", f"color: {v_color}; font-size: 12px;")
             self.lbl_voice_status.setToolTip(f"{vs['text']} -> {vs['reply']}" if vs["text"] else vs["reply"])
             self.btn_voice_cancel.setEnabled(bool(vs["running"]))
             self._set_silent(self.chk_voice_tts, bool(vs.get("tts_enabled", False)), checked=True)
-            if vs.get("recording"):
-                self.btn_voice_ptt.setText("松开识别…")
-                self.btn_voice_ptt.setStyleSheet(
-                    "background-color: #b91c1c; color: #ffffff; border: 1px solid #f87171; font-weight: 700;"
-                )
-            elif st_key == "transcribing":
-                self.btn_voice_ptt.setText("识别中…")
-                self.btn_voice_ptt.setStyleSheet(
-                    "background-color: #1d4ed8; color: #ffffff; border: 1px solid #60a5fa;"
-                )
-            else:
-                self.btn_voice_ptt.setText("按住说话 (V)")
-                self.btn_voice_ptt.setStyleSheet("")
+            ptt_txt, ptt_sty = (
+                ("松开识别…", "background-color: #b91c1c; color: #ffffff; border: 1px solid #f87171; font-weight: 700;")
+                if vs.get("recording") else
+                ("识别中…", "background-color: #1d4ed8; color: #ffffff; border: 1px solid #60a5fa;")
+                if st_key == "transcribing" else
+                ("按住说话 (V)", "")
+            )
+            self.btn_voice_ptt.setText(ptt_txt)
+            self.btn_voice_ptt.setStyleSheet(ptt_sty)
 
-            # 3 段管线追踪条（① 输入/纠偏 ② 路由/计划 ③ 执行进度/完成/拒因）
             raw_t = str(vs.get("raw_text") or vs.get("text") or "")
-            norm_t = str(vs.get("norm_text") or "")
-            plan_sum = str(vs.get("plan_summary") or "")
-            step_prog = str(vs.get("step_progress") or "")
+            norm_t, plan_sum, step_prog = str(vs.get("norm_text") or ""), str(vs.get("plan_summary") or ""), str(vs.get("step_progress") or "")
             self._voice_trace_active = (st_key != "idle") or bool(raw_t)
             if self._voice_trace_active:
                 icon = "🎤" if vs.get("input_via") == "mic" else "⌨"
                 if raw_t and norm_t and norm_t != raw_t:
-                    self.lbl_voice_stage_in.setText(f'{icon} "{raw_t}" → "{norm_t}"')
-                    self.lbl_voice_stage_in.setStyleSheet("color: #fbbf24; font-size: 11px; font-weight: 600;")
+                    in_txt, in_sty = f'{icon} "{raw_t}" → "{norm_t}"', "color: #fbbf24; font-size: 11px; font-weight: 600;"
                 elif raw_t:
-                    self.lbl_voice_stage_in.setText(f'{icon} "{raw_t}"')
-                    self.lbl_voice_stage_in.setStyleSheet("color: #cbd5e1; font-size: 11px;")
+                    in_txt, in_sty = f'{icon} "{raw_t}"', "color: #cbd5e1; font-size: 11px;"
                 elif st_key == "recording":
-                    self.lbl_voice_stage_in.setText("🎤 录音中…")
-                    self.lbl_voice_stage_in.setStyleSheet("color: #f87171; font-size: 11px;")
+                    in_txt, in_sty = "🎤 录音中…", "color: #f87171; font-size: 11px;"
                 elif st_key == "transcribing":
-                    self.lbl_voice_stage_in.setText("🎤 识别中…")
-                    self.lbl_voice_stage_in.setStyleSheet("color: #60a5fa; font-size: 11px;")
+                    in_txt, in_sty = "🎤 识别中…", "color: #60a5fa; font-size: 11px;"
                 else:
-                    self.lbl_voice_stage_in.setText(f"{icon} —")
-                    self.lbl_voice_stage_in.setStyleSheet("color: #64748b; font-size: 11px;")
+                    in_txt, in_sty = f"{icon} —", "color: #64748b; font-size: 11px;"
+                self._set_label(self.lbl_voice_stage_in, in_txt, in_sty)
 
-                if src == "fastpath":
-                    route_tag = "[RULE 0ms]"
-                elif src == "llm":
-                    route_tag = f"[LLM {ms_val:.0f}ms]" if ms_val > 0 else "[LLM …]"
-                elif src in ("gate", "local"):
-                    route_tag = "[GATE 0ms]"
-                elif src == "asr":
-                    route_tag = f"[ASR {ms_val:.0f}ms]" if ms_val > 0 else "[ASR]"
-                else:
-                    route_tag = ""
+                route_tag = {
+                    "fastpath": "[RULE 0ms]",
+                    "llm": f"[LLM {ms_val:.0f}ms]" if ms_val > 0 else "[LLM …]",
+                    "gate": "[GATE 0ms]", "local": "[GATE 0ms]",
+                    "asr": f"[ASR {ms_val:.0f}ms]" if ms_val > 0 else "[ASR]",
+                }.get(src, "")
                 self.lbl_voice_stage_route.setText(f"{route_tag} {plan_sum}".strip())
 
-                if st_key == "running":
-                    exec_txt = f"执行中 [{step_prog}]" if step_prog else vs["reply"]
-                elif st_key == "done":
-                    exec_txt = f"✔ {vs['reply']}"
-                elif st_key in ("rejected", "aborted", "cancelled", "error"):
-                    exec_txt = f"⚠ {vs['reply']}"
-                else:
-                    exec_txt = vs["reply"]
-                self.lbl_voice_stage_exec.setText(exec_txt)
-                self.lbl_voice_stage_exec.setStyleSheet(f"color: {v_color}; font-size: 11px;")
+                exec_txt = (
+                    (f"执行中 [{step_prog}]" if step_prog else vs["reply"]) if st_key == "running" else
+                    f"✔ {vs['reply']}" if st_key == "done" else
+                    f"⚠ {vs['reply']}" if st_key in ("rejected", "aborted", "cancelled", "error") else
+                    vs["reply"]
+                )
+                self._set_label(self.lbl_voice_stage_exec, exec_txt, f"color: {v_color}; font-size: 11px;")
             self.voice_trace_bar.setVisible(self.btn_voice_toggle.isChecked() and self._voice_trace_active)
 
-        # ---- 日志（单调 log_seq 驱动，200 条环形缓冲满后依旧刷新）
-        flt = self.cmb_log.currentText()
-        seq = snap.get("log_seq", 0)
-        if seq != self._last_log_seq or flt != self._last_log_filter:
-            self._last_log_seq = seq
-            self._last_log_filter = flt
-            logs = snap.get("logs") or []
-            if flt != "ALL":
-                logs = [x for x in logs if x.get("tag") == flt]
-            self.txt_log.setPlainText("\n".join(f"[{x['ts']:>8.2f}s] {x['tag']:<4} {x['msg']}" for x in logs))
-            if self.chk_autoscroll.isChecked():
-                sb = self.txt_log.verticalScrollBar()
-                sb.setValue(sb.maximum())
+        # ---- 日志（隐藏页跳过渲染；未切过滤且无溢出时增量追加，避免 60ms 全量重写）
+        if log_vis:
+            flt = self.cmb_log.currentText()
+            seq = snap.get("log_seq", 0)
+            if seq != self._last_log_seq or flt != self._last_log_filter:
+                logs = snap.get("logs") or []
+                can_append = (
+                    flt == self._last_log_filter
+                    and self._last_log_seq > 0
+                    and seq > self._last_log_seq
+                    and bool(logs)
+                    and logs[0].get("seq", 0) <= self._last_log_seq
+                )
+                if can_append:
+                    new_lines = [
+                        f"[{x['ts']:>8.2f}s] {x['tag']:<4} {x['msg']}"
+                        for x in logs
+                        if x.get("seq", 0) > self._last_log_seq and (flt == "ALL" or x.get("tag") == flt)
+                    ]
+                    if new_lines:
+                        self.txt_log.appendPlainText("\n".join(new_lines))
+                else:
+                    if flt != "ALL":
+                        logs = [x for x in logs if x.get("tag") == flt]
+                    self.txt_log.setPlainText("\n".join(f"[{x['ts']:>8.2f}s] {x['tag']:<4} {x['msg']}" for x in logs))
+                self._last_log_seq = seq
+                self._last_log_filter = flt
+                if self.chk_autoscroll.isChecked():
+                    sb = self.txt_log.verticalScrollBar()
+                    sb.setValue(sb.maximum())
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._closing = True
         self._ptt_key_down = False
         self._voice.cancel_all(zero_drive=False)
         fb = getattr(self._voice, "feedback", None)
@@ -1300,31 +1298,30 @@ class QtGroundStationWindow(TabsBuilderMixin, QtWidgets.QMainWindow):
                 pass
         if self._cmd_worker.is_alive() and threading.current_thread() is not self._cmd_worker:
             self._cmd_worker.join(timeout=0.3)
-        try:
-            self.gs.emergency_stop()
-        except Exception:  # noqa: BLE001
-            pass
-        self.gs.close()
+        # 在独立短超时线程执行急停与关链，避免阻塞串口导致 Qt 主线程死锁
+        def _shutdown() -> None:
+            try:
+                self.gs.emergency_stop()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self.gs.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        t_close = threading.Thread(target=_shutdown, daemon=True, name="qt-close-shutdown")
+        t_close.start()
+        t_close.join(timeout=0.8)
+        for t in self._io_threads:
+            if t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=0.2)
+        self._io_threads.clear()
         super().closeEvent(event)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="TinyGo STM32 原生 Qt 桌面上位机")
-    ap.add_argument("--port", default="", help="启动即连接端点（串口如 /dev/rfcomm0，或树莓派中继如 udp://192.168.1.50:9000）")
-    ap.add_argument("--baud", type=int, default=115200, help="波特率")
-    ap.add_argument("--demo", action="store_true", help="使用内置 DemoCarClient 离线仿真（零硬件联调）")
-    ap.add_argument("--demo-car", choices=("akeman", "arcade"), default="akeman", help="仿真车型（默认 akeman）")
-    ap.add_argument("--model", default="qwen2.5:3b", help="Ollama 模型名（默认 qwen2.5:3b）")
-    ap.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama 服务地址")
-    ap.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数（默认 15s）")
-    ap.add_argument("--asr-model-dir", default="", help="本地 CPU SenseVoice 模型目录（覆盖 CAR_ASR_MODEL_DIR）")
-    ap.add_argument("--max-throttle", type=int, default=None, help="按比例收紧语音前进/倒车油门上限（如落地首测 --max-throttle 30）")
-    ap.add_argument("--yaw-left-sign", type=int, choices=(1, -1), default=-1, help="左转时 IMU yaw_deg 变化极性（-1=右转增大/左转减小，默认 -1；+1=左转增大）")
-    ap.add_argument("--no-beep", action="store_true", help="关闭语音起止/完成/拒答本地短提示音")
-    ap.add_argument("--tts", action="store_true", help="开启离线 TTS 播报（仅播报查询答案与拒答/中止原因）")
-    ap.add_argument("--dry-run", action="store_true", help="语音预演模式：仅跑 ASR/Fast-Path/Ollama/校验，不下发控制帧")
-    ap.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama/ASR 后台预热")
-    return ap
+    from main import add_runtime_args
+    return add_runtime_args(argparse.ArgumentParser(description="TinyGo STM32 原生 Qt 桌面上位机"))
 
 
 def main(argv: Optional[list[str]] = None) -> None:

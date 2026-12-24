@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import array
 import atexit
+from collections import deque
 import importlib
 import importlib.util
 import math
@@ -21,7 +22,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, List, Optional, Tuple, Union
 
@@ -36,6 +37,17 @@ TOKENS_FILENAME = "tokens.txt"
 _TAG_RE = re.compile(r"<\|[^|>]+\|>")
 _ACTIVE_PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS: set[subprocess.Popen] = set()
+_NP_CACHE: Any = False
+
+
+def _try_numpy() -> Any:
+    global _NP_CACHE
+    if _NP_CACHE is False:
+        try:
+            _NP_CACHE = importlib.import_module("numpy")
+        except ImportError:
+            _NP_CACHE = None
+    return _NP_CACHE
 
 
 class ASRError(RuntimeError):
@@ -48,44 +60,75 @@ class AudioGateError(ASRError):
 
 @dataclass(frozen=True)
 class AudioGate:
-    """纯标准库音频前端门控（零 numpy 依赖；传入 min_rms=0 / min_duration_s=0 可按需旁路）。"""
+    """音频前端门控（去直流偏置 + RMS/Peak 双重门槛防单点毛刺；传入 min_rms=0 / min_duration_s=0 可按需旁路）。"""
 
     min_duration_s: float = 0.20
-    min_peak: float = 0.015
+    min_peak: Optional[float] = None
     min_rms: float = 0.004
     click_max_duration_s: float = 0.35
     click_edge_ms: float = 30.0
 
+    def __post_init__(self) -> None:
+        if self.min_peak is None:
+            eff_peak = 0.0 if self.min_rms <= 0 else 0.015
+            object.__setattr__(self, "min_peak", eff_peak)
+        else:
+            object.__setattr__(self, "min_peak", float(self.min_peak))
+
     @staticmethod
-    def _peak_rms(samples: List[float]) -> Tuple[float, float]:
-        if not samples:
+    def _peak_rms(samples: Any) -> Tuple[float, float]:
+        n = len(samples)
+        if n == 0:
             return 0.0, 0.0
+        np = _try_numpy()
+        if np is not None and isinstance(samples, np.ndarray):
+            centered = samples - float(samples.mean())
+            peak = float(np.abs(centered).max())
+            rms = float(math.sqrt(float(np.dot(centered, centered)) / n))
+            return peak, rms
+        mean = sum(samples) / n
         peak = 0.0
         sq_sum = 0.0
         for s in samples:
-            a = -s if s < 0.0 else s
+            d = s - mean
+            a = -d if d < 0.0 else d
             if a > peak:
                 peak = a
-            sq_sum += s * s
-        return peak, math.sqrt(sq_sum / len(samples))
+            sq_sum += d * d
+        return peak, math.sqrt(sq_sum / n)
 
-    def check(self, pcm: bytes, sample_rate: int = SAMPLE_RATE) -> Tuple[bool, str, List[float]]:
-        """校验 S16_LE PCM 质量，返回 (ok, reject_reason, float_samples)。"""
+    def _below_threshold(self, peak: float, rms: float) -> bool:
+        min_p = float(self.min_peak or 0.0)
+        if min_p > 0.0 and peak < min_p:
+            return True
+        if self.min_rms > 0.0 and rms < self.min_rms:
+            return True
+        return False
+
+    def check(self, pcm: bytes, sample_rate: int = SAMPLE_RATE) -> Tuple[bool, str, Any]:
+        """校验 S16_LE PCM 质量，返回 (ok, reject_reason, float_samples)；有 numpy 时走向量化零拷贝。"""
         if sample_rate <= 0:
             raise ValueError("sample_rate 必须大于 0")
-        samples = pcm16_to_float32(pcm)
+        usable = len(pcm) - (len(pcm) % 2)
+        np = _try_numpy()
+        if np is not None and usable > 0:
+            arr = np.frombuffer(pcm, dtype="<i2", count=usable // 2).astype(np.float32)
+            arr *= 1.0 / 32768.0
+            samples: Any = arr
+        else:
+            samples = pcm16_to_float32(pcm)
         dur_s = len(samples) / float(sample_rate)
-        if not samples or (self.min_duration_s > 0 and dur_s < self.min_duration_s):
+        if len(samples) == 0 or (self.min_duration_s > 0 and dur_s < self.min_duration_s):
             return False, "录音过短，请按住说完再松开", samples
-        if self.min_rms > 0 and self.min_peak > 0:
+        if (self.min_peak or 0.0) > 0.0 or self.min_rms > 0.0:
             peak, rms = self._peak_rms(samples)
-            if peak < self.min_peak and rms < self.min_rms:
+            if self._below_threshold(peak, rms):
                 return False, "未检测到有效人声（请检查麦克风）", samples
             if self.click_max_duration_s > 0 and dur_s < self.click_max_duration_s:
                 edge_n = int(round(sample_rate * (self.click_edge_ms / 1000.0)))
                 if len(samples) > 2 * edge_n:
                     mid_peak, mid_rms = self._peak_rms(samples[edge_n : len(samples) - edge_n])
-                    if mid_peak < self.min_peak and mid_rms < self.min_rms:
+                    if self._below_threshold(mid_peak, mid_rms):
                         return False, "未检测到有效人声（按键咔哒声已过滤）", samples
         return True, "", samples
 
@@ -137,11 +180,16 @@ def resolve_model_dir(model_dir: Optional[Union[str, Path]] = None) -> Path:
     return DEFAULT_ASR_MODEL_DIR
 
 
-def pcm16_to_float32(pcm: bytes) -> List[float]:
-    """纯标准库将 S16_LE PCM 字节转为 [-1.0, 1.0] 浮点列表（零 numpy 依赖）。"""
+def pcm16_to_float32(pcm: bytes) -> Any:
+    """将 S16_LE PCM 字节转为 [-1.0, 1.0] 浮点序列（有 numpy 时零拷贝向量化，无 numpy 时纯标准库回退）。"""
     usable = len(pcm) - (len(pcm) % 2)
     if usable <= 0:
         return []
+    np = _try_numpy()
+    if np is not None:
+        arr = np.frombuffer(pcm, dtype="<i2", count=usable // 2).astype(np.float32)
+        arr *= 1.0 / 32768.0
+        return arr
     samples = array.array("h")
     samples.frombytes(pcm[:usable])
     if sys.byteorder == "big":
@@ -183,7 +231,7 @@ class PTTRecorder:
         self._recording = False
         self._active_backend = ""
         self._timed_out = False
-        self._chunks: List[bytes] = []
+        self._chunks: deque[bytes] = deque()
         self._total_bytes = 0
         self._stream: Any = None
         self._proc: Optional[subprocess.Popen] = None
@@ -228,28 +276,27 @@ class PTTRecorder:
         """追加 PCM 块；达到最长录音字节上限时返回 False 表示应自动停录。"""
         if not data:
             return True
-        with self._lock:
-            if not self._recording:
-                return False
-            rem = self._max_bytes - self._total_bytes
-            if rem <= 0:
-                self._timed_out = True
-                return False
-            if len(data) >= rem:
-                self._chunks.append(data[:rem])
-                self._total_bytes += rem
-                self._timed_out = True
-                return False
-            self._chunks.append(data)
-            self._total_bytes += len(data)
-            return True
+        if not self._recording:
+            return False
+        rem = self._max_bytes - self._total_bytes
+        if rem <= 0:
+            self._timed_out = True
+            return False
+        if len(data) >= rem:
+            self._chunks.append(data[:rem])
+            self._total_bytes += rem
+            self._timed_out = True
+            return False
+        self._chunks.append(data)
+        self._total_bytes += len(data)
+        return True
 
     def start(self) -> str:
         """开始 PTT 录音，返回实际启用的后端名称（'sounddevice' 或 'arecord'）。"""
         self.abort()
         with self._lock:
             self._session_id += 1
-            self._chunks = []
+            self._chunks.clear()
             self._total_bytes = 0
             self._timed_out = False
             self._arecord_stderr = b""
@@ -413,13 +460,13 @@ class PTTRecorder:
 
         with self._lock:
             if discard:
-                self._chunks = []
+                self._chunks.clear()
                 self._total_bytes = 0
                 return b""
             if not consume:
                 return b""
             pcm = b"".join(self._chunks)
-            self._chunks = []
+            self._chunks.clear()
             self._total_bytes = 0
             return pcm
 
@@ -460,13 +507,12 @@ class LocalASR:
         self.language = str(language or "auto")
         self.use_itn = bool(use_itn)
         base_gate = gate or AudioGate()
-        self.gate = AudioGate(
-            min_duration_s=base_gate.min_duration_s if min_duration_s is None else float(min_duration_s),
-            min_peak=base_gate.min_peak if min_peak is None else float(min_peak),
-            min_rms=base_gate.min_rms if min_rms is None else float(min_rms),
-            click_max_duration_s=base_gate.click_max_duration_s,
-            click_edge_ms=base_gate.click_edge_ms,
-        )
+        overrides = {
+            k: float(v)
+            for k, v in (("min_duration_s", min_duration_s), ("min_peak", min_peak), ("min_rms", min_rms))
+            if v is not None
+        }
+        self.gate = replace(base_gate, **overrides) if overrides else base_gate
         self._lock = threading.Lock()
         self._recognizer: Any = None
 
@@ -478,20 +524,22 @@ class LocalASR:
     def tokens_path(self) -> Path:
         return self.model_dir / TOKENS_FILENAME
 
+    def _missing_model_msg(self) -> Optional[str]:
+        missing = [p.name for p in (self.model_path, self.tokens_path) if not (p.is_file() and p.stat().st_size > 0)]
+        if not missing:
+            return None
+        return (
+            f"未找到 SenseVoice-Small (int8) 模型文件（{self.model_dir} 缺少 {', '.join(missing)}）。"
+            f"请运行 ./scripts/download-asr-model.sh 下载，或通过 --asr-model-dir / {ENV_ASR_MODEL_DIR} 指定目录。"
+        )
+
     def availability(self) -> Tuple[bool, str]:
         """无副作用探测依赖与模型是否就绪（绝不导入 sherpa_onnx）。"""
         if importlib.util.find_spec("sherpa_onnx") is None:
-            return (
-                False,
-                "未安装本地语音识别依赖 sherpa-onnx，请运行：pip install -r host/desktop/requirements-voice.txt",
-            )
-        missing = [p.name for p in (self.model_path, self.tokens_path) if not (p.is_file() and p.stat().st_size > 0)]
-        if missing:
-            return (
-                False,
-                f"未找到 SenseVoice 模型文件（{self.model_dir} 缺少 {', '.join(missing)}）。"
-                f"请运行 ./scripts/download-asr-model.sh 下载，或通过 --asr-model-dir / {ENV_ASR_MODEL_DIR} 指定目录。",
-            )
+            return False, "未安装本地语音识别依赖 sherpa-onnx，请运行：pip install -r host/desktop/requirements-voice.txt"
+        miss_msg = self._missing_model_msg()
+        if miss_msg is not None:
+            return False, miss_msg
         return True, f"SenseVoice-Small CPU 就绪 ({self.model_dir})"
 
     def _ensure_recognizer(self) -> Any:
@@ -506,12 +554,9 @@ class LocalASR:
                     "未安装本地语音识别依赖 sherpa-onnx。请运行：pip install -r host/desktop/requirements-voice.txt"
                 ) from exc
 
-            missing = [p.name for p in (self.model_path, self.tokens_path) if not (p.is_file() and p.stat().st_size > 0)]
-            if missing:
-                raise ASRError(
-                    f"未找到 SenseVoice-Small (int8) 模型文件（{self.model_dir} 缺少 {', '.join(missing)}）。"
-                    f"请运行 ./scripts/download-asr-model.sh 下载，或通过 --asr-model-dir / {ENV_ASR_MODEL_DIR} 指定目录。"
-                )
+            miss_msg = self._missing_model_msg()
+            if miss_msg is not None:
+                raise ASRError(miss_msg)
 
             try:
                 # 强制 provider="cpu"，绝不抢占 Quadro P1000 4GB 显存
@@ -550,12 +595,16 @@ class LocalASR:
             raise ValueError("sample_rate 必须大于 0")
         gate = self.gate
         if min_duration_s is not None or min_peak is not None or min_rms is not None:
-            gate = AudioGate(
+            eff_peak = (
+                None
+                if (min_peak is None and min_rms is not None and float(min_rms) <= 0.0)
+                else (gate.min_peak if min_peak is None else float(min_peak))
+            )
+            gate = replace(
+                gate,
                 min_duration_s=gate.min_duration_s if min_duration_s is None else float(min_duration_s),
-                min_peak=gate.min_peak if min_peak is None else float(min_peak),
+                min_peak=eff_peak,
                 min_rms=gate.min_rms if min_rms is None else float(min_rms),
-                click_max_duration_s=gate.click_max_duration_s,
-                click_edge_ms=gate.click_edge_ms,
             )
         ok, reject_msg, samples = gate.check(pcm, sample_rate=sample_rate)
         if not ok:

@@ -16,6 +16,8 @@ from .schema import (
     VISION_SUBJECT_KWS,
     VoiceLimits,
     VoicePlan,
+    fp_ok,
+    fp_rej,
     is_failsafe_unlock_phrase,
 )
 
@@ -27,53 +29,49 @@ _HARD_STOP_EN = re.compile(r"\b(?:emergency\s*stop|e-?stop|halt|stop)\b", re.IGN
 _STANDALONE_STOP_SET = frozenset({"停", "停下", "停下来", "停止", "暂停", "停一停"})
 
 # 负向停词与高危撞击词
-_NEGATIVE_STOP_SET = frozenset({"不要停", "别停", "不停", "别停下", "不要停下"})
-_DANGEROUS_CRASH_RE = re.compile(r"撞过去|撞墙|撞上去|冲撞|撞击|撞死|撞翻|撞他|撞它")
-
-# 明确清锁词（不含“确认安全”时 0ms 拒绝，绝不送 LLM）
+_NEGATIVE_STOP_SET = frozenset({
+    "不要停", "别停", "不停", "别停下", "不要停下", "别停下来", "不要停下来",
+    "不要停车", "别停车", "不停车",
+})
+_NEG_CHASSIS_CLAUSE_SET = frozenset({
+    "底盘不动", "车身不动", "小车不动", "车不动", "原地不动",
+    "底盘不要动", "底盘别动", "车身不要动", "车身别动", "小车不要动", "小车别动",
+})
+# 明确清锁词 / 分句保护 / 预编译正则
 _RAW_CLEAR_FAULT_RE = re.compile(r"(?:清除|解除|清)(?:故障锁存|故障|锁存)")
-
-# 枚举外设回中连接符保护：“云台、声呐都回中”不拆成两个孤立分句
 _MULTI_TARGET_ENUM_RE = re.compile(
     r"(云台|镜头|摄像头|声呐|超声波|超声|前轮|转向)、(云台|镜头|摄像头|声呐|超声波|超声|前轮|转向)"
 )
-
-# 弧线转向短语内的连词保护：“前进并左转2秒”不拆句
 _CURVE_CONJ_RE = re.compile(
     r"(前进|往前|向前|后退|往后|向后|倒车)(同时|并且|并)((?:往|向)?[左右](?:转|偏|拐))"
 )
 _CURVE_PLACEHOLDER = "\x00"
+_CLAUSE_SEP_RE = re.compile(r"[，,；;、]|然后|接着|之后|最后|并且|而且|并|(?<=.)再(?!次|来)")
+_CLAUSE_TRIM_RE = re.compile(r"^[，,；;、\s]+|[，,；;、\s]+$")
+_CENTER_NUM_UNIT_RE = re.compile(r"\d+(?:度|秒)")
+_SONAR_FORBIDDEN_RE = re.compile(r"\d+(?:\.\d+)?秒|原地|转圈|调头|360度")
+_GIMBAL_FORBIDDEN_RE = re.compile(r"\d+(?:\.\d+)?秒|原地|转圈|调头")
+_GIMBAL_PREFIX_RE = re.compile(r"^(?:云台|摄像头|摄像机|镜头|相机)")
+_GIMBAL_LEFTOVER_RE = re.compile(r"(?:稍微|轻轻|慢慢|点|一下|一会|再|并|然后|的|地|把)+")
+_CLAUSE_COMPACT_RE = re.compile(r"[\s：:]+")
+_ALL_COMPACT_RE = re.compile(r"[\s，,。\.！!？?、；;：:]+")
+_TRACK_STOP_CONJ_RE = re.compile(r"^(?:并且|而且|然后|接着|并|再)+")
+_HAS_WORD_CHAR_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
 
-# 分句分隔符：标点 + 连词（句首“再”及“再次/再来”不切分）
-_CLAUSE_SEP_RE = re.compile(
-    r"[，,；;、]|然后|接着|之后|最后|并且|而且|并|(?<=.)再(?!次|来)"
-)
-
-# 模糊句 0ms 引导式拒答
-_AMBIGUOUS_VISION_RE = re.compile(
-    r"^(?:模式切换|切换|切|打开|开启|进入)?(?:到|为|成)?视觉(?:模式)?$"
-)
-_AMBIGUOUS_MODE_RE = re.compile(
-    r"^(?:模式切换|切换模式|切模式|换模式|换个模式)$"
-)
-_AMBIGUOUS_AUTO_RE = re.compile(
-    r"^(?:让)?(?:它|小车|车子)?自己开$|^自动驾驶$|^自动开$|^自由行驶$"
-)
-_AMBIGUOUS_TURN_RE = re.compile(
-    r"^(?:转|转一下|转一转|拐|拐一下|动|动一下)$"
-)
-_AMBIGUOUS_SPEED_RE = re.compile(
-    r"^(?:再)?(?:快一点|快点|加快|加速|提速|慢一点|慢点|减速|降速)$"
+# 模糊句 / 高危句 0ms 引导式拒答表（(pattern, use_search, reason)）
+_FAST_REJECT_TABLE: Tuple[Tuple[re.Pattern[str], bool, str], ...] = (
+    (re.compile(r"撞过去|撞墙|撞上去|冲撞|撞击|撞死|撞翻|撞他|撞它"), True, "安全限制：不支持撞击或危险超速指令"),
+    (re.compile(r"^(?:模式切换|切换|切|打开|开启|进入)?(?:到|为|成)?视觉(?:模式)?$"), False, "请说明具体视觉模式：视觉检测 / 视觉跟踪 / 纯图传"),
+    (re.compile(r"^(?:模式切换|切换模式|切模式|换模式|换个模式)$"), False, "请说明目标模式：RC / 自动循迹 / 自动避障 / Offboard，或视觉检测 / 视觉跟踪 / 纯图传"),
+    (re.compile(r"^(?:让)?(?:它|小车|车子)?自己开$|^自动驾驶$|^自动开$|^自由行驶$"), False, "请说明自动模式：自动循迹 或 自动避障"),
+    (re.compile(r"^(?:转|转一下|转一转|拐|拐一下|动|动一下)$"), False, "请说明转车身还是云台，以及方向（如“原地左转30度”或“云台左转20度”）"),
+    (re.compile(r"^(?:再)?(?:快一点|快点|加快|加速|提速|慢一点|慢点|减速|降速)$"), False, "请说明是要调高/调低速度档（如“速度档加10”），还是控制车速前进（如“快点往前走两秒”）"),
 )
 
 # 任何控车关键词（用于识别超长纯闲聊）
 _ANY_CONTROL_KWS = (
-    *GIMBAL_SUBJECT_KWS,
-    *SONAR_SUBJECT_KWS,
-    *CHASSIS_SUBJECT_KWS,
-    *STEER_SUBJECT_KWS,
-    *VISION_SUBJECT_KWS,
-    *CHASSIS_MODE_KWS,
+    *GIMBAL_SUBJECT_KWS, *SONAR_SUBJECT_KWS, *CHASSIS_SUBJECT_KWS,
+    *STEER_SUBJECT_KWS, *VISION_SUBJECT_KWS, *CHASSIS_MODE_KWS,
     "左", "右", "前", "后", "停", "等", "回中", "归中", "居中", "复位",
     "模式", "速度", "档位", "限速", "撤防", "武装", "故障", "锁存",
     "偏航", "陀螺仪", "imu", "yaw", "状态", "电量", "电池", "电压", "距离", "障碍", "连接", "连上",
@@ -282,7 +280,7 @@ def split_clauses(norm_text: str) -> List[str]:
             continue
         for idx, orig in enumerate(protected):
             p = p.replace(f"{_CURVE_PLACEHOLDER}{idx}{_CURVE_PLACEHOLDER}", orig)
-        p = re.sub(r"^[，,；;、\s]+|[，,；;、\s]+$", "", p)
+        p = _CLAUSE_TRIM_RE.sub("", p)
         if p:
             out.append(p)
     return out
@@ -291,19 +289,29 @@ def split_clauses(norm_text: str) -> List[str]:
 def detect_clause_subject(clause: str) -> Optional[str]:
     """识别分句的显式主体标签。"""
     low = clause.lower()
-    if any(k in low for k in GIMBAL_SUBJECT_KWS):
-        return "gimbal"
-    if any(k in low for k in SONAR_SUBJECT_KWS):
-        return "sonar"
-    if any(k in low for k in _CHASSIS_BREAK_INHERIT_KWS):
-        return "chassis"
-    if any(k in low for k in VISION_SUBJECT_KWS):
-        return "vision"
-    if any(k in low for k in CHASSIS_MODE_KWS):
-        return "mode"
-    if any(k in low for k in STEER_SUBJECT_KWS):
-        return "steer"
+    for subj, kws in (
+        ("gimbal", GIMBAL_SUBJECT_KWS),
+        ("sonar", SONAR_SUBJECT_KWS),
+        ("chassis", CHASSIS_SUBJECT_KWS),
+        ("vision", VISION_SUBJECT_KWS),
+        ("mode", CHASSIS_MODE_KWS),
+        ("steer", STEER_SUBJECT_KWS),
+    ):
+        if any(k in low for k in kws):
+            return subj
     return None
+
+
+def classify_clauses(norm_text: str) -> List[Tuple[str, Optional[str]]]:
+    """智能分句并统一解析句内主体继承（rule_nlu / state_gate / SafetyValidator 单一实现）。"""
+    out: List[Tuple[str, Optional[str]]] = []
+    inherited: Optional[str] = None
+    for c in split_clauses(norm_text):
+        subj = detect_clause_subject(c)
+        eff = subj if subj is not None else (inherited if inherited in ("gimbal", "sonar") else None)
+        out.append((c, eff))
+        inherited = eff if eff is not None else subj
+    return out
 
 
 def _speed_values(speed_word: Optional[str]) -> Tuple[int, int]:
@@ -324,7 +332,7 @@ def _parse_center_clause(compact: str) -> Optional[List[Dict[str, Any]]]:
     if any(k in compact for k in ("偏航", "陀螺仪", "yaw")):
         return None
     # 必须是纯回中指令，不含运动/角度等其他操作
-    if re.search(r"\d+(?:度|秒)", compact):
+    if _CENTER_NUM_UNIT_RE.search(compact):
         return None
 
     targets: List[Tuple[int, str]] = []
@@ -375,7 +383,7 @@ def _map_track_mode(raw: str) -> str:
 
 def _parse_sonar_clause(compact: str) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
     # 防误用：声呐不支持按秒持续旋转或转圈/调头/360度
-    if re.search(r"\d+(?:\.\d+)?秒|原地|转圈|调头|360度", compact):
+    if _SONAR_FORBIDDEN_RE.search(compact):
         return None, "声呐舵机仅支持 0°~180° 角度定位，不支持按秒持续旋转或转圈"
 
     m_rel = _SONAR_REL_RE.match(compact)
@@ -398,7 +406,7 @@ def _parse_sonar_clause(compact: str) -> Tuple[Optional[List[Dict[str, Any]]], O
 
 def _parse_gimbal_clause(compact: str) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
     # 防误用：云台不支持按秒持续运动或底盘原地/转圈/调头
-    if re.search(r"\d+(?:\.\d+)?秒|原地|转圈|调头", compact):
+    if _GIMBAL_FORBIDDEN_RE.search(compact):
         return None, "云台仅支持按角度转动，请指定角度（如“云台左转30度”“云台抬头20度”）"
 
     if _GIMBAL_HORIZON_RE.match(compact):
@@ -418,7 +426,7 @@ def _parse_gimbal_clause(compact: str) -> Tuple[Optional[List[Dict[str, Any]]], 
     # 相对微调（支持单句内同时含垂直+水平，如“云台抬头20度左转30度”；含未识别自由口语时交 LLM）
     step = {"op": "gimbal"}
     has_rel = False
-    rem = re.sub(r"^(?:云台|摄像头|摄像机|镜头|相机)", "", compact)
+    rem = _GIMBAL_PREFIX_RE.sub("", compact)
     for key, pat, def_deg in (
         ("up", _GIMBAL_UP_RE, 15),
         ("down", _GIMBAL_DOWN_RE, 15),
@@ -440,7 +448,7 @@ def _parse_gimbal_clause(compact: str) -> Tuple[Optional[List[Dict[str, Any]]], 
         if ("up" in step and "down" in step) or ("left" in step and "right" in step):
             return None, "云台同一分句不能同时指定相反方向"
         # 若剔除云台主体与已匹配动作后仍残留自由口语词，交由 LLM 兜底
-        leftover = re.sub(r"(?:稍微|轻轻|慢慢|点|一下|一会|再|并|然后|的|地|把)+", "", rem)
+        leftover = _GIMBAL_LEFTOVER_RE.sub("", rem)
         if leftover:
             return None, None
         return [step], None
@@ -483,53 +491,31 @@ def _parse_chassis_clause(compact: str, limits: VoiceLimits) -> Optional[List[Di
         return [{"op": "drive", "throttle": 0, "turn": turn_val, "duration_s": dur_val}]
 
     # 4. 弧线转向 drive（根治“向左拐弯两秒”被误判为 rotate）
-    m_cfb = _CURVE_DRIVE_FB_RE.match(compact)
-    if m_cfb:
-        fwd_thr, rev_thr = _speed_values(m_cfb.group("speed"))
-        is_fwd = m_cfb.group("fb") in ("前进", "往前", "向前", "直行")
-        thr = min(fwd_thr, 30) if is_fwd else rev_thr
-        trn = -35 if m_cfb.group("dir") == "左" else 35
-        dur = round(float(m_cfb.group("dur")), 2) if m_cfb.group("dur") else 1.0
-        return [{"op": "drive", "throttle": thr, "turn": trn, "duration_s": dur}]
-
-    m_diag = _CURVE_DRIVE_DIAG_RE.match(compact)
-    if m_diag:
-        fwd_thr, rev_thr = _speed_values(m_diag.group("speed"))
-        is_fwd = m_diag.group("fb") == "前方"
-        thr = min(fwd_thr, 30) if is_fwd else rev_thr
-        trn = -35 if m_diag.group("dir") == "左" else 35
-        dur = round(float(m_diag.group("dur")), 2) if m_diag.group("dur") else 1.0
-        return [{"op": "drive", "throttle": thr, "turn": trn, "duration_s": dur}]
-
-    for pat in (_CURVE_DRIVE_TURN_DUR_RE, _CURVE_DRIVE_TURN_ONLY_RE):
-        m_ct = pat.match(compact)
-        if m_ct:
-            fwd_thr, _ = _speed_values(m_ct.group("speed"))
-            thr = min(fwd_thr, 30)
-            trn = -35 if m_ct.group("dir") == "左" else 35
-            dur_str = m_ct.groupdict().get("dur")
-            dur = round(float(dur_str), 2) if dur_str else 1.0
+    for pat, fwd_vals in (
+        (_CURVE_DRIVE_FB_RE, ("前进", "往前", "向前", "直行")),
+        (_CURVE_DRIVE_DIAG_RE, ("前方",)),
+        (_CURVE_DRIVE_TURN_DUR_RE, None),
+        (_CURVE_DRIVE_TURN_ONLY_RE, None),
+    ):
+        m_c = pat.match(compact)
+        if m_c:
+            gd = m_c.groupdict()
+            fwd_thr, rev_thr = _speed_values(gd.get("speed"))
+            is_fwd = True if fwd_vals is None else (gd.get("fb") in fwd_vals)
+            thr = min(fwd_thr, 30) if is_fwd else rev_thr
+            trn = -35 if gd.get("dir") == "左" else 35
+            dur = round(float(gd["dur"]), 2) if gd.get("dur") else 1.0
             return [{"op": "drive", "throttle": thr, "turn": trn, "duration_s": dur}]
 
     # 5. 直线前进 / 后退
-    m_fwd = _STRAIGHT_FWD_RE.match(compact)
-    if m_fwd:
-        fwd_thr, _ = _speed_values(m_fwd.group("speed"))
-        tiny = bool(m_fwd.group("tiny")) or ("挪" in compact)
-        if tiny and not m_fwd.group("dur"):
-            thr = min(fwd_thr, 25)
-            dur = 0.8
-        else:
-            thr = fwd_thr
-            dur = round(float(m_fwd.group("dur")), 2) if m_fwd.group("dur") else 1.0
-        return [{"op": "drive", "throttle": thr, "turn": 0, "duration_s": dur}]
-
-    m_rev = _STRAIGHT_REV_RE.match(compact)
-    if m_rev:
-        _, rev_thr = _speed_values(m_rev.group("speed"))
-        tiny = bool(m_rev.group("tiny")) or ("挪" in compact)
-        dur = 0.8 if (tiny and not m_rev.group("dur")) else (round(float(m_rev.group("dur")), 2) if m_rev.group("dur") else 1.0)
-        return [{"op": "drive", "throttle": rev_thr, "turn": 0, "duration_s": dur}]
+    for pat, is_fwd in ((_STRAIGHT_FWD_RE, True), (_STRAIGHT_REV_RE, False)):
+        m_s = pat.match(compact)
+        if m_s:
+            fwd_thr, rev_thr = _speed_values(m_s.group("speed"))
+            tiny = bool(m_s.group("tiny")) or ("挪" in compact)
+            dur = 0.8 if (tiny and not m_s.group("dur")) else (round(float(m_s.group("dur")), 2) if m_s.group("dur") else 1.0)
+            thr = (min(fwd_thr, 25) if (tiny and not m_s.group("dur")) else fwd_thr) if is_fwd else rev_thr
+            return [{"op": "drive", "throttle": thr, "turn": 0, "duration_s": dur}]
 
     return None
 
@@ -552,21 +538,16 @@ def _parse_query(compact: str) -> Optional[VoicePlan]:
     """100% 本地 0ms 识别 9 类只读状态查询，零写动作风险。"""
     if not compact:
         return None
-    # 明确含控制动词（如“调到50”“切到”“抬头20度”）时不误判为查询
     if _QUERY_BATTERY_RE.search(compact):
-        return VoicePlan(ok=True, steps=[{"op": "query", "topic": "battery"}], source="fastpath", latency_ms=0.0)
+        return fp_ok([{"op": "query", "topic": "battery"}])
     for pat, topic in (
-        (_QUERY_LINK_RE, "link"),
-        (_QUERY_DISTANCE_RE, "distance"),
-        (_QUERY_GIMBAL_RE, "gimbal"),
-        (_QUERY_SONAR_RE, "sonar"),
-        (_QUERY_IMU_RE, "imu"),
-        (_QUERY_SPEED_RE, "speed"),
-        (_QUERY_MODE_RE, "mode"),
-        (_QUERY_OVERVIEW_RE, "overview"),
+        (_QUERY_LINK_RE, "link"), (_QUERY_DISTANCE_RE, "distance"),
+        (_QUERY_GIMBAL_RE, "gimbal"), (_QUERY_SONAR_RE, "sonar"),
+        (_QUERY_IMU_RE, "imu"), (_QUERY_SPEED_RE, "speed"),
+        (_QUERY_MODE_RE, "mode"), (_QUERY_OVERVIEW_RE, "overview"),
     ):
         if pat.match(compact):
-            return VoicePlan(ok=True, steps=[{"op": "query", "topic": topic}], source="fastpath", latency_ms=0.0)
+            return fp_ok([{"op": "query", "topic": topic}])
     return None
 
 
@@ -578,7 +559,7 @@ def _parse_single_clause(
     limits: VoiceLimits,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str], Optional[str]]:
     """解析单个分句，返回 (steps_or_None, next_subject, reject_reason_or_None)。"""
-    compact = re.sub(r"[\s：:]+", "", clause).lower()
+    compact = _CLAUSE_COMPACT_RE.sub("", clause).lower()
     if not compact:
         return None, inherited_subject, None
 
@@ -595,6 +576,14 @@ def _parse_single_clause(
     if _WAIT_SHORT_RE.match(compact):
         if has_other_clauses or compact.startswith("等"):
             return [{"op": "wait", "duration_s": 0.5}], inherited_subject, None
+
+    if compact in _NEG_CHASSIS_CLAUSE_SET:
+        if has_other_clauses:
+            return [], "chassis", None
+        return None, "chassis", None
+
+    if compact in _STANDALONE_STOP_SET:
+        return [{"op": "stop"}], "chassis", None
 
     # 3. 偏航清零（置前于回中/云台，杜绝误判为 center）
     if _RESET_YAW_RE.match(compact):
@@ -640,7 +629,7 @@ def _parse_single_clause(
     explicit = detect_clause_subject(compact)
     effective = explicit
     if effective is None and inherited_subject in ("gimbal", "sonar"):
-        if not any(k in compact for k in _CHASSIS_BREAK_INHERIT_KWS):
+        if not any(k in compact for k in CHASSIS_SUBJECT_KWS):
             effective = inherited_subject
 
     if effective == "sonar":
@@ -676,56 +665,34 @@ def parse_rule_nlu(
 
     # 仅标点或赘词剥空 -> 0ms 拒答（纯标点保持返回 None 兼容空串，含中文/字母赘词被剥空则明确拒答）
     if not nt.norm:
-        if re.search(r"[\u4e00-\u9fffA-Za-z0-9]", nt.raw):
-            return VoicePlan(
-                ok=False,
-                steps=[],
-                reason="未听清具体控车指令，请说明目标和动作（如“往前走两秒”“云台回中”）",
-                source="fastpath",
-                latency_ms=0.0,
-            )
+        if _HAS_WORD_CHAR_RE.search(nt.raw):
+            return fp_rej("未听清具体控车指令，请说明目标和动作（如“往前走两秒”“云台回中”）")
         return None
 
     norm = nt.norm
-    compact_all = re.sub(r"[\s，,。\.！!？?、；;：:]+", "", norm)
+    compact_all = _ALL_COMPACT_RE.sub("", norm)
 
-    # Stage 3.1: 一级硬急停（全句扫描，最高优先级，永不放过）
-    if any(w in compact_all for w in _HARD_STOP_CN) or _HARD_STOP_EN.search(nt.raw):
-        return VoicePlan(ok=True, steps=[{"op": "stop"}], source="fastpath", latency_ms=0.0)
-
-    # Stage 3.2: 负向“不要停/别停” -> 严禁触发急停，安全拒答引导
+    # Stage 3.1: 负向“不要停/别停/不要停车”置前于硬急停，严禁误触发急停
     if compact_all in _NEGATIVE_STOP_SET:
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="不支持“不要停”，请说明具体行驶方向与时长（如“往前走两秒”）",
-            source="fastpath",
-            latency_ms=0.0,
-        )
+        return fp_rej("不支持“不要停”，请说明具体行驶方向与时长（如“往前走两秒”）")
 
-    # Stage 3.3: 独立无时长/无后续动作的“停/停下/停一下/暂停/暂停一下” -> 0ms 急停
+    # Stage 3.2: 一级硬急停（全句扫描，最高优先级，永不放过；排除“底盘别动，云台…”等否定修饰）
+    if any(w in compact_all for w in _HARD_STOP_CN if not (w == "别动" and any(n in compact_all for n in _NEG_CHASSIS_CLAUSE_SET))) or _HARD_STOP_EN.search(nt.raw):
+        return fp_ok([{"op": "stop"}])
+
+    # Stage 3.3: 独立无时长/无后续动作的“停/停下/暂停”或“停止追踪并停下” -> 0ms 急停
     stripped_track_stop = (
         compact_all.replace("停止追踪", "").replace("停止跟踪", "").replace("停止跟随", "")
     )
+    stripped_track_stop = _TRACK_STOP_CONJ_RE.sub("", stripped_track_stop)
     if stripped_track_stop in _STANDALONE_STOP_SET:
-        return VoicePlan(ok=True, steps=[{"op": "stop"}], source="fastpath", latency_ms=0.0)
+        return fp_ok([{"op": "stop"}])
 
     # Stage 3.4: 决策 1-B 专用清锁口令（仅规则层产出，LLM 禁止生成）
     if is_failsafe_unlock_phrase(norm):
-        return VoicePlan(
-            ok=True,
-            steps=[{"op": "mode", "chassis_mode": "offboard", "clear_failsafe": True}],
-            source="fastpath",
-            latency_ms=0.0,
-        )
+        return fp_ok([{"op": "mode", "chassis_mode": "offboard", "clear_failsafe": True}])
     if _RAW_CLEAR_FAULT_RE.search(compact_all):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="为确保安全，解除故障锁存请完整说“确认安全清除故障并武装”，或点击 Offboard+Arm / 输入 :arm",
-            source="fastpath",
-            latency_ms=0.0,
-        )
+        return fp_rej("为确保安全，解除故障锁存请完整说“确认安全清除故障并武装”，或点击 Offboard+Arm / 输入 :arm")
 
     # Stage 3.45: 只读状态查询（100% 本地 0ms 接管，支持任意连接/故障/视觉状态）
     q_plan = _parse_query(compact_all)
@@ -733,62 +700,11 @@ def parse_rule_nlu(
         return q_plan
 
     # Stage 3.5: 高危撞击 / 模糊无上下文短句 / 超长无控车词闲聊 -> 0ms 确定性拒答
-    if _DANGEROUS_CRASH_RE.search(compact_all):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="安全限制：不支持撞击或危险超速指令",
-            source="fastpath",
-            latency_ms=0.0,
-        )
-    if _AMBIGUOUS_VISION_RE.match(compact_all):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="请说明具体视觉模式：视觉检测 / 视觉跟踪 / 纯图传",
-            source="fastpath",
-            latency_ms=0.0,
-        )
-    if _AMBIGUOUS_MODE_RE.match(compact_all):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="请说明目标模式：RC / 自动循迹 / 自动避障 / Offboard，或视觉检测 / 视觉跟踪 / 纯图传",
-            source="fastpath",
-            latency_ms=0.0,
-        )
-    if _AMBIGUOUS_AUTO_RE.match(compact_all):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="请说明自动模式：自动循迹 或 自动避障",
-            source="fastpath",
-            latency_ms=0.0,
-        )
-    if _AMBIGUOUS_TURN_RE.match(compact_all):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="请说明转车身还是云台，以及方向（如“原地左转30度”或“云台左转20度”）",
-            source="fastpath",
-            latency_ms=0.0,
-        )
-    if _AMBIGUOUS_SPEED_RE.match(compact_all):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="请说明是要调高/调低速度档（如“速度档加10”），还是控制车速前进（如“快点往前走两秒”）",
-            source="fastpath",
-            latency_ms=0.0,
-        )
+    for pat, use_search, reason in _FAST_REJECT_TABLE:
+        if pat.search(compact_all) if use_search else pat.match(compact_all):
+            return fp_rej(reason)
     if len(compact_all) > 60 and not any(k in compact_all for k in _ANY_CONTROL_KWS):
-        return VoicePlan(
-            ok=False,
-            steps=[],
-            reason="仅支持小车控制指令，请简短说明操作（如“往前走两秒”“云台回中”）",
-            source="fastpath",
-            latency_ms=0.0,
-        )
+        return fp_rej("仅支持小车控制指令，请简短说明操作（如“往前走两秒”“云台回中”）")
 
     # Stage 5: 智能分句切分 + 句内主体继承 + 全 10 类 op 槽位解析
     clauses = split_clauses(norm)
@@ -808,7 +724,7 @@ def parse_rule_nlu(
             limits=lim,
         )
         if rej is not None:
-            return VoicePlan(ok=False, steps=[], reason=rej, source="fastpath", latency_ms=0.0)
+            return fp_rej(rej)
         if steps is None:
             # 存在自由口语分句 -> 整句交由 StateGate + LLM 兜底
             return None
@@ -819,6 +735,4 @@ def parse_rule_nlu(
                 all_steps.append(step)
         inherited_subject = next_subj
 
-    if not all_steps:
-        return None
-    return VoicePlan(ok=True, steps=all_steps, source="fastpath", latency_ms=0.0)
+    return fp_ok(all_steps) if all_steps else None

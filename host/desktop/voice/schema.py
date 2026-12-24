@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -104,6 +105,23 @@ TRACK_MODE_PHRASES = (
     "切到云台", "切到底盘", "换云台", "换底盘",
 )
 PERIPHERAL_SUBJECT_KWS = (*GIMBAL_SUBJECT_KWS, *SONAR_SUBJECT_KWS)
+CHASSIS_MOTION_HINT_KWS = (
+    "前进", "往前", "向前", "前行", "直行", "直走", "走两步", "开走", "挪",
+    "后退", "往后", "向后", "倒车", "退后", "倒退",
+    "左转", "右转", "左旋", "右旋", "左偏", "右偏", "转弯", "拐弯", "往左", "往右", "向左", "向右",
+    "转圈", "调头", "掉头", "转身", "向后转", "旋转", "移动", "原地",
+)
+NEG_CHASSIS_RE = re.compile(r"(?:底盘|车身|小车|车子?)?(?:不动|不要动|别动)|(?:别动|不要动)(?:底盘|车身|小车)")
+
+
+def clamp_int(v: int, lo: int, hi: int) -> int:
+    return max(lo, min(hi, int(v)))
+
+
+def wrap180(angle_deg: float) -> float:
+    """将角度差规约到 (-180.0, 180.0]，兼容 ±180° 与 0~360° 跨界跳变。"""
+    d = (float(angle_deg) + 180.0) % 360.0 - 180.0
+    return 180.0 if d <= -180.0 else d
 
 # OP_DOMAIN / SUBJECT_REGISTRY：跨层防串台单一真相源
 OP_DOMAIN: Dict[str, str] = {
@@ -269,6 +287,51 @@ class VoiceLimits:
     level_min: int = LEVEL_MIN
     level_max: int = LEVEL_MAX
 
+    def __post_init__(self) -> None:
+        float_fields = (
+            "max_reverse_duration_s", "min_duration_s", "max_duration_s",
+            "max_total_drive_s", "min_wait_s", "max_wait_s",
+            "u_turn_s", "spin_circle_s", "rotate_tol_deg", "rotate_loose_tol_deg",
+        )
+        for name in float_fields:
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) <= 0.0:
+                raise ValueError(f"VoiceLimits.{name} 必须为有限正数，收到 {val!r}")
+        for name, lo, hi in (
+            ("max_forward_throttle", 1, 100),
+            ("max_reverse_throttle", 1, 100),
+            ("max_turn", 1, 100),
+            ("max_steps", 1, 20),
+            ("spot_turn", 1, 100),
+            ("rotate_pulse_min_turn", 1, 100),
+            ("rotate_spot_turn", 1, 100),
+            ("rotate_pulse_ms", 10, 2000),
+        ):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+                raise ValueError(f"VoiceLimits.{name} 需在 [{lo}, {hi}] 内，收到 {val!r}")
+        if self.yaw_left_sign not in (-1, 1):
+            raise ValueError(f"VoiceLimits.yaw_left_sign 仅允许 -1 或 1，收到 {self.yaw_left_sign!r}")
+        if self.min_duration_s > self.max_duration_s or self.max_duration_s > 30.0:
+            raise ValueError("VoiceLimits duration 范围非法（要求 0 < min_duration_s <= max_duration_s <= 30）")
+        if self.max_reverse_duration_s > 10.0:
+            raise ValueError("VoiceLimits.max_reverse_duration_s 超过硬上限 10s")
+        if self.max_total_drive_s < self.min_duration_s or self.max_total_drive_s > 60.0:
+            raise ValueError("VoiceLimits.max_total_drive_s 范围非法（硬上限 60s）")
+        if self.min_wait_s > self.max_wait_s or self.max_wait_s > 30.0:
+            raise ValueError("VoiceLimits wait 范围非法")
+        if self.rotate_tol_deg > self.rotate_loose_tol_deg or self.rotate_loose_tol_deg > 45.0:
+            raise ValueError("VoiceLimits rotate_tol 范围非法")
+        for lo_name, hi_name, hard_lo, hard_hi in (
+            ("pitch_min", "pitch_max", 0, 180),
+            ("yaw_min", "yaw_max", 0, 180),
+            ("sonar_min", "sonar_max", 0, 180),
+            ("level_min", "level_max", 0, 100),
+        ):
+            lo_v, hi_v = getattr(self, lo_name), getattr(self, hi_name)
+            if not (hard_lo <= lo_v <= hi_v <= hard_hi):
+                raise ValueError(f"VoiceLimits {lo_name}/{hi_name} 范围非法: [{lo_v}, {hi_v}]")
+
 
 @dataclass
 class VoicePlan:
@@ -281,6 +344,16 @@ class VoicePlan:
     latency_ms: float = 0.0
     raw_json: str = ""
     context_subject: str = ""  # 仅由本地 ShortTermContext 设置，用于短程外设指代授权
+
+
+def fp_ok(steps: List[Dict[str, Any]], *, context_subject: str = "") -> VoicePlan:
+    """构造 0ms 确定性成功计划。"""
+    return VoicePlan(ok=True, steps=steps, source="fastpath", latency_ms=0.0, context_subject=context_subject)
+
+
+def fp_rej(reason: str) -> VoicePlan:
+    """构造 0ms 确定性拒答计划。"""
+    return VoicePlan(ok=False, steps=[], reason=reason, source="fastpath", latency_ms=0.0)
 
 
 def scale_voice_limits(

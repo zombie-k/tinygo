@@ -133,6 +133,7 @@ _CIRCLE_FRAC_RE = (
     (re.compile(r"半圈"), "180度"),
 )
 _CIRCLE_NUM_RE = re.compile(r"(?P<num>\d+)圈")
+_NUM_TRIGGER_CHARS = frozenset("0123456789" + _CN_NUM_CHARS + "半圈°s秒")
 
 
 def parse_cn_int(s: str) -> Optional[int]:
@@ -188,6 +189,8 @@ def parse_cn_int(s: str) -> Optional[int]:
 
 
 def _normalize_numbers_and_units(text: str) -> str:
+    if not any(ch in _NUM_TRIGGER_CHARS for ch in text):
+        return text
     s = text
 
     # 1. 中文小数：零点五 -> 0.5, 一点五 -> 1.5

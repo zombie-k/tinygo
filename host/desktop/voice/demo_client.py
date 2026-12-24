@@ -13,7 +13,7 @@ import queue
 import struct
 import threading
 import time
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 try:
     import protocol as proto
@@ -30,6 +30,8 @@ from .schema import (
     GIMBAL_YAW_CENTER,
     GIMBAL_YAW_MAX,
     GIMBAL_YAW_MIN,
+    clamp_int as _clamp,
+    wrap180 as _wrap180,
 )
 
 AKEMAN_CAPS = (
@@ -46,25 +48,31 @@ AKEMAN_CAPS = (
 ARCADE_CAPS = AKEMAN_CAPS & ~proto.CAP_STEER_SERVO
 
 
-def _clamp(v: int, lo: int, hi: int) -> int:
-    return max(lo, min(hi, int(v)))
-
-
-def _wrap180(deg: float) -> float:
-    d = (float(deg) + 180.0) % 360.0 - 180.0
-    return 180.0 if d <= -180.0 else d
-
-
 class DemoCarClient:
     """轻量离线小车仿真器：替代 GroundStation.client，不向 ground_station.py 注入任何仿真分支。"""
 
-    def __init__(self, *, car: str = "akeman", with_vision: bool = True, yaw_left_sign: int = -1) -> None:
+    def __init__(
+        self,
+        *,
+        car: str = "akeman",
+        with_vision: bool = True,
+        yaw_left_sign: int = -1,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Optional[Callable[[float], None]] = None,
+        tick_s: float = 0.05,
+        auto_loop: bool = True,
+    ) -> None:
         car_norm = str(car or "akeman").strip().lower()
         if car_norm not in ("akeman", "arcade"):
             car_norm = "akeman"
         self.car = car_norm
         self.with_vision = bool(with_vision)
         self.yaw_left_sign = 1 if int(yaw_left_sign) >= 0 else -1
+        self._clock = clock
+        self._sleep = sleep
+        self._tick_s = max(0.001, float(tick_s))
+        self._auto_loop = bool(auto_loop)
+        self._sim_tick = 0
         self.fw_caps = AKEMAN_CAPS if car_norm == "akeman" else ARCADE_CAPS
         self._default_pitch = GIMBAL_PITCH_CENTER_AKEMAN if car_norm == "akeman" else GIMBAL_PITCH_CENTER_ARCADE
 
@@ -228,7 +236,7 @@ class DemoCarClient:
         }
         self._put_event(FrameEvent("rx", pkt, time.time()))
 
-    def connect(self, port: str = "", baud: int = 115200) -> None:
+    def connect(self, port: str = "", baud: int = 115200) -> bool:
         self.disconnect()
         with self._lock:
             self._connected = True
@@ -236,10 +244,13 @@ class DemoCarClient:
             self.baud = baud
             self._stop = threading.Event()
             stop_evt = self._stop
+            self._sim_tick = 0
             self._emit_telemetry_locked()
-            t = threading.Thread(target=self._sim_loop, args=(stop_evt,), daemon=True, name="demo-car-sim")
-            self._thread = t
-        t.start()
+            if self._auto_loop:
+                t = threading.Thread(target=self._sim_loop, args=(stop_evt,), daemon=True, name="demo-car-sim")
+                t.start()
+                self._thread = t
+        return True
 
     def disconnect(self) -> None:
         with self._lock:
@@ -262,6 +273,27 @@ class DemoCarClient:
     def _is_vision_owned_locked(self) -> bool:
         return bool(self._agent_state and self._agent_state.get("owner") == "vision")
 
+    def _zero_drive_locked(
+        self,
+        *,
+        disarm: bool = False,
+        mode: Optional[int] = None,
+        relinquish_vision: bool = False,
+        failsafe_reason: Optional[int] = None,
+    ) -> None:
+        self._throttle = self._turn = self._pwm_l = self._pwm_r = 0
+        if disarm:
+            self._armed = False
+        if mode is not None:
+            self._mode = mode
+        if relinquish_vision and self._agent_state is not None:
+            self._agent_state["owner"] = "pc"
+            if self._agent_state.get("vision_mode") == "track":
+                self._agent_state["vision_mode"] = "detect"
+        if failsafe_reason is not None:
+            self._failsafe = True
+            self._failsafe_reason = failsafe_reason
+
     def send_agent_cmd(self, cmd: Dict) -> None:
         with self._lock:
             if not self._connected or not self.with_vision or self._agent_state is None:
@@ -280,32 +312,19 @@ class DemoCarClient:
                     self._agent_state["vision_mode"] = vmode
                     if vmode == "track":
                         self._agent_state["owner"] = "vision"
-                        self._mode = proto.MODE_OFFBOARD
-                        self._armed = True
-                        self._failsafe = False
+                        self._mode, self._armed, self._failsafe = proto.MODE_OFFBOARD, True, False
                         self._failsafe_reason = proto.FAILSAFE_NONE
-                        self._last_link_mono = time.monotonic()
+                        self._last_link_mono = self._clock()
                     elif was_track or self._agent_state.get("owner") == "vision":
-                        # 对齐 edge/agent/hub.go 退权三帧：Drive(0,0) -> Arm(0) -> Mode(RC)
                         self._agent_state["owner"] = "pc"
-                        self._throttle = 0
-                        self._turn = 0
-                        self._pwm_l = 0
-                        self._pwm_r = 0
-                        self._armed = False
-                        self._mode = proto.MODE_RC
+                        self._zero_drive_locked(disarm=True, mode=proto.MODE_RC)
             elif op == "set_owner":
                 owner = str(cmd.get("owner") or "").strip().lower()
                 if owner in ("pc", "vision"):
                     self._agent_state["owner"] = owner
                     if owner == "pc" and self._agent_state.get("vision_mode") == "track":
                         self._agent_state["vision_mode"] = "detect"
-                        self._throttle = 0
-                        self._turn = 0
-                        self._pwm_l = 0
-                        self._pwm_r = 0
-                        self._armed = False
-                        self._mode = proto.MODE_RC
+                        self._zero_drive_locked(disarm=True, mode=proto.MODE_RC)
             elif op == "reset_tracker":
                 self._pitch_tgt = float(self._default_pitch)
                 self._yaw_tgt = float(GIMBAL_YAW_CENTER)
@@ -318,10 +337,7 @@ class DemoCarClient:
             self._seq = (self._seq + 1) & 0xFF
             seq = self._seq
             self.tx_count += 1
-            frame = proto.encode_request(dev, cmd, seq, payload)
-        self._put_event(
-            FrameEvent("tx", {"type": proto.TYPE_REQ, "dev": dev, "cmd": cmd, "seq": seq, "payload": bytes(payload)}, time.time(), frame)
-        )
+            proto.encode_request(dev, cmd, seq, payload)
         rsp_payload = self._handle_cmd(dev, cmd, payload)
         self._emit_rsp(dev, cmd, seq, rsp_payload)
         return seq
@@ -329,52 +345,26 @@ class DemoCarClient:
     def _handle_cmd(self, dev: int, cmd: int, payload: bytes) -> bytes:
         with self._lock:
             # 1. 最高优先级：急停（任何状态含 OwnerVision 立即生效并锁存 Failsafe）
-            if (dev == proto.DEV_CHASSIS and cmd == proto.CMD_CHASSIS_STOP) or (
-                dev == proto.DEV_SYSTEM and cmd == proto.CMD_SYSTEM_STOP
-            ):
-                if self._agent_state is not None:
-                    self._agent_state["owner"] = "pc"
-                    if self._agent_state.get("vision_mode") == "track":
-                        self._agent_state["vision_mode"] = "detect"
-                self._throttle = 0
-                self._turn = 0
-                self._pwm_l = 0
-                self._pwm_r = 0
-                self._armed = False
-                self._failsafe = True
-                self._failsafe_reason = proto.FAILSAFE_DISARMED
-                self._pitch_tgt = float(self._default_pitch)
-                self._yaw_tgt = float(GIMBAL_YAW_CENTER)
+            if (dev, cmd) in ((proto.DEV_CHASSIS, proto.CMD_CHASSIS_STOP), (proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)):
+                self._zero_drive_locked(disarm=True, relinquish_vision=True, failsafe_reason=proto.FAILSAFE_DISARMED)
+                self._pitch_tgt, self._yaw_tgt = float(self._default_pitch), float(GIMBAL_YAW_CENTER)
                 self._emit_telemetry_locked()
                 return bytes([proto.RESULT_OK])
 
             # 2. 次高优先级：SetReady(0) 撤防（含 OwnerVision 原子退权且不锁存 Failsafe）
-            if dev == proto.DEV_SYSTEM and cmd == proto.CMD_SYSTEM_SET_READY and len(payload) == 1 and payload[0] == 0:
-                if self._agent_state is not None:
-                    self._agent_state["owner"] = "pc"
-                    if self._agent_state.get("vision_mode") == "track":
-                        self._agent_state["vision_mode"] = "detect"
-                self._throttle = 0
-                self._turn = 0
-                self._pwm_l = 0
-                self._pwm_r = 0
-                self._armed = False
+            if (dev, cmd) == (proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY) and payload == b"\x00":
+                self._zero_drive_locked(disarm=True, relinquish_vision=True)
                 self._emit_telemetry_locked()
                 return bytes([proto.RESULT_OK])
 
             # 3. 只读命令（OwnerVision 下放行）
-            if dev == proto.DEV_SYSTEM and cmd == proto.CMD_SYSTEM_PING:
+            if (dev, cmd) == (proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING):
                 return bytes([proto.RESULT_OK])
-            if dev == proto.DEV_SYSTEM and cmd == proto.CMD_SYSTEM_STATUS:
+            if (dev, cmd) == (proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS):
                 flags = (proto.FLAG_IMU_OK if self._imu_ok else 0) | (proto.FLAG_ARMED if self._armed else 0) | (proto.FLAG_FAILSAFE if self._failsafe else 0)
                 return bytes([
-                    proto.RESULT_OK,
-                    self._mode,
-                    1 if self._armed else 0,
-                    self._level,
-                    flags,
-                    (self.fw_caps >> 8) & 0xFF,
-                    self.fw_caps & 0xFF,
+                    proto.RESULT_OK, self._mode, 1 if self._armed else 0, self._level, flags,
+                    (self.fw_caps >> 8) & 0xFF, self.fw_caps & 0xFF,
                 ])
 
             # 4. OwnerVision 仲裁：拦截所有其他写命令并返回 RESULT_BUSY
@@ -382,16 +372,10 @@ class DemoCarClient:
                 return bytes([proto.RESULT_BUSY])
 
             # 5. 普通控制与外设命令
-            if dev == proto.DEV_SYSTEM and cmd == proto.CMD_SYSTEM_SET_MODE and len(payload) == 1:
-                m = payload[0]
-                if m > 3:
+            if (dev, cmd) == (proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE) and len(payload) == 1:
+                if payload[0] > 3:
                     return bytes([proto.RESULT_BAD_PARAM])
-                self._mode = m
-                self._armed = False
-                self._throttle = 0
-                self._turn = 0
-                self._pwm_l = 0
-                self._pwm_r = 0
+                self._zero_drive_locked(disarm=True, mode=payload[0])
                 self._emit_telemetry_locked()
                 return bytes([proto.RESULT_OK])
 
@@ -401,7 +385,7 @@ class DemoCarClient:
                 self._armed = True
                 self._failsafe = False
                 self._failsafe_reason = proto.FAILSAFE_NONE
-                self._last_link_mono = time.monotonic()
+                self._last_link_mono = self._clock()
                 self._emit_telemetry_locked()
                 return bytes([proto.RESULT_OK])
 
@@ -420,7 +404,7 @@ class DemoCarClient:
                 self._turn = _clamp(trn, -100, 100)
                 self._pwm_l = _clamp(self._throttle + self._turn, -100, 100)
                 self._pwm_r = _clamp(self._throttle - self._turn, -100, 100)
-                self._last_link_mono = time.monotonic()
+                self._last_link_mono = self._clock()
                 return bytes([proto.RESULT_OK])
 
             if dev == proto.DEV_CHASSIS and cmd == proto.CMD_CHASSIS_WHEEL and len(payload) == 2:
@@ -433,7 +417,7 @@ class DemoCarClient:
                 self._pwm_r = _clamp(wr, -100, 100)
                 self._throttle = _clamp((self._pwm_l + self._pwm_r) // 2, -100, 100)
                 self._turn = _clamp((self._pwm_l - self._pwm_r) // 2, -100, 100)
-                self._last_link_mono = time.monotonic()
+                self._last_link_mono = self._clock()
                 return bytes([proto.RESULT_OK])
 
             if dev == proto.DEV_CHASSIS and cmd == proto.CMD_CHASSIS_SET_LEVEL and len(payload) == 1:
@@ -479,52 +463,53 @@ class DemoCarClient:
 
             return bytes([proto.RESULT_OK])
 
-    def _sim_loop(self, stop_evt: threading.Event) -> None:
-        dt = 0.05
-        tick = 0
+    def step(self, dt: float = 0.05, *, emit_telemetry: Optional[bool] = None) -> None:
+        """推进单拍物理仿真（支持虚拟时钟同步步进与后台循环共用）。"""
+        now = self._clock()
         max_step_deg = 200.0 * dt  # 200°/s 云台斜坡
-        while not stop_evt.is_set():
-            now = time.monotonic()
-            with self._lock:
-                # 500ms Offboard 链路看门狗（仅 PC 驾驶态生效；视觉追踪由模拟树莓派续期）
-                if (
-                    self._mode == proto.MODE_OFFBOARD
-                    and self._armed
-                    and not self._is_vision_owned_locked()
-                    and self._last_link_mono > 0
-                    and (now - self._last_link_mono) > 0.5
-                ):
-                    self._armed = False
-                    self._mode = proto.MODE_RC
-                    self._throttle = 0
-                    self._turn = 0
-                    self._pwm_l = 0
-                    self._pwm_r = 0
-                    self._failsafe = True
-                    self._failsafe_reason = proto.FAILSAFE_LINK_LOST
+        with self._lock:
+            if not self._connected:
+                return
+            # 500ms Offboard 链路看门狗（仅 PC 驾驶态生效；视觉追踪由模拟树莓派续期）
+            if (
+                self._mode == proto.MODE_OFFBOARD
+                and self._armed
+                and not self._is_vision_owned_locked()
+                and self._last_link_mono > 0
+                and (now - self._last_link_mono) > 0.5
+            ):
+                self._zero_drive_locked(disarm=True, mode=proto.MODE_RC, failsafe_reason=proto.FAILSAFE_LINK_LOST)
 
-                # 云台 200°/s 斜坡追踪
-                for attr_cur, attr_tgt in (("_pitch_cur", "_pitch_tgt"), ("_yaw_cur", "_yaw_tgt")):
-                    cur = getattr(self, attr_cur)
-                    tgt = getattr(self, attr_tgt)
-                    diff = tgt - cur
-                    if abs(diff) <= max_step_deg:
-                        setattr(self, attr_cur, tgt)
-                    else:
-                        setattr(self, attr_cur, cur + (max_step_deg if diff > 0 else -max_step_deg))
-
-                # 轮速与偏航积分（左转 turn<0 时按 yaw_left_sign 积分，并与固件 WrapYawCenti 对齐 ±180°）
-                if self._armed and not self._failsafe:
-                    self._speed_l = int(self._pwm_l * 3.5)
-                    self._speed_r = int(self._pwm_r * 3.5)
-                    self._imu_yaw_deg = _wrap180(
-                        self._imu_yaw_deg - self.yaw_left_sign * (self._turn / 100.0) * 90.0 * dt
-                    )
+            # 云台 200°/s 斜坡追踪
+            for attr_cur, attr_tgt in (("_pitch_cur", "_pitch_tgt"), ("_yaw_cur", "_yaw_tgt")):
+                cur = getattr(self, attr_cur)
+                tgt = getattr(self, attr_tgt)
+                diff = tgt - cur
+                if abs(diff) <= max_step_deg:
+                    setattr(self, attr_cur, tgt)
                 else:
-                    self._speed_l = 0
-                    self._speed_r = 0
+                    setattr(self, attr_cur, cur + (max_step_deg if diff > 0 else -max_step_deg))
 
-                tick += 1
-                if self._telemetry_enabled and (tick % 2 == 0):
-                    self._emit_telemetry_locked()
-            stop_evt.wait(dt)
+            # 轮速与偏航积分（左转 turn<0 时按 yaw_left_sign 积分，并与固件 WrapYawCenti 对齐 ±180°）
+            if self._armed and not self._failsafe:
+                self._speed_l = int(self._pwm_l * 3.5)
+                self._speed_r = int(self._pwm_r * 3.5)
+                self._imu_yaw_deg = _wrap180(
+                    self._imu_yaw_deg - self.yaw_left_sign * (self._turn / 100.0) * 90.0 * dt
+                )
+            else:
+                self._speed_l = 0
+                self._speed_r = 0
+
+            self._sim_tick += 1
+            should_emit = self._telemetry_enabled and ((self._sim_tick % 2 == 0) if emit_telemetry is None else emit_telemetry)
+            if should_emit:
+                self._emit_telemetry_locked()
+
+    def _sim_loop(self, stop_evt: threading.Event) -> None:
+        while not stop_evt.is_set():
+            self.step(0.05)
+            if self._sleep is not None:
+                self._sleep(self._tick_s)
+            else:
+                stop_evt.wait(self._tick_s)

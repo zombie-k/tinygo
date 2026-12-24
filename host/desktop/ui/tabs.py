@@ -29,38 +29,60 @@ class TabsBuilderMixin:
         return sp
 
     @staticmethod
+    def _make_subgrid(vspacing: int = 5, hspacing: int = 6):
+        w = QtWidgets.QWidget()
+        g = QtWidgets.QGridLayout(w)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setVerticalSpacing(vspacing)
+        g.setHorizontalSpacing(hspacing)
+        return w, g
+
+    @staticmethod
     def _add_slider_row(grid: QtWidgets.QGridLayout, row: int, label: str, sl, sp) -> None:
         grid.addWidget(QtWidgets.QLabel(label), row, 0)
         grid.addWidget(sl, row, 1)
         grid.addWidget(sp, row, 2)
 
+    @staticmethod
+    def _make_chk(text: str, slot=None, *, checked: bool = False, tip: str = "") -> QtWidgets.QCheckBox:
+        chk = QtWidgets.QCheckBox(text)
+        if checked:
+            chk.setChecked(True)
+        if tip:
+            chk.setToolTip(tip)
+        if slot is not None:
+            chk.toggled.connect(slot)
+        return chk
+
+    def _make_toggle_group(self, parent, layout, specs, on_select, *, stretch: int = 0, default_key=None):
+        grp = QtWidgets.QButtonGroup(parent)
+        grp.setExclusive(True)
+        btns = {}
+        for attr, key, label in specs:
+            b = QtWidgets.QPushButton(label)
+            b.setCheckable(True)
+            b.setFocusPolicy(NoFocus)
+            grp.addButton(b)
+            b.clicked.connect(lambda _=False, k=key: on_select(k))
+            layout.addWidget(b, stretch)
+            setattr(self, attr, b)
+            btns[key] = b
+        if default_key in btns:
+            btns[default_key].setChecked(True)
+        return btns
+
     # ------------------------------------------------------------------ 左栏：自适应主视口 + 3x2 遥测卡
     def _build_left_stage(self) -> QtWidgets.QWidget:
-        left = QtWidgets.QWidget()
-        lv = QtWidgets.QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 0, 0)
-        lv.setSpacing(6)
+        left, lv = self._make_page((0, 0, 0, 0), spacing=6)
 
         # 顶栏：视图切换 + 一键收起
         bar = QtWidgets.QHBoxLayout()
         bar.setSpacing(6)
-        self.btn_view_fpv = QtWidgets.QPushButton("FPV 图传")
-        self.btn_view_chassis = QtWidgets.QPushButton("底盘态势")
-        self.btn_view_split = QtWidgets.QPushButton("上下分屏")
-        self._left_view_btns = {
-            "fpv": self.btn_view_fpv,
-            "chassis": self.btn_view_chassis,
-            "split": self.btn_view_split,
-        }
-        grp_v = QtWidgets.QButtonGroup(left)
-        grp_v.setExclusive(True)
-        for key, btn in self._left_view_btns.items():
-            btn.setCheckable(True)
-            btn.setFocusPolicy(NoFocus)
-            grp_v.addButton(btn)
-            btn.clicked.connect(lambda _=False, k=key: self._set_left_view(k))
-            bar.addWidget(btn)
-        self.btn_view_chassis.setChecked(True)
+        self._left_view_btns = self._make_toggle_group(
+            left, bar,
+            (("btn_view_fpv", "fpv", "FPV 图传"), ("btn_view_chassis", "chassis", "底盘态势"), ("btn_view_split", "split", "上下分屏")),
+            self._set_left_view, default_key="chassis",
+        )
         bar.addStretch(1)
         self.btn_collapse_left = self._make_btn(
             "◀ 收起", lambda: self._set_left_collapsed(True),
@@ -194,19 +216,11 @@ class TabsBuilderMixin:
 
         sw = QtWidgets.QHBoxLayout()
         sw.setSpacing(6)
-        self.btn_page_drive = QtWidgets.QPushButton("Drive 摇杆 (0x01)")
-        self.btn_page_wheel = QtWidgets.QPushButton("Wheel 双轮 (0x02)")
-        for b in (self.btn_page_drive, self.btn_page_wheel):
-            b.setCheckable(True)
-            b.setFocusPolicy(NoFocus)
-            sw.addWidget(b, 1)
-        self.btn_page_drive.setChecked(True)
-        grp_pg = QtWidgets.QButtonGroup(self.drive_controls)
-        grp_pg.setExclusive(True)
-        grp_pg.addButton(self.btn_page_drive)
-        grp_pg.addButton(self.btn_page_wheel)
-        self.btn_page_drive.clicked.connect(lambda: self._set_drive_page(0))
-        self.btn_page_wheel.clicked.connect(lambda: self._set_drive_page(1))
+        self._make_toggle_group(
+            self.drive_controls, sw,
+            (("btn_page_drive", 0, "Drive 摇杆 (0x01)"), ("btn_page_wheel", 1, "Wheel 双轮 (0x02)")),
+            self._set_drive_page, stretch=1, default_key=0,
+        )
         self.btn_steer_ak = self._make_btn(
             "AK 阿克曼", lambda: self._safe(lambda: self.gs.set_steer_strategy(True)),
             tip="切换底盘转向策略为阿克曼（CMD_CHASSIS_SET_STEER 0x09，需 CAP_STEER_SERVO + 静止）", no_focus=True,
@@ -234,13 +248,11 @@ class TabsBuilderMixin:
         side = QtWidgets.QGridLayout()
         side.setVerticalSpacing(6)
         side.setHorizontalSpacing(6)
-        self.chk_hold = QtWidgets.QCheckBox("Hold 锁定")
-        self.chk_hold.setToolTip("松手不自动回中")
-        self.chk_hold.toggled.connect(self._on_hold_toggled)
-        self.chk_kb = QtWidgets.QCheckBox("WASD / 方向键")
-        self.chk_kb.setToolTip("任意右侧 Tab 均生效（输入框聚焦时自动屏蔽，Esc 退回主窗口）")
-        self.chk_kb.setChecked(True)
-        self.chk_kb.toggled.connect(lambda _on: self._clear_keys())
+        self.chk_hold = self._make_chk("Hold 锁定", self._on_hold_toggled, tip="松手不自动回中")
+        self.chk_kb = self._make_chk(
+            "WASD / 方向键", lambda _on: self._clear_keys(), checked=True,
+            tip="任意右侧 Tab 均生效（输入框聚焦时自动屏蔽，Esc 退回主窗口）",
+        )
         self.sp_scale = self._make_spin(10, 100, 60, 68)
         self.sp_scale.setSuffix(" %")
         self.sp_scale.setToolTip("摇杆满偏对应的最大油门/转向百分比（安全限幅）")
@@ -251,9 +263,7 @@ class TabsBuilderMixin:
         )
         self.lbl_out = QtWidgets.QLabel("下发：T:+0 / S:+0")
         self.lbl_out.setStyleSheet("font-family: monospace; font-size: 13px; color: #fbbf24;")
-        btn_zero = QtWidgets.QPushButton("归零")
-        btn_zero.setFocusPolicy(NoFocus)
-        btn_zero.clicked.connect(lambda: self.pad.recenter(notify=True))
+        btn_zero = self._make_btn("归零", lambda: self.pad.recenter(notify=True), no_focus=True)
 
         chk_row = QtWidgets.QHBoxLayout()
         chk_row.addWidget(self.chk_hold)
@@ -282,12 +292,9 @@ class TabsBuilderMixin:
         gw.setVerticalSpacing(10)
         self.sl_wl, self.sp_wl = self._make_slider_pair(-100, 100, 0, lambda _v: self._queue_wheel())
         self.sl_wr, self.sp_wr = self._make_slider_pair(-100, 100, 0, lambda _v: self._queue_wheel())
-        self.chk_wlink = QtWidgets.QCheckBox("左右联动（同值）")
-        self.chk_wlink.toggled.connect(lambda on: on and self.sp_wr.setValue(self.sp_wl.value()))
+        self.chk_wlink = self._make_chk("左右联动（同值）", lambda on: on and self.sp_wr.setValue(self.sp_wl.value()))
         self.sp_wl.valueChanged.connect(lambda v: self.chk_wlink.isChecked() and self.sp_wr.setValue(v))
-        btn_wzero = QtWidgets.QPushButton("两轮归零")
-        btn_wzero.setFocusPolicy(NoFocus)
-        btn_wzero.clicked.connect(self._zero_wheels)
+        btn_wzero = self._make_btn("两轮归零", self._zero_wheels, no_focus=True)
         self._add_slider_row(gw, 0, "左轮 L (%)", self.sl_wl, self.sp_wl)
         self._add_slider_row(gw, 1, "右轮 R (%)", self.sl_wr, self.sp_wr)
         gw.addWidget(self.chk_wlink, 2, 1)
@@ -306,11 +313,7 @@ class TabsBuilderMixin:
         va.setSpacing(6)
 
         # ch2/ch3 二维视觉云台子容器（OwnerVision 时整组锁定）
-        self.gimbal_controls = QtWidgets.QWidget()
-        gg = QtWidgets.QGridLayout(self.gimbal_controls)
-        gg.setContentsMargins(0, 0, 0, 0)
-        gg.setVerticalSpacing(5)
-        gg.setHorizontalSpacing(6)
+        self.gimbal_controls, gg = self._make_subgrid()
         def _queue_gm(_v=0) -> None:
             p, y = self.sp_gm_p.value(), self.sp_gm_y.value()
             self._queue("gimbal", lambda p=p, y=y: self.gs.set_gimbal_angle(p, y))
@@ -327,22 +330,14 @@ class TabsBuilderMixin:
         va.addWidget(self.gimbal_controls)
 
         # ch0 转向子容器（无 CAP_STEER_SERVO 时整组置灰防呆）
-        self.steer_controls = QtWidgets.QWidget()
-        g_str = QtWidgets.QGridLayout(self.steer_controls)
-        g_str.setContentsMargins(0, 0, 0, 0)
-        g_str.setVerticalSpacing(5)
-        g_str.setHorizontalSpacing(6)
+        self.steer_controls, g_str = self._make_subgrid()
         self.sl_str, self.sp_str = self._make_slider_pair(
             0, 180, self.gs.steer_angle, lambda v: self._queue("steer", lambda: self.gs.set_steering_angle(v)), spin_width=68,
         )
         self.sp_pulse = self._make_spin(500, 2500, self.gs.steer_pulse, 82)
         self.sp_pulse.setSuffix(" µs")
         self.sp_pulse.setSingleStep(10)
-        def _send_pulse() -> None:
-            us = self.sp_pulse.value()
-            self._safe(lambda us=us: self.gs.set_steering_pulse(us))
-
-        btn_pulse = self._make_btn("下发脉宽 (0x02)", _send_pulse, no_focus=True)
+        btn_pulse = self._make_btn("下发脉宽 (0x02)", lambda: self._safe(lambda us=self.sp_pulse.value(): self.gs.set_steering_pulse(us)), no_focus=True)
         btn_center = self._make_btn("回中 (0x03)", self._on_center_steering, no_focus=True)
         self._add_slider_row(g_str, 0, "转向舵机 (ch0·Akeman)", self.sl_str, self.sp_str)
         pulse_row = QtWidgets.QHBoxLayout()
@@ -355,11 +350,7 @@ class TabsBuilderMixin:
         va.addWidget(self.steer_controls)
 
         # ch1 声呐扫描子容器（无 CAP_SONAR_SERVO 时整组置灰防呆）
-        self.sonar_controls = QtWidgets.QWidget()
-        g_son = QtWidgets.QGridLayout(self.sonar_controls)
-        g_son.setContentsMargins(0, 0, 0, 0)
-        g_son.setVerticalSpacing(5)
-        g_son.setHorizontalSpacing(6)
+        self.sonar_controls, g_son = self._make_subgrid()
         self.sl_son, self.sp_son = self._make_slider_pair(
             0, 180, self.gs.sonar_angle, lambda v: self._queue("sonar", lambda: self.gs.set_sonar_angle(v)), spin_width=68,
         )
@@ -367,10 +358,8 @@ class TabsBuilderMixin:
         preset = QtWidgets.QHBoxLayout()
         preset.setSpacing(4)
         for ang in (0, 45, 90, 135, 180):
-            b = QtWidgets.QPushButton(f"{ang}°")
+            b = self._make_btn(f"{ang}°", lambda a=ang: self.sp_son.setValue(a), no_focus=True)
             b.setFixedWidth(48)
-            b.setFocusPolicy(NoFocus)
-            b.clicked.connect(lambda _=False, a=ang: self.sp_son.setValue(a))
             preset.addWidget(b)
         preset.addStretch(1)
         g_son.addWidget(QtWidgets.QLabel("声呐预设"), 1, 0)
@@ -383,12 +372,8 @@ class TabsBuilderMixin:
         # 底部快捷操作条（唯一 chk_cl / chk_tel）
         act = QtWidgets.QHBoxLayout()
         act.setSpacing(8)
-        self.chk_cl = QtWidgets.QCheckBox("速度闭环 (0x06)")
-        self.chk_cl.setChecked(self.gs.closed_loop)
-        self.chk_cl.toggled.connect(lambda on: self._safe(lambda: self.gs.set_closed_loop(on)))
-        self.chk_tel = QtWidgets.QCheckBox("10Hz 遥测 (0x12)")
-        self.chk_tel.setChecked(self.gs.telemetry_enabled)
-        self.chk_tel.toggled.connect(lambda on: self._safe(lambda: self.gs.set_telemetry(on)))
+        self.chk_cl = self._make_chk("速度闭环 (0x06)", lambda on: self._safe(lambda: self.gs.set_closed_loop(on)), checked=self.gs.closed_loop)
+        self.chk_tel = self._make_chk("10Hz 遥测 (0x12)", lambda on: self._safe(lambda: self.gs.set_telemetry(on)), checked=self.gs.telemetry_enabled)
         self.btn_yaw = self._make_btn("IMU 偏航清零", lambda: self._safe(self.gs.reset_yaw), no_focus=True)
         self.btn_ping = self._make_btn("Ping + 同步", lambda: self._safe(lambda: (self.gs.ping(), self.gs.request_status())), no_focus=True)
         for w in (self.chk_cl, self.chk_tel):
@@ -420,10 +405,8 @@ class TabsBuilderMixin:
         for sc in (self.sc_spd, self.sc_dst, self.sc_yaw):
             lay.addWidget(sc, 1)
         bar = QtWidgets.QHBoxLayout()
-        self.chk_pause = QtWidgets.QCheckBox("暂停波形")
-        self.chk_pause.toggled.connect(lambda on: setattr(self, "_scope_paused", bool(on)))
-        btn_csv = QtWidgets.QPushButton("导出 60s 遥测 CSV")
-        btn_csv.clicked.connect(self._on_export_csv)
+        self.chk_pause = self._make_chk("暂停波形", lambda on: setattr(self, "_scope_paused", bool(on)))
+        btn_csv = self._make_btn("导出 60s 遥测 CSV", self._on_export_csv)
         bar.addWidget(self.chk_pause)
         bar.addStretch(1)
         bar.addWidget(self._hint("显示最近 18s（180 点 @10Hz）；CSV 导出完整 60s 缓存。"))
@@ -437,17 +420,11 @@ class TabsBuilderMixin:
 
         sw = QtWidgets.QHBoxLayout()
         sw.setSpacing(6)
-        self.btn_tune_fw = QtWidgets.QPushButton("固件 PID 与 Auto-Tune")
-        self.btn_tune_vis = QtWidgets.QPushButton("视觉追踪 PD (UDP)")
-        grp_t = QtWidgets.QButtonGroup(page)
-        grp_t.setExclusive(True)
-        for idx, b in enumerate((self.btn_tune_fw, self.btn_tune_vis)):
-            b.setCheckable(True)
-            b.setFocusPolicy(NoFocus)
-            grp_t.addButton(b)
-            b.clicked.connect(lambda _=False, i=idx: self._set_tune_subpage(i))
-            sw.addWidget(b, 1)
-        self.btn_tune_fw.setChecked(True)
+        self._make_toggle_group(
+            page, sw,
+            (("btn_tune_fw", 0, "固件 PID 与 Auto-Tune"), ("btn_tune_vis", 1, "视觉追踪 PD (UDP)")),
+            self._set_tune_subpage, stretch=1, default_key=0,
+        )
         lay.addLayout(sw)
 
         self.stack_tune = QtWidgets.QStackedWidget()
@@ -508,13 +485,9 @@ class TabsBuilderMixin:
         grp_at = QtWidgets.QGroupBox("速度环一键自动整定（FOPDT 辨识 + IMC 初值 + 闭环坐标下降）")
         vat = QtWidgets.QVBoxLayout(grp_at)
         bar = QtWidgets.QHBoxLayout()
-        self.btn_at = QtWidgets.QPushButton("一键 Auto-Tune")
-        self.btn_at.setObjectName("btnTeal")
-        self.btn_at.clicked.connect(lambda: self._safe(self.gs.start_autotune))
-        self.btn_ap_at = QtWidgets.QPushButton("应用最优 PID + MaxPulses")
-        self.btn_ap_at.clicked.connect(self._on_apply_autotune)
-        btn_go = QtWidgets.QPushButton("导出 config.go 片段")
-        btn_go.clicked.connect(self._on_export_go)
+        self.btn_at = self._make_btn("一键 Auto-Tune", lambda: self._safe(self.gs.start_autotune), "btnTeal")
+        self.btn_ap_at = self._make_btn("应用最优 PID + MaxPulses", self._on_apply_autotune)
+        btn_go = self._make_btn("导出 config.go 片段", self._on_export_go)
         for w in (self.btn_at, self.btn_ap_at, btn_go):
             bar.addWidget(w)
         bar.addStretch(1)
@@ -606,10 +579,8 @@ class TabsBuilderMixin:
         bar = QtWidgets.QHBoxLayout()
         self.cmb_log = QtWidgets.QComboBox()
         self.cmb_log.addItems(LOG_TAGS)
-        self.chk_autoscroll = QtWidgets.QCheckBox("自动滚动")
-        self.chk_autoscroll.setChecked(True)
-        btn_clr = QtWidgets.QPushButton("清空日志")
-        btn_clr.clicked.connect(lambda: (self.gs.clear_logs(), self.txt_log.clear()))
+        self.chk_autoscroll = self._make_chk("自动滚动", checked=True)
+        btn_clr = self._make_btn("清空日志", lambda: (self.gs.clear_logs(), self.txt_log.clear()))
         bar.addWidget(QtWidgets.QLabel("过滤"))
         bar.addWidget(self.cmb_log)
         bar.addWidget(self.chk_autoscroll)

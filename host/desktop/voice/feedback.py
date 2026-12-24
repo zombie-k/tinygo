@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import math
 import os
@@ -45,6 +46,7 @@ def _is_headless_or_test() -> bool:
     )
 
 
+@functools.lru_cache(maxsize=32)
 def synthesize_tone_wav(name: str, sample_rate: int = TONE_SAMPLE_RATE) -> bytes:
     """用纯标准库在内存生成 16kHz 单声道 S16_LE 短 WAV 提示音（带 3ms 淡入淡出防爆音）。"""
     spec = _TONE_SPECS.get(name)
@@ -114,7 +116,9 @@ class AudioFeedback:
         headless = (not allow_headless) and _is_headless_or_test()
         self._beep_backend, self._beep_bin = self._detect_beep(beep_backend, headless)
         self._tts_backend, self._tts_bin = self._detect_tts(tts_backend, headless)
-        self._tones: Dict[str, bytes] = {name: synthesize_tone_wav(name) for name in TONE_NAMES}
+        self._tones: Dict[str, bytes] = {}
+        self._flush_cond = threading.Condition(self._lock)
+        self._pending_jobs = 0
 
         self._q: "queue.Queue[Optional[Tuple[str, str]]]" = queue.Queue(maxsize=8)
         self._worker: Optional[threading.Thread] = None
@@ -181,29 +185,39 @@ class AudioFeedback:
     def _enqueue(self, kind: str, payload: str, *, urgent: bool = False) -> None:
         if self._closed or self._worker is None:
             return
+        dropped = 0
         if urgent:
             while True:
                 try:
                     self._q.get_nowait()
                     self._q.task_done()
+                    dropped += 1
                 except queue.Empty:
                     break
+        enqueued = False
         try:
             self._q.put_nowait((kind, payload))
+            enqueued = True
         except queue.Full:
             try:
                 self._q.get_nowait()
                 self._q.task_done()
+                dropped += 1
             except queue.Empty:
                 pass
             try:
                 self._q.put_nowait((kind, payload))
+                enqueued = True
             except queue.Full:
                 pass
+        with self._flush_cond:
+            self._pending_jobs = max(0, self._pending_jobs - dropped + (1 if enqueued else 0))
+            if self._pending_jobs == 0:
+                self._flush_cond.notify_all()
 
     def beep(self, name: str) -> None:
         """非阻塞入队本地提示音。"""
-        if name not in self._tones:
+        if name not in _TONE_SPECS:
             return
         if not self.beep_enabled or self._beep_backend == "noop":
             return
@@ -292,25 +306,29 @@ class AudioFeedback:
                     return
                 kind, payload = item
                 if kind == "beep":
-                    self._play_wav_bytes(self._tones[payload])
+                    wav = self._tones.get(payload)
+                    if wav is None:
+                        wav = synthesize_tone_wav(payload)
+                        self._tones[payload] = wav
+                    self._play_wav_bytes(wav)
                 elif kind == "tts":
                     self._speak_sync(payload)
             except Exception:  # noqa: BLE001 - 音频故障永不拖垮主控链
                 pass
             finally:
                 self._q.task_done()
+                if item is not None:
+                    with self._flush_cond:
+                        self._pending_jobs = max(0, self._pending_jobs - 1)
+                        if self._pending_jobs == 0:
+                            self._flush_cond.notify_all()
 
     def flush(self, timeout: float = 2.0) -> None:
-        """等待队列中已有播放任务排空（供单测与退出收尾使用）。"""
+        """等待队列中已有播放任务排空（基于 Condition，零抛弃型线程）。"""
         if self._worker is None:
             return
-        deadline = threading.Event()
-        def _wait() -> None:
-            self._q.join()
-            deadline.set()
-        th = threading.Thread(target=_wait, daemon=True)
-        th.start()
-        deadline.wait(timeout=timeout)
+        with self._flush_cond:
+            self._flush_cond.wait_for(lambda: self._pending_jobs == 0, timeout=timeout)
 
     def close(self) -> None:
         self._closed = True

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import re
 import socket
 import threading
@@ -11,32 +12,20 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
-from .schema import LLM_ALLOWED_OPS, SYSTEM_PROMPT, VoicePlan
+from .schema import LLM_ALLOWED_OPS, OLLAMA_JSON_SCHEMA, SYSTEM_PROMPT, VoicePlan
 
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
-
-_ALLOWED_TOP_KEYS = frozenset({"ok", "steps", "reason"})
+_ALLOWED_TOP_KEYS = frozenset(OLLAMA_JSON_SCHEMA["properties"].keys())
+_JSON_TYPE_MAP: Dict[str, Tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int, float),
+    "number": (int, float),
+    "boolean": (bool,),
+}
 _STEP_KEY_TYPES: Dict[str, Tuple[type, ...]] = {
-    "op": (str,),
-    "throttle": (int, float),
-    "turn": (int, float),
-    "duration_s": (int, float),
-    "left_deg": (int, float),
-    "right_deg": (int, float),
-    "up": (int, float),
-    "down": (int, float),
-    "left": (int, float),
-    "right": (int, float),
-    "yaw": (int, float),
-    "pitch": (int, float),
-    "angle": (int, float),
-    "target": (str,),
-    "chassis_mode": (str,),
-    "vision_mode": (str,),
-    "track_mode": (str,),
-    "reset_tracker": (bool,),
-    "strategy": (str,),
-    "level": (int, float),
+    k: _JSON_TYPE_MAP[spec["type"]]
+    for k, spec in OLLAMA_JSON_SCHEMA["properties"]["steps"]["items"]["properties"].items()
+    if k != "topic"
 }
 
 
@@ -51,6 +40,10 @@ def _strip_code_fence(text: str) -> str:
     s = str(text or "").strip()
     m = _CODE_FENCE_RE.match(s)
     return m.group(1).strip() if m else s
+
+
+def _reject_non_finite(val: str) -> None:
+    raise ValueError(f"模型输出包含非法数值常量: {val}")
 
 
 def _validate_llm_payload(parsed: Any) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Optional[str]]:
@@ -91,6 +84,8 @@ def _validate_llm_payload(parsed: Any) -> Tuple[Optional[bool], List[Dict[str, A
             else:
                 if isinstance(v, bool) or not isinstance(v, expected):
                     return None, [], "", f"步骤字段 {k} 类型非法"
+                if isinstance(v, float) and not math.isfinite(v):
+                    return None, [], "", f"步骤字段 {k} 包含非有限数值"
             clean_step[k] = v.strip().lower() if k == "op" else v
         steps.append(clean_step)
 
@@ -190,12 +185,18 @@ class OllamaPlanner:
         }
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
 
-        conn = self._make_connection(eff_timeout)
         with self._conn_lock:
             start_abort_seq = self._abort_seq
+        conn = self._make_connection(eff_timeout)
+        with self._conn_lock:
+            if self._abort_seq != start_abort_seq:
+                raise RuntimeError("Ollama 请求已主动中止")
             self._inflight.add(conn)
 
         try:
+            with self._conn_lock:
+                if self._abort_seq != start_abort_seq or conn not in self._inflight:
+                    raise RuntimeError("Ollama 请求已主动中止")
             conn.request(
                 "POST",
                 self._chat_path,
@@ -262,8 +263,8 @@ class OllamaPlanner:
                 raw_json="",
             )
         try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError:
+            parsed = json.loads(content, parse_constant=_reject_non_finite)
+        except (json.JSONDecodeError, ValueError):
             return VoicePlan(
                 ok=False,
                 steps=[],

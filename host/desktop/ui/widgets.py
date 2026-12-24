@@ -7,7 +7,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from ui.qt_compat import (
     AlignCenter, AlignLeft, AlignVCenter, Antialiasing, ClickFocus,
-    DashLine, DotLine, LeftButton, NoBrush, NoPen, Qt, QtCore, QtGui, QtWidgets,
+    DashLine, DotLine, LeftButton, NoBrush, NoPen, QtCore, QtGui, QtWidgets,
 )
 from ui.styles import COCO17_EDGES, FACE_KP_COLORS, MONO_FONT, SONAR_STOP_MM, filter_keypoints, line_error
 
@@ -432,6 +432,17 @@ class VisionCanvas(QtWidgets.QWidget):
         self.setMinimumSize(360, 240)
         self._pixmap: Optional[QtGui.QPixmap] = None  # 最近一帧解码后的树莓派 JPEG 图像缓存
         self._meta: Optional[Dict] = None             # 与 _pixmap 同步配对的视觉检测/跟踪元数据
+        self._media_ver: int = 0
+        self._scaled_cache: Tuple[int, int, int, Optional[QtGui.QPixmap]] = (0, 0, 0, None)
+        # 预分配静态画笔/颜色，避免 60Hz paintEvent 每帧构造 QPen/QColor
+        self._bg_col = QtGui.QColor("#020617")
+        self._hud_bg = QtGui.QColor(15, 23, 42, 195)
+        self._pen_dz = QtGui.QPen(QtGui.QColor("#eab308"), 1, DashLine)
+        self._pen_cross = QtGui.QPen(QtGui.QColor("#e2e8f0"), 1)
+        self._pen_cand_det = QtGui.QPen(QtGui.QColor("#38bdf8"), 1.5)
+        self._pen_cand_trk = QtGui.QPen(QtGui.QColor("#38bdf8"), 1.0)
+        self._pen_raw = QtGui.QPen(QtGui.QColor("#93c5fd"), 1, DotLine)
+        self._pen_vec = QtGui.QPen(QtGui.QColor("#f472b6"), 1.8)
 
     def update_media(self, meta: Optional[Dict], jpeg: bytes) -> None:
         self._meta = meta
@@ -439,11 +450,14 @@ class VisionCanvas(QtWidgets.QWidget):
             img = QtGui.QImage.fromData(jpeg, "JPG")
             if not img.isNull():
                 self._pixmap = QtGui.QPixmap.fromImage(img)
+                self._media_ver += 1
         self.update()
 
     def clear_media(self) -> None:
         self._pixmap = None
         self._meta = None
+        self._media_ver += 1
+        self._scaled_cache = (0, 0, 0, None)
         self.update()
 
     @staticmethod
@@ -510,7 +524,7 @@ class VisionCanvas(QtWidgets.QWidget):
             )
             return
 
-        # 等比缩放绘制原始 JPEG
+        # 等比缩放绘制原始 JPEG（按 (media_ver, dw, dh) 缓存缩放图避免静态帧重复缩放）
         pm = self._pixmap
         pw, ph = pm.width(), pm.height()
         rw, rh = self.width(), self.height()
@@ -518,107 +532,121 @@ class VisionCanvas(QtWidgets.QWidget):
         dw, dh = pw * scale, ph * scale
         ox, oy = (rw - dw) / 2.0, (rh - dh) / 2.0
         target_rect = QtCore.QRectF(ox, oy, dw, dh)
-        p.drawPixmap(target_rect, pm, QtCore.QRectF(0, 0, pw, ph))
+        idw, idh = max(1, int(round(dw))), max(1, int(round(dh)))
+        c_ver, c_w, c_h, c_pm = self._scaled_cache
+        if c_pm is None or c_ver != self._media_ver or c_w != idw or c_h != idh:
+            c_pm = pm.scaled(idw, idh)
+            self._scaled_cache = (self._media_ver, idw, idh, c_pm)
+        p.drawPixmap(int(round(ox)), int(round(oy)), c_pm)
 
         meta = self._meta or {}
         vis = meta.get("vision") or {}
-        fw = max(1, int(vis.get("frame_w") or pw))
-        fh = max(1, int(vis.get("frame_h") or ph))
+
+        def _f(obj: dict, key: str, default: float = 0.0) -> float:
+            try:
+                v = obj.get(key)
+                if v is None or isinstance(v, bool):
+                    return default
+                fv = float(v)
+                return fv if math.isfinite(fv) else default
+            except (TypeError, ValueError):
+                return default
+
+        fw = max(1, int(_f(vis, "frame_w", float(pw)) or pw))
+        fh = max(1, int(_f(vis, "frame_h", float(ph)) or ph))
         sx, sy = dw / fw, dh / fh
         vmode = str(vis.get("vision_mode") or "").lower()
         if not vmode:
             st_upper = str(vis.get("state") or "").upper()
             vmode = "stream" if st_upper == "STREAM" else ("detect" if st_upper == "DETECT" else "track")
 
+        # 裁剪到画面区域，防止异常/越界 bbox 污染画布外围
+        p.save()
+        p.setClipRect(target_rect)
+
         # 1. 中心十字与云台死区框（仅 TRACK 态展示）
         cx, cy = ox + dw / 2.0, oy + dh / 2.0
         if vmode == "track":
-            dz_w = float(vis.get("deadzone") or 0.08) * dw / 2.0
-            dz_h = float(vis.get("vert_deadzone") or 0.08) * dh / 2.0
-            p.setPen(QtGui.QPen(QtGui.QColor("#eab308"), 1, DashLine))
+            dz_w = max(0.0, min(1.0, _f(vis, "deadzone", 0.08))) * dw / 2.0
+            dz_h = max(0.0, min(1.0, _f(vis, "vert_deadzone", 0.08))) * dh / 2.0
+            p.setPen(self._pen_dz)
             p.setBrush(NoBrush)
             p.drawRect(QtCore.QRectF(cx - dz_w, cy - dz_h, dz_w * 2, dz_h * 2))
-            p.setPen(QtGui.QPen(QtGui.QColor("#e2e8f0"), 1))
+            p.setPen(self._pen_cross)
             p.drawLine(QtCore.QPointF(cx - 12, cy), QtCore.QPointF(cx + 12, cy))
             p.drawLine(QtCore.QPointF(cx, cy - 12), QtCore.QPointF(cx, cy + 12))
 
         # 2. 候选目标层（DETECT / TRACK 态展示；先画骨架/关键点，再画检测框）
         boxes = vis.get("boxes") or []
-        sel_idx = int(vis.get("selected_index", -1))
+        try:
+            sel_idx = int(vis.get("selected_index") if vis.get("selected_index") is not None else -1)
+        except (TypeError, ValueError):
+            sel_idx = -1
         if vmode in ("detect", "track"):
-            box_width = 1.5 if vmode == "detect" else 1.0
+            cand_pen = self._pen_cand_det if vmode == "detect" else self._pen_cand_trk
             dim_cand = vmode == "track"
             for i, b in enumerate(boxes):
-                if not isinstance(b, dict):
+                if not isinstance(b, dict) or (vmode == "track" and vis.get("has_selected") and i == sel_idx):
                     continue
-                if vmode == "track" and vis.get("has_selected") and i == sel_idx:
-                    continue
-                kps = b.get("keypoints")
-                if kps:
-                    self._draw_keypoints(p, kps, ox, oy, sx, sy, fw, fh, selected=False, dim=dim_cand)
-                bx, by, bw, bh = float(b.get("x", 0.0)), float(b.get("y", 0.0)), float(b.get("w", 0.0)), float(b.get("h", 0.0))
-                if bw <= 0 or bh <= 0 or not all(math.isfinite(v) for v in (bx, by, bw, bh)):
-                    continue
-                r = QtCore.QRectF(ox + bx * sx, oy + by * sy, bw * sx, bh * sy)
-                p.setPen(QtGui.QPen(QtGui.QColor("#38bdf8"), box_width))
-                p.setBrush(NoBrush)
-                p.drawRect(r)
+                if b.get("keypoints"):
+                    self._draw_keypoints(p, b["keypoints"], ox, oy, sx, sy, fw, fh, selected=False, dim=dim_cand)
+                bx, by, bw, bh = _f(b, "x"), _f(b, "y"), _f(b, "w"), _f(b, "h")
+                if bw > 0 and bh > 0:
+                    p.setPen(cand_pen)
+                    p.setBrush(NoBrush)
+                    p.drawRect(QtCore.QRectF(ox + bx * sx, oy + by * sy, bw * sx, bh * sy))
 
         # 3. 选中目标层（原始框 -> 选中骨架/关键点 -> 滤波框 -> 误差向量，仅 TRACK 态展示）
         if vmode == "track" and vis.get("has_selected"):
-            rb = vis.get("raw_box") or {}
-            rx, ry, rw, rh = float(rb.get("x", 0.0)), float(rb.get("y", 0.0)), float(rb.get("w", 0.0)), float(rb.get("h", 0.0))
-            if rw > 0 and rh > 0 and all(math.isfinite(v) for v in (rx, ry, rw, rh)):
-                p.setPen(QtGui.QPen(QtGui.QColor("#93c5fd"), 1, DotLine))
+            rb = vis.get("raw_box") if isinstance(vis.get("raw_box"), dict) else {}
+            rx, ry, rbw, rbh = _f(rb, "x"), _f(rb, "y"), _f(rb, "w"), _f(rb, "h")
+            if rbw > 0 and rbh > 0:
+                p.setPen(self._pen_raw)
                 p.setBrush(NoBrush)
-                p.drawRect(QtCore.QRectF(ox + rx * sx, oy + ry * sy, rw * sx, rh * sy))
-            sel_kps = None
-            if 0 <= sel_idx < len(boxes) and isinstance(boxes[sel_idx], dict):
-                sel_kps = boxes[sel_idx].get("keypoints")
-            if not sel_kps and isinstance(rb, dict):
-                sel_kps = rb.get("keypoints")
+                p.drawRect(QtCore.QRectF(ox + rx * sx, oy + ry * sy, rbw * sx, rbh * sy))
+            sel_kps = (
+                boxes[sel_idx].get("keypoints")
+                if (0 <= sel_idx < len(boxes) and isinstance(boxes[sel_idx], dict))
+                else None
+            ) or rb.get("keypoints")
             if sel_kps:
                 self._draw_keypoints(p, sel_kps, ox, oy, sx, sy, fw, fh, selected=True, dim=False)
-            sb = vis.get("selected_box") or {}
-            sx0, sy0, sw0, sh0 = float(sb.get("x", 0.0)), float(sb.get("y", 0.0)), float(sb.get("w", 0.0)), float(sb.get("h", 0.0))
-            if sw0 > 0 and sh0 > 0 and all(math.isfinite(v) for v in (sx0, sy0, sw0, sh0)):
+            sb = vis.get("selected_box") if isinstance(vis.get("selected_box"), dict) else {}
+            sx0, sy0, sw0, sh0 = _f(sb, "x"), _f(sb, "y"), _f(sb, "w"), _f(sb, "h")
+            if sw0 > 0 and sh0 > 0:
                 st = str(vis.get("state") or "")
-                if st == "VETO":
-                    col = "#ef4444"
-                elif st == "PAUSED":
-                    col = "#06b6d4"
-                elif st == "BLOCKED":
-                    col = "#f97316"
-                elif vis.get("track_locked"):
-                    col = "#f59e0b"
-                else:
-                    col = "#22c55e"
+                col = {"VETO": "#ef4444", "PAUSED": "#06b6d4", "BLOCKED": "#f97316"}.get(
+                    st, "#f59e0b" if vis.get("track_locked") else "#22c55e"
+                )
                 p.setPen(QtGui.QPen(QtGui.QColor(col), 2.5))
                 p.setBrush(NoBrush)
                 p.drawRect(QtCore.QRectF(ox + sx0 * sx, oy + sy0 * sy, sw0 * sx, sh0 * sy))
-                tx = ox + (sx0 + sw0 / 2.0) * sx
-                ty = oy + (sy0 + sh0 / 2.0) * sy
-                p.setPen(QtGui.QPen(QtGui.QColor("#f472b6"), 1.8))
+                tx, ty = ox + (sx0 + sw0 / 2.0) * sx, oy + (sy0 + sh0 / 2.0) * sy
+                p.setPen(self._pen_vec)
                 p.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(tx, ty))
                 p.setBrush(QtGui.QColor(col))
                 p.drawEllipse(QtCore.QPointF(tx, ty), 4, 4)
 
+        p.restore()
+
         # 4. 顶部半透明 HUD 条
         hud_rect = QtCore.QRectF(ox, oy, dw, 24)
-        p.fillRect(hud_rect, QtGui.QColor(15, 23, 42, 195))
+        p.fillRect(hud_rect, self._hud_bg)
         hf = p.font()
         hf.setFamily(MONO_FONT)
         p.setFont(hf)
         p.setPen(QtGui.QColor("#f8fafc"))
+        fps_v = _f(vis, "fps", 0.0)
+        infer_v = _f(vis, "infer_ms", 0.0)
         if vmode == "stream":
             hud_text = (
                 f" STREAM | Owner:{meta.get('owner', '--')} | {fw}x{fh} | "
-                f"FPS:{vis.get('fps', 0):.1f} | 纯图传（未控车）"
+                f"FPS:{fps_v:.1f} | 纯图传（未控车）"
             )
         elif vmode == "detect":
             hud_text = (
                 f" DETECT | Owner:{meta.get('owner', '--')} | {vis.get('detector', '--')} | "
-                f"Boxes:{len(boxes)} | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | 仅检测（未控车）"
+                f"Boxes:{len(boxes)} | FPS:{fps_v:.1f} Infer:{infer_v:.1f}ms | 仅检测（未控车）"
             )
         else:
             st_lbl = str(vis.get("state", "--"))
@@ -627,7 +655,7 @@ class VisionCanvas(QtWidgets.QWidget):
                 st_lbl = f"BLOCKED:{br}"
             hud_text = (
                 f" Owner:{meta.get('owner', '--')} | {vis.get('detector', '--')}/{vis.get('track_mode', '--')} "
-                f"[{st_lbl}] | FPS:{vis.get('fps', 0):.1f} Infer:{vis.get('infer_ms', 0):.1f}ms | "
+                f"[{st_lbl}] | FPS:{fps_v:.1f} Infer:{infer_v:.1f}ms | "
                 f"P:{vis.get('target_pitch', 90)}° Y:{vis.get('target_yaw', 90)}° "
                 f"Thr:{vis.get('target_throttle', 0)} Trn:{vis.get('target_turn', 0)}"
             )

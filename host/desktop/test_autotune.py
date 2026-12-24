@@ -69,7 +69,13 @@ class AutotuneTest(unittest.TestCase):
                 out, events[:] = list(events), []
                 return out
 
-        ht = autotune.HardwareTarget("/dev/null")
+        vt = [0.0]
+        def _vclock():
+            return vt[0]
+        def _vsleep(dt):
+            vt[0] += max(0.0, float(dt))
+
+        ht = autotune.HardwareTarget("/dev/null", clock=_vclock, sleep=_vsleep)
         ht.client = FakeClient()
         # 注入一条 PS2 SELECT / 协议急停触发的 24B 遥测（非堵转）：必须直接中止且禁止置 _need_rearm
         tel_payload = proto.encode_telemetry_payload(
@@ -108,7 +114,13 @@ class AutotuneTest(unittest.TestCase):
             def drain(self):
                 return []
 
-        ht2 = autotune.HardwareTarget("/dev/null")
+        vt2 = [0.0]
+        def _vclock2():
+            return vt2[0]
+        def _vsleep2(dt):
+            vt2[0] += max(0.0, float(dt))
+
+        ht2 = autotune.HardwareTarget("/dev/null", clock=_vclock2, sleep=_vsleep2)
         ht2.client = QuietClient()
         with self.assertRaises(RuntimeError):
             ht2._collect_step(50, 0.05)

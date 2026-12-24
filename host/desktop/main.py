@@ -77,8 +77,8 @@ def self_test() -> int:
     return 0 if ok else 1
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="TinyGo 原生 Qt 桌面上位机（支持串口直连与树莓派 UDP）")
+def add_runtime_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """注册桌面端与 Qt 驾驶舱共用的运行时命令行参数（单一真相源）。"""
     parser.add_argument("--port", default="", help="端点：/dev/ttyUSB0、/dev/rfcomm0 或 udp://<树莓派IP>:9000")
     parser.add_argument("--baud", type=int, default=115200, help="串口波特率（默认 115200）")
     parser.add_argument("--demo", action="store_true", help="使用内置 DemoCarClient 离线仿真（零硬件联调）")
@@ -87,23 +87,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama 服务地址")
     parser.add_argument("--voice-timeout", type=float, default=15.0, help="Ollama 超时秒数")
     parser.add_argument("--asr-model-dir", default="", help="本地 CPU SenseVoice 模型目录（覆盖 CAR_ASR_MODEL_DIR）")
-    parser.add_argument("--max-throttle", type=int, default=None, help="按比例收紧语音前进/倒车油门上限（如落地首测 --max-throttle 30）")
-    parser.add_argument("--yaw-left-sign", type=int, choices=(1, -1), default=-1, help="左转时 IMU yaw_deg 变化极性（-1=右转增大/左转减小，默认 -1；+1=左转增大）")
+    parser.add_argument("--max-throttle", type=int, default=None, help="按比例收紧语音前进/倒车油门上限")
+    parser.add_argument("--yaw-left-sign", type=int, choices=(1, -1), default=-1, help="左转时 IMU yaw_deg 极性（默认 -1）")
     parser.add_argument("--no-beep", action="store_true", help="关闭语音本地短提示音")
-    parser.add_argument("--tts", action="store_true", help="开启离线 TTS 播报（仅播报查询答案与拒答/中止原因）")
-    parser.add_argument("--dry-run", action="store_true", help="语音预演模式：仅跑 ASR/Fast-Path/Ollama/校验，不下发控制帧")
+    parser.add_argument("--tts", action="store_true", help="开启离线 TTS 播报")
+    parser.add_argument("--dry-run", action="store_true", help="语音预演模式（不下发控制帧）")
     parser.add_argument("--no-warmup", action="store_true", help="禁用启动时的 Ollama/ASR 后台预热")
+    return parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = add_runtime_args(argparse.ArgumentParser(description="TinyGo 原生 Qt 桌面上位机（支持串口直连与树莓派 UDP）"))
     parser.add_argument("--list-ports", action="store_true", help="列出串口后退出")
     parser.add_argument("--self-test", action="store_true", help="运行协议自检后退出")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(raw_argv)
     if args.self_test:
         return self_test()
-
     if args.list_ports:
         from client import CarClient
 
@@ -113,34 +117,7 @@ def main(argv: list[str] | None = None) -> int:
 
     import dashboard_qt
 
-    sys.argv = [sys.argv[0]]
-    if args.demo:
-        sys.argv.extend(["--demo", "--demo-car", args.demo_car])
-    elif args.port:
-        sys.argv.extend(["--port", args.port])
-    if args.baud != 115200:
-        sys.argv.extend(["--baud", str(args.baud)])
-    if args.model != "qwen2.5:3b":
-        sys.argv.extend(["--model", args.model])
-    if args.ollama_url != "http://127.0.0.1:11434":
-        sys.argv.extend(["--ollama-url", args.ollama_url])
-    if args.voice_timeout != 15.0:
-        sys.argv.extend(["--voice-timeout", str(args.voice_timeout)])
-    if args.asr_model_dir:
-        sys.argv.extend(["--asr-model-dir", args.asr_model_dir])
-    if args.max_throttle is not None:
-        sys.argv.extend(["--max-throttle", str(args.max_throttle)])
-    if args.yaw_left_sign != -1:
-        sys.argv.extend(["--yaw-left-sign", str(args.yaw_left_sign)])
-    if args.no_beep:
-        sys.argv.append("--no-beep")
-    if args.tts:
-        sys.argv.append("--tts")
-    if args.dry_run:
-        sys.argv.append("--dry-run")
-    if args.no_warmup:
-        sys.argv.append("--no-warmup")
-    dashboard_qt.main()
+    dashboard_qt.main([a for a in raw_argv if a not in ("--list-ports", "--self-test")])
     return 0
 
 

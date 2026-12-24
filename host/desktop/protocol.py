@@ -114,13 +114,25 @@ FAILSAFE_REASON_NAMES = {
 }
 
 
+def _build_crc8_lut() -> bytes:
+    lut = bytearray(256)
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = ((c << 1) ^ 0x07) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+        lut[i] = c
+    return bytes(lut)
+
+
+_CRC8_LUT = _build_crc8_lut()
+
+
 def crc8(data: bytes) -> int:
-    """计算 CRC-8/ATM：多项式 0x07，初值 0，MSB 优先，无反射、无结果异或。"""
+    """计算 CRC-8/ATM：多项式 0x07，初值 0，MSB 优先，无反射、无结果异或（256 项查表）。"""
+    lut = _CRC8_LUT
     crc = 0
     for b in data:
-        crc ^= b
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x07) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+        crc = lut[crc ^ b]
     return crc
 
 
@@ -260,17 +272,17 @@ class Parser:
                 # 头部（SYNC..LEN）尚未收全，等待后续数据。
                 break
             ln = self.buf[7]
-            total = FRAME_OVERHEAD + ln
-            if ln > MAX_PAYLOAD:
-                # 长度非法：当前同步头不可信，丢 1 字节后重新同步。
+            if self.buf[2] != VER or ln > MAX_PAYLOAD:
+                # 版本或长度非法：当前同步头不可信，立刻丢 1 字节重同步，防止卡死后续合法帧。
                 noise.append(self.buf[0])
                 del self.buf[0]
                 continue
+            total = FRAME_OVERHEAD + ln
             if len(self.buf) < total:
                 # 负载/CRC/尾字节尚未收全，等待后续数据。
                 break
             frame = bytes(self.buf[:total])
-            if frame[2] != VER or frame[-1] != TAIL or crc8(frame[2:8 + ln]) != frame[8 + ln]:
+            if frame[-1] != TAIL or crc8(frame[2:8 + ln]) != frame[8 + ln]:
                 # 版本、CRC 或尾字节校验失败：丢 1 字节后重新同步。
                 noise.append(self.buf[0])
                 del self.buf[0]

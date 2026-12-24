@@ -139,9 +139,10 @@ class TelemetrySnapshot:
 class GroundStation:
     """线程安全的上位机核心控制器：管理串口/UDP 连接、150ms Offboard 续期、遥测缓存与自动 PID 整定。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, poll_interval_s: float = 0.03) -> None:
         self._lock = threading.Lock()
         self._tx_lock = threading.Lock()  # 串行化驾驶帧与保活帧写出，杜绝旧高油门覆盖松手零值（TOCTOU）
+        self._poll_interval_s = max(0.001, float(poll_interval_s))
         self.client = SerialClient()
         self.port: str = ""
         self.baud: int = 115200
@@ -171,9 +172,10 @@ class GroundStation:
         self._status_probe_attempts: int = 0
         self._last_status_probe_mono: float = 0.0
 
-        # 遥测与历史曲线（60s @ 10Hz = 600 点）
+        # 遥测与历史曲线（60s @ 10Hz = 600 点；同步维护 180 点视图避免 snapshot 重复切片与舍入）
         self.t0: float = time.monotonic()
         self.telemetry = TelemetrySnapshot()
+        self._telemetry_dict: Dict = self.telemetry.to_dict()
         self.telemetry_rx_count: int = 0
         self.last_telemetry_mono: float = 0.0
         self.hist_t: Deque[float] = deque(maxlen=600)
@@ -181,7 +183,13 @@ class GroundStation:
         self.hist_sr: Deque[int] = deque(maxlen=600)
         self.hist_dist: Deque[float] = deque(maxlen=600)
         self.hist_yaw: Deque[float] = deque(maxlen=600)
+        self._h180_t: Deque[float] = deque(maxlen=180)
+        self._h180_sl: Deque[int] = deque(maxlen=180)
+        self._h180_sr: Deque[int] = deque(maxlen=180)
+        self._h180_dist: Deque[Optional[float]] = deque(maxlen=180)
+        self._h180_yaw: Deque[float] = deque(maxlen=180)
         self.logs: Deque[Dict] = deque(maxlen=200)
+        self._logs_cache: Optional[List[Dict]] = None
         self._log_seq: int = 0
         self._seq_desc: Dict[int, Tuple[str, int]] = {}
         self._last_cmd_reject: Optional[Dict] = None
@@ -195,6 +203,7 @@ class GroundStation:
         self.autotune_curve_sp: float = 0.0
         self._autotune_cancel = threading.Event()
         self._autotune_target = None
+        self._autotune_thread: Optional[threading.Thread] = None
 
         # 后台调度线程（30ms 事件处理 + 150ms Offboard 心跳）
         self._stop = threading.Event()
@@ -204,13 +213,17 @@ class GroundStation:
     # ------------------------------------------------------------------ 生命周期
     def close(self) -> None:
         self._stop.set()
+        self._autotune_cancel.set()
         with self._lock:
             need_stop = self.uart_drive or self.autotune_running
+            at_thread = self._autotune_thread
         if need_stop:
             try:
                 self.emergency_stop()
             except Exception:
                 pass
+        if at_thread is not None and at_thread.is_alive() and threading.current_thread() is not at_thread:
+            at_thread.join(timeout=1.5)
         self.disconnect()
         if self._bg_thread.is_alive() and threading.current_thread() is not self._bg_thread:
             self._bg_thread.join(timeout=0.5)
@@ -267,17 +280,27 @@ class GroundStation:
                 self._append_log("SYS", reason)
         return True
 
-    def set_agent_owner(self, owner: str) -> None:
-        owner_norm = str(owner or "").strip().lower()
-        if owner_norm == "vision":
+    def _send_agent(
+        self, payload: Dict, log_msg: str, *, clear_drive: bool = False, clear_log: str = ""
+    ) -> None:
+        if clear_drive:
             with self._tx_lock:
-                self.client.send_agent_cmd({"op": "set_owner", "owner": owner})
+                self.client.send_agent_cmd(payload)
                 with self._lock:
-                    if self._clear_drive_state_locked(bump_stop_gen=True):
-                        self._append_log("SYS", "请求切入 OwnerVision -> UART drive OFF")
+                    if self._clear_drive_state_locked(bump_stop_gen=True) and clear_log:
+                        self._append_log("SYS", clear_log)
         else:
-            self.client.send_agent_cmd({"op": "set_owner", "owner": owner})
-        self.log("SYS", f"请求切换树莓派控制权 -> {owner}")
+            self.client.send_agent_cmd(payload)
+        self.log("SYS", log_msg)
+
+    def set_agent_owner(self, owner: str) -> None:
+        is_vis = str(owner or "").strip().lower() == "vision"
+        self._send_agent(
+            {"op": "set_owner", "owner": owner},
+            f"请求切换树莓派控制权 -> {owner}",
+            clear_drive=is_vis,
+            clear_log="请求切入 OwnerVision -> UART drive OFF",
+        )
 
     def set_agent_vision(
         self,
@@ -289,31 +312,21 @@ class GroundStation:
         vision_mode: str = "",
     ) -> None:
         payload: Dict = {"op": "set_vision"}
-        if vision_mode:
-            payload["vision_mode"] = vision_mode
-        if track_mode:
-            payload["track_mode"] = track_mode
-        if yaw_kp is not None:
-            payload["yaw_kp"] = float(yaw_kp)
-        if yaw_kd is not None:
-            payload["yaw_kd"] = float(yaw_kd)
-        if pitch_kp is not None:
-            payload["pitch_kp"] = float(pitch_kp)
-        if pitch_kd is not None:
-            payload["pitch_kd"] = float(pitch_kd)
-        if str(vision_mode or "").strip().lower() == "track":
-            with self._tx_lock:
-                self.client.send_agent_cmd(payload)
-                with self._lock:
-                    if self._clear_drive_state_locked(bump_stop_gen=True):
-                        self._append_log("SYS", "请求切入 TRACK (OwnerVision) -> UART drive OFF")
-        else:
-            self.client.send_agent_cmd(payload)
-        self.log("SYS", f"下发树莓派视觉参数: {payload}")
+        for k, v in (("vision_mode", vision_mode), ("track_mode", track_mode)):
+            if v:
+                payload[k] = v
+        for k, v in (("yaw_kp", yaw_kp), ("yaw_kd", yaw_kd), ("pitch_kp", pitch_kp), ("pitch_kd", pitch_kd)):
+            if v is not None:
+                payload[k] = float(v)
+        self._send_agent(
+            payload,
+            f"下发树莓派视觉参数: {payload}",
+            clear_drive=(str(vision_mode or "").strip().lower() == "track"),
+            clear_log="请求切入 TRACK (OwnerVision) -> UART drive OFF",
+        )
 
     def reset_agent_tracker(self) -> None:
-        self.client.send_agent_cmd({"op": "reset_tracker"})
-        self.log("SYS", "请求复位树莓派视觉跟踪器（云台回 90°）")
+        self._send_agent({"op": "reset_tracker"}, "请求复位树莓派视觉跟踪器（云台回 90°）")
 
     def set_gimbal_angle(self, pitch: int, yaw: int) -> None:
         p, y = _clamp(pitch, 0, 180), _clamp(yaw, 0, 180)
@@ -336,43 +349,48 @@ class GroundStation:
     def _reset_session_telemetry_locked(self) -> None:
         """清空上一会话的遥测快照、历史曲线与计数，防止断连/切车后残留污染 UI。"""
         self.telemetry = TelemetrySnapshot()
+        self._telemetry_dict = self.telemetry.to_dict()
         self.telemetry_rx_count = 0
         self.last_telemetry_mono = 0.0
-        self.hist_t.clear()
-        self.hist_sl.clear()
-        self.hist_sr.clear()
-        self.hist_dist.clear()
-        self.hist_yaw.clear()
+        for dq in (
+            self.hist_t, self.hist_sl, self.hist_sr, self.hist_dist, self.hist_yaw,
+            self._h180_t, self._h180_sl, self._h180_sr, self._h180_dist, self._h180_yaw,
+        ):
+            dq.clear()
         self._seq_desc.clear()
         self._last_cmd_reject = None
 
+    def _reset_status_probe_locked(self, *, clear_caps: bool = False) -> None:
+        if clear_caps:
+            self.fw_caps = None
+        self._status_rsp_received = False
+        self._status_probe_attempts = 0
+        self._last_status_probe_mono = 0.0
+
     def connect_serial(self, port: str, baud: int = 115200) -> None:
         self.disconnect()
-        self.client.connect(port, baud)
+        if self.client.connect(port, baud) is False:
+            return
         with self._lock:
             self.port = port
             self.baud = baud
             self._reset_session_telemetry_locked()
-            self.fw_caps = None
-            self._status_rsp_received = False
-            self._status_probe_attempts = 0
-            self._last_status_probe_mono = 0.0
+            self._reset_status_probe_locked(clear_caps=True)
             self._append_log("SYS", f"Connected {port} @ {baud}")
         # 不在打开串口第 0ms 立刻写帧（/dev/rfcomm0 刚建链即写会报错）；首帧遥测到达后再自动查 1 次 GetStatus。
 
     def disconnect(self) -> None:
-        with self._lock:
-            self._clear_drive_state_locked()
-            self.fw_caps = None
-            self._status_rsp_received = False
-            self._status_probe_attempts = 0
-            self._last_status_probe_mono = 0.0
-            self._reset_session_telemetry_locked()
-        self.client.disconnect()
+        with self._tx_lock:
+            with self._lock:
+                self._clear_drive_state_locked(bump_stop_gen=True)
+                self._reset_status_probe_locked(clear_caps=True)
+                self._reset_session_telemetry_locked()
+            self.client.disconnect()
 
     def _append_log(self, tag: str, msg: str) -> None:
         self._log_seq += 1
         self.logs.append({"seq": self._log_seq, "ts": round(time.monotonic() - self.t0, 2), "tag": tag, "msg": msg})
+        self._logs_cache = None
 
     def _record_cmd_reject_locked(
         self, cmd_label: str, result: str, *, seq: Optional[int] = None, detail: str = ""
@@ -388,6 +406,7 @@ class GroundStation:
     def clear_logs(self) -> None:
         with self._lock:
             self.logs.clear()
+            self._logs_cache = None
             self._log_seq += 1
 
     def log(self, tag: str, msg: str) -> None:
@@ -408,8 +427,7 @@ class GroundStation:
             if desc:
                 self._append_log("TX", f"#{seq} {desc}")
 
-    def refresh_ports(self) -> List[str]:
-        return self.list_ports()
+    refresh_ports = list_ports
 
     def ping(self) -> None:
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING, b"", "System.Ping")
@@ -417,28 +435,37 @@ class GroundStation:
     def request_status(self) -> None:
         self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STATUS, b"", "System.GetStatus")
 
+    def _set_scalar(
+        self, dev: int, cmd: int, fmt: str, val: int, lo: int, hi: int, desc: str, attr: Optional[str] = None,
+        *, store_bool: bool = False,
+    ) -> None:
+        v = _clamp(val, lo, hi)
+        self._send_cmd(dev, cmd, struct.pack(fmt, v), desc.format(v))
+        if attr:
+            with self._lock:
+                setattr(self, attr, bool(v) if store_bool else v)
+
     def set_telemetry(self, enabled: bool) -> None:
-        self._send_cmd(
-            proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY,
-            struct.pack(">B", 1 if enabled else 0),
-            f"SetTelemetry({1 if enabled else 0})",
+        self._set_scalar(
+            proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY, ">B",
+            1 if enabled else 0, 0, 1, "SetTelemetry({})", "telemetry_enabled", store_bool=True,
         )
-        with self._lock:
-            self.telemetry_enabled = bool(enabled)
 
     def set_mode(self, mode: int) -> None:
         mode = _clamp(mode, 0, 3)
-        self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, struct.pack(">B", mode), f"SetMode({MODE_NAMES.get(mode, mode)})")
-        with self._lock:
+        with self._tx_lock:
             if mode != 3:
-                self._clear_drive_state_locked()
+                with self._lock:
+                    self._clear_drive_state_locked(bump_stop_gen=True)
+            self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, struct.pack(">B", mode), f"SetMode({MODE_NAMES.get(mode, mode)})")
 
     def set_ready(self, armed: bool) -> None:
         val = 1 if armed else 0
-        self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, struct.pack(">B", val), f"SetReady({val})")
-        with self._lock:
+        with self._tx_lock:
             if not armed:
-                self._clear_drive_state_locked()
+                with self._lock:
+                    self._clear_drive_state_locked(bump_stop_gen=True)
+            self._send_cmd(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, struct.pack(">B", val), f"SetReady({val})")
 
     def enter_link_and_arm(self) -> bool:
         """一键安全进入 Offboard 并武装，同时开启 150ms 驾驶保活续期。"""
@@ -459,25 +486,32 @@ class GroundStation:
                 return False
             gen = self._stop_gen
         self.set_mode(3)
-        if self._is_vision_owned():
+        if not self.client.connected or self._is_vision_owned():
             return False
         with self._lock:
             if self._stop_gen != gen:
                 return False
         self.set_ready(True)
-        if self._is_vision_owned():
-            return False
+        aborted = (not self.client.connected) or self._is_vision_owned()
         with self._lock:
-            if self._stop_gen != gen:
-                return False
-            self._drive_gen += 1
-            self.uart_drive = True
-            self.wheel_mode = False
-            self._drive_enabled_at = time.monotonic()
-            self.cmd_throttle = 0
-            self.cmd_turn = 0
-            self.cmd_wheel_l = 0
-            self.cmd_wheel_r = 0
+            if aborted or self._stop_gen != gen:
+                aborted = True
+            else:
+                self._drive_gen += 1
+                self.uart_drive = True
+                self.wheel_mode = False
+                self._drive_enabled_at = time.monotonic()
+                self.cmd_throttle = 0
+                self.cmd_turn = 0
+                self.cmd_wheel_l = 0
+                self.cmd_wheel_r = 0
+        if aborted:
+            if self.client.connected:
+                try:
+                    self.set_ready(False)
+                except Exception:
+                    pass
+            return False
         with self._tx_lock:
             self._flush_drive_locked()
         with self._lock:
@@ -553,10 +587,7 @@ class GroundStation:
         self._set_motion_target(True, left, right)
 
     def set_level(self, level: int) -> None:
-        lv = _clamp(level, 0, 90)
-        self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, struct.pack(">B", lv), f"SetLevel({lv})")
-        with self._lock:
-            self.level = lv
+        self._set_scalar(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_LEVEL, ">B", level, 0, 90, "SetLevel({})", "level")
 
     def _set_pid3(
         self, cmd: int, attr: str, vals: Tuple[int, int, int], limits: Tuple[int, int, int], desc: str
@@ -579,35 +610,22 @@ class GroundStation:
         self._set_pid3(proto.CMD_CHASSIS_SET_SPEED_PID, "speed_pid", (kp, ki, kd), (10000, 10000, 10000), "SpeedPID({},{},{})")
 
     def set_closed_loop(self, enabled: bool) -> None:
-        self._send_cmd(
-            proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP,
-            struct.pack(">B", 1 if enabled else 0),
-            f"ClosedLoop({1 if enabled else 0})",
+        self._set_scalar(
+            proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP, ">B",
+            1 if enabled else 0, 0, 1, "ClosedLoop({})", "closed_loop", store_bool=True,
         )
-        with self._lock:
-            self.closed_loop = bool(enabled)
 
     def set_max_pulses(self, left: int, right: int) -> None:
         l, r = _clamp(left, 1, 65535), _clamp(right, 1, 65535)
-        self._send_cmd(
-            proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES,
-            struct.pack(">HH", l, r),
-            f"MaxPulses({l},{r})",
-        )
+        self._send_cmd(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES, struct.pack(">HH", l, r), f"MaxPulses({l},{r})")
         with self._lock:
             self.max_pulses = [l, r]
 
     def set_steering_angle(self, angle: int) -> None:
-        ang = _clamp(angle, 0, 180)
-        self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, struct.pack(">B", ang), f"SteerAngle({ang})")
-        with self._lock:
-            self.steer_angle = ang
+        self._set_scalar(proto.DEV_STEERING, proto.CMD_STEERING_SET_ANGLE, ">B", angle, 0, 180, "SteerAngle({})", "steer_angle")
 
     def set_steering_pulse(self, us: int) -> None:
-        pulse = _clamp(us, 500, 2500)
-        self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_SET_PULSE, struct.pack(">H", pulse), f"SteerPulse({pulse}us)")
-        with self._lock:
-            self.steer_pulse = pulse
+        self._set_scalar(proto.DEV_STEERING, proto.CMD_STEERING_SET_PULSE, ">H", us, 500, 2500, "SteerPulse({}us)", "steer_pulse")
 
     def center_steering(self) -> None:
         self._send_cmd(proto.DEV_STEERING, proto.CMD_STEERING_CENTER, b"", "SteerCenter(90)")
@@ -616,10 +634,7 @@ class GroundStation:
             self.steer_pulse = 1500
 
     def set_sonar_angle(self, angle: int) -> None:
-        ang = _clamp(angle, 0, 180)
-        self._send_cmd(proto.DEV_SONAR, proto.CMD_SONAR_SET_SERVO_ANGLE, struct.pack(">B", ang), f"SonarAngle({ang})")
-        with self._lock:
-            self.sonar_angle = ang
+        self._set_scalar(proto.DEV_SONAR, proto.CMD_SONAR_SET_SERVO_ANGLE, ">B", angle, 0, 180, "SonarAngle({})", "sonar_angle")
 
     def reset_yaw(self) -> None:
         self._send_cmd(proto.DEV_IMU, proto.CMD_IMU_RESET_YAW, b"", "IMU.ResetYaw")
@@ -627,10 +642,11 @@ class GroundStation:
     # ------------------------------------------------------------------ 自动 PID 整定
     def start_autotune(self, simulate: Optional[bool] = None) -> bool:
         """在后台线程启动 FOPDT + IMC + 坐标下降自动速度环整定。"""
+        cli_connected = self.client.connected
         with self._lock:
             if self.autotune_running:
                 return False
-            use_sim = (not self.client.connected) if simulate is None else simulate
+            use_sim = (not cli_connected) if simulate is None else simulate
             port, baud = self.port, self.baud
             self.autotune_running = True
             self._autotune_cancel.clear()  # 在开线程前持锁清零，杜绝启动瞬间按 Space 急停被 _worker 抹除
@@ -660,29 +676,13 @@ class GroundStation:
                     self._autotune_target = target
                 res = autotune.run_autotune(target)
                 best = res["best"]
-                ml, mr = res["model_left"], res["model_right"]
-
-                # 用最优参数生成一条平滑的闭环阶跃响应曲线供仪表盘绘制
-                # max_pulses_50ms 已是实测带载稳态值，load_factor 置 1.0 避免二次衰减。
-                sim_eval = autotune.SimulatedPlant(
-                    max_pulses_l=float(ml["max_pulses_50ms"]),
-                    max_pulses_r=float(mr["max_pulses_50ms"]),
-                    tau_s=max(0.08, 0.5 * (ml["tau_s"] + mr["tau_s"])),
-                    dead_time_s=max(0.02, 0.5 * (ml["theta_s"] + mr["theta_s"])),
-                    load_factor=1.0,
-                )
-                t_c, yl_c, yr_c, _ = sim_eval.run_closed_loop_step(
-                    ml["max_pulses_50ms"], mr["max_pulses_50ms"],
-                    best["kp"], best["ki"], best["kd"], 50, 2.0,
-                )
-                y_avg = [round(0.5 * (a + b), 2) for a, b in zip(yl_c, yr_c)]
-                sp = 50.0 * (ml["max_pulses_50ms"] + mr["max_pulses_50ms"]) / 200.0
+                curve = res.get("best_curve") or {"t": [], "y": [], "sp": 0.0}
 
                 with self._lock:
                     self.autotune_result = res
-                    self.autotune_curve_t = [round(x, 3) for x in t_c]
-                    self.autotune_curve_y = y_avg
-                    self.autotune_curve_sp = round(sp, 1)
+                    self.autotune_curve_t = list(curve["t"])
+                    self.autotune_curve_y = list(curve["y"])
+                    self.autotune_curve_sp = float(curve["sp"])
                     self.autotune_status = (
                         f"OK: Kp={best['kp']} Ki={best['ki']} Kd={best['kd']} "
                         f"(Mp={best['overshoot_pct']:.1f}%, ts={best['settling_time_s']:.2f}s)"
@@ -699,17 +699,20 @@ class GroundStation:
                     try:
                         self.client.connect(port, baud)
                         with self._lock:
-                            self._status_rsp_received = False
-                            self._status_probe_attempts = 0
-                            self._last_status_probe_mono = 0.0
+                            self._reset_status_probe_locked()
                     except Exception as exc:
                         with self._lock:
                             self.autotune_status = f"{self.autotune_status} (串口重连失败: {exc})"
                             self._append_log("ERR", f"Auto-Tune 结束后串口重连失败: {exc}")
                 with self._lock:
                     self.autotune_running = False
+                    if self._autotune_thread is threading.current_thread():
+                        self._autotune_thread = None
 
-        threading.Thread(target=_worker, daemon=True, name="gs-autotune").start()
+        t = threading.Thread(target=_worker, daemon=True, name="gs-autotune")
+        with self._lock:
+            self._autotune_thread = t
+        t.start()
         return True
 
     def apply_autotune_to_firmware(self) -> bool:
@@ -743,7 +746,7 @@ class GroundStation:
             kp, ki, kd = self.speed_pid
             ml, mr = self.max_pulses
             cl_enabled = self.closed_loop
-            auto_snip = self.autotune_result.get("go_snippet") if self.autotune_result else None
+            at_res = self.autotune_result
             max_turn, slew = self._export_cold_fields()
         header = (
             "Heading: control.HeadingHoldConfig{\n"
@@ -758,12 +761,16 @@ class GroundStation:
             f"\tKd: {lkd},\n"
             "},\n\n"
         )
-        speed = auto_snip or autotune.format_speed_config(
-            ml, mr, kp, ki, kd, enabled=cl_enabled, slew_limit=slew
-        )
-        if auto_snip:
-            speed = speed.replace("SlewLimit:       30,", f"SlewLimit:       {slew},")
-            speed = speed.replace("SlewLimit:       25,", f"SlewLimit:       {slew},")
+        if at_res and isinstance(at_res.get("best"), dict) and isinstance(at_res.get("model_left"), dict):
+            best = at_res["best"]
+            speed = autotune.format_speed_config(
+                at_res["model_left"]["max_pulses_50ms"],
+                at_res["model_right"]["max_pulses_50ms"],
+                best["kp"], best["ki"], best["kd"],
+                enabled=True, slew_limit=slew,
+            )
+        else:
+            speed = autotune.format_speed_config(ml, mr, kp, ki, kd, enabled=cl_enabled, slew_limit=slew)
         return header + speed
 
     def export_csv(self, out_path: str) -> int:
@@ -779,13 +786,21 @@ class GroundStation:
     # ------------------------------------------------------------------ 后台循环
     def _record_telemetry(self, snap: TelemetrySnapshot) -> None:
         self.telemetry = snap
+        self._telemetry_dict = snap.to_dict()
         self.telemetry_rx_count += 1
         self.last_telemetry_mono = time.monotonic()
         self.hist_t.append(snap.ts)
         self.hist_sl.append(snap.speed_l)
         self.hist_sr.append(snap.speed_r)
-        self.hist_dist.append(float(snap.distance_mm) if snap.distance_mm != 0xFFFF else float("nan"))
+        is_inv_dist = snap.distance_mm == 0xFFFF
+        dist_f = float("nan") if is_inv_dist else float(snap.distance_mm)
+        self.hist_dist.append(dist_f)
         self.hist_yaw.append(snap.yaw_deg)
+        self._h180_t.append(round(snap.ts, 2))
+        self._h180_sl.append(snap.speed_l)
+        self._h180_sr.append(snap.speed_r)
+        self._h180_dist.append(None if is_inv_dist else round(dist_f, 1))
+        self._h180_yaw.append(round(snap.yaw_deg, 2))
 
     def _drain_serial(self) -> None:
         self._sync_vision_owner_guard()
@@ -817,6 +832,7 @@ class GroundStation:
                     snap = TelemetrySnapshot.from_proto(tel, time.monotonic() - self.t0)
                     now_m = time.monotonic()
                     need_status_probe = False
+                    cli_conn = self.client.connected
                     with self._lock:
                         if tel["has_ext"]:
                             self.level = tel["level"]
@@ -829,7 +845,7 @@ class GroundStation:
                         self._record_telemetry(snap)
                         # 首帧遥测到达后自动查 1 次 GetStatus（超时最多补发 1 次，收到 5B/7B 响应即停止）
                         if (
-                            self.client.connected
+                            cli_conn
                             and not self._status_rsp_received
                             and self._status_probe_attempts < 2
                             and (self._status_probe_attempts == 0 or (now_m - self._last_status_probe_mono) >= 2.0)
@@ -887,6 +903,7 @@ class GroundStation:
                             self.telemetry.flags = keep_bits | status_bits | (0x01 if armed else 0)
                             if len(payload) >= 7:
                                 self.fw_caps = (payload[5] << 8) | payload[6]
+                            self._telemetry_dict = self.telemetry.to_dict()
                         is_drive_cmd = dev == proto.DEV_CHASSIS and cmd in (
                             proto.CMD_CHASSIS_SET_DRIVE,
                             proto.CMD_CHASSIS_SET_WHEEL,
@@ -918,6 +935,7 @@ class GroundStation:
 
             # UART Offboard 驾驶 150ms 保活续期：全程在 _tx_lock 内重读最新目标写出，彻底杜绝 TOCTOU 蹿车竞态。
             if now - last_keepalive >= 0.15:
+                last_keepalive = now
                 with self._lock:
                     should_try = self.uart_drive
                 if should_try:
@@ -927,11 +945,34 @@ class GroundStation:
                     except Exception:
                         with self._lock:
                             self._clear_drive_state_locked()
-                    last_keepalive = now
-            time.sleep(0.03)
+            self._stop.wait(self._poll_interval_s)
 
-    # ------------------------------------------------------------------ 状态快照（供 Python/Qt UI）
-    def snapshot(self) -> Dict:
+    # ------------------------------------------------------------------ 状态快照（供 Python/Qt UI 与语音执行器）
+    def telemetry_snapshot(self) -> Dict:
+        """零历史/零日志拷贝的轻量控制态快照（供语音闭环等待等高频轮询使用）。"""
+        cli_connected = self.client.connected
+        cli_is_udp = self.client.is_udp
+        cli_agent = self.client.latest_agent_state()
+        now_m = time.monotonic()
+        with self._lock:
+            return {
+                "connected": cli_connected,
+                "is_udp": cli_is_udp,
+                "agent": cli_agent,
+                "fw_caps": self.fw_caps,
+                "telemetry_rx_count": self.telemetry_rx_count,
+                "telemetry_age_s": round(now_m - self.last_telemetry_mono, 2) if self.last_telemetry_mono > 0 else None,
+                "uart_drive": self.uart_drive,
+                "cmd_throttle": self.cmd_throttle,
+                "cmd_turn": self.cmd_turn,
+                "cmd_wheel_l": self.cmd_wheel_l,
+                "cmd_wheel_r": self.cmd_wheel_r,
+                "sonar_angle": self.sonar_angle,
+                "level": self.level,
+                "telemetry": self._telemetry_dict,
+            }
+
+    def snapshot(self, *, include_history: bool = True, include_logs: bool = True) -> Dict:
         # 先在无 _lock 下读取 client 原子快照，避免 _lock -> client._lock 嵌套锁序。
         cli_connected = self.client.connected
         cli_is_udp = self.client.is_udp
@@ -950,6 +991,22 @@ class GroundStation:
                         "msg": self._last_cmd_reject["msg"],
                         "age_s": round(rej_age, 2),
                     }
+            if include_history:
+                history = {
+                    "t": list(self._h180_t),
+                    "speed_l": list(self._h180_sl),
+                    "speed_r": list(self._h180_sr),
+                    "dist": list(self._h180_dist),
+                    "yaw": list(self._h180_yaw),
+                }
+            else:
+                history = {"t": [], "speed_l": [], "speed_r": [], "dist": [], "yaw": []}
+            if include_logs:
+                if self._logs_cache is None:
+                    self._logs_cache = list(self.logs)
+                logs_out = self._logs_cache
+            else:
+                logs_out = []
             return {
                 "connected": cli_connected,
                 "is_udp": cli_is_udp,
@@ -977,14 +1034,8 @@ class GroundStation:
                 "fw_caps": self.fw_caps,
                 "last_cmd_reject": reject,
                 "stats": {"tx": cli_tx, "rx": cli_rx, "err": cli_err},
-                "telemetry": self.telemetry.to_dict(),
-                "history": {
-                    "t": [round(x, 2) for x in list(self.hist_t)[-180:]],
-                    "speed_l": list(self.hist_sl)[-180:],
-                    "speed_r": list(self.hist_sr)[-180:],
-                    "dist": [None if math.isnan(x) else round(x, 1) for x in list(self.hist_dist)[-180:]],
-                    "yaw": [round(x, 2) for x in list(self.hist_yaw)[-180:]],
-                },
+                "telemetry": dict(self._telemetry_dict),
+                "history": history,
                 "autotune": {
                     "running": self.autotune_running,
                     "status": self.autotune_status,
@@ -994,5 +1045,5 @@ class GroundStation:
                     "curve_sp": self.autotune_curve_sp,
                 },
                 "log_seq": self._log_seq,
-                "logs": list(self.logs),
+                "logs": logs_out,
             }
