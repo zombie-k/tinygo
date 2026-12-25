@@ -26,7 +26,7 @@
 flowchart LR
   Doc["btctl.py doctor"] --> Scan["at-scan (只读探测 AT 波特率)"]
   Scan --> Cfg["configure --baud 115200 --apply"]
-  Cfg --> Bind["bind <MAC> --apply -> /dev/rfcomm0"]
+  Cfg --> Bind["bind {MAC} --apply → /dev/rfcomm0"]
   Bind --> Link["link-test /dev/rfcomm0 (Protocol v2 System.Ping)"]
 ```
 

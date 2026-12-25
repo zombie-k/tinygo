@@ -31,9 +31,9 @@
 
 ```mermaid
 flowchart LR
-  Track["OwnerVision + VisionTrack"] -->|"PC 主动切 PC / Detect / Stream"| Active["pendingRelease -> 异步有序三帧: Drive(0,0) -> Arm(false) -> Mode(RC)"]
+  Track["OwnerVision + VisionTrack"] -->|"PC 主动切 PC / Detect / Stream"| Active["pendingRelease → 异步有序三帧: Drive(0,0) → Arm(false) → Mode(RC)"]
   Track -->|"PC 急停 / PS2 抢占 / 串口异常"| Passive["dropVisionToPC (被动降级, 不发 Mode(RC), 防覆写 PS2)"]
-  PC["OwnerPC + Off/Stream/Detect"] -->|"PC 请求 VisionTrack"| Enter["ownerGen++ -> ClearVisionCommand -> ResetTracker"]
+  PC["OwnerPC + Off/Stream/Detect"] -->|"PC 请求 VisionTrack"| Enter["ownerGen++ → ClearVisionCommand → ResetTracker"]
   Enter --> Track
 ```
 

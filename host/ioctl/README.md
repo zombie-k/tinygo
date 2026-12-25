@@ -28,8 +28,8 @@
 
 ```mermaid
 flowchart LR
-  CLI["ioctl -port <serial|udp> <cmd ...>"] --> Parse["parseCommand -> protocol.Frame"]
-  Parse --> Conn["pkg/transport.Open -> Conn.Request(frame)"]
+  CLI["ioctl -port {serial / udp} {cmd ...}"] --> Parse["parseCommand → protocol.Frame"]
+  Parse --> Conn["pkg/transport.Open → Conn.Request(frame)"]
   Conn --> Print["复用 protocol.Result/Mode/Caps.String() 打印结果"]
 ```
 

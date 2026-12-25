@@ -60,8 +60,8 @@ func TestMPU6050Burst2BAnd32BitIntegration(t *testing.T) {
 	// 从静止(0)起步，50 拍 +90°/s 再回到静止(0)：梯形面积 = (0.5 + 49 + 0.5) × 1.80° = +90.00°。
 	bus.gx = 100
 	dev.UpdateAt(0) // 首拍建立基线，不积分
-	if bus.lastReg != GYRO_XOUT_H || bus.lastRLen != 2 {
-		t.Fatalf("runtime burst = reg 0x%x len %d, want 0x43 len 2", bus.lastReg, bus.lastRLen)
+	if bus.lastReg != GYRO_XOUT_H || bus.lastRLen != 6 {
+		t.Fatalf("runtime burst = reg 0x%x len %d, want 0x43 len 6 (avoid STM32F103 2B I2C POS/ACK bug)", bus.lastReg, bus.lastRLen)
 	}
 	if got := dev.GetYawCentiDeg(); got != 0 {
 		t.Fatalf("first tick yaw = %d, want 0", got)

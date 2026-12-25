@@ -35,7 +35,7 @@
 
 ```mermaid
 flowchart LR
-  Link["Serial / UDP Relay v2 / SimCar"] --> Sess["CarSession (读线程 + 保活线程 -> TelemetrySnapshot + dirty_bits)"]
+  Link["Serial / UDP Relay v2 / SimCar"] --> Sess["CarSession (读线程 + 保活线程 → TelemetrySnapshot + dirty_bits)"]
   Sess -->|"consume_dirty()"| UI["ui/MainWindow (按脏位增量刷新)"]
   Sess <-->|"复用活跃连接"| AT["autotune.py (UptimeMs16 FOPDT/IMC)"]
   Voice["voice/VoiceController"] --> Sess

@@ -40,3 +40,22 @@ func recoverI2C1Runtime() {
 		SDA:       i2c1SDA,
 	})
 }
+
+// recoverI2C1IfStuck 在单次 I2C 事务失败（NACK/超时）后清理残留错误位，
+// 若硬件仍处于 STOP/BUSY 或 POS 异常状态则执行 SWRST + 9-clock 恢复，避免连带锁死后续 OLED 刷新。
+func recoverI2C1IfStuck() {
+	const errMask = stm32.I2C_SR1_AF | stm32.I2C_SR1_BERR | stm32.I2C_SR1_ARLO
+	if stm32.I2C1.SR1.HasBits(errMask) {
+		stm32.I2C1.SR1.ClearBits(errMask)
+	}
+	if stm32.I2C1.CR1.HasBits(stm32.I2C_CR1_POS) {
+		stm32.I2C1.CR1.ClearBits(stm32.I2C_CR1_POS)
+	}
+	for i := 0; i < 4000; i++ {
+		if !stm32.I2C1.CR1.HasBits(stm32.I2C_CR1_STOP) &&
+			!stm32.I2C1.SR2.HasBits(stm32.I2C_SR2_BUSY) {
+			return
+		}
+	}
+	recoverI2C1Runtime()
+}

@@ -330,14 +330,22 @@ func (p *Peripherals) setupSonarPS2PCA(hasSonarPWM, hasIR bool, spec *AppSpec) {
 
 //go:noinline
 func (p *Peripherals) setupIMU(spec *AppSpec) {
-	if dev, err := mpu6050.New(machine.I2C1); err == nil {
-		p.MPU = dev
-		sign := spec.IMUYawSign
-		if sign == 0 {
-			sign = 1
-		}
-		p.MPU.SetYawAxis(spec.IMUYawAxis, sign)
+	if !i2cbus.EnterControl() {
+		return
 	}
+	dev, err := mpu6050.New(machine.I2C1)
+	if err != nil {
+		recoverI2C1IfStuck()
+		i2cbus.LeaveControl()
+		return
+	}
+	i2cbus.LeaveControl()
+	p.MPU = dev
+	sign := spec.IMUYawSign
+	if sign == 0 {
+		sign = 1
+	}
+	p.MPU.SetYawAxis(spec.IMUYawAxis, sign)
 }
 
 //go:noinline
@@ -422,15 +430,18 @@ func (p *Peripherals) readLine(in *control.Inputs) {
 
 //go:noinline
 func (p *Peripherals) readMPU(tick uint32, nowMs uint32, in *control.Inputs) {
-	if p.MPU == nil {
+	if p.MPU == nil || !p.MPUCalibrated {
 		return
 	}
 	if tick%mpuUpdateTicks == 0 && i2cbus.EnterControl() {
 		p.yawCentiDeg = p.MPU.UpdateAt(nowMs)
+		if !p.MPU.Healthy() {
+			recoverI2C1IfStuck()
+		}
 		i2cbus.LeaveControl()
 	}
 	in.YawCentiDeg = p.yawCentiDeg
-	in.IMUOK = p.MPUCalibrated && p.MPU.Healthy()
+	in.IMUOK = p.MPU.Healthy()
 }
 
 //go:noinline

@@ -33,9 +33,9 @@
 
 ```mermaid
 flowchart LR
-  MPU["每 20ms: i2cbus.RunControl -> MPU6050 2B 突发读 (~0.1ms)"] --> Servo["PCA9685 舵机更新 (按需)"]
+  MPU["每 20ms: i2cbus.RunControl → MPU6050 2B 突发读 (~0.1ms)"] --> Servo["PCA9685 舵机更新 (按需)"]
   Servo --> Page["紧接发起 1 页 129B OLED DMA (2.90ms, DMA1_Ch6)"]
-  Page -->|19ms 空窗充裕| Done["DMA 完成中断 -> i2cbus.Unlock()"]
+  Page -->|19ms 空窗充裕| Done["DMA 完成中断 → i2cbus.Unlock()"]
 ```
 
 ## 5. 锁定驱动与安全红线

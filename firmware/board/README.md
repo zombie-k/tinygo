@@ -28,9 +28,9 @@
 
 ```mermaid
 flowchart LR
-  Early["runtime.EarlyInit -> DisableJTAG + 拉低 AIN/BIN"] --> Boot["BootSequence -> TakeResetReason + dwt.Enable"]
-  Boot --> Motor["motor.NewTB6612(TIM4) -> 二次 DisableJTAG()"]
-  Motor --> WDG["board.EnableWatchdog(2500ms) -> 10ms 循环 FeedWatchdog"]
+  Early["runtime.EarlyInit → DisableJTAG + 拉低 AIN/BIN"] --> Boot["BootSequence → TakeResetReason + dwt.Enable"]
+  Boot --> Motor["motor.NewTB6612(TIM4) → 二次 DisableJTAG()"]
+  Motor --> WDG["board.EnableWatchdog(2500ms) → 10ms 循环 FeedWatchdog"]
 ```
 
 ## 5. 对外接口与关键不变量

@@ -17,6 +17,7 @@ import (
 	"github.com/zombie-k/tinygo/firmware/comm"
 	"github.com/zombie-k/tinygo/firmware/control"
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
+	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"github.com/zombie-k/tinygo/firmware/driver/motor"
 	"github.com/zombie-k/tinygo/firmware/driver/mpu6050"
 	"github.com/zombie-k/tinygo/pkg/protocol"
@@ -98,7 +99,7 @@ func BootSequence(uart *machine.UART, led machine.Pin, banner string) {
 	}
 }
 
-// CalibrateMPU 执行 MPU6050 上电探测与静止零偏校准。
+// CalibrateMPU 执行 MPU6050 上电探测与静止零偏校准（经 i2cbus 仲裁并在失败时清理 I2C1 防连带锁死 OLED）。
 //
 //go:noinline
 func CalibrateMPU(uart *machine.UART, mpu *mpu6050.Dev, delayMs uint32) bool {
@@ -106,14 +107,26 @@ func CalibrateMPU(uart *machine.UART, mpu *mpu6050.Dev, delayMs uint32) bool {
 		_, _ = uart.Write([]byte("[STM32] MPU6050 absent; IMU off\r\n"))
 		return false
 	}
-	mpu.UpdateAt(0)
+	if i2cbus.EnterControl() {
+		mpu.UpdateAt(0)
+		if !mpu.Healthy() {
+			recoverI2C1IfStuck()
+		}
+		i2cbus.LeaveControl()
+	}
 	if !mpu.Healthy() {
 		_, _ = uart.Write([]byte("[STM32] MPU6050 not responding; IMU off\r\n"))
 		return false
 	}
 	_, _ = uart.Write([]byte("[STM32] MPU6050 calibrating in 2s; keep still\r\n"))
 	time.Sleep(time.Duration(delayMs) * time.Millisecond)
-	mpu.Calibrate()
+	if i2cbus.EnterControl() {
+		mpu.Calibrate()
+		if !mpu.Healthy() {
+			recoverI2C1IfStuck()
+		}
+		i2cbus.LeaveControl()
+	}
 	if !mpu.Healthy() {
 		_, _ = uart.Write([]byte("[STM32] MPU6050 calibration failed; IMU off\r\n"))
 		return false
@@ -197,6 +210,7 @@ func (a *App) Run(caps control.Caps, spec *AppSpec) {
 
 	// 启动非阻塞 USART1 DMA 发送环并排空启动期串口残留噪声（单协程，零第 2 协程栈开销！）
 	InitUART1NonBlocking(spec.Pins.UART)
+	WriteBytesNonBlocking(spec.Pins.UART, []byte("[STM32] main loop ready\r\n"))
 
 	// 启动 2500ms 独立看门狗（LSI 最快 60kHz 仍留 >=1660ms 安全余量）。
 	board.EnableWatchdog(2500)
@@ -211,6 +225,7 @@ func (a *App) Run(caps control.Caps, spec *AppSpec) {
 
 	for {
 		nowMs := grid.Next()
+		ServiceUART1TX()
 		a.Peripherals.Disp.ServiceWatchdog(nowMs, dmaAbortMs)
 
 		// === 步骤 1：采样全部启用传感器 ===

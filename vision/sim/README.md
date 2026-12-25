@@ -26,8 +26,8 @@
 
 ```mermaid
 flowchart LR
-  World["SimWorld (车体位姿 + 2D 云台 + 行人 + 障碍物)"] --> Cam["PinholeCamera 投影 -> Box"]
-  World --> Sens["sonar_forward_gate -> SensorFeedback"]
+  World["SimWorld (车体位姿 + 2D 云台 + 行人 + 障碍物)"] --> Cam["PinholeCamera 投影 → Box"]
+  World --> Sens["sonar_forward_gate → SensorFeedback"]
   Cam --> Step["Go cmd/simstep (或内置 Tracker)"]
   Sens --> Step
   Step -->|"Command (Throttle/Turn/Gimbal)"| World

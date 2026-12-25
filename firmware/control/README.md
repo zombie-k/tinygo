@@ -39,7 +39,7 @@ flowchart LR
   Safe --> Arb["模式仲裁 (RC / AutoLine / AutoAvoid / Offboard & Maneuver)"]
   Arb --> Mix["mixSteer (Ackermann k=0.45 / Arcade)"]
   Mix --> Spd["SpeedState.Update (50ms ‰ 闭环/斜坡/堵转)"]
-  Spd --> Gate["ApplySafety (FAILSAFE>READY>DISARMED) -> DriveFrame"]
+  Spd --> Gate["ApplySafety (FAILSAFE ＞ READY ＞ DISARMED) → DriveFrame"]
 ```
 
 ## 5. 对外接口与关键不变量

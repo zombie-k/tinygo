@@ -23,6 +23,7 @@ type DisplayScheduler struct {
 	hasDrawn     bool
 	lastDrawMs   uint32
 	dmaStartMs   uint32
+	retryAfterMs uint32 // 连续失败退避恢复时间窗（避免瞬态总线异常永久关闭 OLED）
 }
 
 // Init 绑定已初始化的 SSD1306 OLED 设备。
@@ -34,11 +35,23 @@ func (s *DisplayScheduler) Init(dev *oled.Device) {
 	s.nextPage = 0
 	s.dmaInFlight = false
 	s.hasDrawn = false
+	s.retryAfterMs = 0
 }
 
-// ServiceWatchdog 检查在途单页 DMA 是否完成或超时；每拍调用一次。
+// ServiceWatchdog 检查在途单页 DMA 是否完成或超时，并在退避窗口到期后自动恢复 OLED；每拍调用一次。
 func (s *DisplayScheduler) ServiceWatchdog(nowMs, dmaAbortMs uint32) {
-	if !s.OK || s.Dev == nil || !s.dmaInFlight {
+	if s.Dev == nil {
+		return
+	}
+	if !s.OK {
+		if int32(nowMs-s.retryAfterMs) >= 0 {
+			s.OK = true
+			s.fails = 0
+			s.pendingPages = 0xFF
+		}
+		return
+	}
+	if !s.dmaInFlight {
 		return
 	}
 	if !s.Dev.Busy() {
@@ -49,7 +62,7 @@ func (s *DisplayScheduler) ServiceWatchdog(nowMs, dmaAbortMs uint32) {
 	if nowMs-s.dmaStartMs >= dmaAbortMs {
 		oled.AbortDMA()
 		s.dmaInFlight = false
-		s.recordFail()
+		s.recordFail(nowMs)
 	}
 }
 
@@ -86,17 +99,18 @@ func (s *DisplayScheduler) FlushOnePageAfterMPU(nowMs uint32, allow bool) {
 			return
 		}
 		if !s.Dev.Busy() {
-			s.recordFail()
+			s.recordFail(nowMs)
 		}
 		return
 	}
 }
 
-func (s *DisplayScheduler) recordFail() {
+func (s *DisplayScheduler) recordFail(nowMs uint32) {
 	if s.fails < 255 {
 		s.fails++
 		if s.fails >= 5 {
 			s.OK = false
+			s.retryAfterMs = nowMs + 1000
 		}
 	}
 }

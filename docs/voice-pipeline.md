@@ -16,7 +16,7 @@ flowchart LR
   PreGate -->|复杂长尾口语| LLM["planner.py: 可中断 OllamaPlanner (固定 System Prompt)"]
   Rule --> Val["validator.py: SafetyValidator (参数 + 双向主体 + 虚拟状态 + 硬限幅)"]
   LLM --> Val
-  Val -->|通过| Exec["runner.py: 宏步骤编排 -> STM32 TurnAngle / DriveDist / Drive / Gimbal"]
+  Val -->|通过| Exec["runner.py: 宏步骤编排 → STM32 TurnAngle / DriveDist / Drive / Gimbal"]
   Val -->|通过/拒答| FB["feedback.py: stdlib WAV 提示音 + 克制离线 TTS"]
 ```
 

@@ -32,7 +32,7 @@ flowchart LR
   MF["MediaFrame (Meta + 24B Tel + JPEG)"] --> Enc["EncodeMediaFrame (24B 原生二进制遥测)"]
   Enc --> Split["SplitInto (MTU=1200B, 14B Header)"]
   Split -->|UDP Datagrams| Reasm["Reassembler (4 槽 + 单调 FrameID 防旧帧回放)"]
-  Reasm --> Dec["DecodeMediaFrame -> FrameMeta + Telemetry + JPEG"]
+  Reasm --> Dec["DecodeMediaFrame → FrameMeta + Telemetry + JPEG"]
 ```
 
 ## 5. 对外接口与关键不变量

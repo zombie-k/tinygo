@@ -30,10 +30,10 @@
 
 ```mermaid
 flowchart LR
-  Init["插件 init() -> detect.Register(kind, factory)"] --> Open["detect.Open(kind, modelPath, ortLib)"]
+  Init["插件 init() → detect.Register(kind, factory)"] --> Open["detect.Open(kind, modelPath, ortLib)"]
   Raw["RawFrame (BGR)"] --> Pre["preprocess.go (双线性 letterbox / stretch)"]
   Pre --> ORT["ort_runner.go (ORTDetector.Detect)"]
-  ORT --> Post["各插件薄 Decode() + 有上限 NMS -> []detect.Box"]
+  ORT --> Post["各插件薄 Decode() + 有上限 NMS → []detect.Box"]
 ```
 
 ## 5. 对外接口与关键不变量

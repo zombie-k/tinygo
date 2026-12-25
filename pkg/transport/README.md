@@ -30,7 +30,7 @@ flowchart LR
   UDP["UDP Socket"] --> RX["rxLoop (14B Decode + Reassembler)"]
   RX -->|ChanProtoRx| PQ["protoRxCh (容量 64, 满丢最旧)"] --> Read["Conn.Poll / Request"]
   RX -->|ChanAgentRsp| RPC["rpcWaiters[req_id] 精确唤醒"]
-  RX -->|ChanAgentRsp / MediaFrame| CB["callbackLoop -> onStatus / onMedia"]
+  RX -->|ChanAgentRsp / MediaFrame| CB["callbackLoop → onStatus / onMedia"]
 ```
 
 ## 5. 对外接口与关键不变量

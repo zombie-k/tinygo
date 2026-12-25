@@ -10,6 +10,15 @@ import (
 
 func InitUART1NonBlocking(uart *machine.UART) {}
 
+func ServiceUART1TX() {}
+
+func WriteBytesNonBlocking(uart *machine.UART, p []byte) {
+	if uart == nil || len(p) == 0 {
+		return
+	}
+	_, _ = uart.Write(p)
+}
+
 func DrainUART1RX(uart *machine.UART, dec *protocol.Decoder, mb *protocol.Mailbox) {
 	if uart == nil {
 		return

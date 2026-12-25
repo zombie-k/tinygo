@@ -32,10 +32,10 @@
 ```mermaid
 flowchart LR
   Bytes["串口字节流 (含随机噪声)"] --> Dec["Decoder.Feed(b) 滑动窗口重同步"]
-  Dec -->|CRC8 & 0xED 校验通过| MB["Mailbox.Push(frame)"]
+  Dec -->|"CRC8 与 0xED 校验通过"| MB["Mailbox.Push(frame)"]
   MB -->|队列正常| Ring["16 槽 SPSC 环形队列"]
   MB -->|队列已满且为急停帧| OOB["带外急停锁存槽 (保 Dev/Seq)"]
-  MB -->|队列已满普通帧| Ovf["置位 overflow -> 遥测 FLAG2_MAILBOX_OVF"]
+  MB -->|队列已满普通帧| Ovf["置位 overflow → 遥测 FLAG2_MAILBOX_OVF"]
 ```
 
 ## 5. 对外接口与关键不变量

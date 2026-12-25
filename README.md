@@ -37,7 +37,7 @@
 flowchart LR
   PC["host/desktop (Qt 驾驶舱 / 离线语音)"] <-->|"UDP Relay v2 (14B 分片 + req_id)"| Edge["edge/agent (car-agent)"]
   PC -.->|"USB/BT 串口直连 (Protocol v2)"| STM32["firmware/app/{akeman,arcade} (STM32F103)"]
-  Cam["vision/capture -> detect -> follow"] --> Edge
+  Cam["vision/capture → detect → follow"] --> Edge
   Edge <-->|"UART1 115200bps (Protocol v2)"| STM32
   PS2["PS2 手柄 (软 SPI)"] --> STM32
 ```

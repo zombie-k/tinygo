@@ -39,7 +39,7 @@ flowchart LR
   Gate -->|复杂长尾| LLM["OllamaPlanner (固定 Prompt + 套接字可中断)"]
   Rule --> Val["SafetyValidator (静态+双向主体+虚拟状态+硬限幅)"]
   LLM --> Val
-  Val --> Run["runner.py -> STM32 TurnAngle / DriveDist / Drive / Gimbal"]
+  Val --> Run["runner.py → STM32 TurnAngle / DriveDist / Drive / Gimbal"]
 ```
 
 ## 5. 对外接口与关键不变量

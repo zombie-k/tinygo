@@ -1,8 +1,9 @@
 // Package mpu6050 通过 I2C 驱动 MPU6050 陀螺仪并实现纯 32 位零软除偏航角积分。
 //
-// 相比 14B 全六轴读取的优化：
-//   - 运行态 UpdateAt 仅做 2 字节单轴陀螺突发读（GYRO_X/Y/ZOUT_H），400 kHz 下总线占用约 112 µs（-71%）；
-//   - 校准阶段与诊断接口 ReadGyro6 做 6 字节三轴陀螺突发读（0x43..0x48），省去未消费的加速度/温度字节；
+// 相比 14B 全六轴读取的优化与 STM32F103 硬件兼容性：
+//   - 运行态 UpdateAt 与校准均使用 6 字节三轴陀螺突发读（GYRO_XOUT_H..GYRO_ZOUT_L，0x43..0x48），
+//     400 kHz 下总线占用约 200 µs（仍省去未消费的 8B 加速度/温度），同时彻底规避 TinyGo
+//     machine_stm32_i2c_reva.go 在 len(r)==2 分支先清 ACK 再置 POS 导致的 STM32F103 2B 读超时与 BUSY 锁死；
 //   - 偏航积分使用双 int32 精确分裂累加器（yawCentiDeg + yawFrac，单位 0.01° 与 1/65536 × 0.01°），
 //     利用 ±250°/s 灵敏度 32768/250 LSB/(°/s) 的精确 2^16 分母，全程仅需 int32 乘法与移位，
 //     零 64 位软除法（__aeabi_ldivmod）、零截断漂移、覆盖 ±59,652 圈、热路径零堆分配。
@@ -90,8 +91,14 @@ func New(bus drivers.I2C) (*Dev, error) {
 }
 
 func (d *Dev) configure() error {
-	initRegs := [5][2]byte{
-		{PWR_MGMT_1, CLOCK_PLL_X},
+	// 先写 PWR_MGMT_1 唤醒并切换至 X 轴陀螺 PLL，短暂等待内部时钟稳定后再写其余配置寄存器。
+	wake := [2]byte{PWR_MGMT_1, CLOCK_PLL_X}
+	if err := d.bus.Tx(d.address, wake[:], nil); err != nil {
+		return err
+	}
+	time.Sleep(10 * time.Millisecond)
+
+	initRegs := [4][2]byte{
 		{CONFIG, DLPF_42HZ},
 		{SMPLRT_DIV, SMPLRT_100HZ},
 		{GYRO_CONFIG, 0x00},
@@ -141,17 +148,6 @@ func (d *Dev) SetDeadzoneRaw(raw int32) {
 	d.deadzoneRaw = raw
 }
 
-func (d *Dev) axisReg() byte {
-	switch d.yawAxis {
-	case YAW_AXIS_X:
-		return GYRO_XOUT_H
-	case YAW_AXIS_Y:
-		return GYRO_YOUT_H
-	default:
-		return GYRO_ZOUT_H
-	}
-}
-
 func be16(hi, lo byte) int16 {
 	return int16(uint16(hi)<<8 | uint16(lo))
 }
@@ -167,15 +163,22 @@ func (d *Dev) ReadGyro6() (gx, gy, gz int16, err error) {
 	return be16(d.buf[0], d.buf[1]), be16(d.buf[2], d.buf[3]), be16(d.buf[4], d.buf[5]), nil
 }
 
-// readYawAxis2B 仅做 2 字节单轴陀螺突发读（400 kHz 下 ~112 µs），最小化 I2C1 占用。
-func (d *Dev) readYawAxis2B() (int32, error) {
-	d.reg[0] = d.axisReg()
-	if err := d.bus.Tx(d.address, d.reg[:], d.buf[:2]); err != nil {
-		d.healthy = false
+// readYawAxis 通过 6 字节三轴陀螺突发读（0x43..0x48）读取当前偏航轴原始角速度。
+// STM32F103 TinyGo machine.I2C.Tx 的 len(r)==2 分支存在 POS/ACK 时序缺陷，会导致 BTF 超时且不发 STOP
+// 锁死 I2C1；使用 6B 突发读走 N>=3 路径（400 kHz 下 ~200 µs），零堆分配且完全避开 2B 读硬件坑。
+func (d *Dev) readYawAxis() (int32, error) {
+	gx, gy, gz, err := d.ReadGyro6()
+	if err != nil {
 		return 0, err
 	}
-	d.healthy = true
-	return int32(be16(d.buf[0], d.buf[1])), nil
+	switch d.yawAxis {
+	case YAW_AXIS_X:
+		return int32(gx), nil
+	case YAW_AXIS_Y:
+		return int32(gy), nil
+	default:
+		return int32(gz), nil
+	}
 }
 
 // Calibrate 采集 256 次静止三轴陀螺样本求零偏并清零偏航积分（运行期间车体必须静止）。
@@ -220,10 +223,10 @@ func roundDiv32(sum, n int32) int32 {
 	return (sum - n/2) / n
 }
 
-// UpdateAt 使用单调毫秒时间戳 nowMs 执行一次 2B 单轴陀螺突发读与纯 32 位梯形偏航积分，
+// UpdateAt 使用单调毫秒时间戳 nowMs 执行一次 6B 陀螺突发读与纯 32 位梯形偏航积分，
 // 返回当前偏航角（0.01°，CCW 为正）。零堆分配、零 64 位软除法。
 func (d *Dev) UpdateAt(nowMs uint32) int32 {
-	raw, err := d.readYawAxis2B()
+	raw, err := d.readYawAxis()
 	if err != nil {
 		// 读失败时断开时间基线，避免总线恢复首帧把断联时长乘到角速度引起航向跳变。
 		d.hasLastMs = false

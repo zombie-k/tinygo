@@ -31,7 +31,7 @@
 
 ```mermaid
 flowchart LR
-  Timer["Qt 定时轮询"] --> Dirty["session.consume_dirty() -> (rx_seq, dirty_bits)"]
+  Timer["Qt 定时轮询"] --> Dirty["session.consume_dirty() → (rx_seq, dirty_bits)"]
   Dirty -->|无变化| Idle["零重绘 (休眠省 CPU)"]
   Dirty -->|有新遥测/帧/日志| Paint["仅刷新对应脏分区 (Chassis / Scope / Vision / Cards)"]
   Key["松键 / 松摇杆"] --> Worker["单命令工作线程 _urgent_cmd 高优归零 (零新建 OS 线程)"]

@@ -31,8 +31,9 @@ func (d *Device) startPageDMA(page uint8) bool {
 	d.busy.Set(1)
 	dmaActive = d
 
-	// 打开 DMA1 时钟
+	// 打开 DMA1 时钟并回读确保 AHB 时钟域生效
 	stm32.RCC.AHBENR.SetBits(stm32.RCC_AHBENR_DMA1EN)
+	_ = stm32.RCC.AHBENR.Get()
 
 	ch := &stm32.DMA1.CH[5] // Channel 6
 	ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
