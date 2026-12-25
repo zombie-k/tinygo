@@ -2,35 +2,41 @@ package relay
 
 import "time"
 
-// Reassembler 对单通道或按通道区分的多片 UDP 逻辑帧进行容错重组。
-// 设计目标：
-//   - 乱序到达可正确拼装；
-//   - 重复分片幂等忽略；
-//   - 任意分片丢失时不会拼接前后两帧，也不会永久阻塞——槽位满或超时即淘汰最旧残帧；
-//   - 无需 EndMarker；
-//   - 槽位复用连续平铺缓冲（buf/offs/lens/got），彻底消除每分片一次 make([]byte) 的高频 GC 抖动。
+// ReassemblerStats 记录重组器的运行统计，便于诊断无线链路丢包、乱序回放与超时淘汰。
+type ReassemblerStats struct {
+	Completed         uint64 // 成功重组交付的逻辑帧数
+	DroppedTimeout    uint64 // 因超时未收齐而被淘汰的残帧数
+	DroppedEvicted    uint64 // 因 4 槽满载而被 LRU 淘汰的最旧残帧数
+	DroppedStaleMedia uint64 // 因 FrameID <= lastMediaFrameID 被丢弃的迟到/乱序媒体分片数
+	DroppedMalformed  uint64 // 因非法分片元信息或超长载荷被丢弃的分片数
+}
+
+// Reassembler 对多片 UDP 逻辑帧进行容错重组：
+//   - 固定 4 槽扁平缓冲（复用 buf/offs/lens/got），稳态零每分片堆分配；
+//   - 对 ChanMediaFrame 维护单调 lastMediaFrameID（回绕安全），丢弃迟到/乱序回放旧视频帧并统计。
 type Reassembler struct {
-	slots   []reasmSlot   // 固定长度的并发重组槽位表（默认 4 槽），满时淘汰最旧残帧
-	timeout time.Duration // 残帧无新分片到达的超时淘汰时长（默认 250ms）
+	slots            []reasmSlot
+	timeout          time.Duration
+	hasMediaFrameID  bool
+	lastMediaFrameID uint32
+	stats            ReassemblerStats
 }
 
-// reasmSlot 保存单个逻辑帧（按 Channel + FrameID 识别）的在途重组状态与跨帧复用平铺缓冲。
 type reasmSlot struct {
-	used       bool      // 槽位当前是否正持有未收齐的残帧
-	ch         Channel   // 逻辑通道号（区分媒体/协议/管理帧）
-	frameID    uint32    // 同一通道内单调递增的逻辑帧 ID
-	total      uint16    // 该逻辑帧声明的总分片数（1..MaxChunks）
-	received   uint16    // 已去重接收到的分片计数
-	totalBytes int       // 当前已累计写入 buf 的有效载荷总字节数
-	inOrder    bool      // 迄今到达的分片是否严格按 0,1,2... 顺序追加（true 时可整块拷贝免重排）
-	updatedAt  time.Time // 最近一次收到有效新分片的时刻，用于超时与 LRU 淘汰
-	buf        []byte    // 跨帧复用的连续平铺分片载荷缓冲（只缩长度 len=0 保留 cap）
-	offs       []int     // 各分片（按 ChunkIdx 索引）在 buf 中的起始字节偏移
-	lens       []int     // 各分片（按 ChunkIdx 索引）的载荷字节长度
-	got        []bool    // 各分片（按 ChunkIdx 索引）是否已收到（用于重复片幂等去重）
+	used       bool
+	ch         Channel
+	frameID    uint32
+	total      uint16
+	received   uint16
+	totalBytes int
+	inOrder    bool
+	updatedAt  time.Time
+	buf        []byte
+	offs       []int
+	lens       []int
+	got        []bool
 }
 
-// reset 复用当前槽位的底层切片容量，初始化为新的多片逻辑帧接收状态。
 func (s *reasmSlot) reset(ch Channel, frameID uint32, total uint16, now time.Time) {
 	n := int(total)
 	if cap(s.offs) < n {
@@ -62,7 +68,6 @@ func (s *reasmSlot) reset(ch Channel, frameID uint32, total uint16, now time.Tim
 	s.updatedAt = now
 }
 
-// release 标记槽位为空闲并复位长度，保留 buf/offs/lens/got 容量供下一帧复用。
 func (s *reasmSlot) release() {
 	s.used = false
 	s.received = 0
@@ -70,7 +75,7 @@ func (s *reasmSlot) release() {
 	s.buf = s.buf[:0]
 }
 
-// NewReassembler 创建带 maxSlots 并发重组槽位与残帧超时（默认 250ms）的重组器。
+// NewReassembler 创建带 maxSlots（默认 4）并发重组槽位与残帧超时（默认 250ms）的重组器。
 func NewReassembler(maxSlots int, timeout time.Duration) *Reassembler {
 	if maxSlots < 2 {
 		maxSlots = 4
@@ -84,31 +89,62 @@ func NewReassembler(maxSlots int, timeout time.Duration) *Reassembler {
 	}
 }
 
-// Feed 喂入一个已解码的分片。当该逻辑帧全部分片收齐时返回 (payload, true)；否则返回 (nil, false)。
+// Stats 返回当前重组器的累积统计快照。
+func (r *Reassembler) Stats() ReassemblerStats {
+	return r.stats
+}
+
+func frameIDNotNewer(id, last uint32) bool {
+	return int32(id-last) <= 0
+}
+
+func (r *Reassembler) acceptMediaFrameID(frameID uint32) {
+	r.hasMediaFrameID = true
+	r.lastMediaFrameID = frameID
+	// 交付更新的视频帧后，立即释放槽位中所有更旧的在途视频残帧。
+	for i := range r.slots {
+		if r.slots[i].used && r.slots[i].ch == ChanMediaFrame && frameIDNotNewer(r.slots[i].frameID, frameID) {
+			r.slots[i].release()
+			r.stats.DroppedStaleMedia++
+		}
+	}
+}
+
+// Feed 喂入一个已解码的分片。当逻辑帧全部分片收齐时返回 (payload, true)，否则返回 (nil, false)。
 func (r *Reassembler) Feed(pkt Packet, now time.Time) ([]byte, bool) {
 	if pkt.TotalChunks == 0 || int(pkt.TotalChunks) > MaxChunks || pkt.ChunkIdx >= pkt.TotalChunks {
+		r.stats.DroppedMalformed++
+		return nil, false
+	}
+	// 单调媒体帧防乱序回放：已交付更新视频帧时直接丢弃旧 FrameID 分片。
+	if pkt.Channel == ChanMediaFrame && r.hasMediaFrameID && frameIDNotNewer(pkt.FrameID, r.lastMediaFrameID) {
+		r.stats.DroppedStaleMedia++
 		return nil, false
 	}
 	if pkt.TotalChunks == 1 {
 		if len(pkt.Payload) > MaxFrameBytes {
+			r.stats.DroppedMalformed++
 			return nil, false
 		}
 		out := make([]byte, len(pkt.Payload))
 		copy(out, pkt.Payload)
+		r.stats.Completed++
+		if pkt.Channel == ChanMediaFrame {
+			r.acceptMediaFrameID(pkt.FrameID)
+		}
 		return out, true
 	}
 
-	// 清理超时残帧（保留底层切片容量供下帧复用）
+	// 1. 清理超时残帧
 	for i := range r.slots {
 		if r.slots[i].used && now.Sub(r.slots[i].updatedAt) > r.timeout {
 			r.slots[i].release()
+			r.stats.DroppedTimeout++
 		}
 	}
 
-	// 查找同 (Channel, FrameID) 槽位，或选空闲/最旧槽位复用
-	idx := -1
-	freeIdx := -1
-	oldestIdx := 0
+	// 2. 查找同 (Channel, FrameID) 槽位，或选空闲/最旧槽位
+	idx, freeIdx, oldestIdx := -1, -1, 0
 	for i := range r.slots {
 		s := &r.slots[i]
 		if s.used && s.ch == pkt.Channel && s.frameID == pkt.FrameID {
@@ -128,14 +164,17 @@ func (r *Reassembler) Feed(pkt Packet, now time.Time) ([]byte, bool) {
 			idx = freeIdx
 		} else {
 			idx = oldestIdx
+			if r.slots[idx].used {
+				r.stats.DroppedEvicted++
+			}
 		}
 		r.slots[idx].reset(pkt.Channel, pkt.FrameID, pkt.TotalChunks, now)
 	}
 
 	s := &r.slots[idx]
 	if s.total != pkt.TotalChunks {
-		// 异常元信息不一致，释放槽位
 		s.release()
+		r.stats.DroppedMalformed++
 		return nil, false
 	}
 	ci := int(pkt.ChunkIdx)
@@ -143,6 +182,7 @@ func (r *Reassembler) Feed(pkt Packet, now time.Time) ([]byte, bool) {
 		s.updatedAt = now
 		if s.totalBytes+len(pkt.Payload) > MaxFrameBytes {
 			s.release()
+			r.stats.DroppedMalformed++
 			return nil, false
 		}
 		if ci != int(s.received) {
@@ -172,6 +212,11 @@ func (r *Reassembler) Feed(pkt Packet, now time.Time) ([]byte, bool) {
 			pos += l
 		}
 	}
+	ch, fid := s.ch, s.frameID
 	s.release()
+	r.stats.Completed++
+	if ch == ChanMediaFrame {
+		r.acceptMediaFrameID(fid)
+	}
 	return out, true
 }

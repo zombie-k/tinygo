@@ -6,102 +6,114 @@ import (
 	"errors"
 
 	"github.com/zombie-k/tinygo/pkg/protocol"
+	"github.com/zombie-k/tinygo/vision/detect"
+	"github.com/zombie-k/tinygo/vision/follow"
 )
 
-// VisionBox 是检测框（像素坐标）；Keypoints 可选，每项为 [x, y, conf]（原图像素坐标与单点置信度）。
-// 无关键点模型保持 nil + omitempty，零额外线缆开销。
-type VisionBox struct {
-	X         float64      `json:"x"`
-	Y         float64      `json:"y"`
-	W         float64      `json:"w"`
-	H         float64      `json:"h"`
-	Score     float64      `json:"score"`
-	Keypoints [][3]float64 `json:"keypoints,omitempty"`
-}
-
-// VisionMeta 是视觉插件本帧的检测结果与算法期望输出（Setpoint；非视觉固件时 FrameMeta.Vision 为 nil）。
+// VisionMeta 是视觉子系统本帧的检测与控制律诊断输出，直接复用 detect.Box、follow.Decision 与 follow.Command，
+// 零重复 DTO 镜像结构体。
 type VisionMeta struct {
-	VisionMode     string      `json:"vision_mode,omitempty"`
-	Detector       string      `json:"detector"`
-	TrackMode      string      `json:"track_mode"`
-	State          string      `json:"state"`
-	BlockReason    string      `json:"block_reason,omitempty"`
-	FrameW         int         `json:"frame_w"`
-	FrameH         int         `json:"frame_h"`
-	FPS            float64     `json:"fps"`
-	InferMs        float64     `json:"infer_ms"`
-	Boxes          []VisionBox `json:"boxes,omitempty"`
-	HasSelected    bool        `json:"has_selected"`
-	SelectedIndex  int         `json:"selected_index"`
-	RawBox         VisionBox   `json:"raw_box,omitempty"`
-	SelectedBox    VisionBox   `json:"selected_box,omitempty"`
-	TrackLocked    bool        `json:"track_locked"`
-	HorizErr       float64     `json:"horiz_err"`
-	VertErr        float64     `json:"vert_err"`
-	Deadzone       float64     `json:"deadzone"`
-	VertDeadzone   float64     `json:"vert_deadzone"`
-	BoxDistMM      float64     `json:"box_dist_mm"`
-	PitchDistMM    float64     `json:"pitch_dist_mm"`
-	YawOffsetDeg   float64     `json:"yaw_offset_deg"`
-	TargetThrottle int8        `json:"target_throttle"`
-	TargetTurn     int8        `json:"target_turn"`
-	TargetPitch    int         `json:"target_pitch"`
-	TargetYawSet   bool        `json:"target_yaw_set,omitempty"`
-	TargetYaw      int         `json:"target_yaw"`
-	YawKp          float64     `json:"yaw_kp"`
-	YawKd          float64     `json:"yaw_kd"`
-	PitchKp        float64     `json:"pitch_kp"`
-	PitchKd        float64     `json:"pitch_kd"`
+	VisionMode   VisionMode       `json:"vision_mode,omitempty"`
+	Detector     string           `json:"detector,omitempty"`
+	FrameW       int              `json:"frame_w"`
+	FrameH       int              `json:"frame_h"`
+	FPS          float64          `json:"fps"`
+	InferMs      float64          `json:"infer_ms,omitempty"`
+	Boxes        []detect.Box     `json:"boxes,omitempty"`
+	Decision     *follow.Decision `json:"decision,omitempty"`
+	Cmd          *follow.Command  `json:"cmd,omitempty"`
+	Deadzone     float64          `json:"deadzone,omitempty"`
+	VertDeadzone float64          `json:"vert_deadzone,omitempty"`
+	YawKp        float64          `json:"yaw_kp,omitempty"`
+	YawKd        float64          `json:"yaw_kd,omitempty"`
+	PitchKp      float64          `json:"pitch_kp,omitempty"`
+	PitchKd      float64          `json:"pitch_kd,omitempty"`
 }
 
-// FrameMeta 是 MEDIA_FRAME 的结构化元数据头：
-//   - Telemetry：下位机 STM32 实际状态反馈（单一真相源 pkg/protocol.Telemetry）；
-//   - Vision：树莓派视觉本帧检测与算法期望输出（无视觉插件时为 nil）。
+// FrameMeta 是媒体帧的逻辑元数据；Telemetry 标记 json:"-"，由 EncodeMediaFrame 直接以 24B Protocol v2 二进制编码，
+// 彻底消除 300B+ 遥测 JSON 膨胀。
 type FrameMeta struct {
 	TimestampMs int64               `json:"ts_ms"`
 	Owner       Owner               `json:"owner"`
-	Telemetry   *protocol.Telemetry `json:"telemetry,omitempty"`
+	Telemetry   *protocol.Telemetry `json:"-"`
 	Vision      *VisionMeta         `json:"vision,omitempty"`
 }
 
-// MediaFrame 是逻辑层一帧完整同步数据：元数据 + 可选原始 JPEG 字节（零 Base64 膨胀）。
+// MediaFrame 是逻辑层同步媒体帧：元数据 + 可选 24B 紧凑二进制遥测 + 可选原始 JPEG 字节。
 type MediaFrame struct {
 	Meta FrameMeta
 	JPEG []byte
 }
 
-// EncodeMediaFrame 编码为 [4B metaLen BE][JSON Meta][原始 JPEG 字节]。
+// EncodeMediaFrame 按紧凑二进制布局编码媒体帧：
+//
+//	[u16 meta_json_len BE][meta_json][u8 raw_telemetry_len (0 or 24)][24B binary telemetry][jpeg_bytes]
 func EncodeMediaFrame(mf MediaFrame) ([]byte, error) {
 	metaBytes, err := json.Marshal(mf.Meta)
 	if err != nil {
 		return nil, err
 	}
-	if 4+len(metaBytes)+len(mf.JPEG) > MaxFrameBytes {
+	if len(metaBytes) > 0xFFFF {
 		return nil, ErrFrameTooLarge
 	}
-	out := make([]byte, 4+len(metaBytes)+len(mf.JPEG))
-	binary.BigEndian.PutUint32(out[0:4], uint32(len(metaBytes)))
-	copy(out[4:4+len(metaBytes)], metaBytes)
-	copy(out[4+len(metaBytes):], mf.JPEG)
+	telLen := 0
+	var telFrame protocol.Frame
+	if mf.Meta.Telemetry != nil {
+		telLen = protocol.TELEMETRY_LEN
+		telFrame = protocol.EncodeTelemetry(*mf.Meta.Telemetry, 0)
+	}
+	total := 2 + len(metaBytes) + 1 + telLen + len(mf.JPEG)
+	if total > MaxFrameBytes {
+		return nil, ErrFrameTooLarge
+	}
+	out := make([]byte, total)
+	binary.BigEndian.PutUint16(out[0:2], uint16(len(metaBytes)))
+	off := 2
+	off += copy(out[off:], metaBytes)
+	out[off] = byte(telLen)
+	off++
+	if telLen > 0 {
+		off += copy(out[off:], telFrame.Payload[:protocol.TELEMETRY_LEN])
+	}
+	copy(out[off:], mf.JPEG)
 	return out, nil
 }
 
-// DecodeMediaFrame 从逻辑帧字节流解析出 Meta 与原始 JPEG 切片。
+// DecodeMediaFrame 解码紧凑媒体帧：[u16 meta_json_len][meta_json][u8 raw_telemetry_len][24B telemetry][jpeg_bytes]。
 func DecodeMediaFrame(raw []byte) (MediaFrame, error) {
-	if len(raw) < 4 {
+	if len(raw) < 3 {
 		return MediaFrame{}, errors.New("relay: media frame too short")
 	}
-	metaLenU32 := binary.BigEndian.Uint32(raw[0:4])
-	if metaLenU32 == 0 || uint64(metaLenU32) > uint64(len(raw)-4) {
+	metaLen := int(binary.BigEndian.Uint16(raw[0:2]))
+	if metaLen == 0 || 2+metaLen+1 > len(raw) {
 		return MediaFrame{}, errors.New("relay: invalid media meta length")
 	}
-	metaLen := int(metaLenU32)
 	var mf MediaFrame
-	if err := json.Unmarshal(raw[4:4+metaLen], &mf.Meta); err != nil {
+	if err := json.Unmarshal(raw[2:2+metaLen], &mf.Meta); err != nil {
 		return MediaFrame{}, err
 	}
-	if 4+metaLen < len(raw) {
-		mf.JPEG = raw[4+metaLen:]
+	telLenOff := 2 + metaLen
+	telLen := int(raw[telLenOff])
+	telStart := telLenOff + 1
+	if telStart+telLen > len(raw) {
+		return MediaFrame{}, errors.New("relay: truncated binary telemetry in media frame")
+	}
+	switch telLen {
+	case 0:
+		mf.Meta.Telemetry = nil
+	case protocol.TELEMETRY_LEN:
+		fr := protocol.NewFrame(protocol.TYPE_EVT, protocol.DEV_SYSTEM, protocol.CMD_EVT_TELEMETRY, 0, raw[telStart:telStart+telLen])
+		tel, ok := protocol.DecodeTelemetry(fr)
+		if !ok {
+			return MediaFrame{}, errors.New("relay: invalid binary telemetry payload")
+		}
+		mf.Meta.Telemetry = &tel
+	default:
+		return MediaFrame{}, errors.New("relay: unsupported binary telemetry length")
+	}
+	jpegStart := telStart + telLen
+	if jpegStart < len(raw) {
+		mf.JPEG = raw[jpegStart:]
 	}
 	return mf, nil
 }

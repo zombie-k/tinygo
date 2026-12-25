@@ -1,38 +1,17 @@
 package relay
 
-// Owner 标识当前持有 STM32 运动控制权的角色。
-type Owner string
+// Owner 标识当前持有 STM32 运动控制权的角色（枚举常量由 generated_gen.go 生成：OwnerPC / OwnerVision）。
+type Owner = string
 
-const (
-	// OwnerPC 表示 PC 远程直控中继模式（PC 发来的 PROTO_TX 驾驶/云台指令直通 STM32）。
-	OwnerPC Owner = "pc"
-	// OwnerVision 表示树莓派本地视觉闭环主导 STM32（零 Wi-Fi 延迟），PC 只观察/调参/急停或随时接管。
-	OwnerVision Owner = "vision"
-)
+// VisionMode 标识车端视觉工作形态（枚举常量由 generated_gen.go 生成：VisionOff / VisionStream / VisionDetect / VisionTrack）。
+type VisionMode = string
 
-// VisionMode 标识视觉子系统的运行形态：关闭 / 纯图传 / 仅检测 / 视觉追踪控车。
-type VisionMode string
-
-const (
-	VisionOff    VisionMode = "off"
-	VisionStream VisionMode = "stream"
-	VisionDetect VisionMode = "detect"
-	VisionTrack  VisionMode = "track"
-)
-
-// AgentOp 是 ChanAgentCmd 控制面信令的操作码常量。
-const (
-	OpSubscribe    = "subscribe"
-	OpUnsubscribe  = "unsubscribe"
-	OpSetOwner     = "set_owner"
-	OpSetVision    = "set_vision"
-	OpResetTracker = "reset_tracker"
-	OpGetState     = "get_state"
-)
-
-// AgentCmd 是 PC -> 树莓派 car-agent 的控制信令（走 ChanAgentCmd）。
+// AgentCmd 是 PC -> 树莓派 edge/agent 的控制面信令（走 ChanAgentCmd）。
+// ReqID 为非零请求标识，用于 UDP 异步请求-应答精确匹配；0 表示无需关联的单向请求。
+// JSON 字段顺序与名称由 scripts/gen-protocol.py --check 与 schema.json 严格核验。
 type AgentCmd struct {
-	Op          string     `json:"op"` // 取值见 Op* 常量
+	ReqID       uint32     `json:"req_id,omitempty"`
+	Op          string     `json:"op"`
 	WantVideo   *bool      `json:"want_video,omitempty"`
 	JPEGQuality int        `json:"jpeg_quality,omitempty"`
 	Owner       Owner      `json:"owner,omitempty"`
@@ -44,8 +23,11 @@ type AgentCmd struct {
 	PitchKd     *float64   `json:"pitch_kd,omitempty"`
 }
 
-// AgentRsp 是 树莓派 car-agent -> PC 的状态回显（走 ChanAgentRsp）。
+// AgentRsp 是 树莓派 edge/agent -> PC 的控制面状态应答或主动广播（走 ChanAgentRsp）。
+// ReqID == 0 表示车端主动状态广播；ReqID != 0 表示对应 AgentCmd 的精确应答。
+// JSON 字段顺序与名称由 scripts/gen-protocol.py --check 与 schema.json 严格核验。
 type AgentRsp struct {
+	ReqID       uint32     `json:"req_id,omitempty"`
 	OK          bool       `json:"ok"`
 	Error       string     `json:"error,omitempty"`
 	Owner       Owner      `json:"owner"`

@@ -1,5 +1,0 @@
-# 可选本地 CPU 语音识别与 PTT 录音依赖（不污染主 requirements.txt）
-# 安装：pip install -r host/desktop/requirements-voice.txt
-# 缺失 sounddevice 时自动回退系统 /usr/bin/arecord；缺失以下依赖时文本控车、Qt 驾驶舱与单测仍正常运行。
-sherpa-onnx>=1.10.0
-sounddevice>=0.4.6

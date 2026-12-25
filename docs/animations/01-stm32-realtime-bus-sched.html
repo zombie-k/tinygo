@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>01 · STM32 10ms 实时拍表与 I2C1 总线调度</title>
+<style>
+  :root {
+    --bg: #0b111b;
+    --panel: #111a28;
+    --panel-2: #162235;
+    --border: #22324c;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --cyan: #38bdf8;
+    --emerald: #34d399;
+    --amber: #fbbf24;
+    --rose: #f87171;
+    --violet: #a78bfa;
+    --indigo: #818cf8;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    min-height: 100vh;
+    padding: 14px 18px 24px;
+  }
+  a { color: var(--cyan); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px;
+  }
+  .title-wrap h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+  .title-wrap .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .nav-pills a {
+    padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--muted); font-size: 12px; font-family: var(--font-mono);
+  }
+  .nav-pills a.active { background: rgba(56,189,248,0.16); color: var(--cyan); border-color: var(--cyan); }
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px;
+  }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button, select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 11px; font-size: 12px; font-family: var(--font-sans);
+    cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  button:hover, select:hover { border-color: var(--cyan); }
+  button.primary { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: var(--cyan); font-weight: 600; }
+  button.danger { background: rgba(248,113,113,0.16); border-color: var(--rose); color: var(--rose); font-weight: 600; }
+  button.danger.on { background: var(--rose); color: #0b111b; }
+  button.warn { background: rgba(251,191,36,0.14); border-color: var(--amber); color: var(--amber); }
+  .ctrl-item { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .ctrl-item strong { color: var(--text); font-family: var(--font-mono); }
+  input[type=range] { accent-color: var(--cyan); cursor: pointer; width: 110px; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+    gap: 12px;
+  }
+  @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .card-hd {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    border-bottom: 1px solid rgba(34,50,76,0.7); padding-bottom: 7px;
+  }
+  .card-hd h2 { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .badge {
+    font-family: var(--font-mono); font-size: 11px; padding: 2px 7px;
+    border-radius: 99px; border: 1px solid var(--border); background: var(--panel-2);
+  }
+  .badge.ok { color: var(--emerald); border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.1); }
+  .badge.bad { color: var(--rose); border-color: rgba(248,113,113,0.5); background: rgba(248,113,113,0.12); }
+  .badge.warn { color: var(--amber); border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.1); }
+
+  canvas { width: 100%; display: block; border-radius: 8px; background: #080d16; border: 1px solid #1b2a41; }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .kpi .v { font-family: var(--font-mono); font-size: 16px; font-weight: 700; margin-top: 2px; }
+  .kpi .s { font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+
+  .pipeline-strip {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px;
+  }
+  @media (max-width: 820px) { .pipeline-strip { grid-template-columns: repeat(3, 1fr); } }
+  .stage {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px;
+    padding: 7px 8px; transition: border-color .15s, background .15s;
+  }
+  .stage.active { border-color: var(--cyan); background: rgba(56,189,248,0.14); }
+  .stage .sn { font-size: 11px; font-weight: 700; color: var(--text); }
+  .stage .sd { font-size: 10.5px; color: var(--muted); font-family: var(--font-mono); margin-top: 2px; }
+
+  .formula-box {
+    background: #090f19; border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 11px; font-family: var(--font-mono); font-size: 11.5px; color: #cbd5e1;
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .formula-box .hl-ok { color: var(--emerald); }
+  .formula-box .hl-bad { color: var(--rose); }
+  .formula-box .hl-cy { color: var(--cyan); }
+  .formula-box .hl-am { color: var(--amber); }
+
+  .bar-wrap { display: flex; flex-direction: column; gap: 5px; }
+  .bar-head { display: flex; justify-content: space-between; font-size: 11.5px; font-family: var(--font-mono); }
+  .bar-track { height: 12px; background: #090f19; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; display: flex; }
+  .bar-fill { height: 100%; transition: width .12s linear; }
+
+  .oled-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: center; }
+  .oled-screen {
+    background: #04070d; border: 2px solid #2a3d5a; border-radius: 6px; padding: 6px;
+    font-family: var(--font-mono);
+  }
+  .oled-page {
+    height: 14px; margin-bottom: 2px; border-radius: 2px; font-size: 10px;
+    display: flex; align-items: center; justify-content: space-between; padding: 0 5px;
+    background: #0d1624; color: #475569; border: 1px solid #162235;
+  }
+  .oled-page.fresh { background: rgba(56,189,248,0.18); color: var(--cyan); border-color: rgba(56,189,248,0.45); }
+  .oled-page.aborted { background: rgba(248,113,113,0.18); color: var(--rose); border-color: rgba(248,113,113,0.5); }
+  .oled-page.active { background: rgba(52,211,153,0.24); color: var(--emerald); border-color: var(--emerald); }
+
+  .log-box {
+    background: #080d16; border: 1px solid #1b2a41; border-radius: 8px;
+    padding: 8px 10px; font-family: var(--font-mono); font-size: 11px;
+    height: 118px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px;
+  }
+  .log-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .log-line.err { color: var(--rose); }
+  .log-line.warn { color: var(--amber); }
+  .log-line.ok { color: var(--emerald); }
+  .log-line.info { color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="title-wrap">
+      <h1>01 · STM32F103 10ms 实时拍表、I2C1 总线防饥饿与 DMA1_Ch4 非阻塞发包</h1>
+      <div class="sub">对齐源码：<code>firmware/runtime/{app,peripherals,uart_stm32,oled_ui}.go</code> · <code>firmware/driver/oled/flush_stm32f103.go</code> · <code>docs/hardware.md</code></div>
+    </div>
+    <div class="nav-pills">
+      <a href="README.md">索引</a>
+      <a class="active" href="01-stm32-realtime-bus-sched.html">01 总线调度</a>
+      <a href="02-kinematics-speed-maneuver.html">02 运动与闭环</a>
+      <a href="03-safety-mode-fsm.html">03 安全与避障</a>
+      <a href="04-protocol-relay-authority.html">04 协议与权鉴</a>
+      <a href="05-vision-cascade-tracker.html">05 视觉级联</a>
+      <a href="06-voice-nlu-safety-pipeline.html">06 离线语音</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="btn-group">
+      <button id="btnPlay" class="primary">⏸ 暂停</button>
+      <button id="btnStep">⏭ 单步 (+10ms 拍)</button>
+      <button id="btnReset">↺ 重置</button>
+      <label class="ctrl-item">速率
+        <select id="selSpeed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="btn-group">
+      <label class="ctrl-item">OLED/I2C 模式
+        <select id="selOledMode">
+          <option value="page129" selected>新架构：129B 单页 DMA (2.90ms/页)</option>
+          <option value="old1025">旧架构：1025B 全屏 DMA (23.06ms 必饥饿)</option>
+          <option value="stagger30">备选：全屏 DMA + 30ms MPU 错峰</option>
+        </select>
+      </label>
+      <label class="ctrl-item">UART 模式
+        <select id="selUartMode">
+          <option value="dma" selected>新：DMA1_Ch4 128B 非阻塞环 (&lt;5µs)</option>
+          <option value="busy">旧：忙等 TXE (3–10ms 阻塞)</option>
+        </select>
+      </label>
+      <label class="ctrl-item">突发回包 <input id="rngBurst" type="range" min="0" max="5" step="1" value="1"><strong id="valBurst">1 帧</strong></label>
+      <button id="btnHang" class="danger">⚡ 注入 I2C1 挂死故障</button>
+      <button id="btnFreeze" class="warn">🔒 模拟主循环卡死 (测 IWDG)</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>10ms 主循环正序管线 &amp; I2C1 / USART1 实时甘特图（时间窗 100ms）</h2>
+          <span id="busBadge" class="badge ok">I2C1 零抢占 · 零 AbortDMA</span>
+        </div>
+
+        <div class="pipeline-strip" id="pipelineStrip">
+          <div class="stage" data-s="0"><div class="sn">1. 传感器采样</div><div class="sd">MPU20ms/Enc50ms</div></div>
+          <div class="stage" data-s="1"><div class="sn">2. 排空 RX &amp; 路由</div><div class="sd">128B IRQ 环</div></div>
+          <div class="stage" data-s="2"><div class="sn">3. 100Hz 控制</div><div class="sd">安全/机动/速度</div></div>
+          <div class="stage" data-s="3"><div class="sn">4. 统一写执行器</div><div class="sd">TB6612+PCA9685</div></div>
+          <div class="stage" data-s="4"><div class="sn">5. 遥测/OLED/PS2</div><div class="sd">DMA1_Ch4/Ch6</div></div>
+          <div class="stage" data-s="5"><div class="sn">6. 喂狗 IWDG</div><div class="sd">2500ms 硬件重载</div></div>
+        </div>
+
+        <canvas id="ganttCanvas" height="285"></canvas>
+
+        <div class="kpis">
+          <div class="kpi"><div class="k">主循环单拍耗时</div><div class="v" id="kpiTickUs" style="color:var(--cyan)">0.42 ms</div><div class="s" id="kpiTickSub">预算 ≤ 10.0 ms</div></div>
+          <div class="kpi"><div class="k">AbortDMA 抢占次数</div><div class="v" id="kpiAbort" style="color:var(--emerald)">0</div><div class="s" id="kpiAbortSub">零半屏撕裂</div></div>
+          <div class="kpi"><div class="k">OLED 完整刷新帧</div><div class="v" id="kpiFrames" style="color:var(--emerald)">0 帧</div><div class="s" id="kpiFpsSub">6.25 FPS (160ms)</div></div>
+          <div class="kpi"><div class="k">UART 入环 / 阻塞</div><div class="v" id="kpiUart" style="color:var(--violet)">4 µs</div><div class="s" id="kpiUartSub">DMA1_Ch4 后台发</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>实时主循环抖动 &amp; I2C1 占用率示波器</h2>
+          <span class="badge">单拍实时红线 10.0 ms</span>
+        </div>
+        <canvas id="scopeCanvas" height="150"></canvas>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>OLED 8 页显存状态（128×64 SSD1306 @ 0x3C）</h2>
+          <span id="oledStat" class="badge ok">Page 0/7 · 2.90 ms</span>
+        </div>
+        <div class="oled-grid">
+          <div class="oled-screen" id="oledScreen"></div>
+          <div class="formula-box">
+            <div class="hl-cy">I2C1 @ 400 kHz 物理耗时方程：</div>
+            <div>t_bus = Bytes × 9 bits / 400,000 Hz</div>
+            <div>• MPU6050 2B 读：<span class="hl-ok">~112.5 µs</span> (5×9b)</div>
+            <div>• 旧全屏 1025B：<span class="hl-bad">23.06 ms &gt; 20 ms</span> (必 Abort)</div>
+            <div>• 新单页 129B：<span class="hl-ok">2.90 ms ≪ 19 ms</span> (零抢占)</div>
+            <div>• 8 页整屏周期：<span class="hl-cy">8 × 20 ms = 160 ms</span></div>
+            <div id="dynFormula" class="hl-am">当前窗口余量：+16.98 ms</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>2500ms IWDG 硬件看门狗 &amp; 20KB SRAM 架构预算</h2>
+          <span id="iwdgBadge" class="badge ok">已喂狗</span>
+        </div>
+        <div class="bar-wrap">
+          <div class="bar-head"><span>IWDG 剩余倒计时（LSI 60kHz 最坏裕量 ≥1660ms）</span><span id="iwdgVal">2500 ms</span></div>
+          <div class="bar-track"><div id="iwdgBar" class="bar-fill" style="width:100%;background:var(--emerald)"></div></div>
+        </div>
+        <div class="bar-wrap">
+          <div class="bar-head"><span>USART1 DMA1_Ch4 128B 发送环水位</span><span id="txRingVal">0 / 128 B</span></div>
+          <div class="bar-track"><div id="txRingBar" class="bar-fill" style="width:0%;background:var(--violet)"></div></div>
+        </div>
+        <div class="bar-wrap">
+          <div class="bar-head"><span>STM32F103C8T6 20,480 B SRAM 分配对比</span><span id="sramVal">12,320 / 20,480 B</span></div>
+          <div class="bar-track" id="sramTrack">
+            <div id="sramStatic" class="bar-fill" style="width:30%;background:var(--cyan)" title="静态 .data+.bss 6,176 B"></div>
+            <div id="sramMsp" class="bar-fill" style="width:10%;background:var(--indigo)" title="MSP 中断栈 2,048 B"></div>
+            <div id="sramMain" class="bar-fill" style="width:20%;background:var(--emerald)" title="单主协程栈 4,096 B"></div>
+            <div id="sramExtra" class="bar-fill" style="width:0%;background:var(--rose)" title="旧第2协程+双缓冲浪费"></div>
+          </div>
+          <div style="font-size:11px;color:var(--muted);font-family:var(--font-mono);" id="sramNote">新架构：单协程 + 1032B 单缓冲 + .rodata 字库 → 剩余 ~8.1 KB 裕量</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>实时硬件调度事件日志</h2>
+          <span class="badge" id="tickBadge">Tick #0 · 0 ms</span>
+        </div>
+        <div class="log-box" id="logBox"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const ganttCanvas = document.getElementById('ganttCanvas');
+  const scopeCanvas = document.getElementById('scopeCanvas');
+  const gCtx = ganttCanvas.getContext('2d');
+  const sCtx = scopeCanvas.getContext('2d');
+
+  const btnPlay = document.getElementById('btnPlay');
+  const btnStep = document.getElementById('btnStep');
+  const btnReset = document.getElementById('btnReset');
+  const selSpeed = document.getElementById('selSpeed');
+  const selOledMode = document.getElementById('selOledMode');
+  const selUartMode = document.getElementById('selUartMode');
+  const rngBurst = document.getElementById('rngBurst');
+  const valBurst = document.getElementById('valBurst');
+  const btnHang = document.getElementById('btnHang');
+  const btnFreeze = document.getElementById('btnFreeze');
+  const oledScreen = document.getElementById('oledScreen');
+  const logBox = document.getElementById('logBox');
+  const stages = Array.from(document.querySelectorAll('#pipelineStrip .stage'));
+
+  const PAGE_LABELS = [
+    'P0: MODE / ARM / LVL',
+    'P1: YAW / PITCH / STEER',
+    'P2: DIST / IR / LINE',
+    'P3: SPD_L / SPD_R',
+    'P4: MANEUVER / CAPS',
+    'P5: LINK / PS2 / IMU',
+    'P6: FAILSAFE STATUS',
+    'P7: UPTIME / TX_OVF'
+  ];
+
+  // Build OLED 8 page bars
+  oledScreen.innerHTML = PAGE_LABELS.map((lbl, i) =>
+    `<div class="oled-page" id="op_${i}"><span>${lbl}</span><span id="ops_${i}">WAIT</span></div>`
+  ).join('');
+
+  const state = {
+    running: true,
+    speed: 1.0,
+    simMs: 0,
+    lastTickIdx: -1,
+    oledMode: 'page129',
+    uartMode: 'dma',
+    burstFrames: 1,
+    i2cHangRemainingMs: 0,
+    loopFrozen: false,
+    iwdgMs: 2500,
+    iwdgResetCount: 0,
+    abortCount: 0,
+    completedFrames: 0,
+    currentPage: 0,
+    oledBusy: false,
+    oledBusyStartMs: 0,
+    oledBusyEndMs: 0,
+    oledBusyPage: -1,
+    oledFullRefreshPendingAt: 0,
+    nextMpuMs: 0,
+    txRingBytes: 0,
+    pageStatus: Array(8).fill('wait'), // wait | active | fresh | aborted
+    events: [], // {lane, start, end, color, label, aborted}
+    tickHistory: [], // {tick, loopMs, i2cPct}
+    lastLoopMs: 0.42,
+    lastUartUs: 4,
+    activeStage: 0
+  };
+
+  function addLog(text, cls = 'info') {
+    const el = document.createElement('div');
+    el.className = `log-line ${cls}`;
+    el.textContent = `[${state.simMs.toFixed(0).padStart(5, ' ')}ms] ${text}`;
+    logBox.appendChild(el);
+    while (logBox.children.length > 40) logBox.removeChild(logBox.firstChild);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function resetSim() {
+    state.simMs = 0;
+    state.lastTickIdx = -1;
+    state.i2cHangRemainingMs = 0;
+    state.loopFrozen = false;
+    btnFreeze.classList.remove('on');
+    btnFreeze.textContent = '🔒 模拟主循环卡死 (测 IWDG)';
+    state.iwdgMs = 2500;
+    state.abortCount = 0;
+    state.completedFrames = 0;
+    state.currentPage = 0;
+    state.oledBusy = false;
+    state.oledBusyEndMs = 0;
+    state.oledBusyPage = -1;
+    state.oledFullRefreshPendingAt = 0;
+    state.nextMpuMs = 0;
+    state.txRingBytes = 0;
+    state.pageStatus = Array(8).fill('wait');
+    state.events = [];
+    state.tickHistory = [];
+    state.lastLoopMs = 0.42;
+    state.lastUartUs = 4;
+    logBox.innerHTML = '';
+    addLog('系统复位完成：TIM1=节拍, TIM2/3=编码器, TIM4=20kHz PWM, IWDG=2500ms', 'ok');
+    updateStaticMeta();
+    render();
+  }
+
+  function updateStaticMeta() {
+    const isOld = state.oledMode === 'old1025';
+    const isStagger = state.oledMode === 'stagger30';
+    const busBadge = document.getElementById('busBadge');
+    const dynFormula = document.getElementById('dynFormula');
+    const sramExtra = document.getElementById('sramExtra');
+    const sramVal = document.getElementById('sramVal');
+    const sramNote = document.getElementById('sramNote');
+
+    if (isOld) {
+      busBadge.className = 'badge bad';
+      busBadge.textContent = 'I2C1 饥饿冲突 · 23.06ms > 20ms 必 AbortDMA';
+      dynFormula.className = 'hl-bad';
+      dynFormula.textContent = '窗口亏空：-3.06 ms → 每帧在第 ~6.9 页被强行截断！';
+    } else if (isStagger) {
+      busBadge.className = 'badge warn';
+      busBadge.textContent = 'I2C1 30ms 错峰 · 零 Abort 但 MPU 抖动 +10ms';
+      dynFormula.className = 'hl-am';
+      dynFormula.textContent = '错峰余量：30.0 - 23.06 = +6.94 ms（每 250ms 延迟 1 拍 MPU）';
+    } else {
+      busBadge.className = 'badge ok';
+      busBadge.textContent = 'I2C1 零抢占 · 129B 单页 DMA (2.90ms)';
+      dynFormula.className = 'hl-ok';
+      dynFormula.textContent = '窗口余量：20.0 - 0.11 - 0.15 - 2.90 = +16.84 ms';
+    }
+
+    if (state.oledMode === 'page129' && state.uartMode === 'dma') {
+      sramExtra.style.width = '0%';
+      sramVal.textContent = '12,320 / 20,480 B';
+      sramNote.textContent = '新架构：单协程 + 1032B 单缓冲 + .rodata 字库 → 剩余 ~8.1 KB 安全裕量';
+    } else {
+      const extra = (state.uartMode === 'busy' ? 4096 : 0) + (state.oledMode !== 'page129' ? 1500 : 0);
+      const total = 12320 + extra;
+      sramExtra.style.width = `${(extra / 20480 * 100).toFixed(1)}%`;
+      sramVal.textContent = `${total.toLocaleString()} / 20,480 B`;
+      sramNote.textContent = total > 16384
+        ? '高危警告：第 2 协程 4KB + 2KB 双缓冲 + .data 字库逼近 18.8 KB 红线！'
+        : '部分旧组件保留：建议启用单协程 DMA 环 + 129B 单缓冲释放 SRAM';
+    }
+  }
+
+  function stepOneTick(tickIdx) {
+    const t0 = tickIdx * 10; // ms
+    if (state.loopFrozen) {
+      state.iwdgMs = Math.max(0, state.iwdgMs - 10);
+      state.events.push({ lane: 0, start: t0, end: t0 + 10, color: '#f87171', label: '主循环卡死 (无喂狗)' });
+      if (state.iwdgMs <= 0) {
+        state.iwdgResetCount++;
+        addLog(`IWDG 2500ms 超时触发硬件复位！(累计 #${state.iwdgResetCount}) 电机 PWM 立即归零`, 'err');
+        state.iwdgMs = 2500;
+        state.loopFrozen = false;
+        btnFreeze.classList.remove('on');
+        btnFreeze.textContent = '🔒 模拟主循环卡死 (测 IWDG)';
+      }
+      state.tickHistory.push({ tick: tickIdx, loopMs: 10.0, i2cPct: 0 });
+      if (state.tickHistory.length > 60) state.tickHistory.shift();
+      return;
+    }
+
+    // Complete finished OLED DMA before current tick
+    if (state.oledBusy && t0 >= state.oledBusyEndMs) {
+      state.oledBusy = false;
+      if (state.oledMode === 'page129') {
+        state.pageStatus[state.oledBusyPage] = 'fresh';
+        if (state.oledBusyPage === 7) {
+          state.completedFrames++;
+          addLog(`OLED 8 页完整刷新完成（累计 ${state.completedFrames} 帧，零撕裂）`, 'ok');
+        }
+        state.currentPage = (state.currentPage + 1) % 8;
+      } else {
+        state.pageStatus.fill('fresh');
+        state.completedFrames++;
+        addLog(`OLED 1025B 全屏刷新完成（累计 ${state.completedFrames} 帧）`, 'ok');
+      }
+    }
+
+    let cpuMs = 0.28; // base RX drain + 100Hz control + safety
+    let i2cBusyMs = 0;
+
+    // Handle I2C bus hang recovery
+    if (state.i2cHangRemainingMs > 0) {
+      const recDur = Math.min(state.i2cHangRemainingMs, 1.8);
+      state.i2cHangRemainingMs = Math.max(0, state.i2cHangRemainingMs - 10);
+      cpuMs += recDur;
+      i2cBusyMs += recDur;
+      state.events.push({ lane: 1, start: t0 + 0.1, end: t0 + 0.1 + recDur, color: '#f87171', label: 'I2C 9-CLK 硬件恢复' });
+      addLog('检测到 SDA 低电平挂死 → 触发 9 时钟脉冲恢复 + STOP，总线恢复正常', 'warn');
+    }
+
+    // 1. MPU6050 20ms poll (or staggered 30ms)
+    const doMpu = (t0 >= state.nextMpuMs);
+    if (doMpu) {
+      const mpuDur = 0.1125; // 2B gyro burst read ~112.5us
+      if (state.oledBusy) {
+        // I2C1 contention! EnterControl() calls oled.AbortDMA()
+        state.abortCount++;
+        // truncate last OLED bar in events
+        for (let i = state.events.length - 1; i >= 0; i--) {
+          if (state.events[i].lane === 2 && state.events[i].end > t0) {
+            state.events[i].end = t0;
+            state.events[i].aborted = true;
+            state.events[i].label = 'OLED 1025B → AbortDMA!';
+            break;
+          }
+        }
+        state.oledBusy = false;
+        // Mark pages 0..5 fresh, 6..7 aborted/stale
+        for (let p = 0; p < 8; p++) state.pageStatus[p] = p < 6 ? 'fresh' : 'aborted';
+        addLog(`I2C1 抢占！MPU6050 EnterControl() 截断 23.06ms OLED DMA (Abort #${state.abortCount})`, 'err');
+      }
+      state.events.push({ lane: 1, start: t0 + 0.1, end: t0 + 0.1 + 0.6, color: '#38bdf8', label: 'MPU 2B (112µs)' });
+      cpuMs += mpuDur;
+      i2cBusyMs += mpuDur;
+      state.nextMpuMs = t0 + 20;
+    }
+
+    // 2. PCA9685 servo write on demand (every 20ms in demo)
+    if (tickIdx % 2 === 0) {
+      state.events.push({ lane: 1, start: t0 + 0.85, end: t0 + 1.35, color: '#a78bfa', label: 'PCA9685 150µs' });
+      cpuMs += 0.15;
+      i2cBusyMs += 0.15;
+    }
+
+    // 3. UART TX (telemetry every 100ms + burst responses)
+    const isTelTick = (tickIdx % 10 === 0);
+    const txFrames = (isTelTick ? 1 : 0) + state.burstFrames;
+    const txBytes = (isTelTick ? 34 : 0) + state.burstFrames * 14; // 24B tel + 10B overhead = 34B
+    if (txBytes > 0) {
+      if (state.uartMode === 'dma') {
+        const enqueueUs = 2 + txFrames * 2; // < 5us typical
+        state.lastUartUs = enqueueUs;
+        cpuMs += enqueueUs / 1000;
+        state.txRingBytes = Math.min(128, state.txRingBytes + txBytes);
+        const wireMs = (txBytes * 10) / 115.2; // 115200 bps = 11.52 B/ms
+        state.events.push({ lane: 3, start: t0 + cpuMs, end: t0 + cpuMs + wireMs, color: '#818cf8', label: `DMA1_Ch4 ${txBytes}B` });
+      } else {
+        const wireMs = (txBytes * 10) / 115.2;
+        state.lastUartUs = Math.round(wireMs * 1000);
+        cpuMs += wireMs;
+        state.events.push({ lane: 3, start: t0 + 0.5, end: t0 + 0.5 + wireMs, color: '#fbbf24', label: `忙等TXE ${wireMs.toFixed(1)}ms` });
+        if (wireMs > 4.5) {
+          addLog(`警告：旧忙等 UART 阻塞主循环 ${wireMs.toFixed(2)} ms（突发 ${txFrames} 帧）`, 'warn');
+        }
+      }
+    } else {
+      state.lastUartUs = 0;
+    }
+
+    // Drain DMA TX ring at 115200 bps (~115B per 10ms)
+    state.txRingBytes = Math.max(0, state.txRingBytes - 115);
+
+    // 4. OLED DMA launch right after MPU + PCA9685
+    if (state.oledMode === 'page129') {
+      if (doMpu && !state.oledBusy) {
+        const start = t0 + 1.45;
+        const dur = 2.90; // 129 * 9 / 400000
+        state.oledBusy = true;
+        state.oledBusyStartMs = start;
+        state.oledBusyEndMs = start + dur;
+        state.oledBusyPage = state.currentPage;
+        state.pageStatus[state.currentPage] = 'active';
+        state.events.push({ lane: 2, start, end: start + dur, color: '#34d399', label: `OLED P${state.currentPage} 129B (2.90ms)` });
+        i2cBusyMs += dur;
+      }
+    } else if (state.oledMode === 'old1025') {
+      if (doMpu && !state.oledBusy && t0 >= state.oledFullRefreshPendingAt) {
+        const start = t0 + 1.45;
+        const dur = 23.06; // 1025 * 9 / 400000
+        state.oledBusy = true;
+        state.oledBusyStartMs = start;
+        state.oledBusyEndMs = start + dur;
+        state.pageStatus.fill('active');
+        state.events.push({ lane: 2, start, end: start + dur, color: '#f87171', label: 'OLED 1025B (23.06ms)' });
+        state.oledFullRefreshPendingAt = t0 + 40;
+        i2cBusyMs += 10;
+      }
+    } else if (state.oledMode === 'stagger30') {
+      if (doMpu && !state.oledBusy && t0 >= state.oledFullRefreshPendingAt) {
+        const start = t0 + 1.45;
+        const dur = 23.06;
+        state.oledBusy = true;
+        state.oledBusyStartMs = start;
+        state.oledBusyEndMs = start + dur;
+        state.nextMpuMs = t0 + 30; // Stagger next MPU to +30ms!
+        state.pageStatus.fill('active');
+        state.events.push({ lane: 2, start, end: start + dur, color: '#fbbf24', label: 'OLED 1025B (错峰 30ms)' });
+        state.oledFullRefreshPendingAt = t0 + 250;
+        addLog('30ms 错峰刷新启动：下次 MPU 采样从 20ms 推迟至 30ms', 'warn');
+        i2cBusyMs += 10;
+      }
+    }
+
+    // Main loop CPU execution bar
+    state.events.push({ lane: 0, start: t0, end: t0 + Math.min(cpuMs, 9.8), color: cpuMs > 5 ? '#fbbf24' : '#38bdf8', label: `CPU ${cpuMs.toFixed(2)}ms` });
+    // Feed IWDG
+    state.iwdgMs = 2500;
+    state.lastLoopMs = cpuMs;
+
+    // Prune old events > 140ms ago
+    const cutoff = t0 - 130;
+    state.events = state.events.filter(e => e.end >= cutoff);
+
+    state.tickHistory.push({ tick: tickIdx, loopMs: cpuMs, i2cPct: Math.min(100, (i2cBusyMs / 10) * 100) });
+    if (state.tickHistory.length > 60) state.tickHistory.shift();
+  }
+
+  function resizeCanvas(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(300, Math.floor(rect.width));
+    const h = Math.floor(parseInt(canvas.getAttribute('height'), 10));
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    return { dpr, w, h };
+  }
+
+  function drawGantt() {
+    const { dpr, w, h } = resizeCanvas(ganttCanvas);
+    gCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    gCtx.clearRect(0, 0, w, h);
+
+    const padL = 128, padR = 16, padT = 26, padB = 24;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const winMs = 100;
+    const endMs = Math.max(100, state.simMs + 10);
+    const startMs = endMs - winMs;
+
+    const lanes = [
+      { name: 'CPU 主循环 (10ms)', sub: '单协程 100Hz', col: '#38bdf8' },
+      { name: 'I2C1 控制独占', sub: 'MPU2B / PCA9685', col: '#a78bfa' },
+      { name: 'I2C1 OLED DMA', sub: 'DMA1_Ch6 @ 0x3C', col: '#34d399' },
+      { name: 'USART1 TX 链路', sub: 'DMA1_Ch4 115200', col: '#818cf8' }
+    ];
+    const laneH = plotH / lanes.length;
+
+    // Grid lines every 10ms
+    const firstTick = Math.ceil(startMs / 10) * 10;
+    gCtx.font = '11px ui-monospace, monospace';
+    for (let t = firstTick; t <= endMs; t += 10) {
+      const x = padL + ((t - startMs) / winMs) * plotW;
+      const is20 = (Math.round(t) % 20 === 0);
+      gCtx.strokeStyle = is20 ? 'rgba(56,189,248,0.22)' : 'rgba(148,163,184,0.10)';
+      gCtx.lineWidth = 1;
+      gCtx.beginPath(); gCtx.moveTo(x, padT); gCtx.lineTo(x, h - padB); gCtx.stroke();
+      gCtx.fillStyle = is20 ? '#94a3b8' : '#475569';
+      gCtx.fillText(`${Math.round(t)}ms`, x - 14, h - 7);
+    }
+
+    // Lane backgrounds & labels
+    lanes.forEach((ln, i) => {
+      const y = padT + i * laneH;
+      gCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.015)' : 'rgba(255,255,255,0.03)';
+      gCtx.fillRect(padL, y, plotW, laneH);
+      gCtx.strokeStyle = '#1b2a41';
+      gCtx.beginPath(); gCtx.moveTo(0, y); gCtx.lineTo(w, y); gCtx.stroke();
+
+      gCtx.fillStyle = '#e2e8f0';
+      gCtx.font = '600 11.5px ui-sans-serif, system-ui, sans-serif';
+      gCtx.fillText(ln.name, 10, y + laneH * 0.44);
+      gCtx.fillStyle = '#64748b';
+      gCtx.font = '10.5px ui-monospace, monospace';
+      gCtx.fillText(ln.sub, 10, y + laneH * 0.76);
+    });
+
+    // Draw events
+    for (const ev of state.events) {
+      if (ev.end < startMs || ev.start > endMs) continue;
+      const x1 = padL + Math.max(0, (ev.start - startMs) / winMs) * plotW;
+      const x2 = padL + Math.min(1, (ev.end - startMs) / winMs) * plotW;
+      const bw = Math.max(4, x2 - x1);
+      const y = padT + ev.lane * laneH + 10;
+      const bh = laneH - 20;
+
+      gCtx.fillStyle = ev.aborted ? 'rgba(248,113,113,0.35)' : ev.color + '33';
+      gCtx.strokeStyle = ev.aborted ? '#f87171' : ev.color;
+      gCtx.lineWidth = 1.5;
+      gCtx.beginPath();
+      gCtx.roundRect(x1, y, bw, bh, 4);
+      gCtx.fill();
+      gCtx.stroke();
+
+      if (ev.aborted) {
+        gCtx.strokeStyle = '#f87171';
+        gCtx.lineWidth = 2;
+        gCtx.beginPath();
+        gCtx.moveTo(x2, y - 4); gCtx.lineTo(x2, y + bh + 4);
+        gCtx.stroke();
+      }
+
+      if (bw > 44) {
+        gCtx.save();
+        gCtx.beginPath(); gCtx.rect(x1 + 3, y, bw - 6, bh); gCtx.clip();
+        gCtx.fillStyle = '#f1f5f9';
+        gCtx.font = '10.5px ui-monospace, monospace';
+        gCtx.fillText(ev.label, x1 + 5, y + bh / 2 + 4);
+        gCtx.restore();
+      }
+    }
+
+    // Current time cursor
+    const cx = padL + ((state.simMs - startMs) / winMs) * plotW;
+    gCtx.strokeStyle = '#fbbf24';
+    gCtx.lineWidth = 1.5;
+    gCtx.setLineDash([4, 3]);
+    gCtx.beginPath(); gCtx.moveTo(cx, padT - 6); gCtx.lineTo(cx, h - padB); gCtx.stroke();
+    gCtx.setLineDash([]);
+    gCtx.fillStyle = '#fbbf24';
+    gCtx.font = '600 11px ui-monospace, monospace';
+    gCtx.fillText(`NOW ${state.simMs.toFixed(0)}ms`, Math.min(w - 86, cx - 28), 16);
+  }
+
+  function drawScope() {
+    const { dpr, w, h } = resizeCanvas(scopeCanvas);
+    sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sCtx.clearRect(0, 0, w, h);
+
+    const padL = 44, padR = 14, padT = 16, padB = 22;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+
+    // Horizontal guides 0..10ms
+    sCtx.font = '10.5px ui-monospace, monospace';
+    [0, 2.5, 5, 7.5, 10].forEach(val => {
+      const y = padT + ph * (1 - val / 10);
+      sCtx.strokeStyle = val === 10 ? 'rgba(248,113,113,0.45)' : 'rgba(148,163,184,0.12)';
+      sCtx.beginPath(); sCtx.moveTo(padL, y); sCtx.lineTo(w - padR, y); sCtx.stroke();
+      sCtx.fillStyle = val === 10 ? '#f87171' : '#64748b';
+      sCtx.fillText(`${val}ms`, 5, y + 3);
+    });
+
+    const hist = state.tickHistory;
+    if (hist.length > 1) {
+      // Plot loopMs
+      sCtx.strokeStyle = '#38bdf8';
+      sCtx.lineWidth = 2;
+      sCtx.beginPath();
+      hist.forEach((pt, i) => {
+        const x = padL + (i / 59) * pw;
+        const y = padT + ph * (1 - Math.min(10, pt.loopMs) / 10);
+        if (i === 0) sCtx.moveTo(x, y); else sCtx.lineTo(x, y);
+      });
+      sCtx.stroke();
+
+      // Plot I2C utilization mapped to 0..10 scale
+      sCtx.strokeStyle = '#34d399';
+      sCtx.lineWidth = 1.5;
+      sCtx.beginPath();
+      hist.forEach((pt, i) => {
+        const x = padL + (i / 59) * pw;
+        const y = padT + ph * (1 - Math.min(100, pt.i2cPct) / 100);
+        if (i === 0) sCtx.moveTo(x, y); else sCtx.lineTo(x, y);
+      });
+      sCtx.stroke();
+    }
+
+    // Legend
+    sCtx.fillStyle = '#38bdf8'; sCtx.fillRect(padL + 8, 5, 10, 3);
+    sCtx.fillStyle = '#cbd5e1'; sCtx.fillText('主循环耗时 (ms)', padL + 22, 10);
+    sCtx.fillStyle = '#34d399'; sCtx.fillRect(padL + 132, 5, 10, 3);
+    sCtx.fillStyle = '#cbd5e1'; sCtx.fillText('I2C1 总线占空比 (0-100%)', padL + 146, 10);
+  }
+
+  function updateDOM() {
+    const subMs = state.simMs % 10;
+    const stageIdx = Math.min(5, Math.floor((subMs / 10) * 6));
+    stages.forEach((el, i) => el.classList.toggle('active', i === stageIdx && !state.loopFrozen));
+
+    document.getElementById('kpiTickUs').textContent = `${state.lastLoopMs.toFixed(2)} ms`;
+    document.getElementById('kpiTickUs').style.color = state.lastLoopMs > 5 ? 'var(--amber)' : 'var(--cyan)';
+    document.getElementById('kpiAbort').textContent = `${state.abortCount}`;
+    document.getElementById('kpiAbort').style.color = state.abortCount > 0 ? 'var(--rose)' : 'var(--emerald)';
+    document.getElementById('kpiAbortSub').textContent = state.abortCount > 0 ? '发生半屏截断饥饿' : '零半屏撕裂';
+    document.getElementById('kpiFrames').textContent = `${state.completedFrames} 帧`;
+    document.getElementById('kpiFpsSub').textContent = state.oledMode === 'page129' ? '6.25 FPS (160ms)' : state.oledMode === 'old1025' ? '0 FPS (永不刷完)' : '4.0 FPS (250ms 错峰)';
+    document.getElementById('kpiUart').textContent = state.lastUartUs >= 1000 ? `${(state.lastUartUs/1000).toFixed(2)} ms` : `${state.lastUartUs} µs`;
+    document.getElementById('kpiUart').style.color = state.uartMode === 'dma' ? 'var(--violet)' : 'var(--amber)';
+    document.getElementById('kpiUartSub').textContent = state.uartMode === 'dma' ? 'DMA1_Ch4 后台发' : '主循环阻塞忙等';
+
+    // OLED page indicators
+    for (let p = 0; p < 8; p++) {
+      const el = document.getElementById(`op_${p}`);
+      const st = state.pageStatus[p];
+      el.className = `oled-page ${st === 'wait' ? '' : st}`;
+      document.getElementById(`ops_${p}`).textContent = st === 'active' ? 'DMA中' : st === 'fresh' ? 'OK' : st === 'aborted' ? 'ABORT!' : 'WAIT';
+    }
+    const oledStat = document.getElementById('oledStat');
+    if (state.oledMode === 'old1025' && state.abortCount > 0) {
+      oledStat.className = 'badge bad';
+      oledStat.textContent = `被截断 · 底部 2 页停刷`;
+    } else {
+      oledStat.className = 'badge ok';
+      oledStat.textContent = state.oledMode === 'page129' ? `Page ${state.currentPage}/7 · 2.90 ms` : `全屏 1025B · 23.06 ms`;
+    }
+
+    // IWDG bar
+    const pct = (state.iwdgMs / 2500) * 100;
+    const iwdgBar = document.getElementById('iwdgBar');
+    iwdgBar.style.width = `${pct.toFixed(1)}%`;
+    iwdgBar.style.background = pct < 35 ? 'var(--rose)' : pct < 70 ? 'var(--amber)' : 'var(--emerald)';
+    document.getElementById('iwdgVal').textContent = `${Math.round(state.iwdgMs)} ms`;
+    const iwdgBadge = document.getElementById('iwdgBadge');
+    iwdgBadge.className = state.loopFrozen ? 'badge bad' : 'badge ok';
+    iwdgBadge.textContent = state.loopFrozen ? '未喂狗 · 倒计时中!' : '10ms 正常喂狗';
+
+    // TX ring
+    document.getElementById('txRingVal').textContent = `${state.txRingBytes} / 128 B`;
+    document.getElementById('txRingBar').style.width = `${(state.txRingBytes / 128 * 100).toFixed(1)}%`;
+
+    document.getElementById('tickBadge').textContent = `Tick #${Math.max(0, state.lastTickIdx)} · ${Math.round(state.simMs)} ms`;
+  }
+
+  function render() {
+    drawGantt();
+    drawScope();
+    updateDOM();
+  }
+
+  let lastTs = performance.now();
+  function loop(now) {
+    const dtReal = Math.min(50, now - lastTs);
+    lastTs = now;
+    if (state.running) {
+      // 1x = 20ms simulated per 1s real? No, make 1x = 25ms sim per second so 10ms tick is clearly visible!
+      const simAdvance = (dtReal / 1000) * 30 * state.speed;
+      state.simMs += simAdvance;
+      const targetTick = Math.floor(state.simMs / 10);
+      while (state.lastTickIdx < targetTick) {
+        state.lastTickIdx++;
+        stepOneTick(state.lastTickIdx);
+      }
+      render();
+    }
+    requestAnimationFrame(loop);
+  }
+
+  btnPlay.addEventListener('click', () => {
+    state.running = !state.running;
+    btnPlay.textContent = state.running ? '⏸ 暂停' : '▶ 播放';
+    btnPlay.classList.toggle('primary', state.running);
+  });
+  btnStep.addEventListener('click', () => {
+    state.running = false;
+    btnPlay.textContent = '▶ 播放';
+    btnPlay.classList.remove('primary');
+    state.lastTickIdx++;
+    state.simMs = state.lastTickIdx * 10 + 4.5;
+    stepOneTick(state.lastTickIdx);
+    render();
+  });
+  btnReset.addEventListener('click', resetSim);
+  selSpeed.addEventListener('change', () => { state.speed = parseFloat(selSpeed.value); });
+  selOledMode.addEventListener('change', () => {
+    state.oledMode = selOledMode.value;
+    state.oledBusy = false;
+    state.pageStatus = Array(8).fill('wait');
+    state.nextMpuMs = Math.ceil(state.simMs / 20) * 20;
+    addLog(`切换 OLED 模式 → ${selOledMode.options[selOledMode.selectedIndex].text}`, 'info');
+    updateStaticMeta();
+    render();
+  });
+  selUartMode.addEventListener('change', () => {
+    state.uartMode = selUartMode.value;
+    addLog(`切换 UART 模式 → ${selUartMode.options[selUartMode.selectedIndex].text}`, 'info');
+    updateStaticMeta();
+    render();
+  });
+  rngBurst.addEventListener('input', () => {
+    state.burstFrames = parseInt(rngBurst.value, 10);
+    valBurst.textContent = `${state.burstFrames} 帧`;
+  });
+  btnHang.addEventListener('click', () => {
+    state.i2cHangRemainingMs = 10;
+    addLog('故障注入：I2C1 从设备拉死 SDA 线！等待总线恢复...', 'err');
+  });
+  btnFreeze.addEventListener('click', () => {
+    state.loopFrozen = !state.loopFrozen;
+    btnFreeze.classList.toggle('on', state.loopFrozen);
+    btnFreeze.textContent = state.loopFrozen ? '🔓 解除主循环卡死' : '🔒 模拟主循环卡死 (测 IWDG)';
+    addLog(state.loopFrozen ? '故障注入：模拟主循环卡死，IWDG 停止喂狗！' : '已解除主循环卡死，恢复 10ms 喂狗', state.loopFrozen ? 'err' : 'ok');
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.code === 'Space') { e.preventDefault(); btnPlay.click(); }
+    if (e.code === 'KeyR') resetSim();
+  });
+  window.addEventListener('resize', render);
+
+  resetSim();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

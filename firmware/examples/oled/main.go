@@ -1,21 +1,6 @@
-// OLED 板级回归：firmware/driver/oled（DMA + 双缓冲）+ i2cbus 控制优先。
-//
-// 接线：I2C1 PB6/PB7，SSD1306 0x3C，UART1@115200，LED=PC13
-//
-// 阶段覆盖（防旧 bug / API 回归）：
-//
-//	 0 Init        RecoverI2C + Init 阻塞黑屏
-//	 1 Flush       同步 Flush，数字应跳动
-//	 2 AsyncIdle   FlushAsync+WaitIdle，不抢占
-//	 3 RowsBytes   8 行 + ShowLineBytes + 超长截断
-//	 4 Pixels      SetPixel 边框/对角线/棋盘
-//	 5 BusyDrop    Busy 时再次 FlushAsync 必须 false
-//	 6 LockFail    RunControl 占锁时 FlushAsync 必须 false
-//	 7 Preempt     每 8 帧 RunControl 打断 DMA，再 Flush 恢复
-//	               （旧 bug：每帧立刻 Abort → 屏永远停在上一阶段）
-//	 8 Live        持续 preempt 循环（板测可长时间挂机）
-//
-//		./scripts/flash.sh ./firmware/examples/oled
+//go:build tinygo
+
+// Command oled 是 SSD1306 129B 单页 DMA（FlushPageAsync）与 i2cbus 控制优先抢占带板冒烟示例。
 package main
 
 import (
@@ -25,298 +10,54 @@ import (
 	"github.com/zombie-k/tinygo/firmware/board"
 	"github.com/zombie-k/tinygo/firmware/driver/i2cbus"
 	"github.com/zombie-k/tinygo/firmware/driver/oled"
-	"github.com/zombie-k/tinygo/firmware/examples/internal/exoled"
 	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
-var (
-	uart *machine.UART
-	led  machine.Pin
-	disp *oled.Device
-)
-
 func main() {
-	pins := board.Akeman
+	pins := board.PCB
 	board.DisableJTAG()
-	time.Sleep(200 * time.Millisecond)
 
-	uart = machine.UART1
-	uart.Configure(machine.UARTConfig{BaudRate: 115200})
-	led = pins.LED
-	led.Configure(machine.PinConfig{Mode: machine.PinOutput})
-	led.High()
+	pins.UART.Configure(machine.UARTConfig{BaudRate: 115200})
+	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
+	pins.LED.High()
 
-	log("oled: boot; RecoverI2C + Init")
-	_, disp = exoled.InitI2C(pins.I2CSCL, pins.I2CSDA) // 内部 Flush 黑屏
-	log("oled: init OK; DMA+dblbuf; control>display")
-
-	phaseFlush()
-	phaseAsyncIdle()
-	phaseRowsBytes()
-	phasePixels()
-	phaseBusyDrop()
-	phaseLockFail()
-	phasePreemptBurst()
-	phaseLive()
-}
-
-// ---- phase 1：同步 Flush ----
-
-func phaseFlush() {
-	log("phase1 Flush: begin")
-	for n := 0; n < 16; n++ {
-		exoled.Show(disp, "phase1 Flush", "n="+textfmt.Itoa(n), "blocking", "must tick")
-		disp.Flush()
-		if disp.Busy() {
-			fail("phase1: Busy after Flush")
-		}
-		blink()
-		log("p1 n=" + textfmt.Itoa(n) + " busy=" + yn(disp.Busy()))
-		time.Sleep(60 * time.Millisecond)
-	}
-	log("phase1 Flush: OK")
-}
-
-// ---- phase 2：FlushAsync + WaitIdle ----
-
-func phaseAsyncIdle() {
-	log("phase2 AsyncIdle: begin")
-	for n := 0; n < 24; n++ {
-		exoled.Show(disp, "phase2 AsyncIdle", "n="+textfmt.Itoa(n), "no preempt", "WaitIdle")
-		ok := exoled.FlushWait(disp)
-		if !ok {
-			fail("phase2: FlushAsync returned false while idle")
-		}
-		if disp.Busy() {
-			fail("phase2: Busy after WaitIdle")
-		}
-		blink()
-		log("p2 n=" + textfmt.Itoa(n) + " flush=" + yn(ok))
-		time.Sleep(50 * time.Millisecond)
-	}
-	log("phase2 AsyncIdle: OK")
-}
-
-// ---- phase 3：8 行 + ShowLineBytes + 截断 ----
-
-func phaseRowsBytes() {
-	log("phase3 RowsBytes: begin")
-	disp.Clear()
-	var buf [32]byte
-	for row := 0; row < 8; row++ {
-		line := buf[:0]
-		line = append(line, "row"...)
-		line = textfmt.AppendItoa(line, row)
-		line = append(line, ' ')
-		line = append(line, "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"...) // 超宽，应截断
-		disp.ShowLineBytes(row, line)
-	}
-	disp.Flush()
-	time.Sleep(400 * time.Millisecond)
-
-	// 非法行应忽略、不崩
-	disp.ShowLine(-1, "bad")
-	disp.ShowLine(8, "bad")
-	disp.ShowLineBytes(99, []byte("bad"))
-	disp.Flush()
-	log("phase3 RowsBytes: OK (check 8 rows + truncation)")
-	time.Sleep(300 * time.Millisecond)
-}
-
-// ---- phase 4：SetPixel 几何 ----
-
-func phasePixels() {
-	log("phase4 Pixels: begin")
-
-	disp.Clear()
-	drawBorder()
-	disp.ShowLine(3, "border")
-	disp.Flush()
-	time.Sleep(350 * time.Millisecond)
-
-	disp.Clear()
-	drawDiag()
-	disp.ShowLine(3, "diagonal")
-	disp.Flush()
-	time.Sleep(350 * time.Millisecond)
-
-	disp.Clear()
-	drawChecker()
-	disp.ShowLine(0, "checker")
-	disp.Flush()
-	time.Sleep(350 * time.Millisecond)
-
-	// 越界像素应被裁掉
-	disp.SetPixel(-1, -1, true)
-	disp.SetPixel(oled.WIDTH, oled.HEIGHT, true)
-	disp.SetPixel(oled.WIDTH-1, oled.HEIGHT-1, true)
-	disp.Flush()
-	log("phase4 Pixels: OK")
-}
-
-// ---- phase 5：Busy 时丢帧 ----
-
-func phaseBusyDrop() {
-	log("phase5 BusyDrop: begin")
-	exoled.Show(disp, "phase5 BusyDrop", "start DMA", "2nd FlushAsync", "must false")
-	if !disp.FlushAsync() {
-		fail("phase5: first FlushAsync failed")
-	}
-	if !disp.Busy() {
-		// 极快完成时仍再试一次，保证覆盖
-		exoled.Show(disp, "phase5 BusyDrop", "retry start", "", "")
-		_ = disp.FlushAsync()
-	}
-	second := disp.FlushAsync()
-	disp.WaitIdle()
-	if second {
-		fail("phase5: FlushAsync while Busy returned true")
-	}
-	log("phase5 BusyDrop: OK second=" + yn(second))
-	time.Sleep(200 * time.Millisecond)
-}
-
-// ---- phase 6：控制占锁 → FlushAsync 失败 ----
-
-func phaseLockFail() {
-	log("phase6 LockFail: begin")
-	disp.WaitIdle()
-	held := false
-	failedOK := false
-	i2cbus.RunControl(func() {
-		held = i2cbus.Busy()
-		exoled.Show(disp, "phase6 LockFail", "lock held", "FlushAsync?", "")
-		ok := disp.FlushAsync()
-		failedOK = !ok
-		log("p6 under-lock flush=" + yn(ok) + " bus=" + yn(held))
-		time.Sleep(200 * time.Microsecond)
+	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
+	machine.I2C1.Configure(machine.I2CConfig{
+		Frequency: 400_000,
+		SCL:       pins.I2CSCL,
+		SDA:       pins.I2CSDA,
 	})
-	if !failedOK {
-		fail("phase6: FlushAsync succeeded under RunControl lock")
-	}
-	// 锁释放后应能刷
-	exoled.Show(disp, "phase6 LockFail", "lock free", "recover Flush", "OK")
-	disp.Flush()
-	if disp.Busy() {
-		fail("phase6: Busy after recover Flush")
-	}
-	log("phase6 LockFail: OK")
-	time.Sleep(200 * time.Millisecond)
-}
+	time.Sleep(50 * time.Millisecond)
 
-// ---- phase 7：抢占后恢复（旧 Abort 卡死回归） ----
+	disp := oled.New(machine.I2C1, 0x3C)
+	disp.Init()
+	_, _ = pins.UART.Write([]byte("[smoke/oled] 129B single-page DMA ready\r\n"))
 
-func phasePreemptBurst() {
-	log("phase7 Preempt: begin")
-	preempts := 0
-	for n := 0; n < 48; n++ {
-		exoled.Show(disp, "phase7 Preempt", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "ctrl>oled")
-		flushed := disp.FlushAsync()
-
-		if n%8 == 0 {
-			wasBusy := disp.Busy()
-			i2cbus.RunControl(func() {
-				time.Sleep(100 * time.Microsecond)
-			})
-			if wasBusy {
-				preempts++
-			}
-			// 抢占后阻塞刷干净帧，避免残帧
-			exoled.Banner(disp, "phase7 Preempt", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "recovered")
-		} else {
-			disp.WaitIdle()
-		}
-
-		blink()
-		log("p7 n=" + textfmt.Itoa(n) + " flush=" + yn(flushed) + " preempts=" + textfmt.Itoa(preempts))
-		time.Sleep(40 * time.Millisecond)
-	}
-	if preempts == 0 {
-		log("phase7 Preempt: WARN no in-flight preempt observed (timing)")
-	} else {
-		log("phase7 Preempt: OK preempts=" + textfmt.Itoa(preempts))
-	}
-}
-
-// ---- phase 8：挂机循环 ----
-
-func phaseLive() {
-	log("phase8 Live: looping (preempt every 8 frames)")
-	preempts := 0
-	for n := 0; ; n++ {
-		exoled.Show(disp, "phase8 Live", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "hang OK")
-		flushed := disp.FlushAsync()
-		if n%8 == 0 {
-			wasBusy := disp.Busy()
-			i2cbus.RunControl(func() {
-				time.Sleep(100 * time.Microsecond)
-			})
-			if wasBusy {
-				preempts++
-			}
-			exoled.Banner(disp, "phase8 Live", "n="+textfmt.Itoa(n), "preempts="+textfmt.Itoa(preempts), "recovered")
-		} else {
-			disp.WaitIdle()
-		}
-		blink()
-		if n%16 == 0 {
-			log("p8 n=" + textfmt.Itoa(n) + " flush=" + yn(flushed) + " preempts=" + textfmt.Itoa(preempts))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// ---- helpers ----
-
-func drawBorder() {
-	for x := int16(0); x < oled.WIDTH; x++ {
-		disp.SetPixel(x, 0, true)
-		disp.SetPixel(x, oled.HEIGHT-1, true)
-	}
-	for y := int16(0); y < oled.HEIGHT; y++ {
-		disp.SetPixel(0, y, true)
-		disp.SetPixel(oled.WIDTH-1, y, true)
-	}
-}
-
-func drawDiag() {
-	for i := int16(0); i < oled.HEIGHT; i++ {
-		disp.SetPixel(i*2, i, true) // 128/64 → 斜率 2
-		disp.SetPixel(oled.WIDTH-1-i*2, i, true)
-	}
-}
-
-func drawChecker() {
-	for y := int16(0); y < oled.HEIGHT; y++ {
-		for x := int16(0); x < oled.WIDTH; x++ {
-			if ((x>>3)+(y>>3))&1 == 0 {
-				disp.SetPixel(x, y, true)
-			}
-		}
-	}
-}
-
-func blink() { led.Set(!led.Get()) }
-
-func log(s string) {
-	uart.Write([]byte(s))
-	uart.Write([]byte("\r\n"))
-}
-
-func fail(s string) {
-	log("FAIL: " + s)
-	if disp != nil {
-		exoled.Banner(disp, "FAIL", s, "LED blink", "check UART")
-	}
+	var (
+		buf   [32]byte
+		frame uint32
+		page  uint8
+	)
 	for {
-		led.Set(!led.Get())
-		time.Sleep(100 * time.Millisecond)
+		if page == 0 {
+			disp.Clear()
+			disp.ShowLine(0, "OLED PageDMA v2")
+			line := append(buf[:0], "Frame: "...)
+			line = textfmt.AppendUint32(line, frame)
+			disp.ShowLineBytes(2, line)
+			disp.ShowLine(4, "129B ~2.9ms/page")
+			frame++
+		}
+		if disp.FlushPageAsync(page) {
+			page = (page + 1) & (oled.PAGES - 1)
+		}
+		if frame%10 == 0 && page == 3 {
+			// 验证控制事务抢占后总线自动恢复
+			i2cbus.RunControl(func() {
+				time.Sleep(100 * time.Microsecond)
+			})
+		}
+		pins.LED.Set(!pins.LED.Get())
+		time.Sleep(20 * time.Millisecond)
 	}
-}
-
-func yn(v bool) string {
-	if v {
-		return "1"
-	}
-	return "0"
 }

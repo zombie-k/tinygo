@@ -6,39 +6,85 @@ import (
 	"github.com/zombie-k/tinygo/vision/detect"
 )
 
-// ============================================================================
-// 几何误差、单目双估距、关键点尺度估距与姿态手势判定（纯无状态数学函数）
-// ============================================================================
-
 const (
-	// DefaultFaceIPDMM 是成年人双眼瞳距标称值（mm），供 YuNet / SCRFD 5 点人脸估距，
-	// 免疫帽檐、刘海、口罩导致的脸框高度畸变。
-	DefaultFaceIPDMM = 63.0
-
-	// DefaultShoulderWidthMM 是成年人 COCO 双肩关节点间距标称值（mm），供 YOLO26n-pose 17 点估距，
-	// 在近距半身裁切（BottomClipped）或坐姿场景下仍可稳定测距与近距刹车。
+	DefaultFaceIPDMM       = 63.0
 	DefaultShoulderWidthMM = 400.0
-
-	minKeypointConf = 0.40 // 关键点参与估距与手势判定的最低置信度
-	minFaceEyeIPDPx = 6.0  // 过小瞳距像素量化误差过大，回退框高估距
-	minShoulderPx   = 12.0 // 过小肩宽像素量化误差过大，回退框高估距
+	minKeypointConf        = 0.40
+	minFaceEyeIPDPx        = 6.0
+	minShoulderPx          = 12.0
 )
 
+// aimPoint 计算云台/转向瞄准点（原图像素坐标）：
+//   - 5 点人脸：优先瞄准双眼与鼻尖中心（免疫帽檐/下巴框偏移），以相对偏移映射到滤波框中心保留平滑性；
+//   - 17 点人体：优先瞄准上躯干（双肩中点，若双髋可见则取 70% 双肩 + 30% 双髋胸部中心），近距裁腿时不低头；
+//   - 无关键点：回退滤波框几何中心。
+func aimPoint(rawB, filteredB Box) (cx, cy float64) {
+	fx := filteredB.X + filteredB.W/2
+	fy := filteredB.Y + filteredB.H/2
+	rawCX := rawB.X + rawB.W/2
+	rawCY := rawB.Y + rawB.H/2
+
+	var kpX, kpY float64
+	hasAim := false
+
+	switch len(rawB.Keypoints) {
+	case 5:
+		re, le, nose := rawB.Keypoints[0], rawB.Keypoints[1], rawB.Keypoints[2]
+		reOK, leOK, noseOK := isValidKP(re, minKeypointConf), isValidKP(le, minKeypointConf), isValidKP(nose, minKeypointConf)
+		switch {
+		case reOK && leOK && noseOK:
+			kpX = 0.35*re.X + 0.35*le.X + 0.30*nose.X
+			kpY = 0.35*re.Y + 0.35*le.Y + 0.30*nose.Y
+			hasAim = true
+		case reOK && leOK:
+			kpX = 0.5 * (re.X + le.X)
+			kpY = 0.5 * (re.Y + le.Y)
+			hasAim = true
+		case noseOK:
+			kpX, kpY = nose.X, nose.Y
+			hasAim = true
+		}
+	case 17:
+		ls, rs := rawB.Keypoints[5], rawB.Keypoints[6]
+		if isValidKP(ls, minKeypointConf) && isValidKP(rs, minKeypointConf) {
+			shX, shY := 0.5*(ls.X+rs.X), 0.5*(ls.Y+rs.Y)
+			lh, rh := rawB.Keypoints[11], rawB.Keypoints[12]
+			if isValidKP(lh, minKeypointConf) && isValidKP(rh, minKeypointConf) {
+				hipX, hipY := 0.5*(lh.X+rh.X), 0.5*(lh.Y+rh.Y)
+				kpX = 0.70*shX + 0.30*hipX
+				kpY = 0.70*shY + 0.30*hipY
+			} else {
+				kpX, kpY = shX, shY
+			}
+			hasAim = true
+		}
+	}
+
+	if !hasAim {
+		return fx, fy
+	}
+	// 将关键点相对原始框中心的偏移叠加到平滑滤波框上并夹紧在滤波框内，兼顾精准瞄准与 One-Euro 防抖。
+	ax := clamp(fx+(kpX-rawCX), filteredB.X, filteredB.X+filteredB.W)
+	ay := clamp(fy+(kpY-rawCY), filteredB.Y, filteredB.Y+filteredB.H)
+	return ax, ay
+}
+
+func horizontalRawErrAt(p Params, cx float64) float64 {
+	return clamp((cx-p.FrameW/2)/(p.FrameW/2), -1, 1)
+}
+
+func verticalRawErrAt(p Params, cy float64) float64 {
+	return clamp((cy-p.FrameH/2)/(p.FrameH/2), -1, 1)
+}
+
 func horizontalRawErr(p Params, b Box) float64 {
-	cx := b.X + b.W/2
-	err := (cx - p.FrameW/2) / (p.FrameW / 2)
-	return clamp(err, -1, 1)
+	return horizontalRawErrAt(p, b.X+b.W/2)
 }
 
-// verticalRawErr 计算未经过死区的归一化垂直误差 [-1, 1]（人在画面中线下方为正）。
 func verticalRawErr(p Params, b Box) float64 {
-	cy := b.Y + b.H/2
-	verr := (cy - p.FrameH/2) / (p.FrameH / 2)
-	return clamp(verr, -1, 1)
+	return verticalRawErrAt(p, b.Y+b.H/2)
 }
 
-// throttleFromHeight 把框高比线性映射到 [0, MaxThrottle]（仅作 StopDistMM<=0 时的兼容回退）。
-// 框越高人越近：>= NearHeight 停，<= FarHeight 封顶，跟随不发倒车。
 func throttleFromHeight(p Params, h float64) int8 {
 	var throttle float64
 	switch {
@@ -51,22 +97,13 @@ func throttleFromHeight(p Params, h float64) int8 {
 		if span == 0 {
 			return 0
 		}
-		minMove := float64(p.MinMoveThrottle)
-		if minMove < 0 {
-			minMove = 0
-		}
-		if minMove > float64(p.MaxThrottle) {
-			minMove = float64(p.MaxThrottle)
-		}
+		minMove := clamp(float64(p.MinMoveThrottle), 0, float64(p.MaxThrottle))
 		frac := (p.NearHeight - h) / span
 		throttle = minMove + frac*(float64(p.MaxThrottle)-minMove)
 	}
 	return int8(clamp(math.Round(throttle), 0, float64(p.MaxThrottle)))
 }
 
-// throttleFromDistance 把物理估距（mm）线性映射到 [0, MaxThrottle]：
-//   - <= StopDistMM 停稳（0）；>= CruiseDistMM 封顶 MaxThrottle；
-//   - 中间区间从 MinMoveThrottle 起步线性增长，与镜头 VFOVDeg 解耦，彻底解决窄视角下 5.2m 停死。
 func throttleFromDistance(p Params, distMM float64) int8 {
 	if distMM <= 0 || math.IsNaN(distMM) || math.IsInf(distMM, 0) || p.MaxThrottle <= 0 {
 		return 0
@@ -81,20 +118,12 @@ func throttleFromDistance(p Params, distMM float64) int8 {
 	if span <= 0 {
 		return 0
 	}
-	minMove := float64(p.MinMoveThrottle)
-	if minMove < 0 {
-		minMove = 0
-	}
-	if minMove > float64(p.MaxThrottle) {
-		minMove = float64(p.MaxThrottle)
-	}
+	minMove := clamp(float64(p.MinMoveThrottle), 0, float64(p.MaxThrottle))
 	frac := (distMM - p.StopDistMM) / span
 	th := minMove + frac*(float64(p.MaxThrottle)-minMove)
 	return int8(clamp(math.Round(th), 0, float64(p.MaxThrottle)))
 }
 
-// widthProxyDistanceMM 利用无关键点行人框宽度与标称躯干宽（TorsoWidthMM）做针孔估距，
-// 用于近距半身上下裁切或坐姿（框高失真）场景。
 func widthProxyDistanceMM(p Params, boxW float64) (float64, bool) {
 	if boxW <= 1 || p.TorsoWidthMM <= 0 {
 		return 0, false
@@ -110,7 +139,6 @@ func widthProxyDistanceMM(p Params, boxW float64) (float64, bool) {
 	return d, true
 }
 
-// predictBox 根据上一目标框和 Alpha-Beta 速度估计外推 dt 秒后的预测框，用于低帧率横向运动 IoU 锁存。
 func predictBox(prev Box, vcx, vcy, vw, vh, dt, frameW, frameH float64) Box {
 	cx := prev.X + prev.W/2 + vcx*dt
 	cy := prev.Y + prev.H/2 + vcy*dt
@@ -125,7 +153,6 @@ func predictBox(prev Box, vcx, vcy, vw, vh, dt, frameW, frameH float64) Box {
 	return detect.ClipBox(Box{X: cx - w/2, Y: cy - h/2, W: w, H: h, Score: prev.Score}, frameW, frameH)
 }
 
-// focalLengthPx 根据画面高度与垂直视场角计算针孔等效焦距（像素）。
 func focalLengthPx(p Params) (float64, bool) {
 	if p.FrameH <= 1 || p.VFOVDeg <= 1 || p.VFOVDeg >= 179 {
 		return 0, false
@@ -137,8 +164,6 @@ func focalLengthPx(p Params) (float64, bool) {
 	return focal, true
 }
 
-// pitchDistanceMMWithCenterY 在舵机俯仰角基础上叠加框中心像素纵向残差角，
-// 消除 VertDeadzone（±2.3°）导致的远距三角估距误差。
 func pitchDistanceMMWithCenterY(p Params, pitch int, boxCenterY float64) (float64, bool) {
 	sign := p.PitchSign
 	if sign == 0 {
@@ -173,36 +198,23 @@ func boxDistanceMM(p Params, boxH float64) (float64, bool) {
 	return d, true
 }
 
-// keypointDistanceMM 利用 5 点人脸瞳距（YuNet/SCRFD）或 17 点人体双肩宽（YOLO26n-pose）做针孔估距，
-// 同时返回换算到与 PersonHeightMM 同量纲的等效框高占比 equivHRatio，供油门线性映射复用。
-// 当关键点缺失、置信度不足、严重侧脸/侧身透视缩短时返回 ok=false，由调用方平滑回退框高估距。
 func keypointDistanceMM(p Params, b Box) (distMM, equivHRatio float64, ok bool) {
 	focal, fok := focalLengthPx(p)
 	if !fok || p.PersonHeightMM <= 0 {
 		return 0, 0, false
 	}
-
 	switch len(b.Keypoints) {
 	case 5:
-		// 5 点人脸约定：[0]=右眼(画面左), [1]=左眼(画面右), [2]=鼻尖, [3]=右嘴角, [4]=左嘴角
 		re, le, nose := b.Keypoints[0], b.Keypoints[1], b.Keypoints[2]
 		if !isValidKP(re, minKeypointConf) || !isValidKP(le, minKeypointConf) {
 			return 0, 0, false
 		}
 		ipdPx := math.Hypot(le.X-re.X, le.Y-re.Y)
-		if ipdPx < minFaceEyeIPDPx {
+		if ipdPx < minFaceEyeIPDPx || (b.W > 0 && (ipdPx < 0.25*b.W || ipdPx > 0.85*b.W)) {
 			return 0, 0, false
 		}
-		// 过滤极端侧脸透视缩短或异常漂移点（正常正/微侧脸瞳距约占脸宽 25%~85%）
-		if b.W > 0 && (ipdPx < 0.25*b.W || ipdPx > 0.85*b.W) {
+		if isValidKP(nose, minKeypointConf) && math.Abs(nose.X-(re.X+le.X)/2) > 0.35*ipdPx {
 			return 0, 0, false
-		}
-		if isValidKP(nose, minKeypointConf) {
-			eyeMidX := (re.X + le.X) / 2
-			// 收紧侧脸拒绝阈值（约 >20-25° 偏转）：避免中等侧脸瞳距缩短导致估距偏远而过度逼近。
-			if math.Abs(nose.X-eyeMidX) > 0.35*ipdPx {
-				return 0, 0, false
-			}
 		}
 		d := DefaultFaceIPDMM * focal / ipdPx
 		equiv := (ipdPx * (p.PersonHeightMM / DefaultFaceIPDMM)) / p.FrameH
@@ -212,20 +224,12 @@ func keypointDistanceMM(p Params, b Box) (distMM, equivHRatio float64, ok bool) 
 		return d, equiv, true
 
 	case 17:
-		// COCO-17 人体约定：[5]=左肩, [6]=右肩
 		ls, rs := b.Keypoints[5], b.Keypoints[6]
 		if !isValidKP(ls, minKeypointConf) || !isValidKP(rs, minKeypointConf) {
 			return 0, 0, false
 		}
 		shPx := math.Hypot(ls.X-rs.X, ls.Y-rs.Y)
-		if shPx < minShoulderPx {
-			return 0, 0, false
-		}
-		// 过滤侧身站立导致的肩宽透视缩短（正常全身肩宽/身高约 0.235，45° 侧转约 0.166；半身裁切时该比值更大不受影响）
-		if b.H > 0 && shPx < 0.14*b.H {
-			return 0, 0, false
-		}
-		if b.W > 0 && shPx > 1.15*b.W {
+		if shPx < minShoulderPx || (b.H > 0 && shPx < 0.14*b.H) || (b.W > 0 && shPx > 1.15*b.W) {
 			return 0, 0, false
 		}
 		d := DefaultShoulderWidthMM * focal / shPx
@@ -234,16 +238,11 @@ func keypointDistanceMM(p Params, b Box) (distMM, equivHRatio float64, ok bool) 
 			return 0, 0, false
 		}
 		return d, equiv, true
-
 	default:
 		return 0, 0, false
 	}
 }
 
-// isHandRaised 判断 COCO-17 姿态目标是否做出“单手或双手举过头顶”暂停/恢复手势：
-//   - 头部垂直基准取鼻尖(0)/左眼(1)/右眼(2)中最高有效点（图像坐标系越靠上 Y 越小）；
-//   - 要求有效肩部低于头部至少 4px（确保人直立，防异常骨架误触）；
-//   - 左腕(9)或右腕(10)有效、严格高于头部基准，且若同侧肘部(7/8)有效则腕高于肘。
 func isHandRaised(b Box) bool {
 	if len(b.Keypoints) != 17 {
 		return false
@@ -252,16 +251,13 @@ func isHandRaised(b Box) bool {
 	hasHead := false
 	for _, idx := range [3]int{0, 1, 2} {
 		if kp := b.Keypoints[idx]; isValidKP(kp, minKeypointConf) {
-			if kp.Y < headY {
-				headY = kp.Y
-			}
+			headY = min(headY, kp.Y)
 			hasHead = true
 		}
 	}
 	if !hasHead {
 		return false
 	}
-
 	ls, rs := b.Keypoints[5], b.Keypoints[6]
 	lsOK, rsOK := isValidKP(ls, minKeypointConf), isValidKP(rs, minKeypointConf)
 	if !lsOK && !rsOK {
@@ -279,7 +275,6 @@ func isHandRaised(b Box) bool {
 	if shoulderY <= headY+4 {
 		return false
 	}
-
 	armRaised := func(wristIdx, elbowIdx int) bool {
 		w := b.Keypoints[wristIdx]
 		if !isValidKP(w, minKeypointConf) || w.Y >= headY {
@@ -300,34 +295,24 @@ func isValidKP(kp detect.Keypoint, minConf float64) bool {
 		kp.Conf >= minConf
 }
 
-// pickIndex 选择本拍跟随目标：先过滤低分/过矮框；若存在正在跟踪的上一目标框且有候选框
-// 与其原始位置或恒速预测位置 IoU >= 0.20，则优先锁定 IoU 最高的连续目标；否则按面积→水平居中→分数回退。
 func pickIndex(p Params, boxes []Box, prev, pred Box, hasPrev bool) (idx int, chosen Box, locked bool, ok bool) {
-	bestIdx := -1
-	var best Box
-	trackIdx := -1
-	var bestTrack Box
+	bestIdx, trackIdx := -1, -1
+	var best, bestTrack Box
 	bestIoU := 0.0
 	const minTrackIoU = 0.20
 
 	for i, b := range boxes {
-		if !isFiniteBox(b) || b.Score < p.MinScore || !(p.FrameH > 0) || b.W <= 0 || b.H <= 0 || b.H/p.FrameH < p.MinHeight {
+		if !detect.IsFiniteBox(b) || b.Score < p.MinScore || !(p.FrameH > 0) || b.W <= 0 || b.H <= 0 || b.H/p.FrameH < p.MinHeight {
 			continue
 		}
 		if hasPrev {
-			ov := detect.IoU(b, prev)
-			if ovPred := detect.IoU(b, pred); ovPred > ov {
-				ov = ovPred
-			}
+			ov := max(detect.IoU(b, prev), detect.IoU(b, pred))
 			if ov >= minTrackIoU && (ov > bestIoU || (ov == bestIoU && better(p, b, bestTrack))) {
-				bestIoU = ov
-				bestTrack = b
-				trackIdx = i
+				bestIoU, bestTrack, trackIdx = ov, b, i
 			}
 		}
 		if bestIdx < 0 || better(p, b, best) {
-			best = b
-			bestIdx = i
+			best, bestIdx = b, i
 		}
 	}
 	if trackIdx >= 0 {
@@ -339,8 +324,6 @@ func pickIndex(p Params, boxes []Box, prev, pred Box, hasPrev bool) (idx int, ch
 	return -1, Box{}, false, false
 }
 
-// better 判断候选框 a 是否比 b 更值得跟踪：
-// 综合面积、置信度平方与水平居中度打分，避免低分巨大背景/家具误检框碾压高分真人。
 func better(p Params, a, b Box) bool {
 	scoreOf := func(x Box) float64 {
 		horizPenalty := 0.0
@@ -354,14 +337,6 @@ func better(p Params, a, b Box) bool {
 		return ra > rb
 	}
 	return a.Score > b.Score
-}
-
-func isFiniteBox(b Box) bool {
-	return !math.IsNaN(b.X) && !math.IsInf(b.X, 0) &&
-		!math.IsNaN(b.Y) && !math.IsInf(b.Y, 0) &&
-		!math.IsNaN(b.W) && !math.IsInf(b.W, 0) &&
-		!math.IsNaN(b.H) && !math.IsInf(b.H, 0) &&
-		!math.IsNaN(b.Score) && !math.IsInf(b.Score, 0)
 }
 
 func clamp(v, lo, hi float64) float64 {

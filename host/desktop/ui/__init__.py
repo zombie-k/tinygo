@@ -1,1 +1,1 @@
-"""host/desktop/ui — Qt 桌面组件子包（按需导入 qt_compat，避免无 GUI 单测触发 Qt 导入）。"""
+"""host/desktop/ui — 桌面驾驶舱 UI 包（theme 与 gating 零 Qt 依赖，可无头全测）。"""

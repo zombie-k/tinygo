@@ -1,10 +1,4 @@
 // Package scrfd 实现 InsightFace SCRFD（如 buffalo_sc/det_500m.onnx）人脸 + 5 关键点检测插件。
-//
-// 纯 Go 文件零 OpenCV / 零 ORT 依赖，通过 init() 向 vision/detect 注册布局匹配器。
-// 关键特征：
-//   - 输入：[1, 3, H, W]（动态时默认绑定 320×320），左上角对齐零填充 Letterbox，RGB，(v-127.5)/128
-//   - 输出：9 个张量（stride 8/16/32 × score[1]/bbox[4]/kps[10]，同时兼容 2D [N,C] 与 3D [1,N,C]）
-//   - 每格 2 个同中心锚点，输出人脸框 + 5 关键点（右眼/左眼/鼻尖/右嘴角/左嘴角）
 package scrfd
 
 import (
@@ -17,22 +11,28 @@ import (
 	"github.com/zombie-k/tinygo/vision/detect"
 )
 
-// Kind 是 SCRFD 插件在 detect 注册表中的规范名称。
 const Kind detect.Kind = "scrfd"
 
 const (
-	DefaultInputSize      = 320 // 动态输入默认 320×320（树莓派 4B 高帧率首选）
+	DefaultInputSize      = 320
 	DefaultNumAnchors     = 2
 	DefaultDecodeMinScore = 0.50
 	DefaultNMSIoU         = 0.40
 
 	PixelMean   float32 = 127.5
 	PixelInvStd float32 = 1.0 / 128.0
-	PadValue    float32 = -127.5 / 128.0 // 对应 uint8 黑色补边 0 经 (0 - 127.5) / 128 归一化后的值
+	PadValue    float32 = -127.5 / 128.0
 )
 
-// Strides 是 SCRFD-500M 三个特征层步长。
 var Strides = [3]int{8, 16, 32}
+
+var Preprocess = detect.PreprocessSpec{
+	Mode:     detect.ResizeLetterboxTopLeft,
+	SwapRB:   true,
+	Mean:     PixelMean,
+	InvScale: PixelInvStd,
+	PadVal:   PadValue,
+}
 
 func init() {
 	detect.RegisterMatcher(detect.MatcherSpec{
@@ -45,14 +45,12 @@ func init() {
 	})
 }
 
-// OutputBinding 记录单个输出张量在 ONNX 输出表中的索引与原始秩（2D 或 3D）。
 type OutputBinding struct {
 	Index int
 	Name  string
 	Rank  int // 2 ([N, C]) 或 3 ([1, N, C])
 }
 
-// Layout 描述校验通过的 SCRFD 输入规格、锚点数及按 stride 8/16/32 排列的 9 个输出绑定。
 type Layout struct {
 	InputName  string
 	InputW     int
@@ -69,14 +67,8 @@ func ParseLayout(inputs, outputs []detect.TensorIO) (Layout, error) {
 		return Layout{}, fmt.Errorf("expected 1 input, got %d", len(inputs))
 	}
 	inShape := inputs[0].Shape
-	if len(inShape) != 4 {
+	if len(inShape) != 4 || (inShape[0] > 0 && inShape[0] != 1) || (inShape[1] > 0 && inShape[1] != 3) {
 		return Layout{}, fmt.Errorf("expected 4D input [1,3,H,W], got %v", inShape)
-	}
-	if inShape[0] > 0 && inShape[0] != 1 {
-		return Layout{}, fmt.Errorf("expected batch=1, got %d", inShape[0])
-	}
-	if inShape[1] > 0 && inShape[1] != 3 {
-		return Layout{}, fmt.Errorf("expected channels=3, got %d", inShape[1])
 	}
 	if len(outputs) != 9 {
 		return Layout{}, fmt.Errorf("expected 9 outputs (score/bbox/kps x 3 strides), got %d", len(outputs))
@@ -127,12 +119,10 @@ func ParseLayout(inputs, outputs []detect.TensorIO) (Layout, error) {
 	}
 
 	orderGroup := func(g []cand) ([3]OutputBinding, [3]int64) {
-		// 1. 优先按静态行数降序排列（N_8 > N_16 > N_32）
 		if g[0].n > 0 && g[1].n > 0 && g[2].n > 0 &&
 			g[0].n != g[1].n && g[1].n != g[2].n && g[0].n != g[2].n {
 			sort.Slice(g, func(i, j int) bool { return g[i].n > g[j].n })
 		} else {
-			// 2. 若带 _8/_16/_32 后缀则按后缀排序；否则保持 ONNX 原始输出顺序（InsightFace 默认 8→16→32）
 			var byStride [3]*cand
 			allTagged := true
 			for i := range g {
@@ -204,25 +194,16 @@ func parseOutShape(shape []int64) (rank int, n, c int64, ok bool) {
 	}
 }
 
-// FillInputBGR 将 BGR/BGRA 帧做左上角对齐等比缩放、转 RGB 并按 (v-127.5)/128 写入 NCHW 张量。
 func FillInputBGR(frame detect.RawFrame, dst []float32, inputW, inputH int) (detect.Letterbox, bool) {
-	return detect.FillLetterboxBGR(frame, dst, inputW, inputH, false, true, PixelMean, PixelInvStd, PadValue)
+	return detect.FillTensorBGR(frame, dst, inputW, inputH, Preprocess)
 }
 
-// FillInput 将标准库 image.Image 按相同规则写入 RGB NCHW 张量。
 func FillInput(img image.Image, dst []float32, inputW, inputH int) (detect.Letterbox, bool) {
-	return detect.FillLetterboxImage(img, dst, inputW, inputH, false, true, PixelMean, PixelInvStd, PadValue)
+	return detect.FillTensorImage(img, dst, inputW, inputH, Preprocess)
 }
 
 // Decode 将 3 个特征层（stride 8/16/32）的 9 个扁平输出解码为原图像素坐标下的带 5 关键点人脸框。
-func Decode(
-	scores [3][]float32,
-	bboxes [3][]float32,
-	kps [3][]float32,
-	numAnchors int,
-	lb detect.Letterbox,
-	frameW, frameH, minScore float64,
-) []detect.Box {
+func Decode(scores, bboxes, kps [3][]float32, numAnchors int, lb detect.Letterbox, frameW, frameH, minScore float64) []detect.Box {
 	if frameW <= 0 || frameH <= 0 || lb.DstW <= 0 || lb.DstH <= 0 || lb.ScaleX <= 0 || lb.ScaleY <= 0 {
 		return nil
 	}
@@ -235,8 +216,7 @@ func Decode(
 
 	var out []detect.Box
 	for si, stride := range Strides {
-		cols := lb.DstW / stride
-		rows := lb.DstH / stride
+		cols, rows := lb.DstW/stride, lb.DstH/stride
 		n := rows * cols * numAnchors
 		if len(scores[si]) < n || len(bboxes[si]) < 4*n || len(kps[si]) < 10*n {
 			continue
@@ -273,14 +253,8 @@ func Decode(
 							Conf: score,
 						}
 					}
-
 					box := detect.ClipBox(detect.Box{
-						X:         x1,
-						Y:         y1,
-						W:         x2 - x1,
-						H:         y2 - y1,
-						Score:     score,
-						Keypoints: landmarks,
+						X: x1, Y: y1, W: x2 - x1, H: y2 - y1, Score: score, Keypoints: landmarks,
 					}, frameW, frameH)
 					if box.W > 0 && box.H > 0 {
 						out = append(out, box)

@@ -12,8 +12,7 @@ import (
 	"gocv.io/x/gocv"
 )
 
-// RotateMat 将 OpenCV Mat 按顺时针 deg（0/90/180/270）旋转到预分配的 dst 并返回结果 Mat。
-// deg=0 时直接返回 src，不做拷贝；复用 dst 可避免热路径每帧分配 Mat。
+// RotateMat 按顺时针 deg（0/90/180/270）旋转 Mat 到预分配 dst；deg=0 零拷贝返回 src。
 func RotateMat(src gocv.Mat, dst *gocv.Mat, deg int) (gocv.Mat, error) {
 	norm, err := NormalizeRotateDeg(deg)
 	if err != nil {
@@ -35,7 +34,7 @@ func RotateMat(src gocv.Mat, dst *gocv.Mat, deg int) (gocv.Mat, error) {
 	return src, nil
 }
 
-// CopyMatIntoFrame 将 OpenCV Mat 的原始 BGR/BGRA 字节拷入复用的 detect.RawFrame，不分配新对象。
+// CopyMatIntoFrame 将 OpenCV Mat 的原始 BGR/BGRA 字节拷入复用的 detect.RawFrame。
 func CopyMatIntoFrame(m gocv.Mat, dst *detect.RawFrame) bool {
 	w, h, ch := m.Cols(), m.Rows(), m.Channels()
 	mt := m.Type()
@@ -44,7 +43,6 @@ func CopyMatIntoFrame(m gocv.Mat, dst *detect.RawFrame) bool {
 	}
 	src := m
 	if !m.IsContinuous() {
-		// 非连续/带行填充 ROI Mat 的 DataPtrUint8 仅返回紧凑元素数，先拷贝为连续 Mat 避免静默丢帧。
 		src = m.Clone()
 		defer src.Close()
 	}
@@ -52,11 +50,8 @@ func CopyMatIntoFrame(m gocv.Mat, dst *detect.RawFrame) bool {
 	if err != nil {
 		return false
 	}
-	srcStep := src.Step()
+	srcStep := max(src.Step(), w*ch)
 	rowBytes := w * ch
-	if srcStep < rowBytes {
-		srcStep = rowBytes
-	}
 	need := h * rowBytes
 	if cap(dst.Pix) < need {
 		dst.Pix = make([]byte, need)
@@ -72,17 +67,11 @@ func CopyMatIntoFrame(m gocv.Mat, dst *detect.RawFrame) bool {
 			copy(pix[y*rowBytes:(y+1)*rowBytes], data[y*srcStep:y*srcStep+rowBytes])
 		}
 	}
-	dst.W = w
-	dst.H = h
-	dst.Stride = rowBytes
-	dst.Ch = ch
-	dst.Pix = pix
+	dst.W, dst.H, dst.Stride, dst.Ch, dst.Pix = w, h, rowBytes, ch, pix
 	return true
 }
 
-// FrameToMat 将紧凑存储的 BGR/BGRA detect.RawFrame 拷贝为拥有独立底层内存的 gocv.Mat。
-// 返回的 Mat 不借用 raw.Pix（可安全跨越 FrameSlot 缓冲复用生命周期），由调用方负责 Close。
-func FrameToMat(raw detect.RawFrame) (gocv.Mat, error) {
+func rawFrameMatView(raw detect.RawFrame) (gocv.Mat, error) {
 	if raw.W <= 0 || raw.H <= 0 || (raw.Ch != 3 && raw.Ch != 4) {
 		return gocv.Mat{}, fmt.Errorf("capture: invalid frame geometry %dx%d ch=%d", raw.W, raw.H, raw.Ch)
 	}
@@ -98,8 +87,12 @@ func FrameToMat(raw detect.RawFrame) (gocv.Mat, error) {
 	if raw.Ch == 4 {
 		matType = gocv.MatTypeCV8UC4
 	}
-	// NewMatFromBytes 仅零拷贝借用 raw.Pix，立即 Clone 并释放临时头，保证返回 Mat 独立持有 C++ 内存。
-	view, err := gocv.NewMatFromBytes(raw.H, raw.W, matType, raw.Pix[:need])
+	return gocv.NewMatFromBytes(raw.H, raw.W, matType, raw.Pix[:need])
+}
+
+// FrameToMat 将紧凑 BGR/BGRA detect.RawFrame 拷贝为拥有独立内存的 gocv.Mat（供 preview 绘制与显示）。
+func FrameToMat(raw detect.RawFrame) (gocv.Mat, error) {
+	view, err := rawFrameMatView(raw)
 	if err != nil {
 		return gocv.Mat{}, err
 	}
@@ -108,43 +101,62 @@ func FrameToMat(raw detect.RawFrame) (gocv.Mat, error) {
 	return owned, nil
 }
 
-// CaptureLatestWithRotate 不停读摄像头，按顺时针 0/90/180/270° 旋转画面后写入无撕裂三缓冲 FrameSlot，
-// 用于摄像头正装（0°）、倒装（180°）或侧装场景，在进入推理前先将画面转正。
+// EncodeRawFrameJPEG 直接借用 raw.Pix 视图进行 JPEG 压缩，彻底消除热路径 921KB Mat.Clone() 拷贝。
+// 调用期间 raw.Pix 必须保持不变（edge/agent 已在双缓冲工作帧上独占 raw.Pix）。
+func EncodeRawFrameJPEG(raw detect.RawFrame, quality int) ([]byte, error) {
+	if quality <= 0 || quality > 100 {
+		quality = 70
+	}
+	view, err := rawFrameMatView(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer view.Close()
+	buf, err := gocv.IMEncodeWithParams(gocv.JPEGFileExt, view, []int{gocv.IMWriteJpegQuality, quality})
+	if err != nil {
+		return nil, err
+	}
+	defer buf.Close()
+	rawBytes := buf.GetBytes()
+	out := make([]byte, len(rawBytes))
+	copy(out, rawBytes)
+	return out, nil
+}
+
+// CaptureLatestWithRotate 持续采图、按 0/90/180/270° 旋转并发布到三缓冲 FrameSlot。
 func CaptureLatestWithRotate(ctx context.Context, camera string, rotateDeg int, dst *FrameSlot) error {
 	normDeg, err := NormalizeRotateDeg(rotateDeg)
 	if err != nil {
 		return err
 	}
-	var src interface{} = camera
+	var src any = camera
 	if n, err := strconv.Atoi(camera); err == nil {
 		src = n
 	}
-	cap, err := gocv.OpenVideoCapture(src)
+	vc, err := gocv.OpenVideoCapture(src)
 	if err != nil {
 		return err
 	}
-	defer cap.Close()
+	defer vc.Close()
 	if _, isCamIdx := src.(int); isCamIdx {
-		// 优先请求 MJPG 640x480@30fps 以降低 USB 带宽占用与室内暗光运动模糊；驱动不支持时静默回退默认。
-		cap.Set(gocv.VideoCaptureFOURCC, cap.ToCodec("MJPG"))
-		cap.Set(gocv.VideoCaptureFrameWidth, 640)
-		cap.Set(gocv.VideoCaptureFrameHeight, 480)
-		cap.Set(gocv.VideoCaptureFPS, 30)
+		vc.Set(gocv.VideoCaptureFOURCC, vc.ToCodec("MJPG"))
+		vc.Set(gocv.VideoCaptureFrameWidth, 640)
+		vc.Set(gocv.VideoCaptureFrameHeight, 480)
+		vc.Set(gocv.VideoCaptureFPS, 30)
 	}
-	// 尽量压缩 V4L2/驱动内部帧队列到 1 帧，配合三缓冲 FrameSlot 降低闭环视觉延迟。
-	cap.Set(gocv.VideoCaptureBufferSize, 1)
+	vc.Set(gocv.VideoCaptureBufferSize, 1)
 
 	frame := gocv.NewMat()
 	defer frame.Close()
 	rotated := gocv.NewMat()
 	defer rotated.Close()
 
-	const maxConsecutiveReadFails = 50
+	const maxConsecFails = 50
 	consecFails := 0
 	for ctx.Err() == nil {
-		if !cap.Read(&frame) || frame.Empty() {
+		if !vc.Read(&frame) || frame.Empty() {
 			consecFails++
-			if consecFails >= maxConsecutiveReadFails {
+			if consecFails >= maxConsecFails {
 				return fmt.Errorf("capture: camera %q read failed %d consecutive times", camera, consecFails)
 			}
 			select {
@@ -159,11 +171,9 @@ func CaptureLatestWithRotate(ctx context.Context, camera string, rotateDeg int, 
 		if err != nil {
 			return err
 		}
-		wb := dst.WriteBuffer()
-		if !CopyMatIntoFrame(out, wb) {
-			continue
+		if CopyMatIntoFrame(out, dst.WriteBuffer()) {
+			dst.Publish()
 		}
-		dst.Publish()
 	}
 	return ctx.Err()
 }

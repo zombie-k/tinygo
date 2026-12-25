@@ -5,7 +5,6 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// handleAngle 处理 1B 角度（0..180°）类舵机命令。
 func (b *Batch) handleAngle(f *protocol.Frame, supported bool, kind ActionKind) {
 	if !b.requireAction(f, 1, supported) {
 		return
@@ -19,7 +18,6 @@ func (b *Batch) handleAngle(f *protocol.Frame, supported bool, kind ActionKind) 
 	b.reply(f, protocol.RESULT_OK)
 }
 
-// handlePulse 处理 2B 大端微秒脉宽类舵机命令，夹紧到 [minUs, maxUs]（µs）。
 func (b *Batch) handlePulse(f *protocol.Frame, supported bool, minUs, maxUs uint16, kind ActionKind) {
 	if !b.requireAction(f, 2, supported) {
 		return
@@ -34,25 +32,26 @@ func (b *Batch) handlePulse(f *protocol.Frame, supported bool, minUs, maxUs uint
 	b.reply(f, protocol.RESULT_OK)
 }
 
-// steering 处理 DEV_STEERING 命令：
-//   - CMD_STEERING_ANGLE / CMD_STEERING_PULSE / CMD_STEERING_CENTER 严格对应 ch0 前轮转向舵机（仅 CAP_STEER_SERVO）；
-//   - CMD_STEERING_GIMBAL 严格对应 ch2/ch3 二维云台（仅 CAP_GIMBAL），确保双能力共存时语义严格分离。
-func (h *Handler) steering(b *Batch, f *protocol.Frame, cfg control.Config) {
-	hasSteer := cfg.Caps&control.CAP_STEER_SERVO != 0
+func (h *Handler) steering(b *Batch, f *protocol.Frame, cfg *control.Config, caps control.Caps) {
+	hasSteer := caps&control.CAP_STEER_SERVO != 0
 	switch f.Cmd {
-	case protocol.CMD_STEERING_ANGLE:
+	case protocol.CMD_STEERING_SET_ANGLE:
 		b.handleAngle(f, hasSteer, ACTION_STEERING_ANGLE)
-	case protocol.CMD_STEERING_PULSE:
+	case protocol.CMD_STEERING_SET_PULSE:
+		if !hasSteer {
+			b.requireAction(f, 2, false)
+			return
+		}
 		minUs, maxUs := cfg.SteerServo.Bounds()
-		b.handlePulse(f, hasSteer, minUs, maxUs, ACTION_STEERING_PULSE)
+		b.handlePulse(f, true, minUs, maxUs, ACTION_STEERING_PULSE)
 	case protocol.CMD_STEERING_CENTER:
 		if !b.requireAction(f, 0, hasSteer) {
 			return
 		}
 		b.addAction(Action{Kind: ACTION_STEERING_CENTER})
 		b.reply(f, protocol.RESULT_OK)
-	case protocol.CMD_STEERING_GIMBAL:
-		if !b.requireAction(f, 2, cfg.Caps&control.CAP_GIMBAL != 0) {
+	case protocol.CMD_STEERING_SET_GIMBAL:
+		if !b.requireAction(f, 2, caps&control.CAP_GIMBAL != 0) {
 			return
 		}
 		pitch, yaw := f.Payload[0], f.Payload[1]
@@ -67,30 +66,27 @@ func (h *Handler) steering(b *Batch, f *protocol.Frame, cfg control.Config) {
 	}
 }
 
-// sonar 处理 DEV_SONAR 命令。
-func (h *Handler) sonar(b *Batch, f *protocol.Frame, cfg control.Config) {
-	hasSonar := cfg.Caps&control.CAP_SONAR_SERVO != 0
+func (h *Handler) sonar(b *Batch, f *protocol.Frame, cfg *control.Config, caps control.Caps) {
+	hasSonar := caps&control.CAP_SONAR_SERVO != 0
 	switch f.Cmd {
-	case protocol.CMD_SONAR_READ:
-		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_SONAR_SET_SERVO:
 		b.handleAngle(f, hasSonar, ACTION_SONAR_ANGLE)
 	case protocol.CMD_SONAR_SET_PULSE:
-		// 声呐扫描舵机按 cfg.SonarServo 端点夹紧（零值自动归一化为 500..2500µs）。
+		if !hasSonar {
+			b.requireAction(f, 2, false)
+			return
+		}
 		minUs, maxUs := cfg.SonarServo.Bounds()
-		b.handlePulse(f, hasSonar, minUs, maxUs, ACTION_SONAR_PULSE)
+		b.handlePulse(f, true, minUs, maxUs, ACTION_SONAR_PULSE)
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}
 }
 
-// imu 处理 DEV_IMU 命令。
-func (h *Handler) imu(b *Batch, f *protocol.Frame, cfg control.Config) {
+func (h *Handler) imu(b *Batch, f *protocol.Frame, caps control.Caps) {
 	switch f.Cmd {
-	case protocol.CMD_IMU_READ_YAW:
-		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_IMU_RESET_YAW:
-		if !b.requireAction(f, 0, cfg.Caps&control.CAP_IMU != 0) {
+		if !b.requireAction(f, 0, caps&control.CAP_IMU != 0) {
 			return
 		}
 		b.addAction(Action{Kind: ACTION_RESET_YAW})

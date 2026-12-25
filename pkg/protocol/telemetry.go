@@ -1,127 +1,145 @@
-// 本文件定义 System.Telemetry 事件的 24 字节定长载荷（TYPE_EVT / DEV_SYSTEM /
-// CMD_EVT_TELEMETRY）。前 16 字节与 v1 布局完全一致，后 8 字节补充故障原因、
-// 速度档、扩展标志、实际左右轮 PWM 及俯仰/水平/声呐舵机当前角度。
-// 多字节字段一律大端序，有符号字段用补码表示。编解码均为纯函数、零堆分配。
+// 本文件定义 Protocol v2 的 24 字节紧凑遥测载荷（TYPE_EVT / DEV_SYSTEM / CMD_EVT_TELEMETRY）。
+// 布局设计要点：
+//   - 将 IR(2b) + Line(5b) 打包进单字节 SensorBits；
+//   - 独立 SteerDeg 与 GimbalPitchDeg，确保阿克曼前轮转角与二维云台俯仰角并行可观测；
+//   - 内置固件单调时间戳 UptimeMs16（供 Auto-Tune 消除无线链路抖动）与 OdomDelta（平均里程脉冲增量）；
+//   - 在 Flags2 嵌入 ManeuverState 与 Mailbox 溢出告警位。
 //
-// 安全与兼容边界：
-//   - 距离 0xFFFF 表示本次超声读数无效；
-//   - 舵机角度 0xFF（ANGLE_INVALID）表示该车型无此舵机或尚未就绪；
-//   - DecodeTelemetry 同时兼容旧固件 16 字节（TELEMETRY_V1_LEN）与新固件 24 字节
-//     （TELEMETRY_LEN），确保新上位机无缝读取未重刷的旧固件。
+// 多字节字段统一大端序，有符号量使用补码表示；编解码均为纯函数、零堆分配。
 package protocol
 
-const (
-	// TELEMETRY_V1_LEN 是旧版基础遥测长度（16 字节，保留向后兼容解码）。
-	TELEMETRY_V1_LEN = 16
-	// TELEMETRY_LEN 是当前完整遥测载荷长度（24 字节，仍低于 MAX_PAYLOAD=32）。
-	TELEMETRY_LEN = 24
-
-	// ANGLE_INVALID 表示无此舵机轴或角度未知。
-	ANGLE_INVALID uint8 = 0xFF
-)
-
-// Telemetry 是 System.Telemetry 事件承载的 STM32 全局遥测快照（同时也是 pkg/relay JSON Meta 的唯一真相源）。
+// Telemetry 是 STM32 周期上报的 24 字节全局遥测快照（Protocol v2 唯一真相源）。
 //
-// 字段布局（总计 24 字节，大端序）：
+// 字节布局（大端序，总计 24 字节 = TELEMETRY_LEN）：
 //
-//	偏移   类型  字段
-//	0      u8    Mode（0 RC / 1 AutoLine / 2 AutoAvoid / 3 Offboard）
-//	1      u8    Flags（bit0 armed, bit1 PS2, bit2 avoid, bit3 obstacle, bit4 IMU, bit5 line, bit6 link, bit7 failsafe）
-//	2      i8    Throttle（期望油门 -100..100）
-//	3      i8    Turn（期望转向 -100..100）
-//	4-5    u16   DistanceMM（超声距离 mm，0xFFFF 无效）
-//	6-7    u16   IRMask（bit0 左红外，bit1 右红外）
-//	8-9    u16   LineMask（低 5 位循迹阵列）
-//	10-11  i16   YawCenti（IMU 偏航 0.01°）
-//	12-13  i16   EncL（左编码器速度 counts/s）
-//	14-15  i16   EncR（右编码器速度 counts/s）
-//	--- 以下 8 字节为扩展段（v1 16B 帧解码时自动填安全默认值） ---
-//	16     u8    FailsafeReason（与 control.FailsafeReason 编号一致）
-//	17     u8    Level（当前速度档 0..90）
-//	18     u8    Flags2（FLAG2_* 位定义）
-//	19     i8    PWML（实际输出到 TB6612 左轮占空比 -100..100）
-//	20     i8    PWMR（实际输出到 TB6612 右轮占空比 -100..100）
-//	21     u8    PitchDeg（俯仰/转向舵机当前角 0..180°，0xFF 无）
-//	22     u8    YawDeg（水平云台当前角 0..180°，0xFF 无）
-//	23     u8    SonarDeg（声呐扫描舵机当前角 0..180°，0xFF 无）
+//	偏移    类型   字段             单位 / 语义
+//	0       u8     Mode             0=RC, 1=AUTO_LINE, 2=AUTO_AVOID, 3=OFFBOARD
+//	1       u8     Flags            b0:ARMED b1:PS2_OK b2:AVOIDING b3:OBSTACLE b4:IMU_OK b5:LINE_ACTIVE b6:CLOSED_LOOP b7:FAILSAFE
+//	2       u8     Flags2           b0:STEER_ACKERMANN b1:MAILBOX_OVF b2..3:MANEUVER_STATE(0..3)
+//	3       u8     FailsafeReason   0=NONE, 1=DISARMED, 2=PS2_LOST, 3=LINK_LOST, 4=MODE_CHANGE, 5=STALL
+//	4       i8     Throttle         -100..+100 %（实际下发油门，含避障/机动）
+//	5       i8     Turn             -100..+100 %（实际下发转向）
+//	6..7    u16    DistanceMM       超声滤波距离 mm（0 = DISTANCE_INVALID）
+//	8       u8     SensorBits       b0:IR_L, b1:IR_R, b2..6:LINE_1..5
+//	9       u8     Level            当前速度档 0..90 %
+//	10..11  i16    YawCentiDeg      IMU 偏航角 0.01°（CCW 为正）
+//	12..13  i16    SpeedL           左轮速度 counts/s
+//	14..15  i16    SpeedR           右轮速度 counts/s
+//	16      u8     SteerDeg         前轮转向舵机角 0..180°（0xFF = ANGLE_INVALID）
+//	17      u8     SonarDeg         声呐扫描舵机角 0..180°（0xFF = ANGLE_INVALID）
+//	18      u8     GimbalYawDeg     云台水平角 0..180°（0xFF = ANGLE_INVALID）
+//	19      u8     GimbalPitchDeg   云台俯仰角 0..180°（0xFF = ANGLE_INVALID）
+//	20..21  u16    UptimeMs16       固件本地单调毫秒时钟低 16 位（0..65535 ms 回绕）
+//	22..23  i16    OdomDelta        自上次遥测以来左右轮平均编码器脉冲增量
 type Telemetry struct {
 	Mode           Mode           `json:"mode"`
 	Flags          uint8          `json:"flags"`
+	Flags2         uint8          `json:"flags2"`
+	FailsafeReason FailsafeReason `json:"failsafe_reason"`
 	Throttle       int8           `json:"throttle"`
 	Turn           int8           `json:"turn"`
 	DistanceMM     uint16         `json:"distance_mm"`
-	IRMask         uint16         `json:"ir_mask"`
-	LineMask       uint16         `json:"line_mask"`
-	YawCenti       int16          `json:"yaw_cdeg"`
-	EncL           int16          `json:"enc_l"`
-	EncR           int16          `json:"enc_r"`
-	FailsafeReason FailsafeReason `json:"failsafe_reason"`
+	SensorBits     uint8          `json:"sensor_bits"`
 	Level          uint8          `json:"level"`
-	Flags2         uint8          `json:"flags2"`
-	PWML           int8           `json:"pwm_l"`
-	PWMR           int8           `json:"pwm_r"`
-	PitchDeg       uint8          `json:"pitch_deg"`
-	YawDeg         uint8          `json:"gimbal_yaw_deg"`
+	YawCentiDeg    int16          `json:"yaw_cdeg"`
+	SpeedL         int16          `json:"speed_l"`
+	SpeedR         int16          `json:"speed_r"`
+	SteerDeg       uint8          `json:"steer_deg"`
 	SonarDeg       uint8          `json:"sonar_deg"`
+	GimbalYawDeg   uint8          `json:"gimbal_yaw_deg"`
+	GimbalPitchDeg uint8          `json:"gimbal_pitch_deg"`
+	UptimeMs16     uint16         `json:"uptime_ms16"`
+	OdomDelta      int16          `json:"odom_delta"`
 }
 
-// EncodeTelemetry 将 t 序列化为序号 seq 的 24 字节 TYPE_EVT System.Telemetry 帧，零堆分配。
+// PackSensorBits 将左右红外掩码（低 2 位）与 5 路循迹掩码（低 5 位）打包为单字节 SensorBits。
+func PackSensorBits(irMask, lineMask uint8) uint8 {
+	return (irMask & (SENSOR_IR_LEFT | SENSOR_IR_RIGHT)) | ((lineMask & 0x1F) << SENSOR_LINE_SHIFT)
+}
+
+// PackFlags2 打包 Flags2 扩展标志字节（阿克曼标志、邮箱溢出告警、机动状态）。
+func PackFlags2(ackermann, mailboxOvf bool, ms ManeuverState) uint8 {
+	var f uint8
+	if ackermann {
+		f |= FLAG2_STEER_ACKERMANN
+	}
+	if mailboxOvf {
+		f |= FLAG2_MAILBOX_OVF
+	}
+	f |= (uint8(ms) << FLAG2_MANEUVER_SHIFT) & FLAG2_MANEUVER_MASK
+	return f
+}
+
+// IRMask 提取左右前向红外障碍掩码（bit0=左红外，bit1=右红外）。
+func (t Telemetry) IRMask() uint8 {
+	return t.SensorBits & (SENSOR_IR_LEFT | SENSOR_IR_RIGHT)
+}
+
+// LineMask 提取 5 路红外循迹阵列掩码（低 5 位 bit0..4）。
+func (t Telemetry) LineMask() uint8 {
+	return (t.SensorBits & SENSOR_LINE_MASK) >> SENSOR_LINE_SHIFT
+}
+
+// ManeuverState 提取当前闭环机动原语状态（IDLE / RUNNING / DONE / ABORTED）。
+func (t Telemetry) ManeuverState() ManeuverState {
+	return ManeuverState((t.Flags2 & FLAG2_MANEUVER_MASK) >> FLAG2_MANEUVER_SHIFT)
+}
+
+// OffboardHealthy 在遥测处于可驾驶的 Offboard 状态（MODE_OFFBOARD + ARMED 且无 FAILSAFE）时返回真。
+func (t Telemetry) OffboardHealthy() bool {
+	return t.Mode == MODE_OFFBOARD &&
+		t.Flags&FLAG_ARMED != 0 &&
+		t.Flags&FLAG_FAILSAFE == 0
+}
+
+// EncodeTelemetry 将 t 序列化为序号 seq 的 24 字节 Protocol v2 遥测事件帧（零堆分配）。
 func EncodeTelemetry(t Telemetry, seq uint8) Frame {
 	var p [TELEMETRY_LEN]byte
 	p[0] = byte(t.Mode)
 	p[1] = t.Flags
-	p[2] = byte(t.Throttle)
-	p[3] = byte(t.Turn)
-	putBEU16(p[4:], t.DistanceMM)
-	putBEU16(p[6:], t.IRMask)
-	putBEU16(p[8:], t.LineMask)
-	putBE16(p[10:], t.YawCenti)
-	putBE16(p[12:], t.EncL)
-	putBE16(p[14:], t.EncR)
-	p[16] = byte(t.FailsafeReason)
-	p[17] = t.Level
-	p[18] = t.Flags2
-	p[19] = byte(t.PWML)
-	p[20] = byte(t.PWMR)
-	p[21] = t.PitchDeg
-	p[22] = t.YawDeg
-	p[23] = t.SonarDeg
+	p[2] = t.Flags2
+	p[3] = byte(t.FailsafeReason)
+	p[4] = byte(t.Throttle)
+	p[5] = byte(t.Turn)
+	putBEU16(p[6:], t.DistanceMM)
+	p[8] = t.SensorBits
+	p[9] = t.Level
+	putBE16(p[10:], t.YawCentiDeg)
+	putBE16(p[12:], t.SpeedL)
+	putBE16(p[14:], t.SpeedR)
+	p[16] = t.SteerDeg
+	p[17] = t.SonarDeg
+	p[18] = t.GimbalYawDeg
+	p[19] = t.GimbalPitchDeg
+	putBEU16(p[20:], t.UptimeMs16)
+	putBE16(p[22:], t.OdomDelta)
 	return NewFrame(TYPE_EVT, DEV_SYSTEM, CMD_EVT_TELEMETRY, seq, p[:])
 }
 
-// DecodeTelemetry 解析遥测帧，兼容旧版 16 字节与当前 24 字节。
+// DecodeTelemetry 严格解析 24 字节 Protocol v2 遥测事件帧（不接受非 24B 载荷）。
 func DecodeTelemetry(f Frame) (Telemetry, bool) {
-	if f.Type != TYPE_EVT || f.Dev != DEV_SYSTEM || f.Cmd != CMD_EVT_TELEMETRY {
+	if f.Type != TYPE_EVT || f.Dev != DEV_SYSTEM || f.Cmd != CMD_EVT_TELEMETRY || f.Len != TELEMETRY_LEN {
 		return Telemetry{}, false
 	}
-	if f.Len != TELEMETRY_V1_LEN && f.Len != TELEMETRY_LEN {
-		return Telemetry{}, false
-	}
-	p := f.Payload[:f.Len]
-	t := Telemetry{
-		Mode:       Mode(p[0]),
-		Flags:      p[1],
-		Throttle:   int8(p[2]),
-		Turn:       int8(p[3]),
-		DistanceMM: uint16(p[4])<<8 | uint16(p[5]),
-		IRMask:     uint16(p[6])<<8 | uint16(p[7]),
-		LineMask:   uint16(p[8])<<8 | uint16(p[9]),
-		YawCenti:   int16(uint16(p[10])<<8 | uint16(p[11])),
-		EncL:       int16(uint16(p[12])<<8 | uint16(p[13])),
-		EncR:       int16(uint16(p[14])<<8 | uint16(p[15])),
-		PitchDeg:   ANGLE_INVALID,
-		YawDeg:     ANGLE_INVALID,
-		SonarDeg:   ANGLE_INVALID,
-	}
-	if f.Len == TELEMETRY_LEN {
-		t.FailsafeReason = FailsafeReason(p[16])
-		t.Level = p[17]
-		t.Flags2 = p[18]
-		t.PWML = int8(p[19])
-		t.PWMR = int8(p[20])
-		t.PitchDeg = p[21]
-		t.YawDeg = p[22]
-		t.SonarDeg = p[23]
-	}
-	return t, true
+	p := f.Payload[:TELEMETRY_LEN]
+	return Telemetry{
+		Mode:           Mode(p[0]),
+		Flags:          p[1],
+		Flags2:         p[2],
+		FailsafeReason: FailsafeReason(p[3]),
+		Throttle:       int8(p[4]),
+		Turn:           int8(p[5]),
+		DistanceMM:     getBEU16(p[6:]),
+		SensorBits:     p[8],
+		Level:          p[9],
+		YawCentiDeg:    getBE16(p[10:]),
+		SpeedL:         getBE16(p[12:]),
+		SpeedR:         getBE16(p[14:]),
+		SteerDeg:       p[16],
+		SonarDeg:       p[17],
+		GimbalYawDeg:   p[18],
+		GimbalPitchDeg: p[19],
+		UptimeMs16:     getBEU16(p[20:]),
+		OdomDelta:      getBE16(p[22:]),
+	}, true
 }

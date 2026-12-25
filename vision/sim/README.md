@@ -1,51 +1,49 @@
-# 3D 行人跟随闭环仿真器（Python 版 & 浏览器 HTML 版）
+# `vision/sim/` — 行人跟随 3D 物理闭环仿真器
 
-本目录提供两套 3D 闭环仿真器：Python 版 `sim_core.py` 已删除手写控制律副本，直接通过 NDJSON 桥接调用 Go 生产控制律 `vision/follow/cmd/simstep`（单一真相源），默认参数与 `vision/follow/params.go` 对齐（`VFOV = 33.1°`、`Pitch = [15°, 175°]`、`PitchMaxDegPerSec = 60°/s`），复现 `firmware/control/link.go` 350mm 超声急停与 `ArcadeMix`，并支持与 Ubuntu PC 实景检测程序 `vision/follow/cmd/preview -ws :8765` 实时联动：
+## 1. 职责边界
 
-| 文件 | 运行方式 | 特点 |
-|------|----------|------|
-| `sim3d.py` + `sim_core.py` | `python3 vision/sim/sim3d.py` | **推荐阅读与二次开发**：纯 Python + `matplotlib`/`numpy`，代码清晰，支持 SSE 实时桥接与单元测试 |
-| `sim3d.html` | 浏览器直接打开或由 `-ws` 托管 | 零依赖单文件离线运行，支持 WebSocket 实时桥接 |
-| `test_sim.py` | `python3 -m unittest discover -s vision/sim` | 仿真控制律、门控、针孔投影与实时桥接反投影单元测试 |
+- **负责**：在无真车硬件条件下对视觉跟随控制律进行 3D 几何投影与运动学闭环验证，支持二维云台（Yaw/Pitch）、阿克曼/差速底盘动力学、C1 声呐/红外传感器模拟，并可接入真实 Go `vision/follow/cmd/simstep` 子进程进行单源硬件在环验证。
+- **不负责**：真实摄像头采图或 ONNX 神经网络推理（归 [vision/capture](../capture/README.md) 与 [vision/detect](../detect/README.md)）。
 
-## 1. 启动 Python 版 3D 仿真（推荐）
+## 2. 目录与文件图谱
 
-依赖：`python3`、`numpy`、`matplotlib`（Ubuntu 下 `sudo apt install python3-numpy python3-matplotlib` 或 `pip install numpy matplotlib`）。
+| 文件 | 职责说明 |
+| :--- | :--- |
+| `sim_core.py` | 纯 Python 零 GUI 依赖 3D 物理仿真核心：`SimWorld`、`PinholeCamera`、`Person`、`ackermann_mix`/`arcade_mix`、`sonar_forward_gate` 与 `GoSimstepTracker` 桥接 |
+| `sim3d.py` | 交互式 3D 可视化前端入口（启动本地可视化沙盘验证 2D 云台、C1 避障与底盘轨迹） |
+| `test_sim.py` | 仿真核心单元测试（默认 75° Pitch、阿克曼内轮几何比、C1 前向声呐融合、云台投影与轨迹收敛，7 个用例） |
 
-```bash
-# 默认绕圈场景
-python3 vision/sim/sim3d.py
+## 3. 核心物理模型对齐表
 
-# 指定场景：circle / zigzag / approach / cross / manual
-python3 vision/sim/sim3d.py --scenario cross
+| 模型项 | `sim_core.py` 实现 | 对应实车真相源 |
+| :--- | :--- | :--- |
+| 云台 Pitch 水平中位 | `75°` | `firmware/app/akeman/config.go` & `vision/follow/params.go` |
+| 阿克曼内轮几何比 | `inner = t * (1 - 0.45 * |u|)`（`throttle=0` 切差速原地转） | `firmware/control/kinematics.go` |
+| C1 前向传感器融合 | 模拟前向声呐距离/舵机角与 IR 左右遮挡喂入 `SensorFeedback` | `vision/follow/safety.go` |
+| 控制律步进 | 支持纯 Python 近似与真实 Go `cmd/simstep` 子进程驱动 | `vision/follow/tracker.go` |
 
-# 无界面渲染单帧截图（适合 SSH 或自动化回归）
-python3 vision/sim/sim3d.py --scenario approach --steps 45 --save-preview /tmp/sim3d.png
+## 4. 物理在环仿真闭环流
+
+```mermaid
+flowchart LR
+  World["SimWorld (车体位姿 + 2D 云台 + 行人 + 障碍物)"] --> Cam["PinholeCamera 投影 -> Box"]
+  World --> Sens["sonar_forward_gate -> SensorFeedback"]
+  Cam --> Step["Go cmd/simstep (或内置 Tracker)"]
+  Sens --> Step
+  Step -->|"Command (Throttle/Turn/Gimbal)"| World
 ```
 
-## 2. 启动实时桥接（PC 摄像头实景 → 3D 仿真器同步联动）
+## 5. 对外接口与关键不变量
 
-第一步，在终端 1 启动 Ubuntu PC 视觉跟踪调试程序并开启 `-ws :8765` 桥接服务（零外部 Go 依赖，同时提供 `/ws` WebSocket、`/events` SSE 与 `/state` JSON）：
+- `sim_core.py` 严格零 GUI 依赖，可在无头 CI 环境直接运行 `unittest`。
+- 所有可调参数覆盖直接以 JSON patch 形式传递给 `cmd/simstep` 反序列化进 `follow.Params`，不维护手写漂移参数表。
 
-```bash
-go run -tags ort ./vision/follow/cmd/preview \
-  -camera 0 \
-  -model vision/models/yolo/yolov8n-320.onnx \
-  -ws :8765
-```
-
-第二步，任选以下一种仿真端连接即可实时看到真实摄像头目标在 3D 坐标系中的位置与小车/云台响应：
+## 6. 构建、测试与关联文档
 
 ```bash
-# 方式 A：Python 3D 仿真端（通过标准库 SSE 连接 /events，无需额外依赖）
-python3 vision/sim/sim3d.py --bridge http://127.0.0.1:8765
-
-# 方式 B：浏览器 3D 仿真端（直接访问桥接托管页，点击顶部“连接桥接”）
-xdg-open http://127.0.0.1:8765/
+python3 -m unittest discover -s vision/sim -p 'test_*.py'
+go build -o /tmp/simstep ./vision/follow/cmd/simstep
 ```
 
-## 3. 内置场景与交互
-
-- **5 个离线场景**：`circle`（绕圈）、`zigzag`（折线穿行）、`approach`（逼近测试 350mm 声呐停与底边裁切 `BottomClipped`）、`cross`（双人交叉验证 IoU ≥ 0.20 锁存）、`manual`（键盘 `WASD` / 方向键自由移动行人）+ **`live` 实时桥接模式**。
-- **4 种视角**：`3D Persp`、`Top`、`Side`、`Chase`（支持鼠标左键拖拽旋转、滚轮缩放）。
-- **故障注入与实时调参**：`Stall 300ms` 模拟镜头卡死停机保护；滑条实时调节 `CamHeightMM`、`PersonHeightMM`、`VFOVDeg`、`MaxThrottle`、`TurnGain`、`PitchStep`、`DisagreeRatio`。
+- 视觉级联控制律理论：[docs/control-theory.md](../../docs/control-theory.md)
+- 上游控制律源码：[vision/follow/README.md](../follow/README.md)

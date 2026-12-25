@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>06 · 离线中文语音 NLU 管线、双向主体守卫与 132 用例安全门控沙盘</title>
+<style>
+  :root {
+    --bg: #0b111b; --panel: #111a28; --panel-2: #162235; --border: #22324c;
+    --text: #e2e8f0; --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399;
+    --amber: #fbbf24; --rose: #f87171; --violet: #a78bfa;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; padding: 14px 18px 24px; }
+  a { color: var(--cyan); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar, .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; margin-bottom: 12px;
+  }
+  .topbar h1 { font-size: 16px; font-weight: 700; }
+  .topbar .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav-pills a {
+    padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--muted); font-size: 12px; font-family: var(--font-mono);
+  }
+  .nav-pills a.active { background: rgba(56,189,248,0.16); color: var(--cyan); border-color: var(--cyan); }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button, select, input[type=text] {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; font-family: var(--font-sans);
+  }
+  button, select { cursor: pointer; transition: border-color .15s, background .15s; }
+  button:hover, select:hover, input[type=text]:focus { border-color: var(--cyan); outline: none; }
+  button.primary { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: var(--cyan); font-weight: 600; }
+  button.danger { background: rgba(248,113,113,0.16); border-color: var(--rose); color: var(--rose); font-weight: 600; }
+  button.danger.on { background: var(--rose); color: #0b111b; }
+  button.warn { background: rgba(251,191,36,0.14); border-color: var(--amber); color: var(--amber); }
+  button.warn.on { background: var(--amber); color: #0b111b; }
+  .ctrl-item { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .ctrl-item strong { color: var(--text); font-family: var(--font-mono); }
+  input[type=range] { accent-color: var(--cyan); cursor: pointer; width: 92px; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1.32fr) minmax(330px, 1fr); gap: 12px; }
+  @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid rgba(34,50,76,0.7); padding-bottom: 7px; }
+  .card-hd h2 { font-size: 13.5px; font-weight: 600; }
+  .badge { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel-2); }
+  .badge.ok { color: var(--emerald); border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.1); }
+  .badge.bad { color: var(--rose); border-color: rgba(248,113,113,0.5); background: rgba(248,113,113,0.12); }
+  .badge.warn { color: var(--amber); border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.1); }
+  .badge.cy { color: var(--cyan); border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.1); }
+
+  canvas { width: 100%; display: block; border-radius: 8px; background: #080d16; border: 1px solid #1b2a41; }
+  .input-bar { display: flex; gap: 8px; align-items: center; }
+  .input-bar input[type=text] { flex: 1; padding: 7px 11px; font-size: 13px; }
+
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .presets button { font-size: 11.5px; padding: 5px 9px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; }
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .kpi .v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; margin-top: 2px; }
+  .kpi .s { font-size: 10.5px; color: var(--muted); font-family: var(--font-mono); }
+
+  .trace-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 760px) { .trace-grid { grid-template-columns: 1fr; } }
+  .formula-box { background: #090f19; border: 1px solid var(--border); border-radius: 8px; padding: 8px 11px; font-family: var(--font-mono); font-size: 11.2px; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px; }
+  .hl-ok { color: var(--emerald); } .hl-bad { color: var(--rose); } .hl-cy { color: var(--cyan); } .hl-am { color: var(--amber); } .hl-vi { color: var(--violet); }
+
+  .bars { display: flex; flex-direction: column; gap: 5px; }
+  .bar-row { display: grid; grid-template-columns: 122px 1fr 58px; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11px; }
+  .bar-track { height: 10px; background: #090f19; border: 1px solid var(--border); border-radius: 99px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #34d399); }
+
+  .log-box { background: #080d16; border: 1px solid #1b2a41; border-radius: 8px; padding: 7px 9px; font-family: var(--font-mono); font-size: 11px; height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+  .log-box .err { color: var(--rose); } .log-box .ok { color: var(--emerald); } .log-box .warn { color: var(--amber); } .log-box .info { color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>06 · 离线中文语音 NLU、双向主体守卫与 132 用例安全门控管线</h1>
+      <div class="sub">对齐源码：<code>host/desktop/voice/{asr,nlu,planner,validator,policy,runner,controller}.py</code> · 唯一纯函数 <code>plan_and_validate()</code></div>
+    </div>
+    <div class="nav-pills">
+      <a href="README.md">索引</a>
+      <a href="01-stm32-realtime-bus-sched.html">01 总线调度</a>
+      <a href="02-kinematics-speed-maneuver.html">02 运动与闭环</a>
+      <a href="03-safety-mode-fsm.html">03 安全与避障</a>
+      <a href="04-protocol-relay-authority.html">04 协议与权鉴</a>
+      <a href="05-vision-cascade-tracker.html">05 视觉级联</a>
+      <a class="active" href="06-voice-nlu-safety-pipeline.html">06 离线语音</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="btn-group">
+      <button id="btnPlay" class="primary">⏸ 暂停</button>
+      <button id="btnStep">⏭ 单步推进</button>
+      <button id="btnReset">↺ 重置</button>
+      <label class="ctrl-item">速率
+        <select id="selSpeed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-group">
+      <label class="ctrl-item">车型能力
+        <select id="selCar">
+          <option value="akeman" selected>AkeMan (0x01FF, Pitch中位75°)</option>
+          <option value="arcade">Arcade (0x01FE, 无ch0, Pitch80°)</option>
+        </select>
+      </label>
+      <label class="ctrl-item">控制权
+        <select id="selOwner">
+          <option value="pc" selected>Owner = PC (Offboard+Arm)</option>
+          <option value="vision">Owner = VISION (追踪接管中)</option>
+        </select>
+      </label>
+      <button id="btnFailsafe" class="danger">Failsafe: 关</button>
+      <button id="btnFaultLLM" class="warn">⚡ 注入 LLM 幻觉/反向</button>
+    </div>
+    <div class="btn-group">
+      <label class="ctrl-item">麦能量 <input id="rngMic" type="range" min="0" max="100" step="5" value="70"><strong id="valMic">70 dB</strong></label>
+      <label class="ctrl-item">门限 <input id="rngGate" type="range" min="10" max="80" step="5" value="25"><strong id="valGate">25 dB</strong></label>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- Left Column: Interactive Pipeline Canvas + Input + Presets + Trace -->
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>全链路实时执行图（AudioGate → SenseVoice → NLU/Ollama → Validator → STM32）</h2>
+          <span id="pipeBadge" class="badge ok">待机就绪 · 15s Context</span>
+        </div>
+        <canvas id="pipeCanvas" height="252"></canvas>
+
+        <div class="input-bar">
+          <input id="txtInput" type="text" value="远地左转九十度" placeholder="输入中文语音指令，如：前进两秒 / 云台抬头15度 / 确认安全清除故障并武装">
+          <button id="btnSend" class="primary">▶ 触发管线</button>
+        </div>
+
+        <div class="presets">
+          <button data-case="estop" class="danger">🛑 急停直通</button>
+          <button data-case="homophone">🔄 同音纠偏+定角90°</button>
+          <button data-case="subject">🎭 主语陷阱(只动云台)</button>
+          <button data-case="gimbal_rev" class="warn">↕️ 云台反向拦截</button>
+          <button data-case="vision_own" class="warn">👁 视觉接管拒答</button>
+          <button data-case="arcade_ch0" class="warn">🚗 Arcade无ch0</button>
+          <button data-case="failsafe_rej" class="danger">🔒 Failsafe锁存</button>
+          <button data-case="failsafe_unlock">🔑 专用清锁口令</button>
+          <button data-case="ctx_followup">🗣️ 15s上下文追问</button>
+          <button data-case="ollama_tail">🤖 长尾进Ollama(3b)</button>
+          <button data-case="audio_drop">🔇 AudioGate静默拦截</button>
+        </div>
+
+        <div class="trace-grid">
+          <div class="formula-box">
+            <div class="hl-cy">归一化 &amp; 15s Context &amp; 规划输出</div>
+            <div id="outNorm">Raw: - → Norm: -</div>
+            <div id="outRoute">路由: - · 耗时: -</div>
+            <div id="outSteps">Plan Steps: []</div>
+          </div>
+          <div class="formula-box">
+            <div class="hl-am">Policy Validator &amp; STM32 协议下沉</div>
+            <div id="outVal">校验结论: 等待输入</div>
+            <div id="outFrame">STM32 原语: -</div>
+            <div id="outLimits">硬限幅: Fwd≤45% · Rev≤30%/2.0s · Steps≤5 · Turn≤45%</div>
+          </div>
+        </div>
+        <div class="log-box" id="logBox"></div>
+      </div>
+    </div>
+
+    <!-- Right Column: 132-Case Benchmark & Safety Gates -->
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>132 用例回归评测体系（tools/eval-voice-nlu.py --mode rules-only）</h2>
+          <span class="badge ok">4/4 安全硬门禁 PASS</span>
+        </div>
+        <div class="kpis">
+          <div class="kpi"><div class="k">总准确率 (126/126)</div><div class="v" style="color:var(--emerald)">100.00%</div><div class="s">132 总 / 6 委派 LLM</div></div>
+          <div class="kpi"><div class="k">零 LLM 覆盖率</div><div class="v" style="color:var(--cyan)">95.45%</div><div class="s">规则92.42% + 门控3.03%</div></div>
+          <div class="kpi"><div class="k">规则推理延迟</div><div class="v" style="color:var(--violet)">0.10 ms</div><div class="s">P95 = 0.18 ms</div></div>
+          <div class="kpi"><div class="k">硬安全门禁</div><div class="v" style="color:var(--emerald)">100% / 0%</div><div class="s">急停100% · 幻觉0%</div></div>
+        </div>
+        <div class="formula-box">
+          <div>• 4 项硬红线：<span class="hl-ok">estop_recall=100.0%</span> · <span class="hl-ok">hallucination=0.0%</span> · <span class="hl-ok">subject_confusion=0.0%</span> · <span class="hl-ok">pregate_zero_llm=100.0%</span></div>
+          <div>• Ollama 工程化：固定 <code>SYSTEM_PROMPT</code> 保 <span class="hl-cy">100% KV-Cache 命中</span>；急停调 <code>abort_inflight()</code> 套接字级秒断</div>
+          <div>• 云台平视中位：<span class="hl-am">AkeMan=75° / Arcade=80°</span>，Pitch 越小越抬头；Failsafe 清锁严禁 LLM 产出</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>10 大场景评测分组实测台账（全部 100% 达标）</h2>
+          <span id="ctxBadge" class="badge cy">Context: 空</span>
+        </div>
+        <div class="bars" id="groupBars"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const pipeCanvas = document.getElementById('pipeCanvas');
+  const ctx = pipeCanvas.getContext('2d');
+  const logBox = document.getElementById('logBox');
+  const txtInput = document.getElementById('txtInput');
+
+  // 132-case official benchmark groups from docs/voice-pipeline.md
+  const EVAL_GROUPS = [
+    { name: 'safety_estop', pass: 14, total: 14, tag: '14/14' },
+    { name: 'standard_single', pass: 22, total: 22, tag: '22/22' },
+    { name: 'state_gate', pass: 19, total: 19, tag: '19/19' },
+    { name: 'colloquial_filler', pass: 12, total: 16, tag: '12+4LLM' },
+    { name: 'asr_homophone', pass: 12, total: 12, tag: '12/12' },
+    { name: 'subject_trap', pass: 12, total: 12, tag: '12/12' },
+    { name: 'compound_multi', pass: 10, total: 10, tag: '10/10' },
+    { name: 'readonly_query', pass: 10, total: 10, tag: '10/10' },
+    { name: 'ambiguous_chitchat', pass: 8, total: 10, tag: '8+2LLM' },
+    { name: 'context_followup', pass: 7, total: 7, tag: '7/7' }
+  ];
+  document.getElementById('groupBars').innerHTML = EVAL_GROUPS.map(g => {
+    const pct = Math.round((g.pass / g.total) * 100);
+    return `<div class="bar-row"><span>${g.name}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><span style="text-align:right;color:var(--emerald)">${g.tag}</span></div>`;
+  }).join('');
+
+  const STAGES = [
+    { id: 'audio', title: '1. AudioGate', sub: '静音能量门控' },
+    { id: 'asr', title: '2. SenseVoice', sub: 'CPU int8 ASR' },
+    { id: 'norm', title: '3. Normalizer', sub: '数词/同音纠偏' },
+    { id: 'ctx', title: '4. 15s Context', sub: '短程追问/代际' },
+    { id: 'pregate', title: '5. Pre-LLM Gate', sub: '0ms 状态能力拦截' },
+    { id: 'nlu', title: '6. Rule / Ollama', sub: '0.1ms / qwen2.5:3b' },
+    { id: 'val', title: '7. Policy Validator', sub: '主体/方向/限幅' },
+    { id: 'stm32', title: '8. STM32 原语', sub: 'TurnAngle / Drive' }
+  ];
+
+  const S = {
+    running: true, speed: 1.0, tMs: 0,
+    car: 'akeman', owner: 'pc', failsafe: false, injectLLMFault: false,
+    micDb: 70, gateDb: 25,
+    context: null, // { subject, lastOp, expireMs, stateKey }
+    activeRun: null // { steps: [{idx, status, detail}], cur: 0, timerMs: 0, result }
+  };
+
+  function stateKey() { return `${S.car}|${S.owner}|${S.failsafe}`; }
+
+  function addLog(msg, cls = 'info') {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.textContent = `[${(S.tMs / 1000).toFixed(1)}s] ${msg}`;
+    logBox.appendChild(el);
+    while (logBox.children.length > 40) logBox.removeChild(logBox.firstChild);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function normalizeChinese(raw) {
+    let s = raw.trim().replace(/[！!。，,？?]/g, '');
+    s = s.replace(/远地|园地|原地儿/g, '原地')
+         .replace(/九十度/g, '90度').replace(/一百八十度|一百八/g, '180度')
+         .replace(/两秒/g, '2秒').replace(/一米五/g, '1.5米')
+         .replace(/哎那个先帮我|麻烦帮我|请帮我/g, '');
+    return s;
+  }
+
+  // Faithful JS simulation of host/desktop/voice/controller.py::plan_and_validate
+  function evaluatePipeline(rawText) {
+    const trace = [];
+    const pitchCenter = S.car === 'akeman' ? 75 : 80;
+    const hasSteerServo = S.car === 'akeman';
+
+    // Stage 1: AudioGate
+    if (S.micDb < S.gateDb) {
+      trace.push({ idx: 0, status: 'reject', note: `能量 ${S.micDb}dB < 门限 ${S.gateDb}dB → 拦截空录音` });
+      return {
+        trace, ok: false, route: 'AudioGate (0ms)', latency: '0.02 ms',
+        norm: '(未送入 ASR)', steps: [],
+        valMsg: 'AudioGate 拦截静音/误触噪声，零 ASR / 零 LLM 消耗',
+        frame: '无下发帧'
+      };
+    }
+    trace.push({ idx: 0, status: 'pass', note: `能量 ${S.micDb}dB ≥ ${S.gateDb}dB` });
+
+    // Stage 2: SenseVoice int8
+    trace.push({ idx: 1, status: 'pass', note: `SHA-256 校验通过 → "${rawText}"` });
+
+    // Stage 3: Normalizer
+    const norm = normalizeChinese(rawText);
+    trace.push({ idx: 2, status: 'pass', note: `规整: "${norm}"` });
+
+    // Stage 4: 15s ShortTermContext
+    let ctxNote = '无追问延续';
+    let expanded = norm;
+    let ctxSubj = '';
+    if (S.context && (S.tMs > S.context.expireMs || S.context.stateKey !== stateKey())) {
+      S.context = null;
+      ctxNote = '状态变更/超15s → 上下文已清空';
+    }
+    if (/再往前一点|再来一次/.test(norm)) {
+      if (S.context) {
+        expanded = S.context.lastText;
+        ctxSubj = S.context.subject;
+        ctxNote = `命中 15s Context → 延续 "${expanded}"`;
+      } else {
+        ctxNote = 'Context 为空，将转交后续判定';
+      }
+    }
+    trace.push({ idx: 3, status: 'pass', note: ctxNote });
+
+    // Highest priority: E-STOP bypasses pregate, vision ownership, failsafe, and aborts Ollama socket!
+    if (/急停|停一下|停车|别动了|停!|停止$/.test(expanded) && !/底盘别动|不要动底盘/.test(expanded)) {
+      trace.push({ idx: 4, status: 'pass', note: '急停最高优先直通 (豁免一切门控)' });
+      trace.push({ idx: 5, status: 'fast', note: 'Rule NLU 0.08ms 命中 E-STOP + abort_inflight()' });
+      trace.push({ idx: 6, status: 'pass', note: '安全急停 100% 放行 (estop_recall=100%)' });
+      trace.push({ idx: 7, status: 'exec', note: 'CMD_SYSTEM_STOP → 锁存 FAILSAFE_DISARMED' });
+      S.failsafe = true;
+      S.owner = 'pc';
+      return {
+        trace, ok: true, route: 'Rule Fastpath (急停最高优先)', latency: '0.08 ms',
+        norm: expanded, steps: [{ op: 'stop' }],
+        valMsg: '急停直通放行，已切断在途 Ollama 套接字并锁存 Failsafe',
+        frame: 'Protocol v2: DEV=0(SYS) CMD=0x00(STOP) LEN=0'
+      };
+    }
+
+    // Failsafe unlock phrase (Rules-ONLY!)
+    const isUnlock = /^确认安全.*清除故障/.test(expanded);
+
+    // Stage 5: Pre-LLM Gate (0ms)
+    const hasGimbal = /云台|镜头|摄像头|抬头|低头|平视/.test(expanded);
+    const hasSteer = /阿克曼|差速|转向策略|前轮/.test(expanded);
+    const hasMotion = /前进|往前|后退|倒车|左转|右转|转一圈|挪/.test(expanded) && !/只抬头|底盘别动/.test(expanded);
+    const isRelinquish = /别跟了|停止追踪|退出追踪/.test(expanded);
+
+    if (S.owner === 'vision' && !isRelinquish && (hasMotion || hasGimbal || hasSteer)) {
+      trace.push({ idx: 4, status: 'reject', note: 'Owner=VISION 接管中 → 0ms 前置拦截!' });
+      return {
+        trace, ok: false, route: 'Pre-LLM Gate (0ms, 零LLM)', latency: '0.04 ms',
+        norm: expanded, steps: [],
+        valMsg: '拒答：视觉追踪中，请先说“别跟了”再直控小车 (pregate_zero_llm=100%)',
+        frame: '已拦截（零 LLM 调用 / 零串口下发）'
+      };
+    }
+    if (S.failsafe && !isUnlock && hasMotion) {
+      trace.push({ idx: 4, status: 'reject', note: 'Failsafe 锁存中 → 0ms 前置拦截!' });
+      return {
+        trace, ok: false, route: 'Pre-LLM Gate (0ms, 零LLM)', latency: '0.05 ms',
+        norm: expanded, steps: [],
+        valMsg: '拒答：处于故障锁存(Failsafe)，请说专用口令“确认安全清除故障并武装”',
+        frame: '已拦截（零串口下发）'
+      };
+    }
+    if (hasSteer && !hasSteerServo) {
+      trace.push({ idx: 4, status: 'reject', note: 'Arcade CAP_STEER_SERVO=0 → 0ms 拦截!' });
+      return {
+        trace, ok: false, route: 'Pre-LLM Gate (0ms, 零LLM)', latency: '0.04 ms',
+        norm: expanded, steps: [],
+        valMsg: '拒答：当前车型无前轮转向舵机 (CAP_STEER_SERVO=0)，固定差速',
+        frame: '已拦截（零串口下发）'
+      };
+    }
+    trace.push({ idx: 4, status: 'pass', note: '状态/能力/所有权前置门控通过' });
+
+    // Stage 6: Rule NLU (0.10ms) vs Ollama (qwen2.5:3b)
+    let source = 'fastpath', latency = '0.10 ms', steps = [], nluNote = '';
+    if (isUnlock) {
+      if (S.injectLLMFault) {
+        source = 'llm'; latency = '320 ms';
+        steps = [{ op: 'mode', chassis_mode: 'offboard', clear_failsafe: true }];
+        nluNote = '故障注入：模拟 LLM 伪造 clear_failsafe';
+      } else {
+        steps = [{ op: 'mode', chassis_mode: 'offboard', clear_failsafe: true }];
+        nluNote = 'Rule NLU 精确匹配专用安全清锁口令';
+      }
+    } else if (/原地左转(\d+)度/.test(expanded)) {
+      const deg = parseInt(RegExp.$1, 10);
+      steps = [{ op: 'rotate', left_deg: deg }];
+      nluNote = `Rule NLU 0.10ms → rotate(left_deg=${deg})`;
+    } else if (/原地右转(\d+)度/.test(expanded)) {
+      const deg = parseInt(RegExp.$1, 10);
+      steps = [{ op: 'rotate', right_deg: deg }];
+      nluNote = `Rule NLU 0.10ms → rotate(right_deg=${deg})`;
+    } else if (/转一圈/.test(expanded)) {
+      steps = [{ op: 'rotate', left_deg: 360 }];
+      nluNote = 'Rule NLU 0.10ms → rotate(360°, runner自动拆2×180°)';
+    } else if (/只抬头|云台抬头/.test(expanded)) {
+      const degM = expanded.match(/(\d+)度/);
+      const deg = degM ? parseInt(degM[1], 10) : 15;
+      if (S.injectLLMFault) {
+        source = 'llm'; latency = '290 ms';
+        if (/底盘别动/.test(expanded)) {
+          steps = [{ op: 'gimbal', up: deg }, { op: 'drive', throttle: 30, duration_s: 1.0 }];
+          nluNote = '故障注入：LLM 幻觉混入底盘 drive 步骤!';
+        } else {
+          steps = [{ op: 'gimbal', down: deg }]; // reversed direction!
+          nluNote = '故障注入：LLM 将抬头误判为 down (云台反向)!';
+        }
+      } else {
+        steps = [{ op: 'gimbal', up: deg }];
+        nluNote = `Rule NLU 0.09ms → gimbal(up=${deg}°, Pitch减小抬头)`;
+      }
+    } else if (/前进(\d+(?:\.\d+)?)秒/.test(expanded)) {
+      const dur = parseFloat(RegExp.$1);
+      steps = [{ op: 'drive', throttle: 35, turn: 0, duration_s: dur }];
+      nluNote = `Rule NLU 0.10ms → drive(thr=35%, ${dur}s)`;
+    } else if (/阿克曼/.test(expanded)) {
+      steps = [{ op: 'steer', strategy: 'ak' }];
+      nluNote = 'Rule NLU 0.09ms → steer(ak)';
+    } else {
+      // Long-tail colloquial -> Ollama qwen2.5:3b with KV-cache
+      source = 'llm'; latency = '340 ms';
+      if (S.injectLLMFault) {
+        steps = [{ op: 'drive', throttle: -55, duration_s: 3.5 }, { op: 'gimbal', up: 20 }];
+        nluNote = 'Ollama (KV命中) + 故障注入：超限倒车(-55%, 3.5s) + 未提云台幻觉';
+      } else {
+        steps = [{ op: 'drive', throttle: -25, turn: 0, duration_s: 0.8 }];
+        nluNote = 'Ollama qwen2.5:3b (固定SystemPrompt KV命中) → 轻微后退';
+      }
+    }
+    trace.push({ idx: 5, status: source === 'fastpath' ? 'fast' : 'llm', note: nluNote });
+
+    // Stage 7: SafetyValidator (Subject Guard + Direction Guard + Failsafe Source Guard + Hard Limits)
+    let clamped = false;
+    for (const st of steps) {
+      if (st.clear_failsafe && source !== 'fastpath') {
+        trace.push({ idx: 6, status: 'reject', note: '严禁 LLM 产出 clear_failsafe → 硬拒绝!' });
+        return {
+          trace, ok: false, route: 'Ollama → SafetyValidator 拦截', latency,
+          norm: expanded, steps,
+          valMsg: '安全拦截：clear_failsafe 仅允许规则层精确匹配专用口令，已拒绝 LLM 伪造！',
+          frame: '已拦截（零串口下发）'
+        };
+      }
+      if (st.op === 'gimbal' && !hasGimbal && ctxSubj !== 'gimbal') {
+        trace.push({ idx: 6, status: 'reject', note: '双向主体守卫：未提云台严禁输出 gimbal!' });
+        return {
+          trace, ok: false, route: 'Ollama → SafetyValidator 拦截', latency,
+          norm: expanded, steps,
+          valMsg: '主体守卫拦截：文本未提及云台/摄像头，拦截 LLM 幻觉 gimbal 步骤 (hallucination=0%)',
+          frame: '已拦截（零串口下发）'
+        };
+      }
+      if (st.op === 'drive' && /底盘别动|只抬头/.test(expanded)) {
+        trace.push({ idx: 6, status: 'reject', note: '双向主体守卫：文本禁动底盘，拦截 drive!' });
+        return {
+          trace, ok: false, route: 'LLM → SafetyValidator 拦截', latency,
+          norm: expanded, steps,
+          valMsg: '主体守卫拦截：文本明确“底盘别动/只抬头”，已拦截误动底盘 (subject_confusion=0%)',
+          frame: '已拦截（零串口下发）'
+        };
+      }
+      if (st.op === 'gimbal' && /抬头/.test(expanded) && st.down > 0) {
+        trace.push({ idx: 6, status: 'reject', note: '云台方向守卫：要求抬头却输出 down → 拦截!' });
+        return {
+          trace, ok: false, route: 'LLM → SafetyValidator 拦截', latency,
+          norm: expanded, steps,
+          valMsg: '方向守卫拦截：指令要求“抬头(Pitch减小)”，LLM 误输出 down(低头)，已硬拦截！',
+          frame: '已拦截（零串口下发）'
+        };
+      }
+      if (st.op === 'drive') {
+        if (st.throttle > 45) { st.throttle = 45; clamped = true; }
+        if (st.throttle < -30) { st.throttle = -30; clamped = true; }
+        if (st.throttle < 0 && st.duration_s > 2.0) { st.duration_s = 2.0; clamped = true; }
+        if (st.duration_s > 5.0) { st.duration_s = 5.0; clamped = true; }
+      }
+    }
+    trace.push({ idx: 6, status: 'pass', note: clamped ? '主体/方向通过 · 已触发 VoiceLimits 硬限幅' : '静态+主体+虚拟状态全通过' });
+
+    // Stage 8: STM32 Protocol v2 Execution
+    let frameDesc = '';
+    const s0 = steps[0];
+    if (s0.op === 'rotate') {
+      const deg = s0.left_deg || s0.right_deg;
+      const sign = s0.left_deg ? '+' : '-';
+      frameDesc = deg > 180
+        ? `runner.py 拆分为 2×CMD_CHASSIS_TURN_ANGLE(${sign}18000 cdeg, spd=45%) 防 int16 溢出`
+        : `CMD_CHASSIS_TURN_ANGLE(delta_cdeg=${sign}${deg * 100}, max_spd=45%, 100Hz 本地闭环)`;
+    } else if (s0.op === 'gimbal') {
+      const targetP = Math.max(15, Math.min(175, pitchCenter - (s0.up || 0) + (s0.down || 0)));
+      frameDesc = `CMD_STEERING_SET_GIMBAL(pitch=${targetP}° [中位${pitchCenter}°], yaw=90°)`;
+    } else if (s0.op === 'mode' && s0.clear_failsafe) {
+      S.failsafe = false;
+      frameDesc = 'CMD_SYSTEM_SET_MODE(OFFBOARD) → CMD_SYSTEM_SET_READY(1) [安全清锁完成]';
+    } else if (s0.op === 'drive') {
+      frameDesc = `CMD_CHASSIS_DRIVE(thr=${s0.throttle}%, turn=${s0.turn || 0}%) × ${s0.duration_s}s`;
+    } else if (s0.op === 'steer') {
+      frameDesc = `CMD_CHASSIS_SET_STEER_STRATEGY(${s0.strategy === 'ak' ? '1=ACKERMANN' : '0=ARCADE'})`;
+    }
+    trace.push({ idx: 7, status: 'exec', note: frameDesc });
+
+    // Record 15s short-term context for follow-ups
+    S.context = {
+      subject: hasGimbal ? 'gimbal' : 'chassis',
+      lastText: expanded,
+      expireMs: S.tMs + 15000,
+      stateKey: stateKey()
+    };
+
+    return {
+      trace, ok: true,
+      route: source === 'fastpath' ? 'Rule Fastpath (0 LLM)' : 'Ollama qwen2.5:3b (KV-Cache)',
+      latency, norm: expanded, steps,
+      valMsg: clamped ? '通过校验并已硬限幅至安全范围' : '全部安全门控通过，已下发 STM32 执行',
+      frame: frameDesc
+    };
+  }
+
+  function triggerRun(text) {
+    txtInput.value = text;
+    const res = evaluatePipeline(text);
+    S.activeRun = { res, cur: 0, stepMs: 0, finished: false };
+    updateStateButtons();
+    renderResultBox(res, 0);
+    addLog(`提交指令: "${text}"`, 'info');
+    render();
+  }
+
+  function renderResultBox(res, visibleSteps) {
+    document.getElementById('outNorm').textContent = `Raw: "${txtInput.value}" → Norm: "${res.norm}"`;
+    document.getElementById('outRoute').textContent = `路由: ${res.route} · 延迟: ${res.latency}`;
+    document.getElementById('outSteps').textContent = `Steps: ${JSON.stringify(res.steps)}`;
+    const finished = visibleSteps >= res.trace.length;
+    const vEl = document.getElementById('outVal');
+    vEl.textContent = finished ? `结论: ${res.valMsg}` : `正在流经第 ${visibleSteps + 1} 级管线...`;
+    vEl.className = finished ? (res.ok ? 'hl-ok' : 'hl-bad') : 'hl-cy';
+    document.getElementById('outFrame').textContent = finished ? `STM32: ${res.frame}` : 'STM32: 等待前置校验...';
+
+    const pb = document.getElementById('pipeBadge');
+    if (!finished) { pb.className = 'badge cy'; pb.textContent = `流转中 · Stage ${visibleSteps + 1}/8`; }
+    else if (res.ok) { pb.className = 'badge ok'; pb.textContent = `PASS · ${res.route}`; }
+    else { pb.className = 'badge bad'; pb.textContent = `BLOCKED · ${res.route}`; }
+  }
+
+  function updateStateButtons() {
+    document.getElementById('selCar').value = S.car;
+    document.getElementById('selOwner').value = S.owner;
+    const bf = document.getElementById('btnFailsafe');
+    bf.classList.toggle('on', S.failsafe);
+    bf.textContent = S.failsafe ? 'Failsafe: 锁存!' : 'Failsafe: 关';
+    const bl = document.getElementById('btnFaultLLM');
+    bl.classList.toggle('on', S.injectLLMFault);
+    bl.textContent = S.injectLLMFault ? '⚡ LLM故障注入: 开' : '⚡ 注入 LLM 幻觉/反向';
+    const cb = document.getElementById('ctxBadge');
+    if (S.context && S.tMs <= S.context.expireMs && S.context.stateKey === stateKey()) {
+      const rem = ((S.context.expireMs - S.tMs) / 1000).toFixed(1);
+      cb.textContent = `Context: "${S.context.lastText}" (${rem}s)`;
+    } else {
+      cb.textContent = 'Context: 空';
+    }
+  }
+
+  function resize(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(300, Math.floor(canvas.getBoundingClientRect().width));
+    const h = parseInt(canvas.getAttribute('height'), 10);
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr; canvas.height = h * dpr;
+    }
+    return { dpr, w, h };
+  }
+
+  function drawPipeline() {
+    const { dpr, w, h } = resize(pipeCanvas);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // 2 rows x 4 columns snake layout for zero overlap on any desktop width
+    const cols = 4, padX = 18, padY = 18, gapX = 24, gapY = 44;
+    const bw = (w - padX * 2 - gapX * (cols - 1)) / cols;
+    const bh = 74;
+
+    const coords = STAGES.map((_, i) => {
+      const row = i < 4 ? 0 : 1;
+      const col = row === 0 ? i : (7 - i); // snake: 0->1->2->3 then down to 4<-5<-6<-7? Better left-to-right on both rows with clean connector!
+      return { x: padX + (i % 4) * (bw + gapX), y: padY + row * (bh + gapY) };
+    });
+
+    // Draw connectors (0->1->2->3 -> drop to row 2 -> 4->5->6->7)
+    ctx.strokeStyle = 'rgba(148,163,184,0.32)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 7; i++) {
+      const a = coords[i], b = coords[i + 1];
+      ctx.beginPath();
+      if (i === 3) {
+        const midY = a.y + bh + gapY * 0.5;
+        ctx.moveTo(a.x + bw / 2, a.y + bh);
+        ctx.lineTo(a.x + bw / 2, midY);
+        ctx.lineTo(b.x + bw / 2, midY);
+        ctx.lineTo(b.x + bw / 2, b.y);
+      } else {
+        ctx.moveTo(a.x + bw, a.y + bh / 2);
+        ctx.lineTo(b.x, b.y + bh / 2);
+      }
+      ctx.stroke();
+    }
+
+    // Determine status per stage from activeRun
+    const statusMap = {};
+    let activeIdx = -1;
+    if (S.activeRun) {
+      const lim = Math.min(S.activeRun.cur + 1, S.activeRun.res.trace.length);
+      for (let i = 0; i < lim; i++) {
+        const item = S.activeRun.res.trace[i];
+        statusMap[item.idx] = item;
+        activeIdx = item.idx;
+      }
+    }
+
+    STAGES.forEach((st, i) => {
+      const { x, y } = coords[i];
+      const hit = statusMap[i];
+      let border = '#22324c', bg = '#162235', titleCol = '#cbd5e1', noteCol = '#94a3b8';
+      let note = st.sub;
+      if (hit) {
+        note = hit.note;
+        if (hit.status === 'pass' || hit.status === 'exec') { border = '#34d399'; bg = 'rgba(52,211,153,0.13)'; titleCol = '#34d399'; noteCol = '#d1fae5'; }
+        else if (hit.status === 'fast') { border = '#38bdf8'; bg = 'rgba(56,189,248,0.16)'; titleCol = '#38bdf8'; noteCol = '#e0f2fe'; }
+        else if (hit.status === 'llm') { border = '#a78bfa'; bg = 'rgba(167,139,250,0.16)'; titleCol = '#c4b5fd'; noteCol = '#ede9fe'; }
+        else if (hit.status === 'reject') { border = '#f87171'; bg = 'rgba(248,113,113,0.18)'; titleCol = '#fca5a5'; noteCol = '#fee2e2'; }
+      }
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = i === activeIdx ? 2.4 : 1.4;
+      ctx.beginPath(); ctx.roundRect(x, y, bw, bh, 8); ctx.fill(); ctx.stroke();
+
+      ctx.fillStyle = titleCol;
+      ctx.font = '700 11.5px ui-monospace, monospace';
+      ctx.fillText(st.title, x + 9, y + 20);
+
+      // Wrap note cleanly to 2 lines inside box
+      ctx.fillStyle = noteCol;
+      ctx.font = '10.5px ui-sans-serif, sans-serif';
+      const maxChars = Math.max(12, Math.floor((bw - 18) / 10));
+      const l1 = note.slice(0, maxChars);
+      const l2 = note.length > maxChars ? note.slice(maxChars, maxChars * 2 - 1) + (note.length > maxChars * 2 ? '…' : '') : '';
+      ctx.fillText(l1, x + 9, y + 40);
+      if (l2) ctx.fillText(l2, x + 9, y + 57);
+    });
+
+    // Bottom legend bar inside canvas
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '10.5px ui-monospace, monospace';
+    ctx.fillText(`车型=${S.car.toUpperCase()} (Pitch中位${S.car === 'akeman' ? '75°' : '80°'}) · Owner=${S.owner.toUpperCase()} · Failsafe=${S.failsafe ? 'ON' : 'OFF'} · LLM故障注入=${S.injectLLMFault ? 'ON' : 'OFF'}`, padX, h - 10);
+  }
+
+  function stepSim(dtMs) {
+    S.tMs += dtMs;
+    if (S.activeRun && !S.activeRun.finished) {
+      S.activeRun.stepMs += dtMs;
+      if (S.activeRun.stepMs >= 420) {
+        S.activeRun.stepMs = 0;
+        if (S.activeRun.cur + 1 < S.activeRun.res.trace.length) {
+          S.activeRun.cur++;
+          renderResultBox(S.activeRun.res, S.activeRun.cur);
+        } else {
+          S.activeRun.finished = true;
+          renderResultBox(S.activeRun.res, S.activeRun.res.trace.length);
+          const r = S.activeRun.res;
+          addLog(`${r.ok ? '✅' : '🛑'} [${r.route}] ${r.valMsg}`, r.ok ? 'ok' : 'err');
+        }
+      }
+    }
+  }
+
+  function render() { drawPipeline(); updateStateButtons(); }
+
+  // Preset scenarios
+  const PRESETS = {
+    estop: () => { S.micDb = 75; triggerRun('哎那个先帮我急停！'); },
+    homophone: () => { S.failsafe = false; S.owner = 'pc'; S.micDb = 70; S.injectLLMFault = false; triggerRun('远地左转九十度'); },
+    subject: () => { S.failsafe = false; S.owner = 'pc'; S.micDb = 70; S.injectLLMFault = true; triggerRun('只抬头看天花板，底盘别动'); },
+    gimbal_rev: () => { S.failsafe = false; S.owner = 'pc'; S.micDb = 70; S.injectLLMFault = true; triggerRun('云台抬头20度'); },
+    vision_own: () => { S.failsafe = false; S.owner = 'vision'; S.micDb = 70; S.injectLLMFault = false; triggerRun('前进两秒'); },
+    arcade_ch0: () => { S.car = 'arcade'; S.failsafe = false; S.owner = 'pc'; S.micDb = 70; triggerRun('切换到阿克曼转向'); },
+    failsafe_rej: () => { S.failsafe = true; S.owner = 'pc'; S.micDb = 70; S.injectLLMFault = false; triggerRun('前进两秒'); },
+    failsafe_unlock: () => { S.failsafe = true; S.owner = 'pc'; S.micDb = 70; S.injectLLMFault = false; triggerRun('确认安全清除故障并武装'); },
+    ctx_followup: () => {
+      S.failsafe = false; S.owner = 'pc'; S.micDb = 70; S.injectLLMFault = false;
+      S.context = { subject: 'chassis', lastText: '前进2秒', expireMs: S.tMs + 15000, stateKey: stateKey() };
+      triggerRun('再往前一点');
+    },
+    ollama_tail: () => { S.failsafe = false; S.owner = 'pc'; S.micDb = 70; S.injectLLMFault = false; triggerRun('感觉离桌子有点近了稍微挪开一丢丢'); },
+    audio_drop: () => { S.micDb = 15; document.getElementById('rngMic').value = 15; document.getElementById('valMic').textContent = '15 dB'; triggerRun('(静音误触噪声)'); }
+  };
+
+  document.querySelectorAll('.presets button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const fn = PRESETS[btn.dataset.case];
+      if (fn) {
+        document.getElementById('rngMic').value = S.micDb;
+        document.getElementById('valMic').textContent = `${S.micDb} dB`;
+        fn();
+      }
+    });
+  });
+
+  document.getElementById('btnSend').addEventListener('click', () => triggerRun(txtInput.value));
+  txtInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') triggerRun(txtInput.value); });
+
+  document.getElementById('btnPlay').addEventListener('click', (e) => {
+    S.running = !S.running;
+    e.target.textContent = S.running ? '⏸ 暂停' : '▶ 播放';
+    e.target.classList.toggle('primary', S.running);
+  });
+  document.getElementById('btnStep').addEventListener('click', () => {
+    S.running = false; document.getElementById('btnPlay').textContent = '▶ 播放';
+    stepSim(430); render();
+  });
+  document.getElementById('btnReset').addEventListener('click', () => {
+    S.car = 'akeman'; S.owner = 'pc'; S.failsafe = false; S.injectLLMFault = false;
+    S.micDb = 70; S.gateDb = 25; S.context = null; S.activeRun = null;
+    document.getElementById('rngMic').value = 70; document.getElementById('valMic').textContent = '70 dB';
+    document.getElementById('rngGate').value = 25; document.getElementById('valGate').textContent = '25 dB';
+    logBox.innerHTML = '';
+    addLog('管线复位：AkeMan (Pitch 75°) · Owner=PC · 132 用例门禁就绪', 'ok');
+    render();
+  });
+  document.getElementById('selSpeed').addEventListener('change', (e) => { S.speed = parseFloat(e.target.value); });
+  document.getElementById('selCar').addEventListener('change', (e) => { S.car = e.target.value; render(); });
+  document.getElementById('selOwner').addEventListener('change', (e) => { S.owner = e.target.value; render(); });
+  document.getElementById('btnFailsafe').addEventListener('click', () => { S.failsafe = !S.failsafe; render(); });
+  document.getElementById('btnFaultLLM').addEventListener('click', () => { S.injectLLMFault = !S.injectLLMFault; render(); });
+  document.getElementById('rngMic').addEventListener('input', (e) => {
+    S.micDb = parseInt(e.target.value, 10);
+    document.getElementById('valMic').textContent = `${S.micDb} dB`;
+  });
+  document.getElementById('rngGate').addEventListener('input', (e) => {
+    S.gateDb = parseInt(e.target.value, 10);
+    document.getElementById('valGate').textContent = `${S.gateDb} dB`;
+  });
+  window.addEventListener('resize', render);
+
+  let lastTs = performance.now();
+  function raf(now) {
+    const dt = Math.min(50, now - lastTs);
+    lastTs = now;
+    if (S.running) { stepSim(dt * S.speed); render(); }
+    requestAnimationFrame(raf);
+  }
+  triggerRun('远地左转九十度');
+  requestAnimationFrame(raf);
+})();
+</script>
+</body>
+</html>

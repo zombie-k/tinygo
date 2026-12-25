@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>03 · 安全优先级金字塔、四模式流转与自动避障扇区雷达</title>
+<style>
+  :root {
+    --bg: #0b111b; --panel: #111a28; --panel-2: #162235; --border: #22324c;
+    --text: #e2e8f0; --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399;
+    --amber: #fbbf24; --rose: #f87171; --violet: #a78bfa;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; padding: 14px 18px 24px; }
+  a { color: var(--cyan); text-decoration: none; }
+  .topbar, .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; margin-bottom: 12px;
+  }
+  .topbar h1 { font-size: 16px; font-weight: 700; }
+  .topbar .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav-pills a { padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); font-size: 12px; font-family: var(--font-mono); }
+  .nav-pills a.active { background: rgba(56,189,248,0.16); color: var(--cyan); border-color: var(--cyan); }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button, select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--cyan); }
+  button.primary { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: var(--cyan); font-weight: 600; }
+  button.ok { background: rgba(52,211,153,0.16); border-color: var(--emerald); color: var(--emerald); font-weight: 600; }
+  button.danger { background: rgba(248,113,113,0.16); border-color: var(--rose); color: var(--rose); font-weight: 600; }
+  button.danger.on { background: var(--rose); color: #0b111b; }
+  button.warn { background: rgba(251,191,36,0.14); border-color: var(--amber); color: var(--amber); }
+  button.warn.on { background: var(--amber); color: #0b111b; }
+  .ctrl-item { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .ctrl-item strong { color: var(--text); font-family: var(--font-mono); }
+  input[type=range] { accent-color: var(--cyan); cursor: pointer; width: 110px; }
+
+  .grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(0, 1.35fr); gap: 12px; }
+  @media (max-width: 1060px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid rgba(34,50,76,0.7); padding-bottom: 7px; }
+  .card-hd h2 { font-size: 13.5px; font-weight: 600; }
+  .badge { font-family: var(--font-mono); font-size: 11px; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel-2); }
+  .badge.ok { color: var(--emerald); border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.1); }
+  .badge.bad { color: var(--rose); border-color: rgba(248,113,113,0.5); background: rgba(248,113,113,0.12); }
+  .badge.warn { color: var(--amber); border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.1); }
+  canvas { width: 100%; display: block; border-radius: 8px; background: #080d16; border: 1px solid #1b2a41; }
+
+  .pyramid { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; }
+  .pyr-tier {
+    border-radius: 8px; padding: 8px 12px; text-align: center; border: 1.5px solid var(--border);
+    background: var(--panel-2); transition: all .2s;
+  }
+  .pyr-tier .t { font-family: var(--font-mono); font-weight: 700; font-size: 12.5px; }
+  .pyr-tier .d { font-size: 11px; color: var(--muted); }
+  .pyr-1 { width: 58%; }
+  .pyr-2 { width: 78%; }
+  .pyr-3 { width: 96%; }
+  .pyr-1.active { border-color: var(--rose); background: rgba(248,113,113,0.22); box-shadow: 0 0 14px rgba(248,113,113,0.25); }
+  .pyr-2.active { border-color: var(--emerald); background: rgba(52,211,153,0.18); box-shadow: 0 0 14px rgba(52,211,153,0.2); }
+  .pyr-3.active { border-color: var(--amber); background: rgba(251,191,36,0.16); }
+
+  .mode-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .mode-btn { padding: 7px 6px; border-radius: 7px; border: 1px solid var(--border); background: var(--panel-2); text-align: center; cursor: pointer; }
+  .mode-btn .mn { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; }
+  .mode-btn .ms { font-size: 10.5px; color: var(--muted); }
+  .mode-btn.active { border-color: var(--cyan); background: rgba(56,189,248,0.18); color: var(--cyan); }
+
+  .fsm-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .fsm-node { padding: 5px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); font-family: var(--font-mono); font-size: 11px; text-align: center; color: var(--muted); }
+  .fsm-node.active { border-color: var(--cyan); background: rgba(56,189,248,0.18); color: var(--cyan); font-weight: 700; }
+
+  .formula-box { background: #090f19; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-family: var(--font-mono); font-size: 11.5px; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px; }
+  .hl-ok { color: var(--emerald); } .hl-bad { color: var(--rose); } .hl-cy { color: var(--cyan); } .hl-am { color: var(--amber); }
+  .hyst-bar { position: relative; height: 22px; background: #090f19; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .hyst-zone { position: absolute; top: 0; bottom: 0; }
+  .hyst-pin { position: absolute; top: 0; bottom: 0; width: 3px; background: #fff; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>03 · 安全优先级金字塔（FAILSAFE &gt; READY &gt; DISARMED）与自动避障扇区雷达</h1>
+      <div class="sub">对齐源码：<code>firmware/control/{safety,mode,avoid}.go</code> · <code>docs/control-theory.md</code></div>
+    </div>
+    <div class="nav-pills">
+      <a href="README.md">索引</a>
+      <a href="01-stm32-realtime-bus-sched.html">01 总线调度</a>
+      <a href="02-kinematics-speed-maneuver.html">02 运动与闭环</a>
+      <a class="active" href="03-safety-mode-fsm.html">03 安全与避障</a>
+      <a href="04-protocol-relay-authority.html">04 协议与权鉴</a>
+      <a href="05-vision-cascade-tracker.html">05 视觉级联</a>
+      <a href="06-voice-nlu-safety-pipeline.html">06 离线语音</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="btn-group">
+      <button id="btnPlay" class="primary">⏸ 暂停</button>
+      <button id="btnStep">⏭ 单步 (+40ms)</button>
+      <button id="btnReset">↺ 重置</button>
+      <label class="ctrl-item">速率
+        <select id="selSpeed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-group">
+      <button id="btnEstop" class="danger">🛑 急停 SELECT/STOP</button>
+      <button id="btnPs2Lost" class="warn">🎮 PS2 失联(3拍)</button>
+      <button id="btnLinkLost" class="warn">📡 链路超时(500ms)</button>
+      <button id="btnStall" class="warn">⚙ 轮子堵转(1.0s)</button>
+      <button id="btnUnlock" class="ok">🔓 确认安全清锁并武装</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>安全优先级金字塔（唯一门控 ApplySafety）</h2>
+          <span id="safeBadge" class="badge ok">READY / ARMED</span>
+        </div>
+        <div class="pyramid">
+          <div class="pyr-tier pyr-1" id="tierFailsafe">
+            <div class="t">L1 · FAILSAFE（故障锁存 · 最高优先）</div>
+            <div class="d" id="fsReasonDesc">FailsafeReason = 0 (NONE) · 强制 PWM=0 禁止自动恢复</div>
+          </div>
+          <div class="pyr-tier pyr-2 active" id="tierReady">
+            <div class="t">L2 · READY / ARMED（允许受控输出）</div>
+            <div class="d">通过全部安全门控：允许底盘输出（仍受 350mm/IR 拦截）</div>
+          </div>
+          <div class="pyr-tier pyr-3" id="tierDisarmed">
+            <div class="t">L3 · DISARMED（撤防待命 · 默认上电态）</div>
+            <div class="d">切模式自动降级至此层；允许只读遥测与云台调节，底盘锁定 0</div>
+          </div>
+        </div>
+        <div class="card-hd" style="padding-top:4px;">
+          <h2>4 模式流转（切换模式自动撤防并复位控制器）</h2>
+          <span class="badge" id="modeBadge">MODE_AUTO_AVOID (2)</span>
+        </div>
+        <div class="mode-grid" id="modeGrid">
+          <div class="mode-btn" data-m="0"><div class="mn">0: RC</div><div class="ms">PS2 手柄</div></div>
+          <div class="mode-btn" data-m="1"><div class="mn">1: LINE</div><div class="ms">5路循迹</div></div>
+          <div class="mode-btn active" data-m="2"><div class="mn">2: AVOID</div><div class="ms">扇区避障</div></div>
+          <div class="mode-btn" data-m="3"><div class="mn">3: OFFBOARD</div><div class="ms">上位机/视觉</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>前向防撞迟滞门控（350mm 触发 / 380mm 释放）</h2>
+          <span id="gateBadge" class="badge ok">前向通畅</span>
+        </div>
+        <div class="btn-group">
+          <label class="ctrl-item">障碍距离 <input id="rngDist" type="range" min="100" max="800" step="10" value="520"><strong id="valDist">520 mm</strong></label>
+          <button id="btnIrL">IR_L (PC15): 释放</button>
+          <button id="btnIrR">IR_R (PB1): 释放</button>
+        </div>
+        <div class="hyst-bar">
+          <div class="hyst-zone" style="left:0%;width:35.7%;background:rgba(248,113,113,0.32);" title="<350mm 截断区"></div>
+          <div class="hyst-zone" style="left:35.7%;width:4.3%;background:rgba(251,191,36,0.38);" title="350..380mm +30mm 迟滞死区"></div>
+          <div class="hyst-zone" style="left:40%;width:60%;background:rgba(52,211,153,0.16);" title=">380mm 释放区"></div>
+          <div class="hyst-pin" id="hystPin" style="left:60%;"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:10.5px;color:var(--muted);">
+          <span>100mm</span><span style="color:var(--rose)">350mm 触发</span><span style="color:var(--amber)">380mm (+30mm迟滞)</span><span>800mm</span>
+        </div>
+        <div class="formula-box">
+          <div class="hl-cy">故障检测计数器与门控规则：</div>
+          <div id="cntLine">PS2失联: 0/3拍 | 链路心跳: 0/500ms | 堵转: 0/20拍(1.0s)</div>
+          <div id="outLine" class="hl-ok">最终底盘执行输出：Throttle = +35%, Turn = 0% (门控通过)</div>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>自动避障 4 扇区扫描雷达（可在画布拖拽或点击放置障碍）</h2>
+          <span id="avoidBadge" class="badge ok">AVOID: IDLE (航向保持巡航)</span>
+        </div>
+        <canvas id="radarCanvas" height="305"></canvas>
+        <div class="fsm-strip" id="fsmStrip">
+          <div class="fsm-node active" data-p="IDLE">1. IDLE</div>
+          <div class="fsm-node" data-p="STOPPING">2. STOPPING(100ms)</div>
+          <div class="fsm-node" data-p="SCAN_SET">3. SCAN_SET</div>
+          <div class="fsm-node" data-p="SCAN_SETTLE">4. SCAN_SETTLE</div>
+          <div class="fsm-node" data-p="SCAN_SAMPLE">5. SCAN_SAMPLE</div>
+          <div class="fsm-node" data-p="CHOOSE">6. CHOOSE</div>
+          <div class="fsm-node" data-p="TURN">7. TURN(TurnLoop)</div>
+          <div class="fsm-node" data-p="COOLDOWN">8. COOLDOWN(300ms)</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>声呐舵机静音窗与 3 点中值采样时序对齐</h2>
+          <span class="badge">max(380ms, t_mute + 3×60ms)</span>
+        </div>
+        <canvas id="muteCanvas" height="118"></canvas>
+        <div class="formula-box">
+          <div>• 静音期公式：<span class="hl-am">t_mute = min(250, 20 + 2·|Δθ|) ms</span> → 90° 跳变静音 <span class="hl-am">200 ms</span>（屏蔽舵机转动假回波）</div>
+          <div>• 3 点中值满采窗：<span class="hl-ok">max(ScanSettleMs=380, 200 + 3×60) = 380 ms</span>（对比旧 250ms 仅采 1 帧原始值易误判）</div>
+          <div id="scanLive" class="hl-cy">扇区距离 [180°左 / 135°左前 / 45°右前 / 0°右]：--, --, --, --</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const radarCanvas = document.getElementById('radarCanvas');
+  const muteCanvas = document.getElementById('muteCanvas');
+  const rCtx = radarCanvas.getContext('2d');
+  const mCtx = muteCanvas.getContext('2d');
+
+  const btnPlay = document.getElementById('btnPlay');
+  const btnStep = document.getElementById('btnStep');
+  const btnReset = document.getElementById('btnReset');
+  const selSpeed = document.getElementById('selSpeed');
+  const rngDist = document.getElementById('rngDist');
+  const valDist = document.getElementById('valDist');
+  const btnIrL = document.getElementById('btnIrL');
+  const btnIrR = document.getElementById('btnIrR');
+
+  const SECTORS = [180, 135, 45, 0]; // Left, Left-Front, Right-Front, Right
+  const MODE_NAMES = ['MODE_RC (0)', 'MODE_AUTO_LINE (1)', 'MODE_AUTO_AVOID (2)', 'MODE_OFFBOARD (3)'];
+  const FS_NAMES = ['0=NONE', '1=DISARMED', '2=PS2_LOST', '3=LINK_LOST', '4=MODE_CHANGE', '5=STALL'];
+
+  const S = {
+    running: true,
+    speed: 1.0,
+    mode: 2, // AUTO_AVOID
+    armed: true,
+    failsafe: false,
+    fsReason: 0,
+    frontDist: 520,
+    irL: false,
+    irR: false,
+    obsGateLatched: false,
+    ps2Miss: 0,
+    linkAgeMs: 0,
+    stallTicks: 0,
+    // Fault injections
+    injPs2: false,
+    injLink: false,
+    injStall: false,
+    // Obstacles in 4 sectors (mm)
+    sectorObs: [680, 560, 290, 460],
+    // Avoid FSM
+    phase: 'IDLE',
+    phaseMs: 0,
+    scanIdx: 0,
+    sonarDeg: 90,
+    lastDeltaDeg: 90,
+    muteMs: 200,
+    samples: [],
+    readings: [null, null, null, null],
+    chosenDeg: null,
+    chosenTurnTarget: 0,
+    turnProgDeg: 0,
+    carYaw: 0
+  };
+
+  function resetAll() {
+    S.mode = 2; S.armed = true; S.failsafe = false; S.fsReason = 0;
+    S.frontDist = 520; rngDist.value = 520; valDist.textContent = '520 mm';
+    S.irL = false; S.irR = false; S.obsGateLatched = false;
+    S.ps2Miss = 0; S.linkAgeMs = 0; S.stallTicks = 0;
+    S.injPs2 = false; S.injLink = false; S.injStall = false;
+    S.sectorObs = [680, 560, 290, 460];
+    S.phase = 'IDLE'; S.phaseMs = 0; S.scanIdx = 0; S.sonarDeg = 90;
+    S.lastDeltaDeg = 90; S.muteMs = 200; S.samples = [];
+    S.readings = [null, null, null, null]; S.chosenDeg = null;
+    S.turnProgDeg = 0; S.carYaw = 0;
+    syncFaultButtons();
+    render();
+  }
+
+  function triggerFailsafe(reason) {
+    S.failsafe = true;
+    S.armed = false;
+    S.fsReason = reason;
+    if (reason === 3 && S.mode === 3) S.mode = 0; // LINK_LOST drops to MODE_RC
+    S.phase = 'IDLE';
+    S.phaseMs = 0;
+  }
+
+  function syncFaultButtons() {
+    document.getElementById('btnPs2Lost').classList.toggle('on', S.injPs2);
+    document.getElementById('btnLinkLost').classList.toggle('on', S.injLink);
+    document.getElementById('btnStall').classList.toggle('on', S.injStall);
+    btnIrL.classList.toggle('danger', S.irL);
+    btnIrL.classList.toggle('on', S.irL);
+    btnIrL.textContent = `IR_L (PC15): ${S.irL ? '遮挡!' : '释放'}`;
+    btnIrR.classList.toggle('danger', S.irR);
+    btnIrR.classList.toggle('on', S.irR);
+    btnIrR.textContent = `IR_R (PB1): ${S.irR ? '遮挡!' : '释放'}`;
+  }
+
+  function stepSim(dtMs) {
+    // Fault counters
+    if (S.injPs2 && S.mode !== 3 && !S.failsafe) {
+      S.ps2Miss += dtMs / 50;
+      if (S.ps2Miss >= 3) { S.ps2Miss = 3; triggerFailsafe(2); }
+    } else if (!S.injPs2) { S.ps2Miss = 0; }
+
+    if (S.injLink && S.mode === 3 && !S.failsafe) {
+      S.linkAgeMs += dtMs;
+      if (S.linkAgeMs >= 500) { S.linkAgeMs = 500; triggerFailsafe(3); }
+    } else if (!S.injLink) { S.linkAgeMs = 0; }
+
+    if (S.injStall && S.armed && !S.failsafe) {
+      S.stallTicks += dtMs / 50;
+      if (S.stallTicks >= 20) { S.stallTicks = 20; triggerFailsafe(5); }
+    } else if (!S.injStall) { S.stallTicks = 0; }
+
+    // Offboard / Forward obstacle hysteresis: trip <350mm or IR, release >380mm & !IR
+    if (S.frontDist < 350 || S.irL || S.irR) {
+      S.obsGateLatched = true;
+    } else if (S.frontDist > 380 && !S.irL && !S.irR) {
+      S.obsGateLatched = false;
+    }
+
+    // Auto-Avoid FSM (only runs when mode == 2 and armed and !failsafe)
+    if (S.mode === 2 && S.armed && !S.failsafe) {
+      S.phaseMs += dtMs;
+      switch (S.phase) {
+        case 'IDLE':
+          S.sonarDeg = 90;
+          if (S.frontDist < 350 || S.irL || S.irR) {
+            S.phase = 'STOPPING'; S.phaseMs = 0; S.readings = [null, null, null, null]; S.chosenDeg = null;
+          }
+          break;
+        case 'STOPPING':
+          if (S.phaseMs >= 100) {
+            S.scanIdx = 0; S.phase = 'SCAN_SET'; S.phaseMs = 0;
+          }
+          break;
+        case 'SCAN_SET': {
+          const targetDeg = SECTORS[S.scanIdx];
+          S.lastDeltaDeg = Math.abs(targetDeg - S.sonarDeg);
+          S.sonarDeg = targetDeg;
+          S.muteMs = Math.min(250, 20 + 2 * S.lastDeltaDeg);
+          S.samples = [];
+          S.phase = 'SCAN_SETTLE';
+          S.phaseMs = 0;
+          break;
+        }
+        case 'SCAN_SETTLE': {
+          const waitTotal = Math.max(380, S.muteMs + 3 * 60);
+          // Collect 3 sonar samples after mute period (every 60ms)
+          if (S.phaseMs >= S.muteMs) {
+            const expectedSamples = Math.min(3, Math.floor((S.phaseMs - S.muteMs) / 60) + 1);
+            while (S.samples.length < expectedSamples) {
+              const base = S.sectorObs[S.scanIdx];
+              const jitter = (S.samples.length - 1) * 8;
+              S.samples.push(Math.max(100, base + jitter));
+            }
+          }
+          if (S.phaseMs >= waitTotal) {
+            S.phase = 'SCAN_SAMPLE'; S.phaseMs = 0;
+          }
+          break;
+        }
+        case 'SCAN_SAMPLE': {
+          const sorted = [...S.samples].sort((a, b) => a - b);
+          S.readings[S.scanIdx] = sorted[Math.floor(sorted.length / 2)] || S.sectorObs[S.scanIdx];
+          S.scanIdx++;
+          if (S.scanIdx < SECTORS.length) {
+            S.phase = 'SCAN_SET'; S.phaseMs = 0;
+          } else {
+            S.sonarDeg = 90;
+            S.phase = 'CHOOSE'; S.phaseMs = 0;
+          }
+          break;
+        }
+        case 'CHOOSE': {
+          // Fuse IR & 45-deg preference hysteresis
+          let bestIdx = 0, bestScore = -1;
+          for (let i = 0; i < 4; i++) {
+            let d = S.readings[i] || 0;
+            if ((i === 0 || i === 1) && S.irL) d = 0;
+            if ((i === 2 || i === 3) && S.irR) d = 0;
+            const bonus = (i === 1 || i === 2) ? 40 : 0; // slight preference for 45 deg
+            if (d + bonus > bestScore) { bestScore = d + bonus; bestIdx = i; }
+          }
+          S.chosenDeg = SECTORS[bestIdx];
+          // Convert sector angle to CCW turn delta: 180->+90, 135->+45, 45->-45, 0->-90
+          S.chosenTurnTarget = S.chosenDeg - 90;
+          S.turnProgDeg = 0;
+          if (S.phaseMs >= 160) { S.phase = 'TURN'; S.phaseMs = 0; }
+          break;
+        }
+        case 'TURN': {
+          const rem = S.chosenTurnTarget - S.turnProgDeg;
+          const step = Math.sign(rem) * Math.min(Math.abs(rem), dtMs * 0.11);
+          S.turnProgDeg += step;
+          S.carYaw += step;
+          if (Math.abs(S.chosenTurnTarget - S.turnProgDeg) <= 1.5 && S.phaseMs > 300) {
+            S.phase = 'COOLDOWN'; S.phaseMs = 0;
+            // After turning away, simulate clear path ahead
+            S.frontDist = 560; rngDist.value = 560; valDist.textContent = '560 mm';
+          }
+          break;
+        }
+        case 'COOLDOWN':
+          if (S.phaseMs >= 300) { S.phase = 'IDLE'; S.phaseMs = 0; }
+          break;
+      }
+    }
+  }
+
+  function resize(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(280, Math.floor(canvas.getBoundingClientRect().width));
+    const h = parseInt(canvas.getAttribute('height'), 10);
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr; canvas.height = h * dpr;
+    }
+    return { dpr, w, h };
+  }
+
+  function drawRadar() {
+    const { dpr, w, h } = resize(radarCanvas);
+    rCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    rCtx.clearRect(0, 0, w, h);
+
+    const cx = w * 0.5, cy = h * 0.84;
+    const maxR = Math.min(w * 0.44, h * 0.74);
+    const mmToPx = (mm) => (Math.min(800, mm) / 800) * maxR;
+
+    // Semicircle rings (200, 350, 380, 600, 800 mm)
+    [200, 350, 380, 600, 800].forEach(mm => {
+      const r = mmToPx(mm);
+      rCtx.strokeStyle = mm === 350 ? 'rgba(248,113,113,0.75)' : mm === 380 ? 'rgba(251,191,36,0.55)' : 'rgba(148,163,184,0.16)';
+      rCtx.lineWidth = mm === 350 ? 1.8 : 1;
+      rCtx.setLineDash(mm === 380 ? [4, 4] : []);
+      rCtx.beginPath(); rCtx.arc(cx, cy, r, Math.PI, 0); rCtx.stroke();
+      rCtx.setLineDash([]);
+      rCtx.fillStyle = mm === 350 ? '#f87171' : mm === 380 ? '#fbbf24' : '#64748b';
+      rCtx.font = '10px ui-monospace, monospace';
+      rCtx.fillText(`${mm}mm`, cx + r - 28, cy - 4);
+    });
+
+    // Draw 4 scan sectors (180=left, 135=LF, 45=RF, 0=right; servo 90=front/up)
+    const servoToCanvasAngle = (deg) => -deg * Math.PI / 180; // 0->0(right), 90->-pi/2(up), 180->-pi(left)
+    SECTORS.forEach((deg, idx) => {
+      const ang = servoToCanvasAngle(deg);
+      const rObs = mmToPx(S.sectorObs[idx]);
+      const isChosen = (S.chosenDeg === deg);
+      // Ray
+      rCtx.strokeStyle = isChosen ? '#34d399' : 'rgba(56,189,248,0.22)';
+      rCtx.lineWidth = isChosen ? 2.5 : 1;
+      rCtx.beginPath(); rCtx.moveTo(cx, cy); rCtx.lineTo(cx + Math.cos(ang) * maxR, cy + Math.sin(ang) * maxR); rCtx.stroke();
+
+      // Obstacle arc blip
+      const bx = cx + Math.cos(ang) * rObs;
+      const by = cy + Math.sin(ang) * rObs;
+      rCtx.fillStyle = S.sectorObs[idx] < 350 ? '#f87171' : isChosen ? '#34d399' : '#38bdf8';
+      rCtx.beginPath(); rCtx.arc(bx, by, 7, 0, Math.PI * 2); rCtx.fill();
+      rCtx.fillStyle = '#e2e8f0';
+      rCtx.font = '600 10.5px ui-monospace, monospace';
+      rCtx.fillText(`${deg}°:${S.sectorObs[idx]}mm`, bx - 30, by - 11);
+    });
+
+    // Front obstacle blip (90 deg)
+    const fY = cy - mmToPx(S.frontDist);
+    rCtx.fillStyle = S.frontDist < 350 ? '#f87171' : '#fbbf24';
+    rCtx.fillRect(cx - 26, fY - 6, 52, 12);
+    rCtx.fillStyle = '#0b111b';
+    rCtx.font = '700 10px ui-monospace, monospace';
+    rCtx.fillText(`正前 ${S.frontDist}`, cx - 22, fY + 3);
+
+    // Sonar beam
+    const beamAng = servoToCanvasAngle(S.sonarDeg);
+    const inMute = (S.phase === 'SCAN_SETTLE' && S.phaseMs < S.muteMs);
+    rCtx.fillStyle = inMute ? 'rgba(251,191,36,0.22)' : 'rgba(56,189,248,0.24)';
+    rCtx.beginPath();
+    rCtx.moveTo(cx, cy);
+    rCtx.arc(cx, cy, maxR * 0.92, beamAng - 0.16, beamAng + 0.16);
+    rCtx.closePath();
+    rCtx.fill();
+    rCtx.strokeStyle = inMute ? '#fbbf24' : '#38bdf8';
+    rCtx.lineWidth = 2;
+    rCtx.beginPath(); rCtx.moveTo(cx, cy); rCtx.lineTo(cx + Math.cos(beamAng) * maxR * 0.92, cy + Math.sin(beamAng) * maxR * 0.92); rCtx.stroke();
+
+    // Car icon at center + IR cones
+    rCtx.fillStyle = S.failsafe ? '#f87171' : S.armed ? '#34d399' : '#fbbf24';
+    rCtx.beginPath(); rCtx.roundRect(cx - 20, cy - 16, 40, 28, 6); rCtx.fill();
+    rCtx.fillStyle = '#0b111b';
+    rCtx.font = '700 10px ui-monospace, monospace';
+    rCtx.fillText(`${S.sonarDeg}°`, cx - 10, cy + 2);
+
+    // IR indicators
+    rCtx.fillStyle = S.irL ? '#f87171' : '#334155';
+    rCtx.beginPath(); rCtx.arc(cx - 24, cy - 14, 5, 0, Math.PI * 2); rCtx.fill();
+    rCtx.fillStyle = S.irR ? '#f87171' : '#334155';
+    rCtx.beginPath(); rCtx.arc(cx + 24, cy - 14, 5, 0, Math.PI * 2); rCtx.fill();
+
+    // Prompt hint
+    rCtx.fillStyle = '#94a3b8';
+    rCtx.font = '11px ui-sans-serif, sans-serif';
+    rCtx.fillText('提示：把「障碍距离」拖到 <350mm 触发避障扫描，或点击雷达更改各扇区障碍远近', 10, 18);
+  }
+
+  function drawMuteTimeline() {
+    const { dpr, w, h } = resize(muteCanvas);
+    mCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    mCtx.clearRect(0, 0, w, h);
+
+    const padL = 16, padR = 16, padT = 24, barH = 34;
+    const pw = w - padL - padR;
+    const totalMs = 420;
+    const xOf = (ms) => padL + (ms / totalMs) * pw;
+
+    // Mute window block
+    mCtx.fillStyle = 'rgba(251,191,36,0.25)';
+    mCtx.strokeStyle = '#fbbf24';
+    mCtx.lineWidth = 1.5;
+    mCtx.fillRect(xOf(0), padT, xOf(S.muteMs) - xOf(0), barH);
+    mCtx.strokeRect(xOf(0), padT, xOf(S.muteMs) - xOf(0), barH);
+    mCtx.fillStyle = '#fbbf24';
+    mCtx.font = '600 11px ui-monospace, monospace';
+    mCtx.fillText(`舵机静音期 ${S.muteMs}ms (|Δθ|=${S.lastDeltaDeg}°)`, xOf(6), padT + 21);
+
+    // 3 sonar samples (each 60ms)
+    for (let k = 0; k < 3; k++) {
+      const s0 = S.muteMs + k * 60;
+      const s1 = s0 + 56;
+      const filled = S.samples.length > k;
+      mCtx.fillStyle = filled ? 'rgba(52,211,153,0.34)' : 'rgba(56,189,248,0.16)';
+      mCtx.strokeStyle = filled ? '#34d399' : '#38bdf8';
+      mCtx.fillRect(xOf(s0), padT, xOf(s1) - xOf(s0), barH);
+      mCtx.strokeRect(xOf(s0), padT, xOf(s1) - xOf(s0), barH);
+      mCtx.fillStyle = '#e2e8f0';
+      mCtx.font = '10.5px ui-monospace, monospace';
+      mCtx.fillText(`采样#${k + 1}`, xOf(s0) + 6, padT + 21);
+    }
+
+    // Old 250ms buggy cutoff marker
+    const xOld = xOf(250);
+    mCtx.strokeStyle = '#f87171';
+    mCtx.setLineDash([4, 3]);
+    mCtx.beginPath(); mCtx.moveTo(xOld, padT - 10); mCtx.lineTo(xOld, padT + barH + 14); mCtx.stroke();
+    mCtx.setLineDash([]);
+    mCtx.fillStyle = '#f87171';
+    mCtx.font = '10.5px ui-monospace, monospace';
+    mCtx.fillText('旧250ms截断(仅1帧!)', xOld - 52, padT + barH + 28);
+
+    // New 380ms marker
+    const xNew = xOf(380);
+    mCtx.strokeStyle = '#34d399';
+    mCtx.beginPath(); mCtx.moveTo(xNew, padT - 10); mCtx.lineTo(xNew, padT + barH + 14); mCtx.stroke();
+    mCtx.fillStyle = '#34d399';
+    mCtx.fillText('新380ms(3点中值)', xNew - 60, padT - 12);
+
+    // Progress cursor during SCAN_SETTLE
+    if (S.phase === 'SCAN_SETTLE') {
+      const xc = xOf(Math.min(totalMs, S.phaseMs));
+      mCtx.strokeStyle = '#ffffff';
+      mCtx.lineWidth = 2;
+      mCtx.beginPath(); mCtx.moveTo(xc, padT - 4); mCtx.lineTo(xc, padT + barH + 4); mCtx.stroke();
+    }
+  }
+
+  function updateDOM() {
+    document.getElementById('tierFailsafe').classList.toggle('active', S.failsafe);
+    document.getElementById('tierReady').classList.toggle('active', !S.failsafe && S.armed);
+    document.getElementById('tierDisarmed').classList.toggle('active', !S.failsafe && !S.armed);
+
+    const sb = document.getElementById('safeBadge');
+    if (S.failsafe) { sb.className = 'badge bad'; sb.textContent = `FAILSAFE 锁存 (${FS_NAMES[S.fsReason]})`; }
+    else if (S.armed) { sb.className = 'badge ok'; sb.textContent = 'READY / ARMED'; }
+    else { sb.className = 'badge warn'; sb.textContent = 'DISARMED (撤防)'; }
+
+    document.getElementById('fsReasonDesc').textContent = S.failsafe
+      ? `FailsafeReason = ${FS_NAMES[S.fsReason]} · 强制 PWM=0，需显式清锁解锁`
+      : 'FailsafeReason = 0 (NONE) · 强制 PWM=0 禁止自动恢复';
+
+    document.getElementById('modeBadge').textContent = MODE_NAMES[S.mode];
+    document.querySelectorAll('#modeGrid .mode-btn').forEach(b => {
+      b.classList.toggle('active', parseInt(b.dataset.m, 10) === S.mode);
+    });
+
+    const gb = document.getElementById('gateBadge');
+    gb.className = S.obsGateLatched ? 'badge bad' : 'badge ok';
+    gb.textContent = S.obsGateLatched ? '前向拦截已锁存 (需 >380mm 释放)' : '前向通畅';
+
+    document.getElementById('hystPin').style.left = `${((S.frontDist - 100) / 700 * 100).toFixed(1)}%`;
+    document.getElementById('cntLine').textContent = `PS2失联: ${S.ps2Miss.toFixed(1)}/3拍 | 链路心跳: ${Math.round(S.linkAgeMs)}/500ms | 堵转: ${S.stallTicks.toFixed(1)}/20拍(1.0s)`;
+
+    const outEl = document.getElementById('outLine');
+    if (S.failsafe) {
+      outEl.className = 'hl-bad';
+      outEl.textContent = `最终执行输出：Throttle = 0%, Turn = 0% (L1 FAILSAFE ${FS_NAMES[S.fsReason]} 强制清零)`;
+    } else if (!S.armed) {
+      outEl.className = 'hl-am';
+      outEl.textContent = '最终执行输出：Throttle = 0%, Turn = 0% (L3 DISARMED 撤防态)';
+    } else if (S.mode === 3 && S.obsGateLatched) {
+      outEl.className = 'hl-bad';
+      outEl.textContent = '最终执行输出：前进油门被截断至 0%（OffboardObstacleGate 350/380mm 迟滞防撞）';
+    } else {
+      outEl.className = 'hl-ok';
+      outEl.textContent = S.mode === 2
+        ? `最终执行输出：AutoAvoid [${S.phase}] · 舵机 ${S.sonarDeg}° · 目标转角 ${S.chosenTurnTarget > 0 ? '+' : ''}${S.chosenTurnTarget}°`
+        : `最终执行输出：Throttle = +35%, Turn = 0% (${MODE_NAMES[S.mode]} 门控通过)`;
+    }
+
+    document.getElementById('avoidBadge').textContent = `AVOID: ${S.phase} (${Math.round(S.phaseMs)}ms)`;
+    document.querySelectorAll('#fsmStrip .fsm-node').forEach(n => {
+      n.classList.toggle('active', n.dataset.p === S.phase && S.mode === 2);
+    });
+    document.getElementById('scanLive').textContent = `扇区3点中值 [180° / 135° / 45° / 0°]：${S.readings.map(v => v === null ? '--' : `${v}mm`).join(' / ')}${S.chosenDeg !== null ? ` → 选路 ${S.chosenDeg}°` : ''}`;
+  }
+
+  function render() {
+    drawRadar();
+    drawMuteTimeline();
+    updateDOM();
+  }
+
+  // Click radar to set obstacle distance in nearest sector
+  radarCanvas.addEventListener('pointerdown', (e) => {
+    const rect = radarCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const cx = rect.width * 0.5, cy = rect.height * 0.84;
+    const maxR = Math.min(rect.width * 0.44, rect.height * 0.74);
+    const dx = x - cx, dy = cy - y;
+    if (dy < -10) return;
+    const distMm = Math.max(120, Math.min(780, Math.round((Math.hypot(dx, dy) / maxR) * 800)));
+    const deg = Math.round(Math.atan2(dy, dx) * 180 / Math.PI); // 0=right, 90=front, 180=left
+    if (Math.abs(deg - 90) < 22) {
+      S.frontDist = distMm; rngDist.value = distMm; valDist.textContent = `${distMm} mm`;
+    } else {
+      let best = 0, bestDiff = 999;
+      SECTORS.forEach((sd, i) => { const d = Math.abs(sd - deg); if (d < bestDiff) { bestDiff = d; best = i; } });
+      S.sectorObs[best] = distMm;
+    }
+    render();
+  });
+
+  document.querySelectorAll('#modeGrid .mode-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = parseInt(btn.dataset.m, 10);
+      if (m !== S.mode) {
+        S.mode = m;
+        S.armed = false; // Mode switch auto-disarms!
+        S.phase = 'IDLE'; S.phaseMs = 0;
+        render();
+      }
+    });
+  });
+
+  document.getElementById('btnEstop').addEventListener('click', () => { triggerFailsafe(1); render(); });
+  document.getElementById('btnPs2Lost').addEventListener('click', () => { S.injPs2 = !S.injPs2; syncFaultButtons(); });
+  document.getElementById('btnLinkLost').addEventListener('click', () => {
+    S.mode = 3; S.armed = true; S.failsafe = false;
+    S.injLink = !S.injLink; syncFaultButtons(); render();
+  });
+  document.getElementById('btnStall').addEventListener('click', () => { S.injStall = !S.injStall; syncFaultButtons(); });
+  document.getElementById('btnUnlock').addEventListener('click', () => {
+    S.injPs2 = false; S.injLink = false; S.injStall = false;
+    S.ps2Miss = 0; S.linkAgeMs = 0; S.stallTicks = 0;
+    S.failsafe = false; S.fsReason = 0; S.armed = true;
+    syncFaultButtons(); render();
+  });
+  btnIrL.addEventListener('click', () => { S.irL = !S.irL; syncFaultButtons(); render(); });
+  btnIrR.addEventListener('click', () => { S.irR = !S.irR; syncFaultButtons(); render(); });
+  rngDist.addEventListener('input', () => { S.frontDist = +rngDist.value; valDist.textContent = `${S.frontDist} mm`; render(); });
+
+  btnPlay.addEventListener('click', () => {
+    S.running = !S.running;
+    btnPlay.textContent = S.running ? '⏸ 暂停' : '▶ 播放';
+    btnPlay.classList.toggle('primary', S.running);
+  });
+  btnStep.addEventListener('click', () => {
+    S.running = false; btnPlay.textContent = '▶ 播放'; btnPlay.classList.remove('primary');
+    stepSim(40); render();
+  });
+  btnReset.addEventListener('click', resetAll);
+  selSpeed.addEventListener('change', () => { S.speed = parseFloat(selSpeed.value); });
+  window.addEventListener('resize', render);
+
+  let lastTs = performance.now();
+  function raf(now) {
+    const dt = Math.min(50, now - lastTs);
+    lastTs = now;
+    if (S.running) {
+      stepSim(dt * S.speed);
+      render();
+    }
+    requestAnimationFrame(raf);
+  }
+  resetAll();
+  requestAnimationFrame(raf);
+})();
+</script>
+</body>
+</html>

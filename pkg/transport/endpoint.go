@@ -22,21 +22,17 @@ const (
 // Endpoint 表示解析后的连接地址。
 type Endpoint struct {
 	Kind    EndpointKind
-	Address string // serial 为设备路径（/dev/ttyUSB0）；udp 为 host:port（192.168.1.50:9000）
+	Address string
 }
 
-// ParseEndpoint 解析统一端点字符串：
-//   - "udp://192.168.1.50:9000" -> EndpointUDP, "192.168.1.50:9000"
-//   - "serial:///dev/ttyUSB0"   -> EndpointSerial, "/dev/ttyUSB0"
-//   - "/dev/ttyUSB0" / "COM3"   -> EndpointSerial, 原样路径
+// ParseEndpoint 解析统一端点字符串（udp://host:port、serial:///dev/ttyUSB0 或裸串口路径）。
 func ParseEndpoint(raw string) (Endpoint, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return Endpoint{}, fmt.Errorf("%w: empty endpoint", ErrInvalidEndpoint)
 	}
 	if strings.HasPrefix(s, "udp://") {
-		addr := strings.TrimPrefix(s, "udp://")
-		addr = strings.TrimRight(addr, "/")
+		addr := strings.TrimRight(strings.TrimPrefix(s, "udp://"), "/")
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil || strings.TrimSpace(host) == "" {
 			return Endpoint{}, fmt.Errorf("%w: %s", ErrInvalidEndpoint, raw)

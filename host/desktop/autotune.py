@@ -1,47 +1,32 @@
 #!/usr/bin/env python3
-"""上位机联动编码器速度环自动 PID 调参工具（FOPDT 辨识 + IMC 综合 + 闭环寻优）。
+"""host/desktop/autotune.py — 速度环自动 PID 调参（FOPDT 辨识 + IMC 综合 + 闭环寻优）。
 
-================================================================================
-联动架构（完全复用 pkg/protocol v1，无需重烧固件）
-================================================================================
-  autotune.py (Host)                              STM32 生产固件 (akeman/arcade)
-  ──────────────────                              ────────────────────────────────────
-  1. SetMode(Offboard) + SetReady(1)    ───────▶  进入 Offboard 并武装
-  2. SetClosedLoop(0) + SetWheel(U,U)   ───────▶  开环阶跃（测极性、MaxPulses、FOPDT）
-     ◀──── 100ms Telemetry EVT (speed_l/speed_r)
-  3. Smith 两点法辨识 (K, τ, θ) → IMC 算出保守初值 (Kp, Ki, Kd=0)
-  4. SetMaxPulses + SetSpeedPID + SetClosedLoop(1)
-     + SetWheel(50,50)                  ───────▶  闭环阶跃验证与坐标下降微调
-     ◀──── 100ms Telemetry EVT (speed_l/speed_r, flags)
-  5. SetWheel(0,0) + System.Stop        ───────▶  安全停车并打印 control.SpeedConfig
-
-用法：
-  # 无需硬件：使用内置一阶电机+死区仿真器验证算法并查看分析报告
-  python3 host/desktop/autotune.py --simulate
-
-  # 连接真实 STM32 小车（必须先架起车轮！）
-  python3 host/desktop/autotune.py --port /dev/rfcomm0 --baud 115200 --report /tmp/pid.json
+线程与依赖约定：
+  - 运行于独立后台调参线程，经 SessionTarget 直接注入复用活跃 CarSession（不中断连接、不黑屏、不禁用急停）；
+  - 零 Qt 依赖，原生兼容 Serial / Bluetooth SPP / UDP Relay / Demo 四种连接模式；
+  - 利用 Protocol v2 遥测中的固件本地时间戳 UptimeMs16（16 位回绕解算）计算精确采样时刻，消除无线链路抖动；
+  - 对齐 firmware/control/speed.go 千分比 ‰ 归一化误差量纲（Kp/Ki/Kd 与 MaxPulses 解耦）。
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
-import struct
+import queue
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Any, Callable, Optional, Protocol
 
-# 允许从仓库根目录直接执行 `python3 host/desktop/autotune.py`
 _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+import exporter
 import protocol as proto
 import relay
-from client import SerialClient
 
 CONTROL_PERIOD_S = 0.05  # 固件速度环周期 50ms
 CPS_TO_50MS = 20.0       # 遥测 speed_l/r 为 counts/s，除以 20 得 50ms 脉冲数
@@ -66,19 +51,30 @@ class StepMetrics:
     ki: int
     kd: int
     setpoint_50ms: float
-    rise_time_s: float       # 10% → 90% 上升时间
-    overshoot_pct: float     # 超调百分比
-    settling_time_s: float   # 进入并保持在 ±5% 误差带的时间
-    steady_err_pct: float    # 后 40% 窗口平均绝对稳态误差百分比
-    zero_crossings: int      # 误差过零次数（衡量高频振荡）
-    iae: float               # 积分绝对误差
-    itae: float              # 时间加权积分绝对误差
-    cost: float              # 综合代价（越小越好）
+    rise_time_s: float
+    overshoot_pct: float
+    settling_time_s: float
+    steady_err_pct: float
+    zero_crossings: int
+    iae: float
+    itae: float
+    cost: float
     stalled: bool = False
 
 
+def unwrap_uptime_ms16(prev_ms16: Optional[int], cur_ms16: int, accum_ms: int) -> tuple[int, int]:
+    """回绕安全地展开 Protocol v2 16 位毫秒时钟（0..65535 ms -> 单调累计 ms）。"""
+    cur = int(cur_ms16) & 0xFFFF
+    if prev_ms16 is None:
+        return cur, 0
+    delta = (cur - prev_ms16) & 0xFFFF
+    # 超过半圈视为乱序旧包，不倒退时间
+    if delta > 32768:
+        return prev_ms16, accum_ms
+    return cur, accum_ms + delta
+
+
 def _interp_crossing_time(times: list[float], values: list[float], target: float) -> float | None:
-    """线性插值求曲线首次穿越 target 的时刻。"""
     for i in range(len(values)):
         if values[i] >= target:
             if i == 0:
@@ -87,19 +83,12 @@ def _interp_crossing_time(times: list[float], values: list[float], target: float
             t0, t1 = times[i - 1], times[i]
             if v1 <= v0:
                 return t1
-            frac = (target - v0) / (v1 - v0)
-            return t0 + frac * (t1 - t0)
+            return t0 + ((target - v0) / (v1 - v0)) * (t1 - t0)
     return None
 
 
 def identify_fopdt(times_s: list[float], pulses_50ms: list[float], step_u: float) -> FOPDTModel:
-    """使用 Smith 两点法（t_28.3% 与 t_63.2%）辨识开环阶跃 FOPDT 模型。
-
-    推导：对 y(t) = y_inf * (1 - exp(-(t-theta)/tau))，
-      y(t1) = 0.283 * y_inf => (t1 - theta)/tau = 1/3
-      y(t2) = 0.632 * y_inf => (t2 - theta)/tau = 1
-    联立解得：tau = 1.5 * (t2 - t1)，theta = t2 - tau。
-    """
+    """使用 Smith 两点法（28.3% 与 63.2%）辨识开环阶跃 FOPDT 模型。"""
     if len(times_s) < 5 or len(times_s) != len(pulses_50ms):
         raise ValueError("开环采样点不足，无法辨识 FOPDT 模型")
     if not math.isfinite(step_u) or step_u <= 0:
@@ -109,7 +98,6 @@ def identify_fopdt(times_s: list[float], pulses_50ms: list[float], step_u: float
     if any(times_s[i] < times_s[i - 1] for i in range(1, len(times_s))):
         raise ValueError("开环采样时间戳必须单调非减")
 
-    # 取最后 35% 样本均值作为稳态响应 y_inf
     tail_start = max(1, int(len(pulses_50ms) * 0.65))
     y_inf = sum(pulses_50ms[tail_start:]) / len(pulses_50ms[tail_start:])
     if not math.isfinite(y_inf) or y_inf <= 1.0:
@@ -118,8 +106,7 @@ def identify_fopdt(times_s: list[float], pulses_50ms: list[float], step_u: float
     t28 = _interp_crossing_time(times_s, pulses_50ms, 0.283 * y_inf)
     t63 = _interp_crossing_time(times_s, pulses_50ms, 0.632 * y_inf)
     if t28 is None or t63 is None:
-        tau_s = 0.20
-        theta_s = 0.05
+        tau_s, theta_s = 0.20, 0.05
     else:
         tau_s = max(0.05, 1.5 * (t63 - t28))
         theta_s = max(0.02, t63 - tau_s)
@@ -138,29 +125,24 @@ def identify_fopdt(times_s: list[float], pulses_50ms: list[float], step_u: float
 
 
 def synthesize_imc_pid(model: FOPDTModel, dt_s: float = CONTROL_PERIOD_S) -> tuple[int, int, int]:
-    """根据 FOPDT 模型用 IMC（内模控制）规则综合保守 PI 初值（固件 ×1000 单位）。
+    """根据 FOPDT 模型用 IMC 规则综合归一化 ‰ 量纲 PI 初值（对齐 firmware/control/speed.go）。
 
-    公式：
-      lambda = max(0.5 * tau, 1.0 * theta, 0.10)
-      Kp_cont = tau / (K * (lambda + theta))
-      Ki_cont = 0.65 * Kp_cont * dt_s / max(0.05, tau)
-      Kp_fw = clamp(round(1000 * Kp_cont), 50, 5000)
-      Ki_fw = clamp(round(1000 * Ki_cont), 20, 5000)
+    由于固件误差已归一化至 %SpeedErr = (sp - actual) * 100 / max_pulses，无量纲直流增益 K_norm ≈ 1.0：
+      Kp_norm = tau / (K_norm * (lambda + theta))
+      Ki_norm = 0.65 * Kp_norm * dt_s / max(0.05, tau)
     """
     if not all(math.isfinite(v) for v in (model.gain_k, model.tau_s, model.theta_s, dt_s)):
         raise ValueError("FOPDT 模型参数或控制周期包含非有限数值")
     if model.gain_k <= 0.0 or model.tau_s <= 0.0 or model.theta_s < 0.0 or dt_s <= 0.0:
-        raise ValueError("FOPDT 模型参数必须满足 gain_k > 0, tau_s > 0, theta_s >= 0, dt_s > 0")
-    lam = max(0.5 * model.tau_s, 1.0 * model.theta_s, 0.10)
-    denom = model.gain_k * (lam + model.theta_s)
-    if denom <= 0.0 or not math.isfinite(denom):
-        raise ValueError("IMC 分母非法 (gain_k * (lambda + theta) <= 0)")
-    kp_cont = model.tau_s / denom
-    # 固件已含前馈项 target，积分项取 0.65 保守系数抑制起步积分饱和，比例项保持足够阻尼
-    ki_cont = 0.65 * kp_cont * (dt_s / max(0.05, model.tau_s))
+        raise ValueError("FOPDT 模型参数非法")
 
-    kp_fw = max(50, min(5000, int(round(kp_cont * 1000.0))))
-    ki_fw = max(20, min(5000, int(round(ki_cont * 1000.0))))
+    lam = max(0.6 * model.tau_s, 1.0 * model.theta_s, 0.12)
+    k_norm = max(0.2, min(2.0, model.gain_k * 100.0 / max(1.0, float(model.max_pulses_50ms))))
+    kp_norm = model.tau_s / (k_norm * (lam + model.theta_s))
+    ki_norm = 0.65 * kp_norm * (dt_s / max(0.05, model.tau_s))
+
+    kp_fw = max(100, min(5000, int(round(kp_norm * 1000.0))))
+    ki_fw = max(40, min(5000, int(round(ki_norm * 1000.0))))
     return kp_fw, ki_fw, 0
 
 
@@ -173,7 +155,7 @@ def evaluate_step(
     kd: int,
     stalled: bool = False,
 ) -> StepMetrics:
-    """计算闭环阶跃响应性能指标与综合代价。"""
+    """计算闭环阶跃响应定量性能指标与综合代价。"""
     if (
         not times_s
         or len(times_s) != len(actual_50ms)
@@ -183,7 +165,10 @@ def evaluate_step(
         or not all(math.isfinite(x) for x in actual_50ms)
         or any(times_s[i] < times_s[i - 1] for i in range(1, len(times_s)))
     ):
-        return StepMetrics(kp, ki, kd, setpoint_50ms if math.isfinite(setpoint_50ms) else 0.0, 9.9, 100.0, 9.9, 100.0, 99, 1e6, 1e6, 1e9, stalled)
+        return StepMetrics(
+            kp, ki, kd, setpoint_50ms if math.isfinite(setpoint_50ms) else 0.0,
+            9.9, 100.0, 9.9, 100.0, 99, 1e6, 1e6, 1e9, stalled,
+        )
 
     t10 = _interp_crossing_time(times_s, actual_50ms, 0.10 * setpoint_50ms)
     t90 = _interp_crossing_time(times_s, actual_50ms, 0.90 * setpoint_50ms)
@@ -192,7 +177,6 @@ def evaluate_step(
     peak = max(actual_50ms)
     overshoot_pct = max(0.0, (peak - setpoint_50ms) / setpoint_50ms * 100.0)
 
-    # 调节时间：最后一次离开 ±5% 误差带的下一时刻
     band = 0.05 * setpoint_50ms
     settling_time = times_s[-1]
     for i in range(len(actual_50ms) - 1, -1, -1):
@@ -206,11 +190,8 @@ def evaluate_step(
     steady_errs = [abs(setpoint_50ms - y) for y in actual_50ms[tail_start:]]
     steady_err_pct = (sum(steady_errs) / len(steady_errs)) / setpoint_50ms * 100.0 if steady_errs else 100.0
 
-    # IAE、ITAE、过零次数
-    iae = 0.0
-    itae = 0.0
-    zc = 0
-    prev_sign = 0
+    iae = itae = 0.0
+    zc = prev_sign = 0
     for i, (t, y) in enumerate(zip(times_s, actual_50ms)):
         dt = (times_s[i] - times_s[i - 1]) if i > 0 else (times_s[0] if times_s[0] > 0 else 0.1)
         err = setpoint_50ms - y
@@ -223,7 +204,6 @@ def evaluate_step(
                 zc += 1
             prev_sign = sign
 
-    # 综合代价：兼顾快速性（ITAE）、平稳性（超调 + 过零）与无静差（稳态误差）
     cost = (
         100.0 * itae
         + 2.5 * overshoot_pct
@@ -249,7 +229,7 @@ def evaluate_step(
 
 
 class TuneTarget(Protocol):
-    """被调参对象抽象（支持真实 STM32 串口与离线仿真器）。"""
+    """被调参对象抽象（支持共享 CarSession 实车/Demo 与离线仿真器）。"""
 
     def connect(self) -> None: ...
     def close(self) -> None: ...
@@ -261,15 +241,15 @@ class TuneTarget(Protocol):
 
 
 class SimulatedPlant:
-    """高保真离线仿真对象：内置与 firmware/control/speed.go 同构的增量式 PID + 一阶直流电机。"""
+    """高保真离线仿真电机模型（与 firmware/control/speed.go 千分比 ‰ 归一化速度环完全同构）。"""
 
     def __init__(
         self,
-        max_pulses_l: float = 360.0,
-        max_pulses_r: float = 345.0,
-        tau_s: float = 0.22,
+        max_pulses_l: float = 420.0,
+        max_pulses_r: float = 410.0,
+        tau_s: float = 0.20,
         dead_time_s: float = 0.05,
-        load_factor: float = 0.85,
+        load_factor: float = 0.88,
         deadzone_pwm: float = 4.0,
     ) -> None:
         self.max_l = max_pulses_l
@@ -305,63 +285,59 @@ class SimulatedPlant:
         pwm_hist = [0.0] * (delay_steps + 1)
 
         y = 0.0
-        corr = 0
-        e1 = 0
-        prev_pwm = 0
-        slew = 30
-        min_pwm = 5
+        corr = 0.0
+        e1 = 0.0
+        prev_pwm = 0.0
+        slew = 25.0
+        min_pwm = 5.0
+        alpha = math.exp(-dt / self.tau_s)
 
         times: list[float] = []
         ys: list[float] = []
-        alpha = math.exp(-dt / self.tau_s)
-
-        # 与 firmware/control/speed.go 对齐：前馈 + 位置式 P/D + ×1000 精度条件积分抗饱和
         for k in range(1, steps + 1):
-            actual = int(round(y))
+            actual = y
             if closed_loop:
-                sp = int(target * cfg_max_p / 100)
-                e = sp - actual
-                d = (e - e1) if k > 1 else 0
-                e1 = e
-                p_m = kp * e
-                i_m = ki * e
-                d_m = kd * d
-                max_allowed = min(100, prev_pwm + slew)
-                min_allowed = max(-100, prev_pwm - slew)
-                tentative = target * 1000 + corr + p_m + i_m + d_m
-                if (tentative > max_allowed * 1000 and i_m > 0) or (tentative < min_allowed * 1000 and i_m < 0):
-                    i_m = 0
-                corr = max((-100 - target) * 1000, min((100 - target) * 1000, corr + i_m))
-                out = max(-100, min(100, int((target * 1000 + p_m + corr + d_m) / 1000)))
+                sp = target * cfg_max_p / 100.0
+                e_pm = (sp - actual) * 1000.0 / max(1, cfg_max_p)
+                d_pm = (e_pm - e1) if k > 1 else 0.0
+                e1 = e_pm
+                p_term = (kp * e_pm) / 10000.0
+                i_inc = (ki * e_pm) / 10000.0
+                d_term = (kd * d_pm) / 10000.0
+                max_a = min(100.0, prev_pwm + slew)
+                min_a = max(-100.0, prev_pwm - slew)
+                tentative = target + corr + p_term + i_inc + d_term
+                if (tentative > max_a and i_inc > 0) or (tentative < min_a and i_inc < 0):
+                    i_inc = 0.0
+                corr = max(-100.0 - target, min(100.0 - target, corr + i_inc))
+                out = max(-100.0, min(100.0, target + p_term + corr + d_term))
             else:
-                out = max(-100, min(100, target))
+                out = float(max(-100, min(100, target)))
 
             if out > prev_pwm + slew:
                 out = prev_pwm + slew
             elif out < prev_pwm - slew:
                 out = prev_pwm - slew
-            if 0 < out < min_pwm:
+            if 0.0 < out < min_pwm:
                 out = min_pwm
-            elif -min_pwm < out < 0:
+            elif -min_pwm < out < 0.0:
                 out = -min_pwm
             prev_pwm = out
 
-            pwm_hist.append(float(out))
+            pwm_hist.append(out)
             u_eff = pwm_hist.pop(0)
             if abs(u_eff) < self.deadzone_pwm:
                 u_eff = 0.0
-            steady_y = (u_eff / 100.0) * max_p * self.load_factor
-            y = alpha * y + (1.0 - alpha) * steady_y
+            y = alpha * y + (1.0 - alpha) * (u_eff / 100.0) * max_p * self.load_factor
 
-            # 模拟 100ms 遥测（每 2 个 50ms 拍上报一次）
             if k % 2 == 0:
                 times.append(round(k * dt, 3))
                 ys.append(y)
         return times, ys
 
     def run_open_loop_step(self, wheel_pct: int, duration_s: float) -> tuple[list[float], list[float], list[float]]:
-        t, yl = self._sim_wheel(self.max_l, wheel_pct, False, 370, 0, 0, 0, duration_s)
-        _, yr = self._sim_wheel(self.max_r, wheel_pct, False, 370, 0, 0, 0, duration_s)
+        t, yl = self._sim_wheel(self.max_l, wheel_pct, False, 420, 0, 0, 0, duration_s)
+        _, yr = self._sim_wheel(self.max_r, wheel_pct, False, 410, 0, 0, 0, duration_s)
         return t, yl, yr
 
     def run_closed_loop_step(
@@ -372,134 +348,111 @@ class SimulatedPlant:
         return t, yl, yr, False
 
 
-class HardwareTarget:
-    """真实 STM32 生产固件串口联动执行器（pkg/protocol v1）。"""
+class SessionTarget:
+    """直接注入复用活跃 CarSession 的实车/UDP/Demo Auto-Tune 执行器（零断连劫持、利用 UptimeMs16）。"""
 
     def __init__(
         self,
-        port: str,
-        baud: int = 115200,
-        cancel_event=None,
+        session: Any,
         *,
+        cancel_event: Optional[threading.Event] = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self.port = port
-        self.baud = baud
-        self.client = SerialClient()
+        self.session = session
         self.cancel_event = cancel_event
         self._clock = clock
         self._sleep = sleep
+        self._tel_q: "queue.Queue[Any]" = queue.Queue(maxsize=256)
+        self._err_msg: Optional[str] = None
         self._need_rearm = False
         self._consec_stalls = 0
+        self._attached = False
+
+    def _on_event(self, ev_type: str, payload: Any) -> None:
+        if ev_type == "telemetry":
+            if self._tel_q.full():
+                try:
+                    self._tel_q.get_nowait()
+                except queue.Empty:
+                    pass
+            self._tel_q.put_nowait(payload)
+        elif ev_type == "error":
+            self._err_msg = str(payload)
 
     def _check_cancel(self) -> None:
+        if self._err_msg:
+            raise RuntimeError(f"通信异常: {self._err_msg}")
+        if not self.session.connected:
+            raise RuntimeError("连接已断开，中止 Auto-Tune")
         if self.cancel_event is not None and self.cancel_event.is_set():
             self.stop()
             raise InterruptedError("Auto-Tune 已由操作员急停取消")
 
-    def _sleep_cancelable(self, seconds: float) -> None:
-        deadline = self._clock() + seconds
-        while self._clock() < deadline:
-            self._check_cancel()
-            self._sleep(min(0.02, max(0.0, deadline - self._clock())))
+    def _req_ok(self, dev: int, cmd: int, payload: bytes = b"", timeout_s: float = 1.5) -> None:
+        self._check_cancel()
+        rsp = self.session.request_frame(dev, cmd, payload, timeout_s=timeout_s)
+        code = rsp["payload"][0] if rsp.get("payload") else -1
+        if code != proto.RESULT_OK:
+            rname = proto.RESULT_NAMES.get(code, str(code))
+            raise RuntimeError(f"固件拒绝命令 dev={dev} cmd={cmd}: {rname}")
 
     def connect(self) -> None:
         self._check_cancel()
-        self.client.connect(self.port, self.baud)
-        self._check_cancel()
-        if self.client.is_udp:
-            # 经树莓派 car-agent 连接时先请求切换控制权到 pc，避免视觉主导期 SetMode/SetReady 被拒（RESULT_BUSY）
-            self.client.send_agent_cmd({"op": relay.OP_SET_OWNER, "owner": relay.OWNER_PC})
-        self._sleep_cancelable(0.2)
-        self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING)
-        self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY, bytes([1]))
-        self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([3]))   # MODE_OFFBOARD
-        self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))  # ARMED
+        self.session.set_keepalive_suspended(True)
+        self.session.add_observer(self._on_event)
+        self._attached = True
+        if self.session.is_udp:
+            try:
+                self.session.request_agent_cmd({"op": relay.OP_SET_OWNER, "owner": relay.OWNER_PC}, timeout_s=1.0)
+            except Exception:
+                pass
+        self._req_ok(proto.DEV_SYSTEM, proto.CMD_SYSTEM_PING)
+        self._req_ok(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_TELEMETRY, bytes([1]))
+        self._req_ok(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([proto.MODE_OFFBOARD]))
+        self._req_ok(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))
         self._need_rearm = False
         self._consec_stalls = 0
+
+    def stop(self) -> None:
+        if self.session.connected:
+            try:
+                self.session.send_frame(proto.DEV_CHASSIS, proto.CMD_CHASSIS_WHEEL, proto.pack_wheel(0, 0))
+                self.session.send_frame(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
+            except Exception:
+                pass
 
     def close(self) -> None:
         try:
             self.stop()
         finally:
-            self.client.disconnect()
-
-    def stop_async(self) -> None:
-        """非阻塞急停：仅发送停车帧不调用 drain()，供 GUI 主线程安全调用避免阻塞或与工作线程争抢队列。"""
-        if self.client.connected:
-            try:
-                self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
-                self.client.send(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
-            except Exception:
-                pass
-
-    def stop(self) -> None:
-        if self.client.connected:
-            try:
-                self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
-                seq = self.client.send(proto.DEV_SYSTEM, proto.CMD_SYSTEM_STOP)
-                # 短暂等待急停 RSP 或刷出，避免串口立刻 close 截断急停帧
-                deadline = self._clock() + 0.3
-                while self._clock() < deadline:
-                    for ev in self.client.drain():
-                        if ev.direction == "rx":
-                            pkt = ev.packet
-                            if (
-                                pkt["type"] == proto.TYPE_RSP
-                                and pkt["dev"] == proto.DEV_SYSTEM
-                                and pkt["cmd"] == proto.CMD_SYSTEM_STOP
-                                and pkt["seq"] == seq
-                            ):
-                                return
-                    self._sleep(0.01)
-            except Exception:
-                pass
+            if self._attached:
+                self.session.remove_observer(self._on_event)
+                self._attached = False
+            self.session.set_keepalive_suspended(False)
 
     def _ensure_armed(self) -> None:
         if self._need_rearm:
-            self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([3]))
-            self._req(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))
+            self._req_ok(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_MODE, bytes([proto.MODE_OFFBOARD]))
+            self._req_ok(proto.DEV_SYSTEM, proto.CMD_SYSTEM_SET_READY, bytes([1]))
             self._need_rearm = False
 
-    def _poll_events(self, on_rx: Callable[[dict], Any]) -> Any:
-        for ev in self.client.drain():
-            if ev.direction == "err":
-                raise RuntimeError(f"串口通信异常: {ev.packet.get('error', '')}")
-            if ev.direction == "rx":
-                res = on_rx(ev.packet)
-                if res is not None:
-                    return res
-        return None
-
-    def _req(self, dev: int, cmd: int, payload: bytes = b"", timeout_s: float = 1.5) -> int:
-        self._check_cancel()
-        seq = self.client.send(dev, cmd, payload)
-        deadline = self._clock() + timeout_s
-
-        def _on_rx(pkt: dict) -> int | None:
-            if pkt["type"] == proto.TYPE_RSP and pkt["dev"] == dev and pkt["cmd"] == cmd and pkt["seq"] == seq:
-                res = pkt["payload"][0] if pkt["payload"] else proto.RESULT_BAD_FRAME
-                if res != proto.RESULT_OK:
-                    raise RuntimeError(f"固件拒绝命令 dev={dev} cmd={cmd}: {proto.RESULT_NAMES.get(res, str(res))}")
-                return res
-            return None
-
-        while self._clock() < deadline:
-            self._check_cancel()
-            res = self._poll_events(_on_rx)
-            if res is not None:
-                return res
-            self._sleep(0.01)
-        raise TimeoutError(f"等待固件应答超时 dev={dev} cmd={cmd}")
+    def _drain_tel_queue(self) -> list[Any]:
+        out = []
+        while True:
+            try:
+                out.append(self._tel_q.get_nowait())
+            except queue.Empty:
+                break
+        return out
 
     def _collect_step(self, wheel_pct: int, duration_s: float) -> tuple[list[float], list[float], list[float], bool]:
-        # 先静止 0.4s 清空旧速度，同时每 100ms 发 SET_WHEEL(0,0) 保活（防 500ms LinkTimeoutMs 掉线）
-        for _ in range(4):
+        # 静止 0.3s 归零并保活
+        for _ in range(3):
             self._check_cancel()
-            self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
+            self.session.send_frame(proto.DEV_CHASSIS, proto.CMD_CHASSIS_WHEEL, proto.pack_wheel(0, 0))
             self._sleep(0.1)
-        self.client.drain()
+        self._drain_tel_queue()
 
         times: list[float] = []
         yl: list[float] = []
@@ -508,7 +461,13 @@ class HardwareTarget:
 
         t0 = self._clock()
         last_tx = t0 - 1.0
-        payload = struct.pack(">bb", wheel_pct, wheel_pct)
+        payload = proto.pack_wheel(wheel_pct, wheel_pct)
+
+        # 使用固件本地 UptimeMs16 消除蓝牙/UDP 传输时延抖动污染
+        prev_u16: Optional[int] = None
+        accum_ms = 0
+        fw_time_ok = False
+
         try:
             while True:
                 self._check_cancel()
@@ -516,56 +475,37 @@ class HardwareTarget:
                 elapsed = now - t0
                 if elapsed >= duration_s:
                     break
-                # 每 100ms 续期 Offboard（固件超时 500ms）
                 if now - last_tx >= 0.10:
-                    self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, payload)
+                    self.session.send_frame(proto.DEV_CHASSIS, proto.CMD_CHASSIS_WHEEL, payload)
                     last_tx = now
-                for ev in self.client.drain():
-                    if ev.direction == "err":
-                        raise RuntimeError(f"串口通信异常: {ev.packet.get('error', '')}")
-                    if ev.direction != "rx":
-                        continue
-                    pkt = ev.packet
-                    if (
-                        pkt["type"] == proto.TYPE_EVT
-                        and pkt["dev"] == proto.DEV_SYSTEM
-                        and pkt["cmd"] == proto.EVT_TELEMETRY
-                    ):
-                        tel = proto.decode_telemetry(pkt["payload"])
-                        if tel is None:
-                            continue
-                        is_fs = bool(tel["flags"] & proto.FLAG_FAILSAFE)
-                        is_stall = bool(
-                            tel["has_ext"]
-                            and (
-                                tel["failsafe_reason"] == proto.FAILSAFE_STALL
-                                or (tel["flags2"] & proto.FLAG2_STALL)
-                            )
+                for snap in self._drain_tel_queue():
+                    if snap.failsafe or snap.mode != proto.MODE_OFFBOARD or not snap.armed:
+                        if snap.failsafe_reason == proto.FAILSAFE_STALL:
+                            stalled = True
+                            self._consec_stalls += 1
+                            self._need_rearm = True
+                            if self._consec_stalls >= 2:
+                                raise RuntimeError("连续触发堵转保护 (FAILSAFE_STALL)，请确认车轮已架空")
+                            break
+                        raise InterruptedError(
+                            f"固件触发保护/退出 Offboard ({snap.failsafe_reason_name})，中止 Auto-Tune"
                         )
-                        if is_fs or tel["mode"] != proto.MODE_OFFBOARD or not (tel["flags"] & proto.FLAG_ARMED):
-                            if is_stall:
-                                stalled = True
-                                self._consec_stalls += 1
-                                self._need_rearm = True
-                                if self._consec_stalls >= 2:
-                                    raise RuntimeError("连续触发堵转保护 (FAILSAFE_STALL)，请检查车轮是否架空，中止整定")
-                                break
-                            reason = (
-                                proto.FAILSAFE_REASON_NAMES.get(tel["failsafe_reason"], f"R{tel['failsafe_reason']}")
-                                if tel["has_ext"]
-                                else f"mode={tel['mode']} flags=0x{tel['flags']:02X}"
-                            )
-                            raise InterruptedError(f"固件触发保护/退出 Offboard ({reason})，中止 Auto-Tune（禁止自动复武装）")
-                        times.append(round(elapsed, 3))
-                        yl.append(tel["speed_l"] / CPS_TO_50MS)
-                        yr.append(tel["speed_r"] / CPS_TO_50MS)
+                    prev_u16, accum_ms = unwrap_uptime_ms16(prev_u16, snap.uptime_ms16, accum_ms)
+                    if accum_ms > 0:
+                        fw_time_ok = True
+                    t_sample = round(accum_ms / 1000.0, 3) if fw_time_ok else round(elapsed, 3)
+                    if times and t_sample < times[-1]:
+                        t_sample = times[-1]
+                    times.append(t_sample)
+                    yl.append(snap.speed_l / CPS_TO_50MS)
+                    yr.append(snap.speed_r / CPS_TO_50MS)
                 if stalled:
                     break
                 self._sleep(0.01)
         finally:
-            if self.client.connected:
+            if self.session.connected:
                 try:
-                    self.client.send(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_WHEEL, struct.pack(">bb", 0, 0))
+                    self.session.send_frame(proto.DEV_CHASSIS, proto.CMD_CHASSIS_WHEEL, proto.pack_wheel(0, 0))
                 except Exception:
                     pass
 
@@ -577,19 +517,19 @@ class HardwareTarget:
 
     def run_open_loop_step(self, wheel_pct: int, duration_s: float) -> tuple[list[float], list[float], list[float]]:
         self._ensure_armed()
-        self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP, bytes([0]))
+        self._req_ok(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP, bytes([0]))
         t, yl, yr, stalled = self._collect_step(wheel_pct, duration_s)
         if stalled:
-            raise RuntimeError("开环阶段发生 Failsafe/掉线，中止辨识")
+            raise RuntimeError("开环阶段触发堵转或保护，中止辨识")
         return t, yl, yr
 
     def run_closed_loop_step(
         self, max_l: int, max_r: int, kp: int, ki: int, kd: int, wheel_pct: int, duration_s: float
     ) -> tuple[list[float], list[float], list[float], bool]:
         self._ensure_armed()
-        self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES, struct.pack(">HH", max_l, max_r))
-        self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID, struct.pack(">hhh", kp, ki, kd))
-        self._req(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP, bytes([1]))
+        self._req_ok(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_MAX_PULSES, proto.pack_max_pulses(max_l, max_r))
+        self._req_ok(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_SPEED_PID, proto.pack_pid3(kp, ki, kd))
+        self._req_ok(proto.DEV_CHASSIS, proto.CMD_CHASSIS_SET_CLOSED_LOOP, bytes([1]))
         return self._collect_step(wheel_pct, duration_s)
 
 
@@ -599,15 +539,13 @@ def run_autotune(
     closed_step_pct: int = 50,
     duration_s: float = 2.0,
 ) -> dict:
-    """执行三阶段自动调参：开环 FOPDT 辨识 → IMC 初值综合 → 闭环坐标微调。"""
+    """执行三阶段速度环自动整定：开环 FOPDT 辨识 → IMC 初值综合 → 闭环坐标下降微调。"""
     try:
         target.connect()
-        # Stage 1: 开环阶跃辨识
         t_open, yl_open, yr_open = target.run_open_loop_step(open_step_pct, duration_s)
         model_l = identify_fopdt(t_open, yl_open, float(open_step_pct))
         model_r = identify_fopdt(t_open, yr_open, float(open_step_pct))
 
-        # 使用两轮较慢/保守的一侧作为综合模型
         avg_model = FOPDTModel(
             gain_k=0.5 * (model_l.gain_k + model_r.gain_k),
             tau_s=max(model_l.tau_s, model_r.tau_s),
@@ -616,10 +554,7 @@ def run_autotune(
             max_pulses_50ms=int(round(0.5 * (model_l.max_pulses_50ms + model_r.max_pulses_50ms))),
         )
 
-        # Stage 2: IMC 理论初值
         kp0, ki0, kd0 = synthesize_imc_pid(avg_model)
-
-        # Stage 3: 闭环在线验证 + 坐标下降微调
         sp_avg = closed_step_pct * (model_l.max_pulses_50ms + model_r.max_pulses_50ms) / 200.0
         trials: list[StepMetrics] = []
 
@@ -633,7 +568,6 @@ def run_autotune(
             return m, t, y_avg
 
         best, best_t, best_y = eval_candidate(kp0, ki0, kd0)
-        # 围绕 IMC 初值做两轮有界坐标寻优（先扩扫 Kp 寻找最佳阻尼，再精调 Ki 消除静差）
         base_kp = best.kp
         for scale in (0.6, 1.5, 2.2):
             cand_kp = max(50, min(5000, int(round(base_kp * scale))))
@@ -659,7 +593,7 @@ def run_autotune(
                 "sp": round(sp_avg, 1),
             },
             "trials": [asdict(x) for x in trials],
-            "go_snippet": format_speed_config(
+            "go_snippet": exporter.format_speed_config(
                 model_l.max_pulses_50ms,
                 model_r.max_pulses_50ms,
                 best.kp,
@@ -673,65 +607,47 @@ def run_autotune(
 
 
 def format_speed_config(
-    max_l: int, max_r: int, kp: int, ki: int, kd: int, enabled: bool = True, slew_limit: int = 30
+    max_l: int, max_r: int, kp: int, ki: int, kd: int, enabled: bool = True, slew_limit: int = 25
 ) -> str:
-    """生成固件 firmware/control.SpeedConfig Go 结构体片段（供 autotune 与地面站共用）。"""
-    en = "true" if enabled else "false"
-    slew = int(slew_limit)
-    return (
-        "Speed: control.SpeedConfig{\n"
-        f"\tEnabled:         {en},\n"
-        f"\tMaxPulsesL:      {max_l},\n"
-        f"\tMaxPulsesR:      {max_r},\n"
-        "\tEncoderSignL:    1,\n"
-        "\tEncoderSignR:    1,\n"
-        "\tMinPWM:          5,\n"
-        f"\tKp:              {kp},\n"
-        f"\tKi:              {ki},\n"
-        f"\tKd:              {kd},\n"
-        f"\tSlewLimit:       {slew},\n"
-        "\tStallPWM:        60,\n"
-        "\tStallCycles:     20,\n"
-        "},"
-    )
+    return exporter.format_speed_config(max_l, max_r, kp, ki, kd, enabled=enabled, slew_limit=slew_limit)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="STM32 速度环上位机联动自动 PID 调参工具")
-    ap.add_argument("--simulate", action="store_true", help="使用内置一阶电机仿真器离线运行")
-    ap.add_argument("--port", default="/dev/rfcomm0", help="串口路径（默认 /dev/rfcomm0）")
-    ap.add_argument("--baud", type=int, default=115200, help="波特率")
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="STM32 速度环自动 PID 调参工具（Protocol v2）")
+    ap.add_argument("--simulate", action="store_true", help="使用离线仿真电机模型运行")
+    ap.add_argument("--port", default="/dev/rfcomm0", help="端点：/dev/rfcomm0、/dev/ttyUSB0、udp://IP:9000 或 demo://akeman")
+    ap.add_argument("--baud", type=int, default=115200, help="串口波特率")
     ap.add_argument("--report", default="", help="可选：保存 JSON 调参分析报告路径")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    target: TuneTarget = SimulatedPlant() if args.simulate else HardwareTarget(args.port, args.baud)
-    mode = "OFFLINE SIMULATION" if args.simulate else f"HARDWARE ({args.port}@{args.baud})"
-    print(f"=== TinyGo STM32 速度环自动 PID 调参 [{mode}] ===")
+    sess = None
+    try:
+        if args.simulate:
+            target: TuneTarget = SimulatedPlant()
+            mode = "OFFLINE SIMULATION"
+        else:
+            from session import CarSession
 
-    result = run_autotune(target)
-    ml, mr = result["model_left"], result["model_right"]
-    best = result["best"]
+            sess = CarSession()
+            sess.connect(args.port, args.baud)
+            target = SessionTarget(sess)
+            mode = f"SESSION ({args.port})"
 
-    print(f"[Stage 1] 左轮 FOPDT: K={ml['gain_k']:.2f} tau={ml['tau_s']:.3f}s theta={ml['theta_s']:.3f}s MaxPulsesL={ml['max_pulses_50ms']}")
-    print(f"[Stage 1] 右轮 FOPDT: K={mr['gain_k']:.2f} tau={mr['tau_s']:.3f}s theta={mr['theta_s']:.3f}s MaxPulsesR={mr['max_pulses_50ms']}")
-    init = result["imc_initial"]
-    print(f"[Stage 2] IMC 初始 PID: Kp={init['kp']} Ki={init['ki']} Kd={init['kd']}")
-    print("[Stage 3] 闭环候选评估:")
-    for tr in result["trials"]:
-        mark = " <= BEST" if (tr["kp"] == best["kp"] and tr["ki"] == best["ki"] and tr["cost"] == best["cost"]) else ""
-        print(
-            f"  Kp={tr['kp']:4d} Ki={tr['ki']:4d} | "
-            f"tr={tr['rise_time_s']:.2f}s Mp={tr['overshoot_pct']:4.1f}% "
-            f"ts={tr['settling_time_s']:.2f}s ess={tr['steady_err_pct']:4.1f}% "
-            f"zc={tr['zero_crossings']} cost={tr['cost']:.1f}{mark}"
-        )
-    print("\n可粘贴到 firmware/app/{akeman,arcade}/config.go 的配置块：\n")
-    print(result["go_snippet"])
-
-    if args.report:
-        Path(args.report).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(f"\n分析报告已写入: {args.report}")
-    return 0
+        print(f"=== TinyGo STM32 速度环自动 PID 调参 [{mode}] ===")
+        result = run_autotune(target)
+        ml, mr, best = result["model_left"], result["model_right"], result["best"]
+        print(f"[Stage 1] 左轮 FOPDT: K={ml['gain_k']:.2f} tau={ml['tau_s']:.3f}s theta={ml['theta_s']:.3f}s MaxPulsesL={ml['max_pulses_50ms']}")
+        print(f"[Stage 1] 右轮 FOPDT: K={mr['gain_k']:.2f} tau={mr['tau_s']:.3f}s theta={mr['theta_s']:.3f}s MaxPulsesR={mr['max_pulses_50ms']}")
+        print(f"[Stage 2] IMC 初值: Kp={result['imc_initial']['kp']} Ki={result['imc_initial']['ki']} Kd={result['imc_initial']['kd']}")
+        print(f"[Stage 3] 最优: Kp={best['kp']} Ki={best['ki']} Kd={best['kd']} Mp={best['overshoot_pct']:.1f}% ess={best['steady_err_pct']:.1f}% cost={best['cost']:.1f}")
+        print("\n可粘贴到 firmware/app/{akeman,arcade}/config.go 的配置块：\n")
+        print(result["go_snippet"])
+        if args.report:
+            Path(args.report).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        return 0
+    finally:
+        if sess is not None:
+            sess.close()
 
 
 if __name__ == "__main__":

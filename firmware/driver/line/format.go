@@ -1,6 +1,6 @@
 package line
 
-// FormatLevels 把五路原始电平格式化为 " 1 0 1 0 1"；主机可单测。
+// FormatLevels 将 5 路原始电平格式化为 " 1 0 1 0 1"（主机可单测）。
 func FormatLevels(raw [5]bool) string {
 	var buf [10]byte
 	for i, high := range raw {
@@ -12,4 +12,15 @@ func FormatLevels(raw [5]bool) string {
 		}
 	}
 	return string(buf[:])
+}
+
+// PackMask 将 5 路低有效取反后的压线数组打包为低 5 位掩码（bit0..4）。
+func PackMask(active [5]bool) uint8 {
+	var m uint8
+	for i, on := range active {
+		if on {
+			m |= 1 << uint(i)
+		}
+	}
+	return m
 }

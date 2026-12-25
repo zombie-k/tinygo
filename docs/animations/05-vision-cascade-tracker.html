@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>05 · 二维云台-底盘级联视觉跟踪、关键点测距与 C1 传感融合沙盘</title>
+<style>
+  :root {
+    --bg: #0b111b; --panel: #111a28; --panel-2: #162235; --border: #22324c;
+    --text: #e2e8f0; --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399;
+    --amber: #fbbf24; --rose: #f87171; --violet: #a78bfa; --indigo: #818cf8;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; padding: 14px 18px 24px; }
+  a { color: var(--cyan); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar, .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; margin-bottom: 12px;
+  }
+  .topbar h1 { font-size: 16px; font-weight: 700; }
+  .topbar .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav-pills a {
+    padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--muted); font-size: 12px; font-family: var(--font-mono);
+  }
+  .nav-pills a.active { background: rgba(56,189,248,0.16); color: var(--cyan); border-color: var(--cyan); }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button, select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  button:hover, select:hover { border-color: var(--cyan); }
+  button.primary { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: var(--cyan); font-weight: 600; }
+  button.danger { background: rgba(248,113,113,0.16); border-color: var(--rose); color: var(--rose); font-weight: 600; }
+  button.danger.on { background: var(--rose); color: #0b111b; }
+  button.warn { background: rgba(251,191,36,0.14); border-color: var(--amber); color: var(--amber); }
+  button.warn.on { background: var(--amber); color: #0b111b; }
+  button.ok-btn.on { background: rgba(52,211,153,0.22); border-color: var(--emerald); color: var(--emerald); font-weight: 600; }
+  .ctrl-item { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .ctrl-item strong { color: var(--text); font-family: var(--font-mono); }
+  input[type=range] { accent-color: var(--cyan); cursor: pointer; width: 96px; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; }
+  @media (max-width: 1080px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid rgba(34,50,76,0.7); padding-bottom: 7px; }
+  .card-hd h2 { font-size: 13.5px; font-weight: 600; }
+  .badge { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel-2); }
+  .badge.ok { color: var(--emerald); border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.1); }
+  .badge.bad { color: var(--rose); border-color: rgba(248,113,113,0.5); background: rgba(248,113,113,0.12); }
+  .badge.warn { color: var(--amber); border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.1); }
+  .badge.cy { color: var(--cyan); border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.1); }
+  .badge.vi { color: var(--violet); border-color: rgba(167,139,250,0.45); background: rgba(167,139,250,0.1); }
+
+  canvas { width: 100%; display: block; border-radius: 8px; background: #080d16; border: 1px solid #1b2a41; }
+  #topCanvas { cursor: grab; }
+  #topCanvas:active { cursor: grabbing; }
+
+  .fsm-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .fsm-node {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px;
+    padding: 6px 7px; text-align: center; font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+    transition: border-color .15s, background .15s, color .15s;
+  }
+  .fsm-node .sub { display: block; font-size: 9.5px; color: var(--muted); margin-top: 2px; }
+  .fsm-node.active-ok { border-color: var(--emerald); background: rgba(52,211,153,0.15); color: var(--emerald); font-weight: 700; }
+  .fsm-node.active-warn { border-color: var(--amber); background: rgba(251,191,36,0.15); color: var(--amber); font-weight: 700; }
+  .fsm-node.active-vi { border-color: var(--violet); background: rgba(167,139,250,0.16); color: var(--violet); font-weight: 700; }
+  .fsm-node.active-bad { border-color: var(--rose); background: rgba(248,113,113,0.16); color: var(--rose); font-weight: 700; }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; }
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .kpi .v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; margin-top: 2px; }
+  .kpi .s { font-size: 10.5px; color: var(--muted); font-family: var(--font-mono); }
+
+  .ctrl-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 7px 10px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; }
+  .formula-box { background: #090f19; border: 1px solid var(--border); border-radius: 8px; padding: 8px 11px; font-family: var(--font-mono); font-size: 11.2px; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px; }
+  .hl-ok { color: var(--emerald); } .hl-bad { color: var(--rose); } .hl-cy { color: var(--cyan); } .hl-am { color: var(--amber); } .hl-vi { color: var(--violet); }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>05 · 二维云台-底盘级联视觉跟踪、关键点测距与 C1 传感融合沙盘</h1>
+      <div class="sub">对齐源码：<code>vision/follow/{params,geometry,filter,safety,scan,tracker}.go</code> · AkeMan 云台平视中位 <code>ForwardPitch=75°</code></div>
+    </div>
+    <div class="nav-pills">
+      <a href="README.md">索引</a>
+      <a href="01-stm32-realtime-bus-sched.html">01 总线调度</a>
+      <a href="02-kinematics-speed-maneuver.html">02 运动与闭环</a>
+      <a href="03-safety-mode-fsm.html">03 安全与避障</a>
+      <a href="04-protocol-relay-authority.html">04 协议与权鉴</a>
+      <a class="active" href="05-vision-cascade-tracker.html">05 视觉级联</a>
+      <a href="06-voice-nlu-safety-pipeline.html">06 离线语音</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="btn-group">
+      <button id="btnPlay" class="primary">⏸ 暂停</button>
+      <button id="btnStep">⏭ 单步 (+50ms)</button>
+      <button id="btnReset">↺ 重置</button>
+      <label class="ctrl-item">速率
+        <select id="selSpeed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-group">
+      <label class="ctrl-item">跟踪模式
+        <select id="selMode">
+          <option value="cascade" selected>Cascade (云台内环 + 底盘外环)</option>
+          <option value="gimbal">Gimbal (纯 2D 云台)</option>
+          <option value="chassis">Chassis (纯底盘 1D)</option>
+        </select>
+      </label>
+      <label class="ctrl-item">检测模型
+        <select id="selProfile">
+          <option value="pose17" selected>17点人体 (YOLO26-pose, 肩宽400mm)</option>
+          <option value="face5">5点人脸 (SCRFD/YuNet, 瞳距63mm)</option>
+        </select>
+      </label>
+      <label class="ctrl-item">底盘策略
+        <select id="selSteer">
+          <option value="ak" selected>AkeMan (AK 护18%地板)</option>
+          <option value="ar">Arcade (AR 差速)</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-group">
+      <button id="btnAutoOrbit" class="ok-btn on">目标自动巡游: 开</button>
+      <button id="btnOcclude" class="warn">⚡ 注入丢帧/遮挡</button>
+      <button id="btnIR" class="danger">🚧 前向 IR 遮挡</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- Left Column: 2D Top-Down Draggable Sandbox + State Machine -->
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>视图 A · 2D 俯视可拖拽目标沙盘（鼠标拖动紫色目标）</h2>
+          <span id="stateBadge" class="badge ok">TRACK · 级联锁靶</span>
+        </div>
+        <canvas id="topCanvas" height="318"></canvas>
+        <div class="ctrl-row">
+          <label class="ctrl-item">VFOV <input id="rngVfov" type="range" min="25" max="67" step="0.1" value="33.1"><strong id="valVfov">33.1°</strong></label>
+          <label class="ctrl-item">检测抖动 <input id="rngNoise" type="range" min="0" max="26" step="1" value="8"><strong id="valNoise">8 px</strong></label>
+          <label class="ctrl-item">C1 前向声呐 <input id="rngSonar" type="range" min="300" max="1500" step="20" value="1300"><strong id="valSonar">1300 mm</strong></label>
+        </div>
+        <div class="fsm-strip" id="fsmStrip">
+          <div class="fsm-node" data-st="TRACK">TRACK<span class="sub">锁靶/级联跟随</span></div>
+          <div class="fsm-node" data-st="HOLD">HOLD<span class="sub">≤500ms 保声呐减速</span></div>
+          <div class="fsm-node" data-st="REACQUIRE">REACQUIRE<span class="sub">≤2500ms 惯性搜索</span></div>
+          <div class="fsm-node" data-st="SCAN">SCAN<span class="sub">双层俯仰 65°/80°</span></div>
+          <div class="fsm-node" data-st="BLOCKED">BLOCKED<span class="sub">C1 声呐/IR 阻断</span></div>
+        </div>
+        <div class="formula-box" id="formulaBox">
+          <div>• 针孔/关键点测距：<span class="hl-cy" id="fDist">f = 797px · d_box = 1800mm · d_kp = 1800mm → 融合 = 1800mm</span></div>
+          <div>• 三级抗抖：<span class="hl-ok" id="fFilter">One-Euro(MinFc=1.2Hz, β=5.0) → 单轴施密特迟滞(hDZ=0.08, 进≤0.04) → 零旁路斜坡(+65/-120 %/s)</span></div>
+          <div>• 级联解耦 &amp; C1：<span class="hl-am" id="fCascade">ΔYaw=0.0° (死区±8°, ≥55°原地快转) · sonarScale=1.00 · AK地板=18%</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: FPV View + Live Oscilloscope + KPIs -->
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>视图 B · FPV 相机画面（640×480 关键点瞄准 + 施密特死区）</h2>
+          <span id="gimbalBadge" class="badge cy">Yaw 90.0° · Pitch 75.0°</span>
+        </div>
+        <canvas id="fpvCanvas" height="236"></canvas>
+        <div class="kpis">
+          <div class="kpi"><div class="k">融合测距 / 声呐因子</div><div class="v" id="kpiDist" style="color:var(--cyan)">1800 mm</div><div class="s" id="kpiSonar">sonarScale 1.00</div></div>
+          <div class="kpi"><div class="k">云台 Yaw / Pitch</div><div class="v" id="kpiGimbal" style="color:var(--violet)">90° / 75°</div><div class="s" id="kpiPitchSub">平视中位 75°</div></div>
+          <div class="kpi"><div class="k">底盘输出 Thr / Turn</div><div class="v" id="kpiCmd" style="color:var(--emerald)">+28% / 0%</div><div class="s" id="kpiFloor">AK 地板 18%</div></div>
+          <div class="kpi"><div class="k">迟滞状态 / 斜坡</div><div class="v" id="kpiHyst" style="color:var(--amber)">LOCKED</div><div class="s" id="kpiRamp">0旁路 +65/-120</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>实时示波器 · 滤波降噪 / 云台偏航解耦 / 非对称斜坡油门</h2>
+          <span id="scanBadge" class="badge vi">SCAN: 待机</span>
+        </div>
+        <canvas id="scopeCanvas" height="172"></canvas>
+        <div class="legend">
+          <span><i class="dot" style="background:#f87171"></i>原始误差 rawErrX</span>
+          <span><i class="dot" style="background:#38bdf8"></i>One-Euro 滤波 filtErrX</span>
+          <span><i class="dot" style="background:#a78bfa"></i>云台偏角 (Yaw-90°)/60</span>
+          <span><i class="dot" style="background:#34d399"></i>最终油门 Thr/45%</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const topCanvas = document.getElementById('topCanvas');
+  const fpvCanvas = document.getElementById('fpvCanvas');
+  const scopeCanvas = document.getElementById('scopeCanvas');
+  const tctx = topCanvas.getContext('2d');
+  const fctx = fpvCanvas.getContext('2d');
+  const sctx = scopeCanvas.getContext('2d');
+
+  // Constants aligned 1:1 with vision/follow/{params,geometry,filter,safety,scan}.go
+  const P = {
+    frameW: 640, frameH: 480,
+    maxThrottle: 45, minMoveThrottle: 18, maxTurn: 90, maxSpotTurn: 42,
+    stopDistMM: 1150, cruiseDistMM: 2400,
+    sonarSlowMM: 900, sonarStopMM: 500, sonarReleaseMM: 660, irReleaseMs: 400,
+    forwardPitch: 75, minPitch: 15, maxPitch: 175, levelPitch: 90,
+    forwardYaw: 90, minYaw: 10, maxYaw: 170,
+    chassisYawDZ: 8, chassisYawGain: 2.8, chassisTurnOnlyYaw: 55,
+    deadzone: 0.06, gimbalDZ: 0.08, hystRatio: 0.5,
+    minCutoff: 1.2, beta: 5.0, dCutoff: 1.0,
+    accelPerSec: 65.0, decelPerSec: 120.0,
+    lostAfterMs: 500, reacquireMs: 2500,
+    scanHalfRange: 60, scanDegPerSec: 30, scanDwellMs: 400,
+    camHeightMM: 200,
+    personHeightMM: 1700, torsoCenterMM: 850, shoulderMM: 400,
+    faceHeightMM: 220, faceCenterMM: 1550, faceIpdMM: 63
+  };
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  class OneEuro1D {
+    constructor() { this.init = false; this.xHat = 0; this.dxHat = 0; }
+    reset() { this.init = false; this.xHat = 0; this.dxHat = 0; }
+    alpha(dt, fc) { const tau = 1 / (2 * Math.PI * fc); return dt / (dt + tau); }
+    filter(x, dt, minFc, beta, dFc) {
+      if (!this.init || dt < 0.005 || dt > 0.5) { this.init = true; this.xHat = x; this.dxHat = 0; return x; }
+      const dx = (x - this.xHat) / dt;
+      const aD = this.alpha(dt, dFc);
+      this.dxHat = aD * dx + (1 - aD) * this.dxHat;
+      const fc = minFc + beta * Math.abs(this.dxHat);
+      const aX = this.alpha(dt, fc);
+      this.xHat = aX * x + (1 - aX) * this.xHat;
+      return this.xHat;
+    }
+  }
+
+  class SchmittHyst {
+    constructor() { this.activeSign = 0; }
+    reset() { this.activeSign = 0; }
+    apply(err, dz, ratio) {
+      const s = err > 0 ? 1 : (err < 0 ? -1 : 0);
+      const a = Math.abs(err);
+      if (this.activeSign !== 0) {
+        if (s !== this.activeSign) {
+          if (a >= dz) { this.activeSign = s; return err; }
+          this.activeSign = 0; return 0;
+        }
+        if (a <= dz * ratio) { this.activeSign = 0; return 0; }
+        return err;
+      }
+      if (a >= dz) { this.activeSign = s; return err; }
+      return 0;
+    }
+  }
+
+  const S = {
+    running: true, speed: 1.0, tMs: 0,
+    mode: 'cascade', profile: 'pose17', steer: 'ak',
+    vfovDeg: 33.1, noisePx: 8, sonarMM: 1300,
+    autoOrbit: true, occluded: false, irActive: false, irReleaseTimer: 0,
+    sonarBlocked: false,
+
+    // 2D world coords (mm): car at (0,0) facing +Y (upward on topCanvas), yaw=0 is +Y, +x is right
+    carX: 0, carY: 0, carHeadingDeg: 0, // visual heading (small sway to show chassis tracking)
+    targetX: 480, targetY: 1850, targetZ: 1050, // target lateral/forward/height center in mm
+    dragging: false,
+
+    gimbalYaw: 90.0, gimbalPitch: 75.0,
+    throttleRaw: 0, throttleOut: 0, turnOut: 0, sonarScale: 1.0,
+    lastKnownThr: 22, lastTargetSide: 1,
+    lostMs: 0, fsmState: 'TRACK',
+    scanStepIdx: 0, scanDwellMs: 0, scanPitchTier: 0,
+
+    // Filter instances
+    oeX: new OneEuro1D(), oeY: new OneEuro1D(), oeW: new OneEuro1D(), oeH: new OneEuro1D(),
+    hystX: new SchmittHyst(), hystY: new SchmittHyst(),
+
+    // Latest frame telemetry
+    rawBox: null, filtBox: null, aimPx: { x: 320, y: 240 }, kps: [],
+    rawErrX: 0, filtErrX: 0, outErrX: 0,
+    distBoxMM: 1850, distKpMM: 1850, distFusedMM: 1850,
+    focalPx: 797, akFloorHit: false,
+
+    history: [] // {rawX, filtX, yawOff, thr}
+  };
+
+  const DUAL_SCAN = [
+    { dir: 1, tier: 0, dwell: true },
+    { dir: -1, tier: 0, dwell: true },
+    { dir: 1, tier: 1, dwell: true },
+    { dir: 0, tier: 1, dwell: false }
+  ];
+
+  function effectiveDeadzone() {
+    const yawEn = S.mode !== 'chassis';
+    const hDZ = yawEn ? Math.max(P.deadzone, P.gimbalDZ) : P.deadzone;
+    return { hDZ, vDZ: hDZ };
+  }
+
+  function resetAll() {
+    S.tMs = 0; S.carHeadingDeg = 0;
+    S.targetX = 480; S.targetY = 1850;
+    S.gimbalYaw = P.forwardYaw; S.gimbalPitch = P.forwardPitch;
+    S.throttleRaw = 0; S.throttleOut = 0; S.turnOut = 0; S.sonarScale = 1.0;
+    S.lastKnownThr = 24; S.lastTargetSide = 1;
+    S.lostMs = 0; S.fsmState = 'TRACK';
+    S.scanStepIdx = 0; S.scanDwellMs = 0; S.scanPitchTier = 0;
+    S.occluded = false; S.irActive = false; S.irReleaseTimer = 0; S.sonarBlocked = false;
+    S.oeX.reset(); S.oeY.reset(); S.oeW.reset(); S.oeH.reset();
+    S.hystX.reset(); S.hystY.reset();
+    S.history = [];
+    document.getElementById('btnOcclude').classList.remove('on');
+    document.getElementById('btnIR').classList.remove('on');
+  }
+
+  function scaleThrottleBySonar(th, scale, isAK) {
+    S.akFloorHit = false;
+    if (th <= 0 || scale <= 0) return 0;
+    if (scale >= 1.0) return th;
+    let sc = Math.round(th * scale);
+    if (isAK && P.minMoveThrottle > 0) {
+      const floor = Math.min(P.minMoveThrottle, th);
+      if (sc < floor) { sc = floor; S.akFloorHit = true; }
+    }
+    return clamp(sc, 0, P.maxThrottle);
+  }
+
+  function rampThrottle(target, dt) {
+    // Zero-bypass asymmetric ramp: target == 0 bypasses instantly!
+    if (target === 0) { S.throttleOut = 0; return 0; }
+    const diff = target - S.throttleOut;
+    const rate = diff > 0 ? P.accelPerSec : P.decelPerSec;
+    const maxD = rate * dt;
+    if (Math.abs(diff) <= maxD) S.throttleOut = target;
+    else S.throttleOut += Math.sign(diff) * maxD;
+    return S.throttleOut;
+  }
+
+  function stepSim(dtMs) {
+    const dt = dtMs / 1000;
+    S.tMs += dtMs;
+
+    // 1. Auto-orbit target gently if enabled and not dragging
+    if (S.autoOrbit && !S.dragging) {
+      const w = S.tMs / 1000;
+      S.targetX = 820 * Math.sin(w * 0.55) + 180 * Math.sin(w * 1.4);
+      S.targetY = 1780 + 520 * Math.cos(w * 0.42);
+    }
+
+    // 2. Evaluate C1 sensor safety (sonar + IR release debounce 400ms)
+    if (S.irActive) S.irReleaseTimer = P.irReleaseMs;
+    else if (S.irReleaseTimer > 0) S.irReleaseTimer = Math.max(0, S.irReleaseTimer - dtMs);
+    const irTripped = S.irActive || S.irReleaseTimer > 0;
+
+    if (S.sonarMM <= P.sonarStopMM) S.sonarBlocked = true;
+    else if (S.sonarMM >= P.sonarReleaseMM) S.sonarBlocked = false;
+
+    let sonarScale = 1.0;
+    if (irTripped || S.sonarBlocked) sonarScale = 0;
+    else if (S.sonarMM < P.sonarSlowMM) {
+      sonarScale = clamp((S.sonarMM - P.sonarStopMM) / (P.sonarSlowMM - P.sonarStopMM), 0, 1);
+    }
+    S.sonarScale = sonarScale;
+
+    // 3. Project target into camera FPV frame using current car heading + gimbal orientation
+    const focal = (P.frameH / 2) / Math.tan((S.vfovDeg * Math.PI / 180) / 2);
+    S.focalPx = focal;
+    const worldAngleDeg = Math.atan2(S.targetX, Math.max(150, S.targetY)) * 180 / Math.PI; // +right
+    const distTrueMM = Math.hypot(S.targetX, S.targetY);
+    const yawEn = S.mode !== 'chassis';
+    const camWorldYawDeg = S.carHeadingDeg + (yawEn ? (S.gimbalYaw - P.forwardYaw) : 0);
+    const relYawDeg = worldAngleDeg - camWorldYawDeg;
+    const hfovHalfDeg = Math.atan((P.frameW / 2) / focal) * 180 / Math.PI;
+
+    const targetCenterHeight = S.profile === 'face5' ? P.faceCenterMM : P.torsoCenterMM;
+    const realHeightMM = S.profile === 'face5' ? P.faceHeightMM : P.personHeightMM;
+    const elevDeg = Math.atan2(targetCenterHeight - P.camHeightMM, Math.max(200, distTrueMM)) * 180 / Math.PI;
+    // Pitch: 75° = flat forward (LevelPitch offset relative to mechanical mount); smaller pitch looks UP
+    const camLookUpDeg = (P.forwardPitch - S.gimbalPitch) + 12; // calibrated upward elevation at flat 75°
+    const relPitchDeg = camLookUpDeg - elevDeg; // + means target is below optical center (+y in image)
+
+    const inFov = !S.occluded && Math.abs(relYawDeg) < hfovHalfDeg * 1.15 && Math.abs(relPitchDeg) < (S.vfovDeg / 2) * 1.3;
+    const isAK = S.steer === 'ak';
+    const { hDZ, vDZ } = effectiveDeadzone();
+
+    if (inFov) {
+      S.lostMs = 0;
+      S.scanStepIdx = 0; S.scanDwellMs = 0;
+      // Deterministic pseudo-noise + high-freq jitter for One-Euro showcase
+      const jx = S.noisePx * (Math.sin(S.tMs * 0.047) * 0.65 + Math.cos(S.tMs * 0.113) * 0.35);
+      const jy = S.noisePx * 0.7 * (Math.cos(S.tMs * 0.059) * 0.65 + Math.sin(S.tMs * 0.091) * 0.35);
+      const jh = S.noisePx * 0.5 * Math.sin(S.tMs * 0.073);
+
+      const trueCx = P.frameW / 2 + focal * Math.tan(relYawDeg * Math.PI / 180);
+      const trueCy = P.frameH / 2 + focal * Math.tan(relPitchDeg * Math.PI / 180);
+      const boxH = clamp(realHeightMM * focal / Math.max(300, distTrueMM) + jh, 34, 410);
+      const boxW = S.profile === 'face5' ? boxH * 0.82 : boxH * 0.42;
+      const rawB = { x: trueCx - boxW / 2 + jx, y: trueCy - boxH / 2 + jy, w: boxW, h: boxH };
+      S.rawBox = rawB;
+
+      // Keypoints relative to raw box (5-point face or 17-point COCO upper torso)
+      let aimOffX = 0, aimOffY = 0;
+      if (S.profile === 'face5') {
+        const ipdPx = P.faceIpdMM * focal / Math.max(300, distTrueMM);
+        const cx = rawB.x + rawB.w / 2, cy = rawB.y + rawB.h / 2;
+        const re = { x: cx - ipdPx / 2, y: cy - boxH * 0.12, label: 'RE' };
+        const le = { x: cx + ipdPx / 2, y: cy - boxH * 0.12, label: 'LE' };
+        const nose = { x: cx, y: cy + boxH * 0.05, label: 'Nose' };
+        const rm = { x: cx - ipdPx * 0.42, y: cy + boxH * 0.24, label: 'RM' };
+        const lm = { x: cx + ipdPx * 0.42, y: cy + boxH * 0.24, label: 'LM' };
+        S.kps = [re, le, nose, rm, lm];
+        const kpX = 0.35 * re.x + 0.35 * le.x + 0.30 * nose.x;
+        const kpY = 0.35 * re.y + 0.35 * le.y + 0.30 * nose.y;
+        aimOffX = kpX - cx; aimOffY = kpY - cy;
+        S.distKpMM = P.faceIpdMM * focal / Math.max(6, ipdPx);
+      } else {
+        const shPx = P.shoulderMM * focal / Math.max(300, distTrueMM);
+        const cx = rawB.x + rawB.w / 2, topY = rawB.y;
+        const head = { x: cx, y: topY + boxH * 0.10 };
+        const ls = { x: cx - shPx / 2, y: topY + boxH * 0.24 };
+        const rs = { x: cx + shPx / 2, y: topY + boxH * 0.24 };
+        const lh = { x: cx - shPx * 0.36, y: topY + boxH * 0.54 };
+        const rh = { x: cx + shPx * 0.36, y: topY + boxH * 0.54 };
+        const lk = { x: cx - shPx * 0.32, y: topY + boxH * 0.78 };
+        const rk = { x: cx + shPx * 0.32, y: topY + boxH * 0.78 };
+        S.kps = [head, ls, rs, lh, rh, lk, rk];
+        const shX = 0.5 * (ls.x + rs.x), shY = 0.5 * (ls.y + rs.y);
+        const hipX = 0.5 * (lh.x + rh.x), hipY = 0.5 * (lh.y + rh.y);
+        const kpX = 0.70 * shX + 0.30 * hipX;
+        const kpY = 0.70 * shY + 0.30 * hipY;
+        aimOffX = kpX - cx; aimOffY = kpY - (rawB.y + rawB.h / 2);
+        S.distKpMM = P.shoulderMM * focal / Math.max(12, shPx);
+      }
+      S.distBoxMM = realHeightMM * focal / Math.max(10, rawB.h);
+      S.distFusedMM = 0.55 * S.distKpMM + 0.45 * S.distBoxMM;
+
+      // Stage 1: One-Euro filter on normalized box
+      const fcx = S.oeX.filter((rawB.x + rawB.w / 2) / P.frameW, dt, P.minCutoff, P.beta, P.dCutoff) * P.frameW;
+      const fcy = S.oeY.filter((rawB.y + rawB.h / 2) / P.frameH, dt, P.minCutoff, P.beta, P.dCutoff) * P.frameH;
+      const fw = S.oeW.filter(rawB.w / P.frameW, dt, P.minCutoff, P.beta, P.dCutoff) * P.frameW;
+      const fh = S.oeH.filter(rawB.h / P.frameH, dt, P.minCutoff, P.beta, P.dCutoff) * P.frameH;
+      S.filtBox = { x: fcx - fw / 2, y: fcy - fh / 2, w: fw, h: fh };
+
+      // AimPoint = filtered center + keypoint offset
+      const ax = clamp(fcx + aimOffX, S.filtBox.x, S.filtBox.x + S.filtBox.w);
+      const ay = clamp(fcy + aimOffY, S.filtBox.y, S.filtBox.y + S.filtBox.h);
+      S.aimPx = { x: ax, y: ay };
+
+      S.rawErrX = clamp((rawB.x + rawB.w / 2 - P.frameW / 2) / (P.frameW / 2), -1, 1);
+      S.filtErrX = clamp((ax - P.frameW / 2) / (P.frameW / 2), -1, 1);
+      const filtErrY = clamp((ay - P.frameH / 2) / (P.frameH / 2), -1, 1);
+      if (Math.abs(S.filtErrX) > 0.04) S.lastTargetSide = S.filtErrX >= 0 ? 1 : -1;
+
+      // Stage 2: Single Schmitt Hysteresis per axis
+      S.outErrX = S.hystX.apply(S.filtErrX, hDZ, P.hystRatio);
+      const outErrY = S.hystY.apply(filtErrY, vDZ, P.hystRatio);
+
+      // Gimbal Pitch inner loop (smaller pitch looks up, so +outErrY means target below -> increase pitch)
+      const dp = clamp(outErrY * 50 * dt, -60 * dt, 60 * dt);
+      S.gimbalPitch = clamp(S.gimbalPitch + dp, P.minPitch, P.maxPitch);
+
+      // Throttle from fused distance
+      let baseThr = 0;
+      if (S.distFusedMM > P.stopDistMM) {
+        if (S.distFusedMM >= P.cruiseDistMM) baseThr = P.maxThrottle;
+        else {
+          const frac = (S.distFusedMM - P.stopDistMM) / (P.cruiseDistMM - P.stopDistMM);
+          baseThr = Math.round(P.minMoveThrottle + frac * (P.maxThrottle - P.minMoveThrottle));
+        }
+      }
+
+      if (S.mode === 'gimbal') {
+        const dy = clamp(S.outErrX * 65 * dt, -80 * dt, 80 * dt);
+        S.gimbalYaw = clamp(S.gimbalYaw + dy, P.minYaw, P.maxYaw);
+        S.throttleRaw = 0; S.turnOut = 0;
+      } else if (S.mode === 'chassis') {
+        S.gimbalYaw += clamp(P.forwardYaw - S.gimbalYaw, -60 * dt, 60 * dt);
+        S.turnOut = Math.round(clamp(S.outErrX * 70, -P.maxTurn, P.maxTurn));
+        S.throttleRaw = baseThr;
+      } else {
+        // Cascade: Gimbal fast inner loop + Chassis outer loop tracks (gimbalYaw - 90°)
+        const dy = clamp(S.outErrX * 65 * dt, -80 * dt, 80 * dt);
+        S.gimbalYaw = clamp(S.gimbalYaw + dy, P.minYaw, P.maxYaw);
+        const yawOff = S.gimbalYaw - P.forwardYaw;
+        if (Math.abs(yawOff) <= P.chassisYawDZ) {
+          S.turnOut = 0;
+          S.throttleRaw = baseThr;
+        } else if (Math.abs(yawOff) >= P.chassisTurnOnlyYaw) {
+          // Turn-only spot turn when gimbal yaw >= 55°
+          S.turnOut = Math.round(clamp(yawOff * P.chassisYawGain, -P.maxSpotTurn, P.maxSpotTurn));
+          S.throttleRaw = 0;
+        } else {
+          S.turnOut = Math.round(clamp(yawOff * P.chassisYawGain, -P.maxTurn, P.maxTurn));
+          const cosScaled = Math.round(baseThr * Math.cos(Math.abs(yawOff) * Math.PI / 180));
+          S.throttleRaw = (isAK && baseThr > 0) ? Math.max(Math.min(P.minMoveThrottle, baseThr), cosScaled) : cosScaled;
+        }
+      }
+
+      // Apply C1 sonar scaling + AK MinMoveThrottle floor
+      const gatedThr = S.mode === 'gimbal' ? 0 : scaleThrottleBySonar(S.throttleRaw, sonarScale, isAK);
+      if (S.throttleRaw > 0) S.lastKnownThr = S.throttleRaw;
+      rampThrottle(gatedThr, dt);
+      S.fsmState = (sonarScale === 0 && S.mode !== 'gimbal') ? 'BLOCKED' : 'TRACK';
+    } else {
+      // Target lost: HOLD (<=500ms, preserves sonarScale + AK floor!) -> REACQUIRE (<=2500ms) -> SCAN (dual-tier 65°/80°)
+      S.rawBox = null; S.filtBox = null; S.kps = [];
+      S.rawErrX = 0; S.filtErrX = 0; S.outErrX = 0;
+      S.lostMs += dtMs;
+
+      if (S.lostMs <= P.lostAfterMs) {
+        S.fsmState = (sonarScale === 0 && S.mode !== 'gimbal') ? 'BLOCKED' : 'HOLD';
+        const holdThr = S.mode === 'gimbal' ? 0 : scaleThrottleBySonar(S.lastKnownThr, sonarScale, isAK);
+        rampThrottle(holdThr, dt);
+      } else if (S.lostMs <= P.lostAfterMs + P.reacquireMs) {
+        S.fsmState = 'REACQUIRE';
+        rampThrottle(0, dt);
+        S.turnOut = 0;
+        // Gently look toward last known side
+        if (yawEn) {
+          const tgt = clamp(P.forwardYaw + S.lastTargetSide * 38, P.minYaw, P.maxYaw);
+          S.gimbalYaw += clamp(tgt - S.gimbalYaw, -35 * dt, 35 * dt);
+        }
+      } else {
+        S.fsmState = 'SCAN';
+        rampThrottle(0, dt);
+        S.turnOut = 0;
+        if (yawEn) {
+          const step = DUAL_SCAN[S.scanStepIdx % DUAL_SCAN.length];
+          S.scanPitchTier = step.tier;
+          const targetYaw = clamp(P.forwardYaw + step.dir * S.lastTargetSide * P.scanHalfRange, P.minYaw, P.maxYaw);
+          const targetPitch = step.tier === 0 ? (P.forwardPitch - 10) : (P.forwardPitch + 5); // 65° high / 80° mid
+          S.gimbalPitch += clamp(targetPitch - S.gimbalPitch, -45 * dt, 45 * dt);
+          if (S.scanDwellMs > 0) {
+            S.scanDwellMs -= dtMs;
+            if (S.scanDwellMs <= 0) S.scanStepIdx = (S.scanStepIdx + 1) % DUAL_SCAN.length;
+          } else {
+            const dy = clamp(targetYaw - S.gimbalYaw, -P.scanDegPerSec * dt, P.scanDegPerSec * dt);
+            S.gimbalYaw += dy;
+            if (Math.abs(targetYaw - S.gimbalYaw) < 0.3) {
+              if (step.dwell) S.scanDwellMs = P.scanDwellMs;
+              else S.scanStepIdx = (S.scanStepIdx + 1) % DUAL_SCAN.length;
+            }
+          }
+        }
+      }
+    }
+
+    // Visual chassis heading follows turnOut smoothly so cascade decoupling is immediately obvious!
+    if (S.mode !== 'gimbal') {
+      const yawRateDegS = S.turnOut * 0.95;
+      S.carHeadingDeg = clamp(S.carHeadingDeg + yawRateDegS * dt, -52, 52);
+      // As chassis rotates toward target, gimbal naturally relaxes back toward 90°!
+      if (S.mode === 'cascade' && S.fsmState === 'TRACK') {
+        S.gimbalYaw = clamp(S.gimbalYaw - yawRateDegS * dt * 0.65, P.minYaw, P.maxYaw);
+      }
+    } else {
+      S.carHeadingDeg *= Math.pow(0.2, dt);
+    }
+
+    S.history.push({
+      rawX: S.rawErrX,
+      filtX: S.filtErrX,
+      yawOff: (S.gimbalYaw - P.forwardYaw) / 60,
+      thr: S.throttleOut / P.maxThrottle
+    });
+    if (S.history.length > 220) S.history.shift();
+  }
+
+  function resize(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(280, Math.floor(canvas.getBoundingClientRect().width));
+    const h = parseInt(canvas.getAttribute('height'), 10);
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr; canvas.height = h * dpr;
+    }
+    return { dpr, w, h };
+  }
+
+  // World (mm) <-> TopCanvas (px) mapping
+  function worldToTop(wx, wy, w, h) {
+    const cx = w * 0.5, cy = h - 42;
+    const scale = (h - 68) / 3100;
+    return { x: cx + wx * scale, y: cy - wy * scale, scale, cx, cy };
+  }
+  function topToWorld(px, py, w, h) {
+    const cx = w * 0.5, cy = h - 42;
+    const scale = (h - 68) / 3100;
+    return {
+      x: clamp((px - cx) / scale, -1800, 1800),
+      y: clamp((cy - py) / scale, 420, 2950)
+    };
+  }
+
+  function drawTopDown() {
+    const { dpr, w, h } = resize(topCanvas);
+    tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    tctx.clearRect(0, 0, w, h);
+
+    const origin = worldToTop(0, 0, w, h);
+    const { cx, cy, scale } = origin;
+
+    // Range rings (500mm stop, 900mm slow, 1150mm follow-stop, 2400mm cruise)
+    [
+      { r: P.sonarStopMM, col: 'rgba(248,113,113,0.45)', lbl: 'C1软刹 500mm', dash: [4, 3] },
+      { r: P.sonarSlowMM, col: 'rgba(251,191,36,0.35)', lbl: 'C1减速 900mm', dash: [4, 4] },
+      { r: P.stopDistMM, col: 'rgba(56,189,248,0.30)', lbl: '跟随停距 1150mm', dash: [2, 4] },
+      { r: P.cruiseDistMM, col: 'rgba(148,163,184,0.20)', lbl: '巡航 2400mm', dash: [2, 5] }
+    ].forEach(ring => {
+      tctx.strokeStyle = ring.col;
+      tctx.lineWidth = 1.2;
+      tctx.setLineDash(ring.dash);
+      tctx.beginPath();
+      tctx.arc(cx, cy, ring.r * scale, Math.PI * 1.08, Math.PI * 1.92);
+      tctx.stroke();
+      tctx.setLineDash([]);
+      tctx.fillStyle = ring.col.replace(/0\.\d+\)/, '0.9)');
+      tctx.font = '10px ui-monospace, monospace';
+      tctx.fillText(ring.lbl, cx + 6, cy - ring.r * scale + 11);
+    });
+
+    // Camera FOV cone (rotates with carHeading + gimbalYaw)
+    const yawEn = S.mode !== 'chassis';
+    const camDeg = S.carHeadingDeg + (yawEn ? (S.gimbalYaw - P.forwardYaw) : 0);
+    const hfovHalf = Math.atan((P.frameW / 2) / S.focalPx);
+    const camRad = (camDeg - 90) * Math.PI / 180;
+    const coneR = 2850 * scale;
+    tctx.fillStyle = S.fsmState === 'SCAN' ? 'rgba(167,139,250,0.13)' : 'rgba(56,189,248,0.11)';
+    tctx.strokeStyle = S.fsmState === 'SCAN' ? 'rgba(167,139,250,0.55)' : 'rgba(56,189,248,0.45)';
+    tctx.lineWidth = 1.2;
+    tctx.beginPath();
+    tctx.moveTo(cx, cy);
+    tctx.arc(cx, cy, coneR, camRad - hfovHalf, camRad + hfovHalf);
+    tctx.closePath();
+    tctx.fill(); tctx.stroke();
+
+    // Sonar obstacle wall marker
+    const sonY = cy - S.sonarMM * scale;
+    tctx.strokeStyle = S.sonarScale === 0 ? '#f87171' : (S.sonarScale < 1 ? '#fbbf24' : 'rgba(52,211,153,0.45)');
+    tctx.lineWidth = 2.5;
+    tctx.beginPath(); tctx.moveTo(cx - 26, sonY); tctx.lineTo(cx + 26, sonY); tctx.stroke();
+    tctx.fillStyle = tctx.strokeStyle;
+    tctx.font = '600 10px ui-monospace, monospace';
+    tctx.textAlign = 'right';
+    tctx.fillText(`Sonar ${S.sonarMM}mm`, cx - 32, sonY + 3);
+    tctx.textAlign = 'left';
+
+    // Draw Car body rotated by carHeadingDeg
+    tctx.save();
+    tctx.translate(cx, cy);
+    tctx.rotate(S.carHeadingDeg * Math.PI / 180);
+    // Chassis box
+    tctx.fillStyle = '#162235';
+    tctx.strokeStyle = '#38bdf8';
+    tctx.lineWidth = 2;
+    tctx.beginPath(); tctx.roundRect(-18, -26, 36, 52, 6); tctx.fill(); tctx.stroke();
+    // Front wheels (turn with AK)
+    const steerAng = S.steer === 'ak' ? clamp(S.turnOut * 0.3, -28, 28) * Math.PI / 180 : 0;
+    [[-21, -15], [21, -15]].forEach(([wx, wy]) => {
+      tctx.save(); tctx.translate(wx, wy); tctx.rotate(steerAng);
+      tctx.fillStyle = '#94a3b8'; tctx.fillRect(-3.5, -8, 7, 16);
+      tctx.restore();
+    });
+    // Rear wheels
+    tctx.fillStyle = '#64748b';
+    tctx.fillRect(-24.5, 7, 7, 16); tctx.fillRect(17.5, 7, 7, 16);
+    // Gimbal turret arrow
+    const gYawRad = (yawEn ? (S.gimbalYaw - P.forwardYaw) : 0) * Math.PI / 180;
+    tctx.rotate(gYawRad);
+    tctx.fillStyle = '#a78bfa';
+    tctx.beginPath(); tctx.arc(0, -4, 7, 0, Math.PI * 2); tctx.fill();
+    tctx.strokeStyle = '#c4b5fd'; tctx.lineWidth = 2.5;
+    tctx.beginPath(); tctx.moveTo(0, -4); tctx.lineTo(0, -24); tctx.stroke();
+    tctx.restore();
+
+    // Draw draggable target
+    const tp = worldToTop(S.targetX, S.targetY, w, h);
+    tctx.strokeStyle = 'rgba(167,139,250,0.35)';
+    tctx.setLineDash([3, 3]);
+    tctx.beginPath(); tctx.moveTo(cx, cy); tctx.lineTo(tp.x, tp.y); tctx.stroke();
+    tctx.setLineDash([]);
+
+    tctx.fillStyle = S.occluded ? 'rgba(148,163,184,0.35)' : 'rgba(167,139,250,0.28)';
+    tctx.strokeStyle = S.occluded ? '#94a3b8' : '#a78bfa';
+    tctx.lineWidth = 2;
+    tctx.beginPath(); tctx.arc(tp.x, tp.y, 15, 0, Math.PI * 2); tctx.fill(); tctx.stroke();
+    tctx.fillStyle = '#f8fafc';
+    tctx.font = '600 10.5px ui-monospace, monospace';
+    tctx.textAlign = 'center';
+    tctx.fillText(S.profile === 'face5' ? 'FACE' : 'POSE', tp.x, tp.y + 4);
+    tctx.fillStyle = '#cbd5e1';
+    tctx.fillText(`${Math.round(Math.hypot(S.targetX, S.targetY))}mm`, tp.x, tp.y - 20);
+    tctx.textAlign = 'left';
+  }
+
+  function drawFPV() {
+    const { dpr, w, h } = resize(fpvCanvas);
+    fctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    fctx.clearRect(0, 0, w, h);
+
+    const sx = w / P.frameW, sy = h / P.frameH;
+    // Optical crosshair
+    fctx.strokeStyle = 'rgba(148,163,184,0.2)';
+    fctx.lineWidth = 1;
+    fctx.beginPath();
+    fctx.moveTo(w / 2, 0); fctx.lineTo(w / 2, h);
+    fctx.moveTo(0, h / 2); fctx.lineTo(w, h / 2);
+    fctx.stroke();
+
+    // Single Schmitt Hysteresis Deadzone (outer exit hDZ, inner enter 0.5*hDZ)
+    const { hDZ, vDZ } = effectiveDeadzone();
+    const outW = hDZ * w, outH = vDZ * h;
+    const inW = outW * P.hystRatio, inH = outH * P.hystRatio;
+    const hystActive = S.hystX.activeSign !== 0 || S.hystY.activeSign !== 0;
+
+    fctx.strokeStyle = hystActive ? 'rgba(251,191,36,0.75)' : 'rgba(52,211,153,0.55)';
+    fctx.lineWidth = 1.4;
+    fctx.strokeRect((w - outW) / 2, (h - outH) / 2, outW, outH);
+    fctx.setLineDash([3, 3]);
+    fctx.strokeStyle = 'rgba(56,189,248,0.45)';
+    fctx.strokeRect((w - inW) / 2, (h - inH) / 2, inW, inH);
+    fctx.setLineDash([]);
+
+    if (S.rawBox && S.filtBox) {
+      // Raw jittery box
+      fctx.strokeStyle = 'rgba(248,113,113,0.72)';
+      fctx.setLineDash([4, 3]);
+      fctx.lineWidth = 1.4;
+      fctx.strokeRect(S.rawBox.x * sx, S.rawBox.y * sy, S.rawBox.w * sx, S.rawBox.h * sy);
+      fctx.setLineDash([]);
+
+      // One-Euro filtered box
+      fctx.strokeStyle = '#38bdf8';
+      fctx.lineWidth = 2;
+      fctx.strokeRect(S.filtBox.x * sx, S.filtBox.y * sy, S.filtBox.w * sx, S.filtBox.h * sy);
+
+      // Draw keypoints & skeleton
+      if (S.profile === 'pose17' && S.kps.length >= 7) {
+        const [head, ls, rs, lh, rh, lk, rk] = S.kps;
+        const pairs = [[ls, rs], [ls, lh], [rs, rh], [lh, rh], [lh, lk], [rh, rk]];
+        fctx.strokeStyle = 'rgba(167,139,250,0.85)';
+        fctx.lineWidth = 1.8;
+        pairs.forEach(([a, b]) => {
+          fctx.beginPath(); fctx.moveTo(a.x * sx, a.y * sy); fctx.lineTo(b.x * sx, b.y * sy); fctx.stroke();
+        });
+        // Neck link
+        fctx.beginPath(); fctx.moveTo(head.x * sx, head.y * sy); fctx.lineTo(((ls.x + rs.x) / 2) * sx, ((ls.y + rs.y) / 2) * sy); fctx.stroke();
+      }
+      S.kps.forEach(kp => {
+        fctx.fillStyle = '#fbbf24';
+        fctx.beginPath(); fctx.arc(kp.x * sx, kp.y * sy, 3.2, 0, Math.PI * 2); fctx.fill();
+      });
+
+      // Highlight AimPoint
+      const ax = S.aimPx.x * sx, ay = S.aimPx.y * sy;
+      fctx.strokeStyle = '#34d399';
+      fctx.lineWidth = 2;
+      fctx.beginPath(); fctx.arc(ax, ay, 7, 0, Math.PI * 2); fctx.stroke();
+      fctx.beginPath(); fctx.moveTo(ax - 11, ay); fctx.lineTo(ax + 11, ay); fctx.moveTo(ax, ay - 11); fctx.lineTo(ax, ay + 11); fctx.stroke();
+    } else {
+      fctx.fillStyle = 'rgba(248,113,113,0.9)';
+      fctx.font = '700 13px ui-monospace, monospace';
+      fctx.textAlign = 'center';
+      fctx.fillText(`TARGET LOST · ${S.fsmState} (${Math.round(S.lostMs)}ms)`, w / 2, h / 2 - 12);
+      fctx.fillStyle = '#94a3b8';
+      fctx.font = '11px ui-monospace, monospace';
+      const sub = S.fsmState === 'HOLD' ? 'HOLD ≤500ms：保持上一油门 + C1 sonarScale 减速'
+        : (S.fsmState === 'REACQUIRE' ? 'REACQUIRE ≤2500ms：云台转向末次失靶侧'
+        : `SCAN 双层俯仰：Tier ${S.scanPitchTier} (${S.scanPitchTier === 0 ? '高仰65°' : '中仰80°'}) 扫视 ±60°`);
+      fctx.fillText(sub, w / 2, h / 2 + 12);
+      fctx.textAlign = 'left';
+    }
+
+    // HUD corner annotations
+    fctx.fillStyle = '#94a3b8';
+    fctx.font = '10.5px ui-monospace, monospace';
+    fctx.fillText(`hDZ=±${hDZ.toFixed(2)} (进≤±${(hDZ * P.hystRatio).toFixed(2)}) · VFOV=${S.vfovDeg.toFixed(1)}°`, 8, 16);
+    fctx.fillStyle = S.akFloorHit ? '#fbbf24' : '#34d399';
+    fctx.fillText(S.akFloorHit ? 'AK MinMoveThrottle=18% 地板保护激活!' : `Aim: ${S.profile === 'face5' ? '5pt 眼鼻加权' : '17pt 上躯干70/30'}`, 8, h - 8);
+  }
+
+  function drawScope() {
+    const { dpr, w, h } = resize(scopeCanvas);
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    sctx.clearRect(0, 0, w, h);
+
+    // Zero line + grid
+    const midY = h * 0.5;
+    sctx.strokeStyle = 'rgba(148,163,184,0.18)';
+    sctx.lineWidth = 1;
+    sctx.beginPath(); sctx.moveTo(0, midY); sctx.lineTo(w, midY); sctx.stroke();
+
+    // Deadzone band on scope
+    const { hDZ } = effectiveDeadzone();
+    const dzH = hDZ * (h * 0.42);
+    sctx.fillStyle = 'rgba(52,211,153,0.08)';
+    sctx.fillRect(0, midY - dzH, w, dzH * 2);
+
+    const drawSeries = (key, color, lw) => {
+      if (S.history.length < 2) return;
+      sctx.strokeStyle = color;
+      sctx.lineWidth = lw;
+      sctx.beginPath();
+      for (let i = 0; i < S.history.length; i++) {
+        const x = (i / 219) * w;
+        const v = clamp(S.history[i][key], -1.1, 1.1);
+        const y = midY - v * (h * 0.42);
+        if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+      }
+      sctx.stroke();
+    };
+    drawSeries('rawX', 'rgba(248,113,113,0.65)', 1.2);
+    drawSeries('filtX', '#38bdf8', 2.0);
+    drawSeries('yawOff', '#a78bfa', 1.6);
+    drawSeries('thr', '#34d399', 1.8);
+  }
+
+  function updateDOM() {
+    const sb = document.getElementById('stateBadge');
+    const stMap = {
+      TRACK: ['badge ok', `TRACK · ${S.mode.toUpperCase()}`],
+      HOLD: ['badge warn', `HOLD (${Math.round(S.lostMs)}/500ms)`],
+      REACQUIRE: ['badge warn', `REACQUIRE (${Math.round(S.lostMs - 500)}/2500ms)`],
+      SCAN: ['badge vi', `SCAN · Tier${S.scanPitchTier} (${S.scanPitchTier === 0 ? '65°' : '80°'})`],
+      BLOCKED: ['badge bad', `BLOCKED · ${S.irActive ? 'IR' : 'SONAR'} 阻断`]
+    };
+    sb.className = stMap[S.fsmState][0];
+    sb.textContent = stMap[S.fsmState][1];
+
+    document.querySelectorAll('#fsmStrip .fsm-node').forEach(n => {
+      n.className = 'fsm-node';
+      if (n.dataset.st === S.fsmState) {
+        n.classList.add(S.fsmState === 'TRACK' ? 'active-ok' : S.fsmState === 'BLOCKED' ? 'active-bad' : S.fsmState === 'SCAN' ? 'active-vi' : 'active-warn');
+      }
+    });
+
+    document.getElementById('gimbalBadge').textContent = `Yaw ${S.gimbalYaw.toFixed(1)}° · Pitch ${S.gimbalPitch.toFixed(1)}°`;
+    document.getElementById('kpiDist').textContent = `${Math.round(S.distFusedMM)} mm`;
+    document.getElementById('kpiSonar').textContent = `sonarScale ${S.sonarScale.toFixed(2)}`;
+    document.getElementById('kpiGimbal').textContent = `${S.gimbalYaw.toFixed(0)}° / ${S.gimbalPitch.toFixed(0)}°`;
+    document.getElementById('kpiPitchSub').textContent = `AkeMan 平视中位 75°`;
+    document.getElementById('kpiCmd').textContent = `${S.throttleOut >= 0 ? '+' : ''}${Math.round(S.throttleOut)}% / ${S.turnOut >= 0 ? '+' : ''}${S.turnOut}%`;
+    document.getElementById('kpiFloor').textContent = S.akFloorHit ? 'AK 18% 地板托底!' : (S.steer === 'ak' ? 'AK 最低地板 18%' : 'AR 差速无地板');
+    const hAct = S.hystX.activeSign !== 0;
+    document.getElementById('kpiHyst').textContent = hAct ? (S.hystX.activeSign > 0 ? 'EXIT (+)' : 'EXIT (-)') : 'DEADZONE';
+    document.getElementById('kpiHyst').style.color = hAct ? 'var(--amber)' : 'var(--emerald)';
+    document.getElementById('scanBadge').textContent = S.fsmState === 'SCAN' ? `SCAN 双层: ${S.scanPitchTier === 0 ? '高仰65°' : '中仰80°'}` : 'SCAN: 待机';
+
+    const yawOff = S.gimbalYaw - P.forwardYaw;
+    const { hDZ } = effectiveDeadzone();
+    document.getElementById('fDist').textContent = `f = ${S.focalPx.toFixed(0)}px · d_box = ${Math.round(S.distBoxMM)}mm · d_kp = ${Math.round(S.distKpMM)}mm → 融合 = ${Math.round(S.distFusedMM)}mm`;
+    document.getElementById('fFilter').textContent = `One-Euro(MinFc=1.2Hz, β=5.0) → 施密特迟滞(hDZ=${hDZ.toFixed(2)}, 进≤${(hDZ * 0.5).toFixed(2)}) → 零旁路斜坡(+65/-120 %/s)`;
+    document.getElementById('fCascade').textContent = `ΔYaw=${yawOff >= 0 ? '+' : ''}${yawOff.toFixed(1)}° (死区±8°, ≥55°原地快转) · sonarScale=${S.sonarScale.toFixed(2)} · ${S.akFloorHit ? 'AK地板18%生效' : '正常'}`;
+  }
+
+  function render() { drawTopDown(); drawFPV(); drawScope(); updateDOM(); }
+
+  // Drag target on topCanvas
+  function handlePointer(e) {
+    const rect = topCanvas.getBoundingClientRect();
+    const pos = topToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+    S.targetX = pos.x; S.targetY = pos.y;
+    render();
+  }
+  topCanvas.addEventListener('pointerdown', (e) => {
+    S.dragging = true;
+    S.autoOrbit = false;
+    const b = document.getElementById('btnAutoOrbit');
+    b.classList.remove('on'); b.textContent = '目标自动巡游: 关';
+    topCanvas.setPointerCapture(e.pointerId);
+    handlePointer(e);
+  });
+  topCanvas.addEventListener('pointermove', (e) => { if (S.dragging) handlePointer(e); });
+  topCanvas.addEventListener('pointerup', () => { S.dragging = false; });
+
+  // Controls binding
+  document.getElementById('btnPlay').addEventListener('click', (e) => {
+    S.running = !S.running;
+    e.target.textContent = S.running ? '⏸ 暂停' : '▶ 播放';
+    e.target.classList.toggle('primary', S.running);
+  });
+  document.getElementById('btnStep').addEventListener('click', () => {
+    S.running = false; document.getElementById('btnPlay').textContent = '▶ 播放';
+    stepSim(50); render();
+  });
+  document.getElementById('btnReset').addEventListener('click', () => { resetAll(); render(); });
+  document.getElementById('selSpeed').addEventListener('change', (e) => { S.speed = parseFloat(e.target.value); });
+  document.getElementById('selMode').addEventListener('change', (e) => { S.mode = e.target.value; S.hystX.reset(); S.hystY.reset(); render(); });
+  document.getElementById('selProfile').addEventListener('change', (e) => { S.profile = e.target.value; render(); });
+  document.getElementById('selSteer').addEventListener('change', (e) => { S.steer = e.target.value; render(); });
+  document.getElementById('btnAutoOrbit').addEventListener('click', (e) => {
+    S.autoOrbit = !S.autoOrbit;
+    e.target.classList.toggle('on', S.autoOrbit);
+    e.target.textContent = S.autoOrbit ? '目标自动巡游: 开' : '目标自动巡游: 关';
+  });
+  document.getElementById('btnOcclude').addEventListener('click', (e) => {
+    S.occluded = !S.occluded;
+    e.target.classList.toggle('on', S.occluded);
+    e.target.textContent = S.occluded ? '⚡ 丢帧/遮挡中 (点击恢复)' : '⚡ 注入丢帧/遮挡';
+  });
+  document.getElementById('btnIR').addEventListener('click', (e) => {
+    S.irActive = !S.irActive;
+    e.target.classList.toggle('on', S.irActive);
+    e.target.textContent = S.irActive ? '🚧 IR 遮挡中 (400ms防抖)' : '🚧 前向 IR 遮挡';
+  });
+  document.getElementById('rngVfov').addEventListener('input', (e) => {
+    S.vfovDeg = parseFloat(e.target.value);
+    document.getElementById('valVfov').textContent = `${S.vfovDeg.toFixed(1)}°`;
+  });
+  document.getElementById('rngNoise').addEventListener('input', (e) => {
+    S.noisePx = parseInt(e.target.value, 10);
+    document.getElementById('valNoise').textContent = `${S.noisePx} px`;
+  });
+  document.getElementById('rngSonar').addEventListener('input', (e) => {
+    S.sonarMM = parseInt(e.target.value, 10);
+    document.getElementById('valSonar').textContent = `${S.sonarMM} mm`;
+  });
+  window.addEventListener('resize', render);
+
+  let lastTs = performance.now();
+  function raf(now) {
+    const dt = Math.min(50, now - lastTs);
+    lastTs = now;
+    if (S.running) { stepSim(dt * S.speed); render(); }
+    requestAnimationFrame(raf);
+  }
+  resetAll();
+  render();
+  requestAnimationFrame(raf);
+})();
+</script>
+</body>
+</html>

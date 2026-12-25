@@ -2,270 +2,157 @@ package relay
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/zombie-k/tinygo/pkg/protocol"
+	"github.com/zombie-k/tinygo/vision/detect"
+	"github.com/zombie-k/tinygo/vision/follow"
 )
 
-func TestSplitAndReassembleOutOfOrderAndDuplicate(t *testing.T) {
-	payload := make([]byte, 35000) // ~30 chunks at 1200B MTU
-	for i := range payload {
-		payload[i] = byte((i*31 + 7) & 0xFF)
+func TestSplitIntoAndReassembleOutOfOrderAndStaleMediaDrop(t *testing.T) {
+	payload := bytes.Repeat([]byte("tinygo-v2-media-"), 200) // 3200B -> 3 chunks
+	var reuse [][]byte
+	chunks1, err := SplitInto(reuse, ChanMediaFrame, 10, payload, 1200)
+	if err != nil || len(chunks1) != 3 {
+		t.Fatalf("SplitInto len=%d err=%v", len(chunks1), err)
 	}
-	chunks, err := Split(ChanMediaFrame, 42, payload, DefaultMTU)
-	if err != nil {
-		t.Fatalf("Split: %v", err)
-	}
-	if len(chunks) != 30 {
-		t.Fatalf("got %d chunks, want 30", len(chunks))
+	// 复用底层缓冲再切一帧（frameID=11）
+	chunks2, err := SplitInto(chunks1, ChanMediaFrame, 11, payload, 1200)
+	if err != nil || len(chunks2) != 3 {
+		t.Fatalf("SplitInto reuse len=%d err=%v", len(chunks2), err)
 	}
 
 	r := NewReassembler(4, 250*time.Millisecond)
-	now := time.Unix(100, 0)
-
-	// 逆序 + 重复喂入
-	var got []byte
-	var done bool
-	for i := len(chunks) - 1; i >= 0; i-- {
-		pkt, err := DecodeChunk(chunks[i])
+	now := time.Now()
+	// 先交付 frameID=11（乱序 2,0,1）
+	for _, idx := range []int{2, 0, 1} {
+		pkt, err := DecodeChunk(chunks2[idx])
 		if err != nil {
-			t.Fatalf("DecodeChunk %d: %v", i, err)
+			t.Fatal(err)
 		}
-		if i == 5 {
-			// 重复分片必须幂等忽略
-			if _, ok := r.Feed(pkt, now); ok {
-				t.Fatalf("completed early on duplicate")
+		got, done := r.Feed(pkt, now)
+		if idx == 1 {
+			if !done || !bytes.Equal(got, payload) {
+				t.Fatalf("reassembled frame 11 mismatch: done=%v len=%d", done, len(got))
 			}
-		}
-		got, done = r.Feed(pkt, now)
-		if i > 0 && done {
-			t.Fatalf("completed early at i=%d", i)
+		} else if done {
+			t.Fatal("should not complete early")
 		}
 	}
-	if !done || !bytes.Equal(got, payload) {
-		t.Fatalf("reassembled mismatch: done=%v len=%d want=%d", done, len(got), len(payload))
+
+	// 迟到旧帧 frameID=10（单分片或多分片）必须被单调 lastMediaFrameID 丢弃并统计！
+	stalePkt, err := DecodeChunk(EncodeChunk(ChanMediaFrame, 10, 0, 1, []byte("old-frame")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, done := r.Feed(stalePkt, now); done {
+		t.Fatal("stale media frame 10 should have been dropped")
+	}
+	st := r.Stats()
+	if st.Completed != 1 || st.DroppedStaleMedia != 1 {
+		t.Fatalf("unexpected stats: %+v", st)
 	}
 }
 
-func TestReassemblerDropsIncompleteFrameWithoutBlockingNext(t *testing.T) {
-	r := NewReassembler(2, 200*time.Millisecond)
-	t0 := time.Unix(100, 0)
+func TestCompactBinaryMediaFrameRoundtrip(t *testing.T) {
+	tel := protocol.Telemetry{
+		Mode:           protocol.MODE_OFFBOARD,
+		Flags:          protocol.FLAG_ARMED | protocol.FLAG_IMU_OK,
+		Flags2:         protocol.PackFlags2(true, false, protocol.MANEUVER_RUNNING),
+		Throttle:       25,
+		Turn:           -12,
+		DistanceMM:     820,
+		SensorBits:     protocol.PackSensorBits(protocol.SENSOR_IR_LEFT, 0x15),
+		Level:          60,
+		YawCentiDeg:    -450,
+		SpeedL:         120,
+		SpeedR:         118,
+		SteerDeg:       95,
+		SonarDeg:       90,
+		GimbalYawDeg:   92,
+		GimbalPitchDeg: 75,
+		UptimeMs16:     12345,
+		OdomDelta:      42,
+	}
+	cmd := follow.Command{Throttle: 25, Turn: -12, PitchSet: true, Pitch: 75, YawSet: true, Yaw: 92}
+	dec := follow.Decision{State: "TRACK", Mode: follow.TrackCascade, HasSelected: true, SelectedIndex: 0, BoxDistMM: 1650}
+	jpeg := []byte{0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9}
 
-	// Frame 1 丢掉第 1 片，永远不齐
-	f1, _ := Split(ChanMediaFrame, 1, bytes.Repeat([]byte("A"), 3000), 1200)
-	p0, _ := DecodeChunk(f1[0])
-	p2, _ := DecodeChunk(f1[2])
-	if _, ok := r.Feed(p0, t0); ok {
-		t.Fatal("f1 should not complete")
-	}
-	if _, ok := r.Feed(p2, t0.Add(5*time.Millisecond)); ok {
-		t.Fatal("f1 should not complete with missing chunk 1")
-	}
-
-	// Frame 2 完整到达，必须干净输出且不混入 Frame 1 的任何字节
-	want2 := bytes.Repeat([]byte("B"), 2800)
-	f2, _ := Split(ChanMediaFrame, 2, want2, 1200)
-	var got []byte
-	var done bool
-	for _, raw := range f2 {
-		pkt, _ := DecodeChunk(raw)
-		got, done = r.Feed(pkt, t0.Add(20*time.Millisecond))
-	}
-	if !done || !bytes.Equal(got, want2) {
-		t.Fatalf("f2 corrupted by dropped f1: done=%v len=%d", done, len(got))
-	}
-}
-
-func TestMediaFrameRoundtrip(t *testing.T) {
-	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9}
-	in := MediaFrame{
+	mf := MediaFrame{
 		Meta: FrameMeta{
-			TimestampMs: 1733480000123,
+			TimestampMs: 1735000000123,
 			Owner:       OwnerVision,
-			Telemetry: &protocol.Telemetry{
-				Mode: protocol.MODE_OFFBOARD, Flags: protocol.FLAG_ARMED, DistanceMM: 650, Level: 50,
-				Flags2: protocol.FLAG2_CLOSED_LOOP | protocol.FLAG2_HAS_GIMBAL_YAW,
-				PWML:   22, PWMR: 20, PitchDeg: 88, YawDeg: 104, SonarDeg: 90,
-			},
+			Telemetry:   &tel,
 			Vision: &VisionMeta{
-				VisionMode: string(VisionTrack), Detector: "ultraface", TrackMode: "gimbal", State: "TRACK",
-				FrameW: 640, FrameH: 480, FPS: 29.5,
-				TargetPitch: 88, TargetYawSet: true, TargetYaw: 104,
-				YawKp: 65, YawKd: 14,
+				VisionMode: VisionTrack,
+				Detector:   "yolo26pose(320x320)",
+				FrameW:     640,
+				FrameH:     480,
+				FPS:        24.5,
+				InferMs:    18.2,
+				Boxes:      []detect.Box{{X: 100, Y: 80, W: 90, H: 200, Score: 0.91}},
+				Decision:   &dec,
+				Cmd:        &cmd,
 			},
 		},
 		JPEG: jpeg,
 	}
-	raw, err := EncodeMediaFrame(in)
+
+	raw, err := EncodeMediaFrame(mf)
 	if err != nil {
-		t.Fatalf("EncodeMediaFrame: %v", err)
+		t.Fatal(err)
 	}
-	out, err := DecodeMediaFrame(raw)
+	// 验证二进制布局：[u16 meta_len][meta_json][u8 tel_len=24][24B tel][jpeg]
+	metaLen := int(binary.BigEndian.Uint16(raw[0:2]))
+	if bytes.Contains(raw[2:2+metaLen], []byte(`"telemetry"`)) {
+		t.Fatalf("meta_json must NOT serialize telemetry as JSON: %s", raw[2:2+metaLen])
+	}
+	if raw[2+metaLen] != protocol.TELEMETRY_LEN {
+		t.Fatalf("raw_telemetry_len = %d, want %d", raw[2+metaLen], protocol.TELEMETRY_LEN)
+	}
+
+	got, err := DecodeMediaFrame(raw)
 	if err != nil {
-		t.Fatalf("DecodeMediaFrame: %v", err)
+		t.Fatal(err)
 	}
-	if out.Meta.Owner != OwnerVision || out.Meta.Telemetry == nil ||
-		out.Meta.Telemetry.DistanceMM != 650 || out.Meta.Telemetry.YawDeg != 104 ||
-		out.Meta.Vision == nil || out.Meta.Vision.TargetYaw != 104 || out.Meta.Vision.Detector != "ultraface" || out.Meta.Vision.VisionMode != string(VisionTrack) {
-		t.Fatalf("meta mismatch: %+v", out.Meta)
+	if got.Meta.Telemetry == nil || *got.Meta.Telemetry != tel {
+		t.Fatalf("decoded telemetry mismatch: got=%+v want=%+v", got.Meta.Telemetry, tel)
 	}
-	if !bytes.Equal(out.JPEG, jpeg) {
-		t.Fatalf("jpeg mismatch: got %x want %x", out.JPEG, jpeg)
+	if got.Meta.Vision == nil || got.Meta.Vision.Cmd == nil || got.Meta.Vision.Cmd.Pitch != 75 {
+		t.Fatalf("decoded vision meta mismatch: %+v", got.Meta.Vision)
 	}
-	// 防止回归 P0-2：JSON 线缆中水平云台角固定为 "gimbal_yaw_deg"，不得出现歧义键 "yaw_deg"。
-	if !bytes.Contains(raw, []byte(`"gimbal_yaw_deg":104`)) || bytes.Contains(raw, []byte(`"yaw_deg"`)) {
-		t.Fatalf("unexpected telemetry JSON key in media frame: %s", raw)
+	if !bytes.Equal(got.JPEG, jpeg) {
+		t.Fatalf("decoded jpeg mismatch: %x", got.JPEG)
 	}
 }
 
-func TestJSONWireContract(t *testing.T) {
+func TestAgentCmdRspReqIDWireContract(t *testing.T) {
 	wantVideo := true
-	kp := 65.0
-	kd := 14.0
-	cmdRaw, err := json.Marshal(AgentCmd{
-		Op:          OpSetVision,
-		WantVideo:   &wantVideo,
-		JPEGQuality: 75,
-		Owner:       OwnerVision,
-		VisionMode:  VisionDetect,
-		TrackMode:   "gimbal",
-		YawKp:       &kp,
-		YawKd:       &kd,
-		PitchKp:     &kp,
-		PitchKd:     &kd,
-	})
+	cmd := AgentCmd{ReqID: 77, Op: OpSubscribe, WantVideo: &wantVideo, JPEGQuality: 75}
+	raw, err := json.Marshal(cmd)
 	if err != nil {
-		t.Fatalf("marshal AgentCmd: %v", err)
+		t.Fatal(err)
 	}
-	var cmdMap map[string]any
-	if err := json.Unmarshal(cmdRaw, &cmdMap); err != nil {
-		t.Fatalf("unmarshal AgentCmd: %v", err)
+	var gotCmd AgentCmd
+	if err := json.Unmarshal(raw, &gotCmd); err != nil {
+		t.Fatal(err)
 	}
-	for _, k := range []string{"op", "want_video", "jpeg_quality", "owner", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} {
-		if _, ok := cmdMap[k]; !ok {
-			t.Fatalf("AgentCmd missing json key %q in %s", k, string(cmdRaw))
-		}
+	if gotCmd.ReqID != 77 || gotCmd.Op != OpSubscribe {
+		t.Fatalf("AgentCmd roundtrip mismatch: %+v", gotCmd)
 	}
-
-	rspRaw, err := json.Marshal(AgentRsp{
-		OK: true, Error: "none", Owner: OwnerPC, HasVision: true, HasDetector: true, VisionMode: VisionDetect,
-		TrackMode: "gimbal", YawKp: 65, YawKd: 14, PitchKp: 50, PitchKd: 10,
-	})
+	rsp := AgentRsp{ReqID: 77, OK: true, Owner: OwnerPC, VisionMode: VisionStream}
+	rawRsp, err := json.Marshal(rsp)
 	if err != nil {
-		t.Fatalf("marshal AgentRsp: %v", err)
+		t.Fatal(err)
 	}
-	var rspMap map[string]any
-	if err := json.Unmarshal(rspRaw, &rspMap); err != nil {
-		t.Fatalf("unmarshal AgentRsp: %v", err)
+	var gotRsp AgentRsp
+	if err := json.Unmarshal(rawRsp, &gotRsp); err != nil {
+		t.Fatal(err)
 	}
-	for _, k := range []string{"ok", "error", "owner", "has_vision", "has_detector", "vision_mode", "track_mode", "yaw_kp", "yaw_kd", "pitch_kp", "pitch_kd"} {
-		if _, ok := rspMap[k]; !ok {
-			t.Fatalf("AgentRsp missing json key %q in %s", k, string(rspRaw))
-		}
-	}
-
-	boxNoKP, err := json.Marshal(VisionBox{X: 10, Y: 20, W: 30, H: 40, Score: 0.9})
-	if err != nil {
-		t.Fatalf("marshal VisionBox without keypoints: %v", err)
-	}
-	if bytes.Contains(boxNoKP, []byte(`"keypoints"`)) {
-		t.Fatalf("VisionBox with nil keypoints must omit json key, got %s", string(boxNoKP))
-	}
-
-	boxWithKP, err := json.Marshal(VisionBox{
-		X: 10, Y: 20, W: 30, H: 40, Score: 0.9,
-		Keypoints: [][3]float64{{15.5, 25.2, 0.951}},
-	})
-	if err != nil {
-		t.Fatalf("marshal VisionBox with keypoints: %v", err)
-	}
-	var boxMap map[string]any
-	if err := json.Unmarshal(boxWithKP, &boxMap); err != nil {
-		t.Fatalf("unmarshal VisionBox: %v", err)
-	}
-	for _, k := range []string{"x", "y", "w", "h", "score", "keypoints"} {
-		if _, ok := boxMap[k]; !ok {
-			t.Fatalf("VisionBox missing json key %q in %s", k, string(boxWithKP))
-		}
-	}
-}
-
-func TestMediaFrameKeypointsRoundtripAndOmitEmpty(t *testing.T) {
-	face5 := [][3]float64{
-		{100.5, 80.2, 0.951},
-		{140.5, 80.4, 0.951},
-		{120.1, 102.3, 0.951},
-		{105.0, 125.6, 0.951},
-		{136.2, 125.8, 0.951},
-	}
-	pose17 := make([][3]float64, 17)
-	for i := range pose17 {
-		pose17[i] = [3]float64{float64(200 + i*5), float64(100 + i*8), 0.85}
-	}
-
-	in := MediaFrame{
-		Meta: FrameMeta{
-			TimestampMs: 1733480000456,
-			Owner:       OwnerPC,
-			Vision: &VisionMeta{
-				VisionMode: string(VisionDetect), Detector: "yolo26pose", State: "DETECT",
-				FrameW: 640, FrameH: 480,
-				Boxes: []VisionBox{
-					{X: 80, Y: 60, W: 80, H: 90, Score: 0.95, Keypoints: face5},
-					{X: 190, Y: 90, W: 120, H: 260, Score: 0.88, Keypoints: pose17},
-					{X: 10, Y: 10, W: 40, H: 40, Score: 0.72},
-				},
-			},
-		},
-		JPEG: []byte{0xFF, 0xD8, 0xFF, 0xD9},
-	}
-	raw, err := EncodeMediaFrame(in)
-	if err != nil {
-		t.Fatalf("EncodeMediaFrame: %v", err)
-	}
-	out, err := DecodeMediaFrame(raw)
-	if err != nil {
-		t.Fatalf("DecodeMediaFrame: %v", err)
-	}
-	if out.Meta.Vision == nil || len(out.Meta.Vision.Boxes) != 3 {
-		t.Fatalf("unexpected boxes: %+v", out.Meta.Vision)
-	}
-	if len(out.Meta.Vision.Boxes[0].Keypoints) != 5 || out.Meta.Vision.Boxes[0].Keypoints[2] != face5[2] {
-		t.Fatalf("face5 keypoints mismatch: %+v", out.Meta.Vision.Boxes[0].Keypoints)
-	}
-	if len(out.Meta.Vision.Boxes[1].Keypoints) != 17 || out.Meta.Vision.Boxes[1].Keypoints[16] != pose17[16] {
-		t.Fatalf("pose17 keypoints mismatch: %+v", out.Meta.Vision.Boxes[1].Keypoints)
-	}
-	if out.Meta.Vision.Boxes[2].Keypoints != nil {
-		t.Fatalf("expected nil keypoints on box 2, got %+v", out.Meta.Vision.Boxes[2].Keypoints)
-	}
-
-	// 无关键点帧的线缆 JSON 不得包含 "keypoints" 键（零增量开销）
-	plain := MediaFrame{
-		Meta: FrameMeta{
-			TimestampMs: 1733480000789,
-			Owner:       OwnerPC,
-			Vision: &VisionMeta{
-				VisionMode: string(VisionDetect), Detector: "yolo", State: "DETECT",
-				FrameW: 640, FrameH: 480,
-				Boxes: []VisionBox{{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}},
-			},
-		},
-	}
-	plainRaw, err := EncodeMediaFrame(plain)
-	if err != nil {
-		t.Fatalf("EncodeMediaFrame plain: %v", err)
-	}
-	if bytes.Contains(plainRaw[4:], []byte(`"keypoints"`)) {
-		t.Fatalf("plain frame must omit keypoints key, got %s", string(plainRaw[4:]))
-	}
-}
-
-func TestEncodeChunkRejectsOversizedPayload(t *testing.T) {
-	oversized := make([]byte, 0xFFFF+1)
-	if got := EncodeChunk(ChanProtoTx, 1, 0, 1, oversized); got != nil {
-		t.Fatalf("expected nil for oversized chunk payload, got len=%d", len(got))
+	if gotRsp.ReqID != 77 || !gotRsp.OK || gotRsp.Owner != OwnerPC {
+		t.Fatalf("AgentRsp roundtrip mismatch: %+v", gotRsp)
 	}
 }

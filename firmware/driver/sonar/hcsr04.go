@@ -1,48 +1,35 @@
 //go:build tinygo
 
-// Package sonar 驱动 HC-SR04 类超声波测距模块，用 DWT 周期计数器计时。
-//
-// 硬件接口：Trig 为输出，Echo 为下拉输入。
-// 时序：Trigger 先发 2 µs 低电平，再发 10 µs 高电平；模块随后把 Echo 拉高，
-// 高电平宽度就是声波往返时间。
-// 单位：内部用 CPU cycles 和 ns，对外的距离单位是 mm。
-// 边界：宽度 ≤500 cycles（72 MHz 下约 6.9 µs）视为毛刺丢弃。
-//
-// 用法：Register（配引脚+DWT）→ EnableIRQ → Trigger → 稍后 TryRead（车上 50ms 节拍）。
+// Package sonar 驱动 HC-SR04 超声波模块：EXTI 双沿中断 + DWT CYCCNT 微秒计时 + EMI 边沿熔断。
+// 全程仅调用 dwt.MicrosToCycles / dwt.DelayUs / dwt.CyclesToMicros 与 32 位距离换算，
+// 彻底杜绝 64 位软除法（__aeabi_uldivmod）。
 package sonar
 
 import (
-	"runtime/interrupt"
-
 	"machine"
+	"runtime/interrupt"
 
 	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 )
 
+// DEFAULT_READ_TIMEOUT_US 是有效 Echo 脉宽上限（30,000 µs ≈ 5.1 m），超时视为无回波丢弃。
+const DEFAULT_READ_TIMEOUT_US uint32 = 30_000
+
 var (
-	// 默认不绑定任何引脚，避免未调用 Register 时误踩 TB6612 PB12/PB13 方向脚。
 	trigger = machine.NoPin
 	echo    = machine.NoPin
 
-	echoIRQ    bool  // EnableIRQ 成功后为 true
-	echoEdges  uint8 // 本次测量已进 ISR 的次数；超限则关中断，防 Echo 噪声把 CPU 占死
-	echoRising bool  // true 表示已捕获有效上升沿，避免 CYCCNT 恰好为 0 的 1/2^32 碰撞
+	echoIRQ    bool
+	echoEdges  uint8
+	echoRising bool
 
-	// readTimeoutCycles 是 DEFAULT_READ_TIMEOUT_NS 按当前主频换算的周期数，
-	// 在 Register 里算一次，避免每次测量都做 NanosToCycles。
 	readTimeoutCycles uint32
-
-	// startCycle 是 Echo 上升沿的周期数。主循环 Trigger 会清零 echoRising，ISR 会
-	// 写它；竞态最多丢掉一次半程测量，不会产出错误距离。
-	startCycle uint32 // Echo 上升沿的 cycle 计数
-	lastPulse  uint32 // 最近一次完整 Echo 脉宽的 cycle 数
-	hasNewData uint32 // 1 表示 lastPulse 有未被消费的测量
-	// lastPulse/hasNewData 只由 ISR 写、由 TryRead 在关中断临界区内读写，
-	// 两边不会真正并发，所以用普通变量即可，无需 atomic。
+	startCycle        uint32
+	lastPulse         uint32
+	hasNewData        uint32
 )
 
-// Register 配置 Trig/Echo 引脚并启用 DWT，不挂 Echo 中断。
-// Echo 用下拉输入，避免模块未接时引脚悬空误触发；非阻塞 Trigger/TryRead 还需再调 EnableIRQ。
+// Register 配置 Trig（推挽输出）与 Echo（下拉输入）并启用 DWT。
 func Register(_trigger, _echo machine.Pin) {
 	if echoIRQ && echo != machine.NoPin {
 		_ = echo.SetInterrupt(0, nil)
@@ -60,11 +47,11 @@ func Register(_trigger, _echo machine.Pin) {
 	trigger.Low()
 
 	if dwt.Enable() {
-		readTimeoutCycles = dwt.NanosToCycles(DEFAULT_READ_TIMEOUT_NS)
+		readTimeoutCycles = dwt.MicrosToCycles(DEFAULT_READ_TIMEOUT_US)
 	}
 }
 
-// EnableIRQ 为非阻塞路径挂上 Echo 双沿中断。须先 Register 且 DWT 可用；重复调用是空操作。
+// EnableIRQ 为 Echo 引脚挂载双沿中断（需先 Register 且 DWT 就绪）。
 func EnableIRQ() {
 	if echoIRQ || !dwt.IsEnabled() || echo == machine.NoPin {
 		return
@@ -73,19 +60,14 @@ func EnableIRQ() {
 	echoEdges = 0
 	echoRising = false
 	startCycle = 0
-	err := echo.SetInterrupt(machine.PinToggle, echoISP)
-	if err == nil {
+	if echo.SetInterrupt(machine.PinToggle, echoISR) == nil {
 		echoIRQ = true
 	}
 	interrupt.Restore(state)
 }
 
-// echoISP 测量 Echo 脉宽：上升沿保存起始周期，下降沿发布宽度。
-// 该函数在中断上下文运行，只做寄存器读取和普通变量写，不做打印或浮点；
-// TryRead 侧在关中断临界区内读取，所以这里无需原子操作。
-func echoISP(pin machine.Pin) {
-	// 一次真实回波只有上升+下降两个沿。电机 EMI 会让 Echo 连跳，
-	// 该中断优先级最高，不掐断的话主循环进不去，板载 LED 也不再翻转。
+func echoISR(pin machine.Pin) {
+	// 单次正常回波仅 2 个沿；电机 EMI 连跳超 8 沿时主动关断 EXTI 熔断，保护主循环与看门狗。
 	echoEdges++
 	if echoEdges > 8 {
 		_ = pin.SetInterrupt(0, nil)
@@ -96,18 +78,14 @@ func echoISP(pin machine.Pin) {
 	}
 	now := dwt.Get()
 	if pin.Get() {
-		// 上升沿：Echo 变高，开始计时。
 		startCycle = now
 		echoRising = true
 		return
 	}
-	// 下降沿：Echo 变低，结束计时。
 	if echoRising {
 		diff := now - startCycle
-		// 小于 500 cycles 为毛刺；超过 readTimeoutCycles（30ms ≈ 5m）为 HC-SR04 无回波超时脉宽
-		// 或丢边沿后的跨周期伪脉宽，均丢弃避免发布错误距离或触发 uint32 回绕伪造近距障碍。
+		// <=500 cycles（72MHz 下约 6.9µs）视为毛刺；>30ms 视为无回波超时。
 		if diff > 500 && (readTimeoutCycles == 0 || diff <= readTimeoutCycles) {
-			// 先写宽度再置标志，保持“标志有效时宽度已就绪”的书写顺序。
 			lastPulse = diff
 			hasNewData = 1
 		}
@@ -116,15 +94,11 @@ func echoISP(pin machine.Pin) {
 	}
 }
 
-// Trigger 发出 HC-SR04 触发脉冲：低 2 µs、高 10 µs、再拉低。
-// 同时清零 echoRising，丢弃可能残留的半程测量。DWT 未启用或未 Register 时直接返回。
-// 非阻塞测距还需先 EnableIRQ，否则 TryRead 永远得不到回波。
+// Trigger 发出 2 µs 低 + 10 µs 高的 HC-SR04 触发脉冲（若 EMI 曾熔断 EXTI 则自动重挂）。
 func Trigger() {
 	if !dwt.IsEnabled() || trigger == machine.NoPin || echo == machine.NoPin {
 		return
 	}
-
-	// 在关中断临界区内复位状态，避免与残余 Echo 中断竞争。
 	state := interrupt.Disable()
 	echoRising = false
 	startCycle = 0
@@ -137,16 +111,13 @@ func Trigger() {
 	}
 
 	trigger.Low()
-	dwt.DelayNs(2000)
+	dwt.DelayUs(2)
 	trigger.High()
-	dwt.DelayNs(10000)
+	dwt.DelayUs(10)
 	trigger.Low()
 }
 
-// TryRead 非阻塞：若有未被消费的回波则返回距离（mm），否则返回 -1。
-// 消费是恰好一次语义：关中断后完成“检查 hasNewData → 复制 lastPulse →
-// 清 hasNewData”，Echo ISR 不能在这三步之间插入。须先 EnableIRQ，并由
-// Trigger 发起测量。
+// TryRead 非阻塞消费最新一次完整回波，返回单程距离（mm）；无新数据返回 -1。
 func TryRead() int32 {
 	state := interrupt.Disable()
 	pulseCycles := lastPulse
@@ -154,15 +125,8 @@ func TryRead() int32 {
 	hasNewData = 0
 	interrupt.Restore(state)
 
-	if !have {
+	if !have || (readTimeoutCycles > 0 && pulseCycles > readTimeoutCycles) {
 		return -1
 	}
-	if readTimeoutCycles > 0 && pulseCycles > readTimeoutCycles {
-		return -1
-	}
-	return DistanceFromPulseNs(dwt.CyclesToNanos(pulseCycles))
+	return DistanceFromPulseUs(dwt.CyclesToMicros(pulseCycles))
 }
-
-// DEFAULT_READ_TIMEOUT_NS 是有效回波脉宽上限（30 ms）。
-// HC-SR04 手册常见最大 Echo 约 38 ms；30 ms 约覆盖 5 m 往返，超时即视为无回波。
-const DEFAULT_READ_TIMEOUT_NS uint32 = 30_000_000

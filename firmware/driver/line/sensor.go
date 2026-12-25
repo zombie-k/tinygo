@@ -1,52 +1,50 @@
 //go:build tinygo
 
-// Package line 读取五路反射式循迹传感器。
-//
-// 硬件接口：五个 GPIO 配置为上拉输入；传感器板通常开漏输出，压到黑线时
-// 把引脚拉低。单位/语义：Read 返回的是引脚原始电平，true 表示高电平，不做
-// 任何误差或权重计算——低有效取反由应用层完成。边界：最多接纳五个引脚，
-// 多余的参数被忽略；未传入的槽位保持零值 Pin。
+// Package line 读取 5 路低有效反射式红外循迹传感器（压黑线=低电平，配置为上拉输入）。
 package line
 
-import (
-	"machine"
-)
+import "machine"
 
-// Sensor 持有五路循迹引脚。
-//
-// Read 返回引脚原始电平：true 表示引脚为高。传感器通常低有效，所以应用层
-// 需要先取反（true = 检测到线）再交给控制层。
+// Sensor 持有最多 5 路循迹 GPIO 引脚。
 type Sensor struct {
 	pins [5]machine.Pin
 }
 
-// NewSensor 把最多五个传感器引脚配置为上拉输入。引脚少于五个时，剩余
-// 槽位设为 machine.NoPin，Read 跳过未配置槽位，避免误读 PA0（编码器引脚）。
+// NewSensor 将最多 5 个循迹引脚配置为上拉输入；未传入槽位设为 machine.NoPin。
 func NewSensor(pins ...machine.Pin) *Sensor {
-	t := &Sensor{}
-	for i := range t.pins {
-		t.pins[i] = machine.NoPin
+	s := &Sensor{}
+	for i := range s.pins {
+		s.pins[i] = machine.NoPin
 	}
-	for i := 0; i < len(pins) && i < len(t.pins); i++ {
+	for i := 0; i < len(pins) && i < len(s.pins); i++ {
 		if pins[i] == machine.NoPin {
 			continue
 		}
 		pins[i].Configure(machine.PinConfig{Mode: machine.PinInputPullup})
-		t.pins[i] = pins[i]
+		s.pins[i] = pins[i]
 	}
-	return t
+	return s
 }
 
-// Read 逐路读取五个引脚，返回原始电平数组（true = 高电平）。
-// 未配置的槽位返回 true（与上拉空闲高电平一致，低有效取反后视为未见线）。
-func (t *Sensor) Read() [5]bool {
+// Read 返回 5 路原始 GPIO 电平（true = 高电平；未配置槽位返回 true）。
+func (s *Sensor) Read() [5]bool {
 	var raw [5]bool
-	for i := range t.pins {
-		if t.pins[i] == machine.NoPin {
+	for i := range s.pins {
+		if s.pins[i] == machine.NoPin {
 			raw[i] = true
 			continue
 		}
-		raw[i] = t.pins[i].Get()
+		raw[i] = s.pins[i].Get()
 	}
 	return raw
+}
+
+// ReadActive 返回经低有效取反后的 5 路压线状态（true = 检测到黑线）。
+func (s *Sensor) ReadActive() [5]bool {
+	raw := s.Read()
+	var active [5]bool
+	for i := range raw {
+		active[i] = !raw[i]
+	}
+	return active
 }

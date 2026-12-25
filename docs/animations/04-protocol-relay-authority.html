@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>04 · Protocol v2 滑动窗口同步、Relay v2 分片与 ownerGen 控制权栅栏</title>
+<style>
+  :root {
+    --bg: #0b111b; --panel: #111a28; --panel-2: #162235; --border: #22324c;
+    --text: #e2e8f0; --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399;
+    --amber: #fbbf24; --rose: #f87171; --violet: #a78bfa;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; padding: 14px 18px 24px; }
+  a { color: var(--cyan); text-decoration: none; }
+  .topbar, .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; margin-bottom: 12px;
+  }
+  .topbar h1 { font-size: 16px; font-weight: 700; }
+  .topbar .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav-pills a { padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); font-size: 12px; font-family: var(--font-mono); }
+  .nav-pills a.active { background: rgba(56,189,248,0.16); color: var(--cyan); border-color: var(--cyan); }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  button, select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--cyan); }
+  button.primary { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: var(--cyan); font-weight: 600; }
+  button.danger { background: rgba(248,113,113,0.16); border-color: var(--rose); color: var(--rose); font-weight: 600; }
+  button.warn { background: rgba(251,191,36,0.14); border-color: var(--amber); color: var(--amber); }
+  button.warn.on { background: var(--amber); color: #0b111b; }
+  .ctrl-item { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .ctrl-item strong { color: var(--text); font-family: var(--font-mono); }
+  input[type=range] { accent-color: var(--cyan); cursor: pointer; width: 95px; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 12px; }
+  @media (max-width: 1060px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid rgba(34,50,76,0.7); padding-bottom: 7px; }
+  .card-hd h2 { font-size: 13.5px; font-weight: 600; }
+  .badge { font-family: var(--font-mono); font-size: 11px; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel-2); }
+  .badge.ok { color: var(--emerald); border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.1); }
+  .badge.bad { color: var(--rose); border-color: rgba(248,113,113,0.5); background: rgba(248,113,113,0.12); }
+  .badge.cy { color: var(--cyan); border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.1); }
+  canvas { width: 100%; display: block; border-radius: 8px; background: #080d16; border: 1px solid #1b2a41; }
+
+  .byte-strip { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; background: #080d16; border: 1px solid #1b2a41; border-radius: 8px; min-height: 54px; align-items: center; }
+  .bcell {
+    font-family: var(--font-mono); font-size: 11px; padding: 4px 5px; border-radius: 4px;
+    border: 1px solid var(--border); background: var(--panel-2); text-align: center; min-width: 32px;
+  }
+  .bcell .tag { display: block; font-size: 9px; color: var(--muted); }
+  .bcell.sync { border-color: var(--cyan); background: rgba(56,189,248,0.18); color: var(--cyan); }
+  .bcell.noise { border-color: var(--rose); background: rgba(248,113,113,0.22); color: var(--rose); text-decoration: line-through; }
+  .bcell.estop { border-color: var(--amber); background: rgba(251,191,36,0.25); color: var(--amber); font-weight: 700; }
+  .bcell.ok { border-color: var(--emerald); background: rgba(52,211,153,0.18); color: var(--emerald); }
+
+  .tel-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+  @media (max-width: 720px) { .tel-grid { grid-template-columns: repeat(3, 1fr); } }
+  .tcell {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 5px 6px; font-family: var(--font-mono); font-size: 10.5px; cursor: pointer;
+  }
+  .tcell:hover, .tcell.hl { border-color: var(--cyan); background: rgba(56,189,248,0.14); }
+  .tcell .off { color: var(--muted); font-size: 9.5px; }
+  .tcell .nm { color: var(--text); font-weight: 700; }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; }
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .kpi .v { font-family: var(--font-mono); font-size: 14.5px; font-weight: 700; margin-top: 2px; }
+
+  .formula-box { background: #090f19; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-family: var(--font-mono); font-size: 11.2px; color: #cbd5e1; display: flex; flex-direction: column; gap: 4px; }
+  .hl-ok { color: var(--emerald); } .hl-bad { color: var(--rose); } .hl-cy { color: var(--cyan); } .hl-am { color: var(--amber); }
+  .log-box { background: #080d16; border: 1px solid #1b2a41; border-radius: 8px; padding: 7px 9px; font-family: var(--font-mono); font-size: 11px; height: 102px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+  .log-box .err { color: var(--rose); } .log-box .ok { color: var(--emerald); } .log-box .warn { color: var(--amber); } .log-box .info { color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>04 · Protocol v2 滑动窗口重同步、Relay v2 14B 分片与 ownerGen 控制权栅栏</h1>
+      <div class="sub">对齐源码：<code>pkg/protocol/{frame,telemetry,mailbox}.go</code> · <code>pkg/relay/*</code> · <code>edge/agent/{authority,serial_bridge}.go</code></div>
+    </div>
+    <div class="nav-pills">
+      <a href="README.md">索引</a>
+      <a href="01-stm32-realtime-bus-sched.html">01 总线调度</a>
+      <a href="02-kinematics-speed-maneuver.html">02 运动与闭环</a>
+      <a href="03-safety-mode-fsm.html">03 安全与避障</a>
+      <a class="active" href="04-protocol-relay-authority.html">04 协议与权鉴</a>
+      <a href="05-vision-cascade-tracker.html">05 视觉级联</a>
+      <a href="06-voice-nlu-safety-pipeline.html">06 离线语音</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="btn-group">
+      <button id="btnPlay" class="primary">⏸ 暂停</button>
+      <button id="btnStep">⏭ 单步</button>
+      <button id="btnReset">↺ 重置</button>
+      <label class="ctrl-item">速率
+        <select id="selSpeed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-group">
+      <label class="ctrl-item">视觉态
+        <select id="selVision">
+          <option value="off">OFF (Owner=PC)</option>
+          <option value="stream">STREAM (Owner=PC)</option>
+          <option value="detect">DETECT (Owner=PC)</option>
+          <option value="track" selected>TRACK (Owner=Vision)</option>
+        </select>
+      </label>
+      <button id="btnNoise" class="warn">⚡ 注入噪声+残帧+紧随急停</button>
+      <button id="btnReorder" class="warn">🔀 UDP 乱序/丢包</button>
+      <button id="btnPcEstop" class="danger">🛑 PC 急停抢占 (ownerGen++)</button>
+      <button id="btnStaleVis" class="primary">👻 注入滞后视觉旧帧</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>Protocol v2 滑动窗口解码器 &amp; 带外急停 Mailbox</h2>
+          <span id="decBadge" class="badge ok">CRC8(0x07) 同步锁定</span>
+        </div>
+        <div class="byte-strip" id="byteStrip"></div>
+        <div class="formula-box">
+          <div>帧结构：<span class="hl-cy">AA 55</span> <span class="hl-ok">02(Ver)</span> Type Dev Cmd Seq Len [Payload ≤32B] <span class="hl-am">CRC8(0x07)</span> <span class="hl-cy">ED</span></div>
+          <div id="decStatus" class="hl-ok">窗口状态：等待噪声测试或自动帧流（滑窗失败立即移至下个 AA 55，不吞急停）</div>
+          <div id="mbStatus">SPSC Mailbox：普通队列 0/4 · <span class="hl-am">带外急停锁存 = 空闲</span>（满队列溢出仍 100% 直通急停）</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <h2>24 字节紧凑遥测 v2 位图（点击字段查物理定义）</h2>
+          <span class="badge cy">TELEMETRY_LEN = 24B</span>
+        </div>
+        <div class="tel-grid" id="telGrid"></div>
+        <div class="formula-box" id="telDetail">
+          <div class="hl-cy">亮点改进（零字节膨胀，仍保持 24B）：</div>
+          <div>• Byte 8 <code>SensorBits</code>：原 4B(IR+Line) 压至 1B，省 3B 腾给 <code>UptimeMs16</code> 与 <code>OdomDelta</code></div>
+          <div>• Byte 16 <code>SteerDeg</code> 与 Byte 19 <code>GimbalPitchDeg</code> 完全独立，彻底解决 AkeMan 前轮角丢失</div>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="card">
+        <div class="card-hd">
+          <h2>PC ↔ Edge (edge/agent) ↔ STM32 无线中继与控制权泳道</h2>
+          <span id="authBadge" class="badge cy">Owner=VISION · ownerGen=1</span>
+        </div>
+        <canvas id="swimCanvas" height="312"></canvas>
+        <div class="kpis">
+          <div class="kpi"><div class="k">当前控制权</div><div class="v" id="kpiOwner" style="color:var(--violet)">VISION</div></div>
+          <div class="kpi"><div class="k">代际令牌 ownerGen</div><div class="v" id="kpiGen" style="color:var(--cyan)">gen #1</div></div>
+          <div class="kpi"><div class="k">拦截旧代际帧</div><div class="v" id="kpiDropped" style="color:var(--emerald)">0 帧</div></div>
+          <div class="kpi"><div class="k">乱序丢弃旧图传</div><div class="v" id="kpiReorderDrop" style="color:var(--amber)">0 帧</div></div>
+        </div>
+        <div class="formula-box">
+          <div>• Relay v2 14B 帧头：<span class="hl-cy">0xCAFE | Ver=2 | Chan(1..5) | FrameID(u32) | ChunkIdx | Total | Len</span></div>
+          <div>• 媒体帧省 >280B：<span class="hl-ok">[u16 meta_len][meta_json][u8 24][24B raw tel][JPEG]</span>（零 300B 遥测 JSON 膨胀）</div>
+          <div>• 锁序与异步有序退权：<span class="hl-am">carMu → ownerMu.RLock</span>；主动退权发 <span class="hl-cy">Drive(0,0) → Arm(false) → Mode(RC)</span>（不触发 failsafe）</div>
+        </div>
+        <div class="log-box" id="logBox"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const swimCanvas = document.getElementById('swimCanvas');
+  const ctx = swimCanvas.getContext('2d');
+  const byteStrip = document.getElementById('byteStrip');
+  const telGrid = document.getElementById('telGrid');
+  const logBox = document.getElementById('logBox');
+
+  const TEL_FIELDS = [
+    { off: '0', nm: 'Mode', desc: '0=RC, 1=AUTO_LINE, 2=AUTO_AVOID, 3=OFFBOARD' },
+    { off: '1', nm: 'Flags', desc: 'b0:ARMED b1:PS2 b2:AVOID b3:OBS b4:IMU b5:LINE b6:CL b7:FAILSAFE' },
+    { off: '2', nm: 'Flags2', desc: 'b0:AK b1:MAILBOX_OVF b2..3:MANEUVER_STATE(IDLE/RUN/DONE/ABORT)' },
+    { off: '3', nm: 'FSReason', desc: '0=NONE 1=DISARMED 2=PS2_LOST 3=LINK_LOST 4=MODE_CHG 5=STALL' },
+    { off: '4..5', nm: 'Thr/Turn', desc: '实际输出油门/转向 i8 [-100..+100%]（含避障/机动）' },
+    { off: '6..7', nm: 'DistMM', desc: '超声 3 点中值滤波距离 u16 BE (0=无效)' },
+    { off: '8', nm: 'SensorB', desc: 'b0:IR_L b1:IR_R b2..6:LINE_1..5（4B 压缩至 1B）' },
+    { off: '9', nm: 'Level', desc: '当前速度档位 u8 [0..90%]' },
+    { off: '10..11', nm: 'YawCdeg', desc: 'IMU 偏航角 i16 BE (0.01°, 右手系 CCW+)' },
+    { off: '12..15', nm: 'Spd L/R', desc: '左右轮实测速度 i16 BE (counts/s)' },
+    { off: '16..19', nm: '4舵机角', desc: 'SteerDeg(独立!) | SonarDeg | GimbalYaw | GimbalPitch (0xFF=无)' },
+    { off: '20..23', nm: 'Up16/Odm', desc: 'UptimeMs16(Auto-Tune本地时钟) + OdomDelta(里程脉冲增量)' }
+  ];
+
+  telGrid.innerHTML = TEL_FIELDS.map((f, i) =>
+    `<div class="tcell" data-i="${i}"><div class="off">B[${f.off}]</div><div class="nm">${f.nm}</div></div>`
+  ).join('');
+  telGrid.addEventListener('click', (e) => {
+    const cell = e.target.closest('.tcell');
+    if (!cell) return;
+    telGrid.querySelectorAll('.tcell').forEach(c => c.classList.remove('hl'));
+    cell.classList.add('hl');
+    const f = TEL_FIELDS[parseInt(cell.dataset.i, 10)];
+    document.getElementById('telDetail').innerHTML = `<div class="hl-cy">Byte [${f.off}] · ${f.nm}</div><div>${f.desc}</div>`;
+  });
+
+  const S = {
+    running: true,
+    speed: 1.0,
+    visionMode: 'track',
+    owner: 'vision', // 'pc' | 'vision'
+    ownerGen: 1,
+    reqId: 10,
+    mediaFrameId: 100,
+    lastAcceptedMediaId: 99,
+    reorderOn: false,
+    droppedStale: 0,
+    droppedReorder: 0,
+    tMs: 0,
+    nextSpawnMs: 0,
+    packets: [], // {from, to, progress, color, label, kind, gen, mediaId, blocked, blockMsg}
+    bytes: [], // {hex, tag, cls}
+    mbCount: 0,
+    estopLatch: false
+  };
+
+  function addLog(msg, cls = 'info') {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.textContent = `[${Math.round(S.tMs)}ms] ${msg}`;
+    logBox.appendChild(el);
+    while (logBox.children.length > 35) logBox.removeChild(logBox.firstChild);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function showNormalFrame() {
+    S.bytes = [
+      { hex: 'AA', tag: 'SYNC0', cls: 'sync' },
+      { hex: '55', tag: 'SYNC1', cls: 'sync' },
+      { hex: '02', tag: 'VER', cls: 'ok' },
+      { hex: '01', tag: 'REQ', cls: 'ok' },
+      { hex: '01', tag: 'CHAS', cls: 'ok' },
+      { hex: '01', tag: 'DRV', cls: 'ok' },
+      { hex: '2A', tag: 'SEQ', cls: 'ok' },
+      { hex: '02', tag: 'LEN', cls: 'ok' },
+      { hex: '23', tag: '+35%', cls: 'ok' },
+      { hex: '00', tag: '0%', cls: 'ok' },
+      { hex: 'B4', tag: 'CRC8', cls: 'ok' },
+      { hex: 'ED', tag: 'TAIL', cls: 'sync' }
+    ];
+    S.estopLatch = false;
+    S.mbCount = 1;
+    document.getElementById('decBadge').className = 'badge ok';
+    document.getElementById('decBadge').textContent = 'CRC8(0x07) 校验通过';
+    document.getElementById('decStatus').className = 'hl-ok';
+    document.getElementById('decStatus').textContent = '解码成功：CMD_CHASSIS_DRIVE(thr=+35%, turn=0%) 入 SPSC Mailbox';
+    renderBytes();
+  }
+
+  function injectNoiseAndEstop() {
+    S.bytes = [
+      { hex: 'FF', tag: 'NOISE', cls: 'noise' },
+      { hex: 'AA', tag: '假头', cls: 'noise' },
+      { hex: '55', tag: '残帧', cls: 'noise' },
+      { hex: '02', tag: '坏CRC', cls: 'noise' },
+      { hex: 'AA', tag: '重同步', cls: 'sync' },
+      { hex: '55', tag: 'SYNC1', cls: 'sync' },
+      { hex: '02', tag: 'VER2', cls: 'estop' },
+      { hex: '01', tag: 'REQ', cls: 'estop' },
+      { hex: '00', tag: 'SYS', cls: 'estop' },
+      { hex: '00', tag: 'STOP', cls: 'estop' },
+      { hex: '9F', tag: 'SEQ', cls: 'estop' },
+      { hex: '00', tag: 'LEN0', cls: 'estop' },
+      { hex: '4C', tag: 'CRC8', cls: 'estop' },
+      { hex: 'ED', tag: 'TAIL', cls: 'sync' }
+    ];
+    S.mbCount = 4; // simulate full queue
+    S.estopLatch = true;
+    document.getElementById('decBadge').className = 'badge bad';
+    document.getElementById('decBadge').textContent = '滑窗重同步 → 带外急停直通!';
+    document.getElementById('decStatus').className = 'hl-am';
+    document.getElementById('decStatus').textContent = '残帧 CRC 失败 → 立即滑向缓冲内下个 AA 55，完整救出紧随的 CMD_SYSTEM_STOP！';
+    addLog('滑动窗口跳过 4B 噪声/残帧，完整解析紧随其后的 CMD_SYSTEM_STOP 并直通带外锁存', 'ok');
+    renderBytes();
+  }
+
+  function renderBytes() {
+    byteStrip.innerHTML = S.bytes.map(b =>
+      `<div class="bcell ${b.cls}">${b.hex}<span class="tag">${b.tag}</span></div>`
+    ).join('');
+    document.getElementById('mbStatus').innerHTML = S.estopLatch
+      ? `SPSC Mailbox：普通队列 <span class="hl-bad">4/4 (MAILBOX_OVF=1)</span> · <span class="hl-am">带外急停锁存 = 已触发直通!</span>`
+      : `SPSC Mailbox：普通队列 ${S.mbCount}/4 · <span class="hl-ok">带外急停锁存 = 就绪</span>`;
+  }
+
+  function spawnPacket(p) {
+    S.packets.push({ progress: 0, blocked: false, ...p });
+  }
+
+  function stepSim(dtMs) {
+    S.tMs += dtMs;
+
+    // Periodic traffic
+    if (S.tMs >= S.nextSpawnMs) {
+      S.nextSpawnMs = S.tMs + 950;
+      if (S.owner === 'vision') {
+        spawnPacket({ from: 1, to: 2, color: '#a78bfa', label: `Vision DRIVE (gen=${S.ownerGen})`, kind: 'vis_tx', gen: S.ownerGen });
+      } else {
+        spawnPacket({ from: 0, to: 1, color: '#38bdf8', label: `ChanProtoTx DRIVE`, kind: 'pc_tx', gen: S.ownerGen });
+      }
+      // Media frame from Edge -> PC
+      if (S.visionMode !== 'off') {
+        S.mediaFrameId++;
+        const fid = S.reorderOn && S.mediaFrameId % 3 === 0 ? S.mediaFrameId - 2 : S.mediaFrameId;
+        spawnPacket({ from: 1, to: 0, color: '#34d399', label: `Media #${fid} (14B分片+24B遥测)`, kind: 'media', mediaId: fid });
+      }
+    }
+
+    // Advance packets
+    for (let i = S.packets.length - 1; i >= 0; i--) {
+      const p = S.packets[i];
+      p.progress += (dtMs / 1100);
+      if (p.kind === 'vis_tx' && p.progress >= 0.42 && !p.checked) {
+        p.checked = true;
+        if (S.owner !== 'vision' || p.gen !== S.ownerGen) {
+          p.blocked = true;
+          p.color = '#f87171';
+          p.label = `❌ 拦截旧帧 (gen=${p.gen} ≠ ${S.ownerGen})`;
+          S.droppedStale++;
+          addLog(`sendControlledFrame(OwnerVision, gen=${p.gen}) 校验失败（当前 Owner=${S.owner.toUpperCase()} gen=${S.ownerGen}）→ 原子拦截！`, 'ok');
+        }
+      }
+      if (p.kind === 'pc_tx' && p.progress >= 0.96 && !p.forwarded) {
+        p.forwarded = true;
+        if (S.owner === 'pc') {
+          spawnPacket({ from: 1, to: 2, color: '#38bdf8', label: `串口落盘 DRIVE (gen=${S.ownerGen})`, kind: 'uart_fwd' });
+        } else {
+          addLog(`Owner=VISION 时拒绝非急停 PC 控制帧（仅允许急停/查询）`, 'warn');
+        }
+      }
+      if (p.kind === 'media' && p.progress >= 0.96 && !p.checked) {
+        p.checked = true;
+        if (p.mediaId <= S.lastAcceptedMediaId) {
+          S.droppedReorder++;
+          addLog(`UDP Reassembler 丢弃乱序迟到旧媒体帧 #${p.mediaId} (≤ last=${S.lastAcceptedMediaId})`, 'warn');
+        } else {
+          S.lastAcceptedMediaId = p.mediaId;
+        }
+      }
+      if (p.progress >= 1 || (p.blocked && p.progress >= 0.72)) {
+        S.packets.splice(i, 1);
+      }
+    }
+  }
+
+  function resize(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(300, Math.floor(canvas.getBoundingClientRect().width));
+    const h = parseInt(canvas.getAttribute('height'), 10);
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr; canvas.height = h * dpr;
+    }
+    return { dpr, w, h };
+  }
+
+  function drawSwimlane() {
+    const { dpr, w, h } = resize(swimCanvas);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const cols = [w * 0.14, w * 0.50, w * 0.86];
+    const titles = ['PC 驾驶舱 (Python)', 'Edge Agent (树莓派 Go)', 'STM32F103 (100Hz)'];
+    const subs = ['Relay v2 UDP :9000', 'carMu → ownerMu.RLock', 'Protocol v2 115200'];
+
+    // Draw nodes & vertical lifelines
+    cols.forEach((x, i) => {
+      ctx.fillStyle = '#162235';
+      ctx.strokeStyle = i === 1 ? '#a78bfa' : '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.roundRect(x - 74, 12, 148, 42, 8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#f1f5f9';
+      ctx.font = '600 11.5px ui-sans-serif, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(titles[i], x, 30);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px ui-monospace, monospace';
+      ctx.fillText(subs[i], x, 45);
+
+      ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(x, 56); ctx.lineTo(x, h - 16); ctx.stroke();
+      ctx.setLineDash([]);
+    });
+
+    // Gate box on Edge -> STM32 lane
+    const gx = (cols[1] + cols[2]) * 0.45;
+    ctx.fillStyle = 'rgba(251,191,36,0.12)';
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.roundRect(gx - 54, 68, 108, 30, 6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = '600 10.5px ui-monospace, monospace';
+    ctx.fillText(`ownerGen 栅栏 #${S.ownerGen}`, gx, 87);
+
+    // Draw moving packets
+    S.packets.forEach((p, idx) => {
+      const x0 = cols[p.from], x1 = cols[p.to];
+      const px = x0 + (x1 - x0) * Math.min(1, p.progress);
+      const py = 122 + (idx % 5) * 36;
+
+      // Trajectory line
+      ctx.strokeStyle = p.color + '44';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(px, py); ctx.stroke();
+
+      // Packet pill
+      ctx.fillStyle = p.blocked ? 'rgba(248,113,113,0.28)' : p.color + '28';
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 1.6;
+      const bw = Math.min(200, Math.max(118, p.label.length * 7.2));
+      ctx.beginPath(); ctx.roundRect(px - bw / 2, py - 12, bw, 24, 12); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '600 10.5px ui-monospace, monospace';
+      ctx.fillText(p.label, px, py + 4);
+    });
+    ctx.textAlign = 'left';
+  }
+
+  function updateDOM() {
+    document.getElementById('kpiOwner').textContent = S.owner.toUpperCase();
+    document.getElementById('kpiOwner').style.color = S.owner === 'vision' ? 'var(--violet)' : 'var(--cyan)';
+    document.getElementById('kpiGen').textContent = `gen #${S.ownerGen}`;
+    document.getElementById('kpiDropped').textContent = `${S.droppedStale} 帧`;
+    document.getElementById('kpiReorderDrop').textContent = `${S.droppedReorder} 帧`;
+    document.getElementById('authBadge').textContent = `Owner=${S.owner.toUpperCase()} · Vision=${S.visionMode.toUpperCase()} · gen=${S.ownerGen}`;
+  }
+
+  function render() { drawSwimlane(); updateDOM(); }
+
+  document.getElementById('selVision').addEventListener('change', (e) => {
+    S.visionMode = e.target.value;
+    S.reqId++;
+    const nextOwner = S.visionMode === 'track' ? 'vision' : 'pc';
+    if (nextOwner !== S.owner) {
+      S.owner = nextOwner;
+      S.ownerGen++;
+    }
+    spawnPacket({ from: 0, to: 1, color: '#fbbf24', label: `AgentCmd req_id=${S.reqId} ${S.visionMode}`, kind: 'rpc' });
+    spawnPacket({ from: 1, to: 0, color: '#34d399', label: `AgentRsp req_id=${S.reqId} OK`, kind: 'rsp' });
+    if (nextOwner === 'pc') {
+      spawnPacket({ from: 1, to: 2, color: '#38bdf8', label: `主动退权 3 帧序列 (无 StopFrame)`, kind: 'release' });
+      addLog(`主动退权至 PC (ownerGen=${S.ownerGen})：发有序 3 帧归零序列，不触发 failsafe`, 'ok');
+    } else {
+      addLog(`切换至 TRACK (ownerGen=${S.ownerGen})：视觉获得独占写串口权`, 'info');
+    }
+    render();
+  });
+
+  document.getElementById('btnNoise').addEventListener('click', injectNoiseAndEstop);
+  document.getElementById('btnReorder').addEventListener('click', (e) => {
+    S.reorderOn = !S.reorderOn;
+    e.target.classList.toggle('on', S.reorderOn);
+    addLog(S.reorderOn ? '已开启 UDP 乱序/旧帧重放注入，观察 Reassembler 单调 FrameID 丢弃' : '已关闭 UDP 乱序注入', 'warn');
+  });
+  document.getElementById('btnPcEstop').addEventListener('click', () => {
+    const oldGen = S.ownerGen;
+    S.owner = 'pc';
+    S.visionMode = 'stream';
+    document.getElementById('selVision').value = 'stream';
+    S.ownerGen++;
+    spawnPacket({ from: 0, to: 1, color: '#f87171', label: `PC 急停 STOP (抢占!)`, kind: 'estop' });
+    spawnPacket({ from: 1, to: 2, color: '#f87171', label: `CMD_SYSTEM_STOP 直通`, kind: 'estop' });
+    spawnPacket({ from: 1, to: 2, color: '#a78bfa', label: `迟到 Vision 帧 (gen=${oldGen})`, kind: 'vis_tx', gen: oldGen });
+    addLog(`PC 急停立即抢占！ownerGen ${oldGen} → ${S.ownerGen}，同时演示滞后视觉帧 (gen=${oldGen}) 被栅栏拦截`, 'err');
+    render();
+  });
+  document.getElementById('btnStaleVis').addEventListener('click', () => {
+    const staleGen = Math.max(0, S.ownerGen - 1);
+    spawnPacket({ from: 1, to: 2, color: '#a78bfa', label: `滞后 Vision 帧 (gen=${staleGen})`, kind: 'vis_tx', gen: staleGen });
+    addLog(`注入携带过时代际 gen=${staleGen} 的视觉驱动帧（当前 gen=${S.ownerGen}）`, 'warn');
+  });
+
+  document.getElementById('btnPlay').addEventListener('click', (e) => {
+    S.running = !S.running;
+    e.target.textContent = S.running ? '⏸ 暂停' : '▶ 播放';
+    e.target.classList.toggle('primary', S.running);
+  });
+  document.getElementById('btnStep').addEventListener('click', () => {
+    S.running = false; document.getElementById('btnPlay').textContent = '▶ 播放';
+    stepSim(120); render();
+  });
+  document.getElementById('btnReset').addEventListener('click', () => {
+    S.visionMode = 'track'; document.getElementById('selVision').value = 'track';
+    S.owner = 'vision'; S.ownerGen = 1; S.droppedStale = 0; S.droppedReorder = 0;
+    S.packets = []; S.tMs = 0; S.nextSpawnMs = 0; S.reorderOn = false;
+    document.getElementById('btnReorder').classList.remove('on');
+    logBox.innerHTML = '';
+    showNormalFrame();
+    addLog('系统复位：Protocol v2 + Relay v2 (req_id + 14B分片 + ownerGen=1)', 'ok');
+    render();
+  });
+  document.getElementById('selSpeed').addEventListener('change', (e) => { S.speed = parseFloat(e.target.value); });
+  window.addEventListener('resize', render);
+
+  let lastTs = performance.now();
+  function raf(now) {
+    const dt = Math.min(50, now - lastTs);
+    lastTs = now;
+    if (S.running) { stepSim(dt * S.speed); render(); }
+    requestAnimationFrame(raf);
+  }
+  showNormalFrame();
+  addLog('系统启动：监听 Protocol v2 串口流与 Relay v2 UDP :9000 多通道中继', 'ok');
+  requestAnimationFrame(raf);
+})();
+</script>
+</body>
+</html>

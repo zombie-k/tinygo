@@ -10,14 +10,10 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// 本文件：把「0x40 + 1024 像素」用 DMA1 Ch6 灌进 I2C1->DR。
+// 本文件：把单页「0x40 + 128 像素」（129 字节）通过 DMA1 Ch6 灌入 I2C1->DR。
 //
-// 为何是 Channel 6？
-//   STM32F103 硬件固定映射：I2C1_TX → DMA1 Channel6（寄存器数组下标 5）。
-//
-// 字节流（逻辑分析仪上看到的）：
-//   START → 0x78(地址写) → 0x40 → pix[0] … pix[1023] → STOP
-// 前两步（START/地址）由 CPU 写寄存器完成；从 0x40 起由 DMA 自动填 DR。
+// STM32F103 硬件固定映射：I2C1_TX -> DMA1 Channel6（寄存器数组下标 5）。
+// 400 kHz I2C1 物理传输时间：129 × 9 / 400,000 ≈ 2.90 ms，远小于 20 ms MPU 周期。
 // ---------------------------------------------------------------------------
 
 var (
@@ -26,11 +22,11 @@ var (
 	dmaIntr   interrupt.Interrupt
 )
 
-// startDMA：调用方已持 i2cbus 锁，且刚发完窗口命令。
-// flushIdx 指向要上屏的那一帧（含 ctrl=0x40）。
-func (d *Device) startDMA(flushIdx uint8) bool {
-	src := &d.frames[flushIdx]
-	src.ctrl = 0x40 // 再写一次防呆：数据流控制字节
+// startPageDMA：调用方已持 i2cbus 锁，且刚发完单页窗口命令。
+// page 指向待发送页（0..7），&d.pages[page].ctrl 与 pix[0..127] 在内存中严格连续。
+func (d *Device) startPageDMA(page uint8) bool {
+	src := &d.pages[page]
+	src.ctrl = 0x40 // 防呆确保数据流控制字节有效
 
 	d.busy.Set(1)
 	dmaActive = d
@@ -46,13 +42,13 @@ func (d *Device) startDMA(flushIdx uint8) bool {
 
 	// 外设地址 = I2C 数据寄存器；每来一次 TXE，硬件从这里取一字节发出
 	ch.PAR.Set(uint32(uintptr(unsafe.Pointer(&stm32.I2C1.DR))))
-	// 内存地址 = 帧头 &ctrl，之后连续 1024 像素（Go 结构体字段顺序保证连续）
+	// 内存地址 = 单页头 &ctrl，之后连续 128 像素（PAGE_DMA_LEN = 129）
 	ch.MAR.Set(uint32(uintptr(unsafe.Pointer(&src.ctrl))))
-	ch.NDTR.Set(uint32(1 + BUF_LEN)) // 1025 = 1×0x40 + 1024×pix
+	ch.NDTR.Set(uint32(PAGE_DMA_LEN))
 
-	// CR：内存→外设、内存地址递增、优先级高、传完中断
+	// CR：内存->外设、内存地址递增、优先级高、传完中断
 	var cr uint32
-	cr |= stm32.DMA_CH_CR_DIR  // 1 = Memory → Peripheral
+	cr |= stm32.DMA_CH_CR_DIR  // 1 = Memory -> Peripheral
 	cr |= stm32.DMA_CH_CR_MINC // 每传一字节 MAR++
 	cr |= 2 << stm32.DMA_CH_CR_PL_Pos
 	cr |= stm32.DMA_CH_CR_TCIE // Transfer Complete IRQ
@@ -63,12 +59,12 @@ func (d *Device) startDMA(flushIdx uint8) bool {
 	// 允许 I2C 在 TXE 时向 DMA 要数
 	stm32.I2C1.CR2.SetBits(stm32.I2C_CR2_DMAEN)
 
-	// CPU 完成：START + 7 位地址写 + 等到可以塞数据
+	// CPU 完成：START + 7 位地址写 + 等到 TXE 就绪
 	if !i2cStartWrite(uint8(d.addr)) {
 		ch.CR.ClearBits(stm32.DMA_CH_CR_EN)
 		stm32.I2C1.CR2.ClearBits(stm32.I2C_CR2_DMAEN)
 		d.busy.Set(0)
-		return false // 调用方 beginFlush 会 Unlock
+		return false // 调用方 beginPageFlush 会 Unlock
 	}
 
 	// 开 DMA：此后 DR 空了就自动从 src 搬字节，直到 NDTR=0
@@ -129,8 +125,8 @@ func i2cAbortStop() {
 //
 // 状态机（F1 参考手册 I2C 主发送）：
 //  1. 等 BUSY=0
-//  2. START → 等 SB
-//  3. 写 DR = (addr7<<1)|0  → 等 ADDR（或 AF 失败）
+//  2. START -> 等 SB
+//  3. 写 DR = (addr7<<1)|0 -> 等 ADDR（或 AF 失败）
 //  4. 读 SR1+SR2 清 ADDR
 //  5. 等 TXE，表示可以开始塞数据（随后由 DMA 填）
 func i2cStartWrite(addr7 uint8) bool {

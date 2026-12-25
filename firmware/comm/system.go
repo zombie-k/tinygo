@@ -5,17 +5,30 @@ import (
 	"github.com/zombie-k/tinygo/pkg/protocol"
 )
 
-// system 处理 DEV_SYSTEM 命令。
-func (h *Handler) system(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+func (h *Handler) system(
+	b *Batch,
+	f *protocol.Frame,
+	st *control.State,
+	cfg *control.Config,
+	caps control.Caps,
+	nowMs uint32,
+) {
 	switch f.Cmd {
 	case protocol.CMD_SYSTEM_STOP:
 		h.execStop(b, f, st, nowMs)
 	case protocol.CMD_SYSTEM_PING:
+		// 在途闭环机动期间允许 PING 维持 Offboard 心跳而不抢占机动；断连仍受 500ms LinkTimeout 保护。
+		if st.Mode == control.MODE_OFFBOARD && st.Maneuver.IsRunning() {
+			h.touchHeartbeat(nowMs)
+		}
 		b.reply(f, protocol.RESULT_OK)
 	case protocol.CMD_SYSTEM_STATUS:
-		b.status(f, st, cfg.Caps)
+		if st.Mode == control.MODE_OFFBOARD && st.Maneuver.IsRunning() {
+			h.touchHeartbeat(nowMs)
+		}
+		b.status(f, st, caps)
 	case protocol.CMD_SYSTEM_SET_MODE:
-		h.setMode(b, f, st, cfg, nowMs)
+		h.setMode(b, f, st, cfg, caps, nowMs)
 	case protocol.CMD_SYSTEM_SET_READY:
 		h.setReady(b, f, st, nowMs)
 	case protocol.CMD_SYSTEM_SET_TELEMETRY:
@@ -33,14 +46,19 @@ func (h *Handler) system(b *Batch, f *protocol.Frame, st *control.State, cfg con
 			return
 		}
 		b.reply(f, protocol.RESULT_OK)
-	case protocol.CMD_SYSTEM_RESET:
-		b.reply(f, protocol.RESULT_UNSUPPORTED)
 	default:
 		b.reply(f, protocol.RESULT_UNKNOWN_CMD)
 	}
 }
 
-func (h *Handler) setMode(b *Batch, f *protocol.Frame, st *control.State, cfg control.Config, nowMs int64) {
+func (h *Handler) setMode(
+	b *Batch,
+	f *protocol.Frame,
+	st *control.State,
+	cfg *control.Config,
+	caps control.Caps,
+	nowMs uint32,
+) {
 	if b.Stop {
 		b.reply(f, protocol.RESULT_BUSY)
 		return
@@ -54,28 +72,22 @@ func (h *Handler) setMode(b *Batch, f *protocol.Frame, st *control.State, cfg co
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return
 	}
-	if mode == control.MODE_AUTO_LINE && cfg.Caps&control.CAP_LINE == 0 {
-		b.reply(f, protocol.RESULT_UNSUPPORTED)
-		return
-	}
-	if mode == control.MODE_AUTO_AVOID && cfg.Caps&control.CAP_AUTO_AVOID == 0 {
-		b.reply(f, protocol.RESULT_UNSUPPORTED)
-		return
-	}
-	if mode == control.MODE_OFFBOARD && cfg.Caps&control.CAP_OFFBOARD == 0 {
+	if (mode == control.MODE_AUTO_LINE && caps&control.CAP_LINE == 0) ||
+		(mode == control.MODE_AUTO_AVOID && caps&control.CAP_AUTO_AVOID == 0) ||
+		(mode == control.MODE_OFFBOARD && caps&control.CAP_OFFBOARD == 0) {
 		b.reply(f, protocol.RESULT_UNSUPPORTED)
 		return
 	}
 	control.SetMode(st, cfg, mode, nowMs)
 	if mode == control.MODE_OFFBOARD {
-		h.drive.LastDriveMs = nowMs
+		h.touchHeartbeat(nowMs)
 	}
 	b.stateChanged = true
 	h.clearBatchState(b)
 	b.reply(f, protocol.RESULT_OK)
 }
 
-func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs int64) {
+func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs uint32) {
 	if f.Len < 1 {
 		b.reply(f, protocol.RESULT_BAD_PARAM)
 		return
@@ -92,14 +104,14 @@ func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs
 		}
 		control.Arm(st)
 		st.HostOK = true
-		h.drive.LastDriveMs = nowMs
+		h.touchHeartbeat(nowMs)
 		b.stateChanged = true
 		h.clearBatchState(b)
 		b.reply(f, protocol.RESULT_OK)
 	case 0:
 		control.Disarm(st)
 		if st.Mode == control.MODE_OFFBOARD {
-			h.drive.LastDriveMs = nowMs
+			h.touchHeartbeat(nowMs)
 		}
 		b.stateChanged = true
 		h.clearBatchState(b)
@@ -111,7 +123,7 @@ func (h *Handler) setReady(b *Batch, f *protocol.Frame, st *control.State, nowMs
 
 func (b *Batch) status(req *protocol.Frame, st *control.State, caps control.Caps) {
 	var p [7]byte
-	p[0] = protocol.RESULT_OK
+	p[0] = byte(protocol.RESULT_OK)
 	p[1] = byte(st.Mode)
 	if st.Armed {
 		p[2] = 1
@@ -140,8 +152,8 @@ func statusFlags(st *control.State) uint8 {
 	if st.Line.Active {
 		flags |= protocol.FLAG_LINE_ACTIVE
 	}
-	if st.Mode == control.MODE_OFFBOARD {
-		flags |= protocol.FLAG_LINK
+	if st.Speed.Enabled() {
+		flags |= protocol.FLAG_CLOSED_LOOP
 	}
 	if st.Failsafe {
 		flags |= protocol.FLAG_FAILSAFE

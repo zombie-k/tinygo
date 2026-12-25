@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>02 · 阿克曼/差速运动学、归一化速度环与 100Hz 本地闭环定角机动</title>
+<style>
+  :root {
+    --bg: #0b111b; --panel: #111a28; --panel-2: #162235; --border: #22324c;
+    --text: #e2e8f0; --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399;
+    --amber: #fbbf24; --rose: #f87171; --violet: #a78bfa;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; padding: 14px 18px 24px; }
+  a { color: var(--cyan); text-decoration: none; }
+  .topbar, .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; margin-bottom: 12px;
+  }
+  .topbar h1 { font-size: 16px; font-weight: 700; }
+  .topbar .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .nav-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav-pills a { padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); font-size: 12px; font-family: var(--font-mono); }
+  .nav-pills a.active { background: rgba(56,189,248,0.16); color: var(--cyan); border-color: var(--cyan); }
+  .btn-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 11px; font-size: 12px; cursor: pointer;
+  }
+  button:hover, select:hover { border-color: var(--cyan); }
+  button.primary { background: rgba(56,189,248,0.18); border-color: var(--cyan); color: var(--cyan); font-weight: 600; }
+  button.danger { background: rgba(248,113,113,0.16); border-color: var(--rose); color: var(--rose); font-weight: 600; }
+  button.danger.on { background: var(--rose); color: #0b111b; }
+  .ctrl-item { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .ctrl-item strong { color: var(--text); font-family: var(--font-mono); min-width: 44px; }
+  input[type=range] { accent-color: var(--cyan); cursor: pointer; width: 100px; }
+
+  .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 12px; margin-bottom: 12px; }
+  @media (max-width: 1060px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid rgba(34,50,76,0.7); padding-bottom: 7px; }
+  .card-hd h2 { font-size: 13.5px; font-weight: 600; }
+  .badge { font-family: var(--font-mono); font-size: 11px; padding: 2px 7px; border-radius: 99px; border: 1px solid var(--border); background: var(--panel-2); }
+  .badge.ok { color: var(--emerald); border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.1); }
+  .badge.bad { color: var(--rose); border-color: rgba(248,113,113,0.5); background: rgba(248,113,113,0.12); }
+  .badge.cy { color: var(--cyan); border-color: rgba(56,189,248,0.45); background: rgba(56,189,248,0.1); }
+  canvas { width: 100%; display: block; border-radius: 8px; background: #080d16; border: 1px solid #1b2a41; }
+
+  .sliders-bar { display: flex; flex-wrap: wrap; gap: 10px 14px; padding: 8px 10px; background: var(--panel-2); border-radius: 8px; border: 1px solid var(--border); }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .kpi .v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; margin-top: 2px; }
+  .kpi .s { font-size: 10.5px; color: var(--muted); font-family: var(--font-mono); }
+
+  .formula-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 820px) { .formula-grid { grid-template-columns: 1fr; } }
+  .formula-box { background: #090f19; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-family: var(--font-mono); font-size: 11.5px; display: flex; flex-direction: column; gap: 4px; color: #cbd5e1; }
+  .hl-ok { color: var(--emerald); } .hl-bad { color: var(--rose); } .hl-cy { color: var(--cyan); } .hl-am { color: var(--amber); }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <h1>02 · 阿克曼/差速运动学、归一化 ‰ 速度环与 100Hz 本地闭环定角机动</h1>
+      <div class="sub">对齐源码：<code>firmware/control/{kinematics,speed,maneuver}.go</code> · <code>docs/control-theory.md</code></div>
+    </div>
+    <div class="nav-pills">
+      <a href="README.md">索引</a>
+      <a href="01-stm32-realtime-bus-sched.html">01 总线调度</a>
+      <a class="active" href="02-kinematics-speed-maneuver.html">02 运动与闭环</a>
+      <a href="03-safety-mode-fsm.html">03 安全与避障</a>
+      <a href="04-protocol-relay-authority.html">04 协议与权鉴</a>
+      <a href="05-vision-cascade-tracker.html">05 视觉级联</a>
+      <a href="06-voice-nlu-safety-pipeline.html">06 离线语音</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="btn-group">
+      <button id="btnPlay" class="primary">⏸ 暂停</button>
+      <button id="btnStep">⏭ 单步 (+20ms)</button>
+      <button id="btnReset">↺ 重置曲线</button>
+      <label class="ctrl-item">速率
+        <select id="selSpeed">
+          <option value="0.25">0.25x</option>
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
+      </label>
+    </div>
+    <div class="btn-group">
+      <label class="ctrl-item">车型
+        <select id="selCar">
+          <option value="akeman" selected>AkeMan (AK k=0.45 + 自动切差速)</option>
+          <option value="arcade">Arcade (纯差速 CAP_STEER_SERVO=0)</option>
+        </select>
+      </label>
+      <label class="ctrl-item">测试任务
+        <select id="selTask">
+          <option value="turn" selected>闭环定角 CMD_CHASSIS_TURN_ANGLE</option>
+          <option value="cruise">阿克曼/差速转向混控对比</option>
+        </select>
+      </label>
+      <button id="btnFireTurn" class="primary">🎯 下发定角指令</button>
+      <button id="btnDropLink" class="danger">📡 注入中途无线断连</button>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-hd">
+        <h2>画布 A · 俯视双车运动学（右手系 CCW 左正右负）</h2>
+        <span id="carBadge" class="badge cy">AKEMAN · 自动切 AR 原地旋转</span>
+      </div>
+      <canvas id="carCanvas" height="310"></canvas>
+      <div class="sliders-bar">
+        <label class="ctrl-item">油门 t <input id="rngThr" type="range" min="-80" max="80" value="60"><strong id="valThr">+60%</strong></label>
+        <label class="ctrl-item">转向 u <input id="rngTurn" type="range" min="-100" max="100" value="80"><strong id="valTurn">+80%</strong></label>
+        <label class="ctrl-item">内轮模型
+          <select id="selInnerModel">
+            <option value="new" selected>新 k=0.45 (满舵≥55%)</option>
+            <option value="old">旧 k=1.00 (满舵 0% 拖胎)</option>
+          </select>
+        </label>
+      </div>
+      <div class="formula-box" id="kinFormula">
+        <div class="hl-cy">AckermannMix (k = 0.45, ±30° 几何下界):</div>
+        <div id="kinCalc">u = +80% (右转) → L = +60.0%, R = 60 × (1 - 0.45×0.8) = +38.4%</div>
+        <div id="kinServo">前轮 ch0 脉宽：1550 + 283×0.8 = 1776 µs (范围 1167..1833 µs)</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hd">
+        <h2>画布 B · 旧 PC 端闭环 vs 新 STM32 100Hz 闭环实时对比示波器</h2>
+        <span id="maneuverBadge" class="badge ok">MANEUVER_RUNNING</span>
+      </div>
+      <canvas id="plotCanvas" height="240"></canvas>
+      <div class="sliders-bar">
+        <label class="ctrl-item">目标角 Δψ <input id="rngTarget" type="range" min="-180" max="180" step="15" value="90"><strong id="valTarget">+90° CCW</strong></label>
+        <label class="ctrl-item">无线延迟 <input id="rngLag" type="range" min="0" max="250" step="10" value="150"><strong id="valLag">150 ms</strong></label>
+        <label class="ctrl-item">速度环 Kp <input id="rngKp" type="range" min="200" max="1200" step="20" value="750"><strong id="valKp">750</strong></label>
+        <label class="ctrl-item">Ki <input id="rngKi" type="range" min="0" max="450" step="10" value="200"><strong id="valKi">200</strong></label>
+        <label class="ctrl-item">阻力负载 <input id="rngLoad" type="range" min="0" max="45" step="5" value="10"><strong id="valLoad">10%</strong></label>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><div class="k">新 STM32 偏航角</div><div class="v" id="kpiNewYaw" style="color:var(--emerald)">0.0°</div><div class="s" id="kpiNewErr">误差 90.0° · 100Hz</div></div>
+        <div class="kpi"><div class="k">旧 PC 端偏航角</div><div class="v" id="kpiOldYaw" style="color:var(--rose)">0.0°</div><div class="s" id="kpiOldErr">150ms 滞后+Slew</div></div>
+        <div class="kpi"><div class="k">稳态/断连过冲</div><div class="v" id="kpiOver" style="color:var(--cyan)">0.0° / 0.0°</div><div class="s">新 STM32 vs 旧 PC</div></div>
+        <div class="kpi"><div class="k">速度环 ‰ 输出</div><div class="v" id="kpiSpd" style="color:var(--amber)">0 ‰</div><div class="s">50ms 斜坡 25%/拍</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="formula-grid">
+    <div class="formula-box">
+      <div class="hl-ok">新 STM32 100Hz 本地闭环 TurnAngle (maneuver.go)：</div>
+      <div>• AkeMan 进入自动保存原策略、回正前轮 (ch0=1550µs) 并切差速 AR，退出无条件 restoreSteer</div>
+      <div>• 30° 梯形减速带至 TURN_MIN_SPEED=18% + 角速度阻尼 dCmd = ω_CCW·Kd/10000 (τ=30ms)</div>
+      <div>• |r| ≤ 1.50° 且 |ω| ≤ 25°/s → 施加短路制动 Brake() 稳态确认 100ms → MANEUVER_DONE</div>
+      <div class="hl-cy" id="manLive">实时状态：等待触发...</div>
+    </div>
+    <div class="formula-box">
+      <div class="hl-am">归一化千分比 ‰ 速度闭环 (speed.go, 固定 50ms 节拍)：</div>
+      <div>• e_‰ = clamp(10·target_% − 1000·actual / MaxPulses, −2000, +2000)</div>
+      <div>• u_milli = 1000·target_% + Kp·e_‰/10 + I_cond(抗饱和冻结) + Kd·Δe_‰/10</div>
+      <div>• Anti-Plugging 防反接：正目标超速下限夹紧至 0；SlewLimit=25%/50ms（开/闭环同拍）</div>
+      <div class="hl-bad" id="oldWarn">旧 PC 缺陷：150ms 链路滞后 + 50ms SlewLimit 死区 → 极限环脉冲震荡，断连盲转 500ms！</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const carCanvas = document.getElementById('carCanvas');
+  const plotCanvas = document.getElementById('plotCanvas');
+  const cCtx = carCanvas.getContext('2d');
+  const pCtx = plotCanvas.getContext('2d');
+
+  const btnPlay = document.getElementById('btnPlay');
+  const btnStep = document.getElementById('btnStep');
+  const btnReset = document.getElementById('btnReset');
+  const selSpeed = document.getElementById('selSpeed');
+  const selCar = document.getElementById('selCar');
+  const selTask = document.getElementById('selTask');
+  const btnFireTurn = document.getElementById('btnFireTurn');
+  const btnDropLink = document.getElementById('btnDropLink');
+  const rngThr = document.getElementById('rngThr');
+  const rngTurn = document.getElementById('rngTurn');
+  const selInnerModel = document.getElementById('selInnerModel');
+  const rngTarget = document.getElementById('rngTarget');
+  const rngLag = document.getElementById('rngLag');
+  const rngKp = document.getElementById('rngKp');
+  const rngKi = document.getElementById('rngKi');
+  const rngLoad = document.getElementById('rngLoad');
+
+  const S = {
+    running: true,
+    speed: 1.0,
+    car: 'akeman',
+    task: 'turn',
+    innerModel: 'new',
+    thr: 60,
+    turn: 80,
+    targetDeg: 90,
+    lagMs: 150,
+    kp: 750,
+    ki: 200,
+    loadPct: 10,
+    linkDropped: false,
+    linkDropAtMs: -1,
+    tMs: 0,
+    // New STM32 100Hz TurnLoop
+    stm: { yaw: 0, rate: 0, cmdTurn: 0, pwm: 0, state: 'RUNNING', settleMs: 0, brake: false, maxOver: 0, speedI: 0, speedErrPm: 0, wheelActualPct: 0 },
+    // Old PC 10Hz loop with link lag queue + 50ms SlewLimit
+    pc: { yaw: 0, rate: 0, cmdTurn: 0, pwm: 0, lastCmdMs: -100, queue: [], yawHist: [], maxOver: 0, pulsePhase: 0, lastRxCmd: 0 },
+    series: [] // {t, stmYaw, pcYaw, target, stmCmd, pcCmd}
+  };
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function resetRun() {
+    S.tMs = 0;
+    S.linkDropped = false;
+    S.linkDropAtMs = -1;
+    btnDropLink.classList.remove('on');
+    btnDropLink.textContent = '📡 注入中途无线断连';
+    S.stm = { yaw: 0, rate: 0, cmdTurn: 0, pwm: 0, state: S.targetDeg === 0 ? 'DONE' : 'RUNNING', settleMs: 0, brake: false, maxOver: 0, speedI: 0, speedErrPm: 0, wheelActualPct: 0 };
+    S.pc = { yaw: 0, rate: 0, cmdTurn: 0, pwm: 0, lastCmdMs: -100, queue: [], yawHist: [], maxOver: 0, pulsePhase: 0, lastRxCmd: 0 };
+    S.series = [{ t: 0, stmYaw: 0, pcYaw: 0, target: S.targetDeg, stmCmd: 0, pcCmd: 0 }];
+    render();
+  }
+
+  function stepSim(dtMs) {
+    // Run in 10ms STM32 ticks
+    const steps = Math.max(1, Math.round(dtMs / 10));
+    for (let s = 0; s < steps; s++) {
+      S.tMs += 10;
+      const dt = 0.01;
+      const loadDrag = 1 - S.loadPct * 0.008;
+
+      // === 1. NEW STM32 100Hz Local Closed-Loop TurnAngle ===
+      const stm = S.stm;
+      const rem = S.targetDeg - stm.yaw; // CCW positive
+      if (stm.state === 'RUNNING') {
+        const absRem = Math.abs(rem);
+        const absRate = Math.abs(stm.rate);
+        if (absRem <= 1.5 && absRate <= 25) {
+          stm.cmdTurn = 0;
+          stm.brake = true;
+          stm.settleMs += 10;
+          if (stm.settleMs >= 100) {
+            stm.state = 'DONE';
+          }
+        } else {
+          stm.settleMs = 0;
+          stm.brake = false;
+          const maxSpd = 45;
+          let mag = maxSpd;
+          if (absRem < 30) {
+            mag = 18 + (maxSpd - 18) * (absRem / 30);
+          }
+          // CCW rem > 0 requires negative chassis turn (left<0, right>0)
+          let desiredTurn = rem > 0 ? -mag : mag;
+          // Angular-rate PD damping (dTurn = yawRate_cdeg_s * Kd / 10000)
+          const damp = stm.rate * 0.14;
+          desiredTurn += damp;
+          // Brake if damping opposes desired direction near target
+          if (absRem < 10 && desiredTurn * (-rem) < 0) {
+            stm.cmdTurn = 0;
+            stm.brake = true;
+          } else {
+            stm.cmdTurn = clamp(desiredTurn, -maxSpd, maxSpd);
+          }
+        }
+      } else {
+        stm.cmdTurn = 0;
+        stm.brake = true;
+      }
+
+      // Normalized per-mille speed loop every 50ms
+      if (Math.round(S.tMs) % 50 === 0) {
+        const targetPct = Math.abs(stm.cmdTurn);
+        const actualPct = Math.abs(stm.wheelActualPct);
+        const errPm = clamp(10 * targetPct - 10 * actualPct, -2000, 2000);
+        stm.speedErrPm = errPm;
+        const ff = 1000 * targetPct;
+        const pTerm = (S.kp * errPm) / 10;
+        const nextI = clamp(stm.speedI + (S.ki * errPm) / 40, -35000, 35000);
+        let uPct = (ff + pTerm + nextI) / 1000;
+        if (targetPct > 0 && uPct < 0) uPct = 0; // Anti-plugging
+        // Conditional anti-windup
+        if (!(uPct >= 100 && errPm > 0) && !(uPct <= 0 && errPm < 0)) stm.speedI = nextI;
+        uPct = clamp(uPct, 0, 100);
+        if (targetPct > 0 && uPct < 5) uPct = 5; // MinPWM
+        const signedTarget = stm.cmdTurn >= 0 ? uPct : -uPct;
+        // 50ms SlewLimit = 25%
+        const slew = S.car === 'akeman' ? 25 : 30;
+        stm.pwm = clamp(signedTarget, stm.pwm - slew, stm.pwm + slew);
+      }
+
+      // Vehicle yaw physics (CCW positive = -pwm)
+      const targetRateNew = stm.brake ? 0 : (-stm.pwm * 3.1 * loadDrag);
+      const tauNew = stm.brake ? 0.035 : 0.085;
+      stm.rate += ((targetRateNew - stm.rate) / tauNew) * dt;
+      stm.wheelActualPct = -stm.rate / 3.1;
+      stm.yaw += stm.rate * dt;
+
+      const oversNew = S.targetDeg >= 0 ? Math.max(0, stm.yaw - S.targetDeg) : Math.max(0, S.targetDeg - stm.yaw);
+      if (oversNew > stm.maxOver) stm.maxOver = oversNew;
+
+      // === 2. OLD PC 10Hz Loop (150ms link lag + 50ms SlewLimit + 500ms blind timeout on drop) ===
+      const pc = S.pc;
+      pc.yawHist.push({ t: S.tMs, yaw: pc.yaw });
+      while (pc.yawHist.length > 80) pc.yawHist.shift();
+
+      if (!S.linkDropped) {
+        // PC runs at 10Hz (every 100ms) reading delayed telemetry
+        if (S.tMs - pc.lastCmdMs >= 100) {
+          pc.lastCmdMs = S.tMs;
+          // Delayed telemetry observed at PC
+          const obsTime = S.tMs - S.lagMs * 0.5;
+          let obsYaw = 0;
+          for (let i = pc.yawHist.length - 1; i >= 0; i--) {
+            if (pc.yawHist[i].t <= obsTime) { obsYaw = pc.yawHist[i].yaw; break; }
+          }
+          const pcErr = S.targetDeg - obsYaw;
+          let txTurn = 0;
+          if (Math.abs(pcErr) > 3.5) {
+            const mag = Math.abs(pcErr) > 25 ? 45 : Math.abs(pcErr) > 10 ? 32 : 24;
+            txTurn = pcErr > 0 ? -mag : mag;
+          }
+          pc.queue.push({ deliverAt: S.tMs + S.lagMs * 0.5, turn: txTurn });
+        }
+        // Deliver arrived commands to STM32
+        while (pc.queue.length > 0 && pc.queue[0].deliverAt <= S.tMs) {
+          pc.lastRxCmd = pc.queue.shift().turn;
+        }
+        pc.cmdTurn = pc.lastRxCmd;
+      } else {
+        // Link dropped! Old STM32 holds last Drive command until 500ms LinkTimeoutMs!
+        if (S.tMs - S.linkDropAtMs < 500) {
+          pc.cmdTurn = pc.lastRxCmd;
+        } else {
+          pc.cmdTurn = 0;
+        }
+      }
+
+      // 50ms SlewLimit on old open-loop drive
+      if (Math.round(S.tMs) % 50 === 0) {
+        const slew = 25;
+        pc.pwm = clamp(pc.cmdTurn, pc.pwm - slew, pc.pwm + slew);
+      }
+      const targetRateOld = -pc.pwm * 3.1 * loadDrag;
+      pc.rate += ((targetRateOld - pc.rate) / 0.095) * dt;
+      pc.yaw += pc.rate * dt;
+
+      const oversOld = S.targetDeg >= 0 ? Math.max(0, pc.yaw - S.targetDeg) : Math.max(0, S.targetDeg - pc.yaw);
+      if (oversOld > pc.maxOver) pc.maxOver = oversOld;
+
+      if (Math.round(S.tMs) % 20 === 0) {
+        S.series.push({ t: S.tMs, stmYaw: stm.yaw, pcYaw: pc.yaw, target: S.targetDeg, stmCmd: stm.pwm, pcCmd: pc.pwm });
+        if (S.series.length > 260) S.series.shift();
+      }
+    }
+  }
+
+  function computeKinematics() {
+    const t = S.thr;
+    const u = S.turn;
+    if (S.car === 'arcade' || S.task === 'turn') {
+      // ArcadeMix: L = t + u, R = t - u
+      const tUse = S.task === 'turn' ? 0 : t;
+      const uUse = S.task === 'turn' ? S.stm.cmdTurn : u;
+      let L = tUse + uUse, R = tUse - uUse;
+      const mx = Math.max(Math.abs(L), Math.abs(R));
+      if (mx > 100) { L = L * 100 / mx; R = R * 100 / mx; }
+      return { L, R, steerDeg: 0, pulseUs: 1550, modeName: S.car === 'akeman' ? 'AkeMan→临时切差速 AR (前轮回中)' : 'Arcade 纯差速 AR' };
+    }
+    const k = S.innerModel === 'new' ? 0.45 : 1.00;
+    let L = t, R = t;
+    if (u > 0) R = t * (1 - k * (u / 100));
+    else if (u < 0) L = t * (1 + k * (u / 100));
+    const steerDeg = (u / 100) * 30; // ±30 deg front wheels
+    const pulseUs = Math.round(1550 + (u / 100) * 283);
+    return { L, R, steerDeg, pulseUs, modeName: S.innerModel === 'new' ? 'AkeMan AK (k=0.45 几何下界)' : '旧 AK (k=1.0 满舵 0% 拖胎!)' };
+  }
+
+  function resize(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(280, Math.floor(canvas.getBoundingClientRect().width));
+    const h = parseInt(canvas.getAttribute('height'), 10);
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr; canvas.height = h * dpr;
+    }
+    return { dpr, w, h };
+  }
+
+  function drawCar() {
+    const { dpr, w, h } = resize(carCanvas);
+    cCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cCtx.clearRect(0, 0, w, h);
+
+    const kin = computeKinematics();
+    const cx = w * 0.5, cy = h * 0.54;
+
+    // Background compass & CCW reference arc
+    cCtx.strokeStyle = 'rgba(56,189,248,0.12)';
+    cCtx.lineWidth = 1;
+    cCtx.beginPath(); cCtx.arc(cx, cy, 108, 0, Math.PI * 2); cCtx.stroke();
+    cCtx.beginPath(); cCtx.arc(cx, cy, 72, 0, Math.PI * 2); cCtx.stroke();
+    cCtx.beginPath(); cCtx.moveTo(cx - 125, cy); cCtx.lineTo(cx + 125, cy); cCtx.stroke();
+    cCtx.beginPath(); cCtx.moveTo(cx, cy - 125); cCtx.lineTo(cx, cy + 125); cCtx.stroke();
+
+    cCtx.fillStyle = '#64748b';
+    cCtx.font = '11px ui-monospace, monospace';
+    cCtx.fillText('0° 前方', cx - 22, cy - 114);
+    cCtx.fillText('+90° CCW (左)', cx - 122, cy - 8);
+    cCtx.fillText('-90° CW (右)', cx + 48, cy - 8);
+
+    // If TurnAngle task, draw target angle ray and ghost old PC car
+    if (S.task === 'turn') {
+      const targetRad = -S.targetDeg * Math.PI / 180; // canvas Y down, CCW is negative canvas angle
+      cCtx.strokeStyle = 'rgba(251,191,36,0.65)';
+      cCtx.lineWidth = 2;
+      cCtx.setLineDash([5, 4]);
+      cCtx.beginPath();
+      cCtx.moveTo(cx, cy);
+      cCtx.lineTo(cx + Math.sin(targetRad) * 112, cy - Math.cos(targetRad) * 112);
+      cCtx.stroke();
+      cCtx.setLineDash([]);
+
+      // Tolerance cone ±1.5 deg (exaggerated slightly for visibility)
+      cCtx.fillStyle = 'rgba(52,211,153,0.14)';
+      cCtx.beginPath();
+      cCtx.moveTo(cx, cy);
+      cCtx.arc(cx, cy, 108, -Math.PI/2 + targetRad - 0.055, -Math.PI/2 + targetRad + 0.055);
+      cCtx.closePath();
+      cCtx.fill();
+
+      // Ghost old PC car outline
+      cCtx.save();
+      cCtx.translate(cx, cy);
+      cCtx.rotate(-S.pc.yaw * Math.PI / 180);
+      cCtx.strokeStyle = 'rgba(248,113,113,0.65)';
+      cCtx.lineWidth = 1.6;
+      cCtx.setLineDash([4, 3]);
+      cCtx.strokeRect(-34, -52, 68, 104);
+      cCtx.beginPath(); cCtx.moveTo(0, -52); cCtx.lineTo(0, -76); cCtx.stroke();
+      cCtx.setLineDash([]);
+      cCtx.restore();
+    }
+
+    // Draw main car body
+    const headingRad = S.task === 'turn' ? (-S.stm.yaw * Math.PI / 180) : 0;
+    cCtx.save();
+    cCtx.translate(cx, cy);
+    cCtx.rotate(headingRad);
+
+    // Body chassis
+    cCtx.fillStyle = '#162235';
+    cCtx.strokeStyle = S.stm.brake && S.task === 'turn' ? '#34d399' : '#38bdf8';
+    cCtx.lineWidth = 2;
+    cCtx.beginPath(); cCtx.roundRect(-34, -52, 68, 104, 10); cCtx.fill(); cCtx.stroke();
+
+    // Forward arrow on roof
+    cCtx.fillStyle = '#38bdf8';
+    cCtx.beginPath(); cCtx.moveTo(0, -40); cCtx.lineTo(-10, -20); cCtx.lineTo(10, -20); cCtx.closePath(); cCtx.fill();
+    cCtx.fillStyle = '#cbd5e1';
+    cCtx.font = '600 10.5px ui-monospace, monospace';
+    cCtx.fillText(S.car === 'akeman' ? 'AKEMAN' : 'ARCADE', -23, 6);
+
+    // Front wheels (steerable on AkeMan)
+    const fwRad = kin.steerDeg * Math.PI / 180;
+    [[-40, -34], [40, -34]].forEach(([wx, wy]) => {
+      cCtx.save();
+      cCtx.translate(wx, wy);
+      cCtx.rotate(fwRad);
+      cCtx.fillStyle = S.car === 'akeman' && S.task === 'cruise' ? '#38bdf8' : '#475569';
+      cCtx.beginPath(); cCtx.roundRect(-6, -15, 12, 30, 3); cCtx.fill();
+      cCtx.restore();
+    });
+
+    // Rear drive wheels + force vectors
+    const rearWheels = [
+      { x: -40, y: 32, pct: kin.L, lbl: 'L' },
+      { x: 40, y: 32, pct: kin.R, lbl: 'R' }
+    ];
+    rearWheels.forEach(rw => {
+      const dragWarn = S.task === 'cruise' && S.car === 'akeman' && S.innerModel === 'old' && Math.abs(rw.pct) < 5 && Math.abs(S.thr) > 10;
+      cCtx.fillStyle = dragWarn ? '#f87171' : '#34d399';
+      cCtx.beginPath(); cCtx.roundRect(rw.x - 7, rw.y - 17, 14, 34, 3); cCtx.fill();
+
+      // Speed vector arrow
+      const vecLen = (rw.pct / 100) * 56;
+      if (Math.abs(vecLen) > 2) {
+        cCtx.strokeStyle = rw.pct >= 0 ? '#34d399' : '#fbbf24';
+        cCtx.lineWidth = 3;
+        cCtx.beginPath();
+        cCtx.moveTo(rw.x, rw.y);
+        cCtx.lineTo(rw.x, rw.y - vecLen);
+        cCtx.stroke();
+      }
+      cCtx.fillStyle = dragWarn ? '#f87171' : '#e2e8f0';
+      cCtx.font = '600 11px ui-monospace, monospace';
+      cCtx.fillText(`${rw.lbl}:${rw.pct >= 0 ? '+' : ''}${rw.pct.toFixed(0)}%`, rw.x < 0 ? rw.x - 58 : rw.x + 12, rw.y + 4);
+      if (dragWarn) {
+        cCtx.fillText('拖胎!', rw.x < 0 ? rw.x - 56 : rw.x + 12, rw.y + 18);
+      }
+    });
+
+    cCtx.restore();
+
+    // Top-left legend
+    cCtx.font = '11px ui-monospace, monospace';
+    cCtx.fillStyle = '#38bdf8'; cCtx.fillText('■ 实线车：STM32 100Hz', 10, 18);
+    if (S.task === 'turn') {
+      cCtx.fillStyle = '#f87171'; cCtx.fillText('□ 虚线车：旧 PC 端闭环', 10, 34);
+      cCtx.fillStyle = '#fbbf24'; cCtx.fillText(`-- 目标角：${S.targetDeg > 0 ? '+' : ''}${S.targetDeg}°`, 10, 50);
+    }
+  }
+
+  function drawPlot() {
+    const { dpr, w, h } = resize(plotCanvas);
+    pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pCtx.clearRect(0, 0, w, h);
+
+    const padL = 48, padR = 16, padT = 22, padB = 24;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+    const maxAbs = Math.max(100, Math.abs(S.targetDeg) * 1.45);
+    const yMin = S.targetDeg >= 0 ? -25 : -maxAbs;
+    const yMax = S.targetDeg >= 0 ? maxAbs : 25;
+    const mapY = (deg) => padT + ph * (1 - (deg - yMin) / (yMax - yMin));
+    const maxT = Math.max(3000, S.tMs);
+    const minT = Math.max(0, maxT - 5000);
+    const mapX = (t) => padL + ((t - minT) / (maxT - minT)) * pw;
+
+    // Grid
+    pCtx.font = '10.5px ui-monospace, monospace';
+    const ticks = 5;
+    for (let i = 0; i <= ticks; i++) {
+      const v = yMin + (yMax - yMin) * (i / ticks);
+      const y = mapY(v);
+      pCtx.strokeStyle = 'rgba(148,163,184,0.12)';
+      pCtx.beginPath(); pCtx.moveTo(padL, y); pCtx.lineTo(w - padR, y); pCtx.stroke();
+      pCtx.fillStyle = '#64748b';
+      pCtx.fillText(`${v.toFixed(0)}°`, 4, y + 3);
+    }
+
+    // Target line + ±1.5 deg band
+    const yT = mapY(S.targetDeg);
+    pCtx.fillStyle = 'rgba(52,211,153,0.12)';
+    pCtx.fillRect(padL, mapY(S.targetDeg + 1.5), pw, Math.max(4, mapY(S.targetDeg - 1.5) - mapY(S.targetDeg + 1.5)));
+    pCtx.strokeStyle = '#fbbf24';
+    pCtx.setLineDash([5, 4]);
+    pCtx.beginPath(); pCtx.moveTo(padL, yT); pCtx.lineTo(w - padR, yT); pCtx.stroke();
+    pCtx.setLineDash([]);
+
+    // Link drop vertical line
+    if (S.linkDropped && S.linkDropAtMs >= minT) {
+      const xd = mapX(S.linkDropAtMs);
+      pCtx.strokeStyle = '#f87171';
+      pCtx.lineWidth = 1.5;
+      pCtx.beginPath(); pCtx.moveTo(xd, padT); pCtx.lineTo(xd, h - padB); pCtx.stroke();
+      pCtx.fillStyle = '#f87171';
+      pCtx.fillText('断连!', xd + 4, padT + 12);
+    }
+
+    // Old PC curve
+    if (S.series.length > 1) {
+      pCtx.strokeStyle = '#f87171';
+      pCtx.lineWidth = 2;
+      pCtx.beginPath();
+      S.series.forEach((pt, i) => {
+        const x = mapX(pt.t), y = mapY(pt.pcYaw);
+        if (i === 0) pCtx.moveTo(x, y); else pCtx.lineTo(x, y);
+      });
+      pCtx.stroke();
+
+      // New STM32 curve
+      pCtx.strokeStyle = '#34d399';
+      pCtx.lineWidth = 2.4;
+      pCtx.beginPath();
+      S.series.forEach((pt, i) => {
+        const x = mapX(pt.t), y = mapY(pt.stmYaw);
+        if (i === 0) pCtx.moveTo(x, y); else pCtx.lineTo(x, y);
+      });
+      pCtx.stroke();
+    }
+
+    // Legend
+    pCtx.fillStyle = '#34d399'; pCtx.fillRect(padL + 6, 7, 12, 3);
+    pCtx.fillStyle = '#e2e8f0'; pCtx.fillText('新 STM32 100Hz TurnAngle (单调收敛 ±1.5°)', padL + 22, 12);
+    pCtx.fillStyle = '#f87171'; pCtx.fillRect(padL + 275, 7, 12, 3);
+    pCtx.fillStyle = '#e2e8f0'; pCtx.fillText(`旧 PC 端 (${S.lagMs}ms 滞后+SlewLimit)`, padL + 291, 12);
+  }
+
+  function updateDOM() {
+    const kin = computeKinematics();
+    document.getElementById('carBadge').textContent = kin.modeName;
+    document.getElementById('kinCalc').textContent = S.car === 'akeman' && S.task === 'cruise'
+      ? `u=${S.turn >= 0 ? '+' : ''}${S.turn}% (k=${S.innerModel === 'new' ? '0.45' : '1.00'}) → L=${kin.L.toFixed(1)}%, R=${kin.R.toFixed(1)}%`
+      : `差速 ArcadeMix：L = t+u = ${kin.L.toFixed(1)}%, R = t-u = ${kin.R.toFixed(1)}%`;
+    document.getElementById('kinServo').textContent = S.car === 'akeman'
+      ? `前轮 ch0 脉宽：${kin.pulseUs} µs（偏角 ${kin.steerDeg.toFixed(1)}°，中位 1550 µs）`
+      : 'Arcade 固件 CAP_STEER_SERVO=0：LLVM 编译期已彻底裁剪 TurnPulseUs';
+
+    document.getElementById('kpiNewYaw').textContent = `${S.stm.yaw.toFixed(1)}°`;
+    document.getElementById('kpiNewErr').textContent = `误差 ${(S.targetDeg - S.stm.yaw).toFixed(1)}° · ${S.stm.state}`;
+    document.getElementById('kpiOldYaw').textContent = `${S.pc.yaw.toFixed(1)}°`;
+    document.getElementById('kpiOldErr').textContent = `误差 ${(S.targetDeg - S.pc.yaw).toFixed(1)}° · ${S.linkDropped ? '断连盲转!' : '脉冲震荡'}`;
+    document.getElementById('kpiOver').textContent = `${S.stm.maxOver.toFixed(1)}° / ${S.pc.maxOver.toFixed(1)}°`;
+    document.getElementById('kpiSpd').textContent = `${Math.round(S.stm.speedErrPm)} ‰`;
+
+    const mb = document.getElementById('maneuverBadge');
+    mb.className = S.stm.state === 'DONE' ? 'badge ok' : 'badge cy';
+    mb.textContent = S.stm.state === 'DONE' ? 'MANEUVER_DONE (100ms 稳态确认)' : S.stm.brake ? 'BRAKE 稳态确认中...' : 'MANEUVER_RUNNING (100Hz)';
+
+    document.getElementById('manLive').textContent =
+      `实时：Δψ=${S.stm.yaw.toFixed(1)}°/${S.targetDeg}° | ω=${S.stm.rate.toFixed(0)}°/s | PWM=${S.stm.pwm.toFixed(0)}% | Brake=${S.stm.brake} | 稳态=${S.stm.settleMs}/100ms`;
+    document.getElementById('oldWarn').textContent = S.linkDropped
+      ? `断连已触发！旧 PC 端盲转过冲 +${S.pc.maxOver.toFixed(1)}°（500ms LinkTimeout）；新 STM32 本地闭环过冲仅 ${S.stm.maxOver.toFixed(1)}°！`
+      : `旧 PC 端：${S.lagMs}ms 链路延迟 + 50ms SlewLimit 死区 → 峰值过冲 ${S.pc.maxOver.toFixed(1)}°`;
+  }
+
+  function render() {
+    drawCar();
+    drawPlot();
+    updateDOM();
+  }
+
+  let lastTs = performance.now();
+  function raf(now) {
+    const dt = Math.min(40, now - lastTs);
+    lastTs = now;
+    if (S.running) {
+      stepSim(dt * S.speed);
+      render();
+    }
+    requestAnimationFrame(raf);
+  }
+
+  btnPlay.addEventListener('click', () => {
+    S.running = !S.running;
+    btnPlay.textContent = S.running ? '⏸ 暂停' : '▶ 播放';
+    btnPlay.classList.toggle('primary', S.running);
+  });
+  btnStep.addEventListener('click', () => {
+    S.running = false; btnPlay.textContent = '▶ 播放'; btnPlay.classList.remove('primary');
+    stepSim(20); render();
+  });
+  btnReset.addEventListener('click', resetRun);
+  btnFireTurn.addEventListener('click', () => { S.task = 'turn'; selTask.value = 'turn'; resetRun(); });
+  btnDropLink.addEventListener('click', () => {
+    if (!S.linkDropped) {
+      S.linkDropped = true;
+      S.linkDropAtMs = S.tMs;
+      btnDropLink.classList.add('on');
+      btnDropLink.textContent = '📡 无线已断连 (观察过冲对比)';
+    } else {
+      resetRun();
+    }
+  });
+  selSpeed.addEventListener('change', () => { S.speed = parseFloat(selSpeed.value); });
+  selCar.addEventListener('change', () => { S.car = selCar.value; render(); });
+  selTask.addEventListener('change', () => { S.task = selTask.value; render(); });
+  selInnerModel.addEventListener('change', () => { S.innerModel = selInnerModel.value; render(); });
+  rngThr.addEventListener('input', () => { S.thr = +rngThr.value; document.getElementById('valThr').textContent = `${S.thr >= 0 ? '+' : ''}${S.thr}%`; render(); });
+  rngTurn.addEventListener('input', () => { S.turn = +rngTurn.value; document.getElementById('valTurn').textContent = `${S.turn >= 0 ? '+' : ''}${S.turn}%`; render(); });
+  rngTarget.addEventListener('input', () => {
+    S.targetDeg = +rngTarget.value;
+    document.getElementById('valTarget').textContent = `${S.targetDeg > 0 ? '+' : ''}${S.targetDeg}° ${S.targetDeg >= 0 ? 'CCW' : 'CW'}`;
+    resetRun();
+  });
+  rngLag.addEventListener('input', () => { S.lagMs = +rngLag.value; document.getElementById('valLag').textContent = `${S.lagMs} ms`; });
+  rngKp.addEventListener('input', () => { S.kp = +rngKp.value; document.getElementById('valKp').textContent = `${S.kp}`; });
+  rngKi.addEventListener('input', () => { S.ki = +rngKi.value; document.getElementById('valKi').textContent = `${S.ki}`; });
+  rngLoad.addEventListener('input', () => { S.loadPct = +rngLoad.value; document.getElementById('valLoad').textContent = `${S.loadPct}%`; });
+  window.addEventListener('resize', render);
+
+  resetRun();
+  requestAnimationFrame(raf);
+})();
+</script>
+</body>
+</html>

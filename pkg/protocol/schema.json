@@ -1,12 +1,13 @@
 {
-  "version": 1,
+  "version": 2,
   "framing": {
     "SYNC0": 170,
     "SYNC1": 85,
-    "VERSION": 1,
+    "VERSION": 2,
     "TAIL": 237,
     "MAX_PAYLOAD": 32,
     "HEADER_LEN": 8,
+    "MAX_FRAME": 42,
     "CRC_POLY": 7
   },
   "types": {
@@ -29,54 +30,46 @@
       "CMD_SYSTEM_STATUS": 2,
       "CMD_SYSTEM_SET_MODE": 16,
       "CMD_SYSTEM_SET_READY": 17,
-      "CMD_SYSTEM_SET_TELEMETRY": 18,
-      "CMD_SYSTEM_RESET": 255
+      "CMD_SYSTEM_SET_TELEMETRY": 18
     },
     "chassis": {
       "CMD_CHASSIS_STOP": 0,
       "CMD_CHASSIS_DRIVE": 1,
       "CMD_CHASSIS_WHEEL": 2,
-      "CMD_CHASSIS_SET_PID": 3,
+      "CMD_CHASSIS_SET_LINE_PID": 3,
       "CMD_CHASSIS_SET_LEVEL": 4,
       "CMD_CHASSIS_SET_SPEED_PID": 5,
       "CMD_CHASSIS_SET_CLOSED_LOOP": 6,
       "CMD_CHASSIS_SET_MAX_PULSES": 7,
-      "CMD_CHASSIS_SET_HEADING_PI": 8,
-      "CMD_CHASSIS_SET_STEER": 9
+      "CMD_CHASSIS_SET_HEADING_PID": 8,
+      "CMD_CHASSIS_SET_STEER_STRATEGY": 9,
+      "CMD_CHASSIS_TURN_ANGLE": 10,
+      "CMD_CHASSIS_DRIVE_DIST": 11
     },
     "steering": {
-      "CMD_STEERING_ANGLE": 1,
-      "CMD_STEERING_PULSE": 2,
+      "CMD_STEERING_SET_ANGLE": 1,
+      "CMD_STEERING_SET_PULSE": 2,
       "CMD_STEERING_CENTER": 3,
-      "CMD_STEERING_GIMBAL": 4
+      "CMD_STEERING_SET_GIMBAL": 4
     },
     "sonar": {
-      "CMD_SONAR_READ": 1,
       "CMD_SONAR_SET_SERVO": 2,
       "CMD_SONAR_SET_PULSE": 3
     },
-    "line": {
-      "CMD_LINE_READ": 1
-    },
     "imu": {
-      "CMD_IMU_READ_YAW": 1,
       "CMD_IMU_RESET_YAW": 2
     },
     "events": {
-      "CMD_EVT_TELEMETRY": 32,
-      "CMD_EVT_OBSTACLE": 33,
-      "CMD_EVT_MODE_CHANGED": 34,
-      "CMD_EVT_ERROR": 35
+      "CMD_EVT_TELEMETRY": 32
     }
   },
   "results": {
     "RESULT_OK": 0,
-    "RESULT_BAD_FRAME": 1,
-    "RESULT_UNKNOWN_CMD": 2,
-    "RESULT_BAD_PARAM": 3,
-    "RESULT_BUSY": 4,
-    "RESULT_NOT_ARMED": 5,
-    "RESULT_UNSUPPORTED": 6
+    "RESULT_UNKNOWN_CMD": 1,
+    "RESULT_BAD_PARAM": 2,
+    "RESULT_BUSY": 3,
+    "RESULT_NOT_ARMED": 4,
+    "RESULT_UNSUPPORTED": 5
   },
   "modes": {
     "MODE_RC": 0,
@@ -90,8 +83,13 @@
     "FAILSAFE_PS2_LOST": 2,
     "FAILSAFE_LINK_LOST": 3,
     "FAILSAFE_MODE_CHANGE": 4,
-    "FAILSAFE_PROTOCOL": 5,
-    "FAILSAFE_STALL": 6
+    "FAILSAFE_STALL": 5
+  },
+  "maneuver_states": {
+    "MANEUVER_IDLE": 0,
+    "MANEUVER_RUNNING": 1,
+    "MANEUVER_DONE": 2,
+    "MANEUVER_ABORTED": 3
   },
   "telemetry_flags": {
     "FLAG_ARMED": 1,
@@ -100,14 +98,23 @@
     "FLAG_OBSTACLE": 8,
     "FLAG_IMU_OK": 16,
     "FLAG_LINE_ACTIVE": 32,
-    "FLAG_LINK": 64,
+    "FLAG_CLOSED_LOOP": 64,
     "FLAG_FAILSAFE": 128
   },
   "telemetry_flags2": {
-    "FLAG2_CLOSED_LOOP": 1,
-    "FLAG2_STALL": 2,
-    "FLAG2_HAS_GIMBAL_YAW": 4,
-    "FLAG2_STEER_ACKERMANN": 8
+    "FLAG2_STEER_ACKERMANN": 1,
+    "FLAG2_MAILBOX_OVF": 2,
+    "FLAG2_MANEUVER_SHIFT": 2,
+    "FLAG2_MANEUVER_MASK": 12
+  },
+  "sensor_bits": {
+    "SENSOR_IR_LEFT": 1,
+    "SENSOR_IR_RIGHT": 2,
+    "SENSOR_LINE_SHIFT": 2,
+    "SENSOR_LINE_MASK": 124
+  },
+  "drive_dist_flags": {
+    "DRIVE_DIST_HOLD_HEADING": 1
   },
   "caps": {
     "CAP_STEER_SERVO": 1,
@@ -121,15 +128,15 @@
     "CAP_OFFBOARD": 256
   },
   "telemetry_layout": {
-    "TELEMETRY_V1_LEN": 16,
     "TELEMETRY_LEN": 24,
+    "DISTANCE_INVALID": 0,
     "ANGLE_INVALID": 255
   },
   "relay": {
     "framing": {
       "Magic0": 202,
       "Magic1": 254,
-      "Version": 1,
+      "Version": 2,
       "HeaderLen": 14,
       "DefaultMTU": 1200,
       "MaxFrameBytes": 2097152,
@@ -161,6 +168,7 @@
       "OP_GET_STATE": "get_state"
     },
     "agent_cmd_fields": [
+      "req_id",
       "op",
       "want_video",
       "jpeg_quality",
@@ -173,6 +181,7 @@
       "pitch_kd"
     ],
     "agent_rsp_fields": [
+      "req_id",
       "ok",
       "error",
       "owner",
@@ -185,17 +194,5 @@
       "pitch_kp",
       "pitch_kd"
     ]
-  },
-  "python_desktop_aliases": {
-    "CMD_CHASSIS_DRIVE": "CMD_CHASSIS_SET_DRIVE",
-    "CMD_CHASSIS_WHEEL": "CMD_CHASSIS_SET_WHEEL",
-    "CMD_STEERING_ANGLE": "CMD_STEERING_SET_ANGLE",
-    "CMD_STEERING_PULSE": "CMD_STEERING_SET_PULSE",
-    "CMD_STEERING_GIMBAL": "CMD_STEERING_SET_GIMBAL",
-    "CMD_SONAR_SET_SERVO": "CMD_SONAR_SET_SERVO_ANGLE",
-    "CMD_EVT_TELEMETRY": "EVT_TELEMETRY",
-    "CMD_EVT_OBSTACLE": "EVT_OBSTACLE",
-    "CMD_EVT_MODE_CHANGED": "EVT_MODE_CHANGED",
-    "CMD_EVT_ERROR": "EVT_ERROR"
   }
 }

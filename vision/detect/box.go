@@ -5,39 +5,27 @@ import (
 	"sort"
 )
 
+// DefaultMaxNMSCandidates 是 NMS 前默认保留的最高分候选框上限，防止暗场/噪点帧引发 O(N^2) 尾延迟尖刺。
+const DefaultMaxNMSCandidates = 200
+
 func isFinite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-func isFiniteBox(b Box) bool {
+// IsFiniteBox 返回检测框坐标、尺寸与置信度是否均为有限实数。
+func IsFiniteBox(b Box) bool {
 	return isFinite(b.X) && isFinite(b.Y) && isFinite(b.W) && isFinite(b.H) && isFinite(b.Score)
 }
 
-// ============================================================================
-// 所有检测模型共享的纯 Go 几何框运算（IoU / NMS / ClipBox）
-// ============================================================================
-
 // IoU 计算两个矩形框的交并比（Intersection over Union），范围 [0, 1]。
 func IoU(a, b Box) float64 {
-	if !isFiniteBox(a) || !isFiniteBox(b) || a.W <= 0 || a.H <= 0 || b.W <= 0 || b.H <= 0 {
+	if !IsFiniteBox(a) || !IsFiniteBox(b) || a.W <= 0 || a.H <= 0 || b.W <= 0 || b.H <= 0 {
 		return 0
 	}
-	x1 := a.X
-	if b.X > x1 {
-		x1 = b.X
-	}
-	y1 := a.Y
-	if b.Y > y1 {
-		y1 = b.Y
-	}
-	x2 := a.X + a.W
-	if r := b.X + b.W; r < x2 {
-		x2 = r
-	}
-	y2 := a.Y + a.H
-	if r := b.Y + b.H; r < y2 {
-		y2 = r
-	}
+	x1 := max(a.X, b.X)
+	y1 := max(a.Y, b.Y)
+	x2 := min(a.X+a.W, b.X+b.W)
+	y2 := min(a.Y+a.H, b.Y+b.H)
 	iw := x2 - x1
 	ih := y2 - y1
 	if iw <= 0 || ih <= 0 {
@@ -51,15 +39,18 @@ func IoU(a, b Box) float64 {
 	return inter / union
 }
 
-// NMS 按分数从高到低执行贪心非极大值抑制，丢弃与已保留高分框 IoU 严格大于 iouThresh 的候选框。
-// 不修改输入切片，返回新切片（按分数降序排列）。
-func NMS(boxes []Box, iouThresh float64) []Box {
+// NMS 按分数降序执行带候选数上限的贪心非极大值抑制，丢弃与已保留框 IoU > iouThresh 的候选框。
+// maxCandidates <= 0 时使用 DefaultMaxNMSCandidates；不修改输入切片。
+func NMS(boxes []Box, iouThresh float64, maxCandidates int) []Box {
 	if len(boxes) == 0 {
 		return nil
 	}
+	if maxCandidates <= 0 {
+		maxCandidates = DefaultMaxNMSCandidates
+	}
 	order := make([]int, 0, len(boxes))
 	for i, b := range boxes {
-		if isFiniteBox(b) && b.W > 0 && b.H > 0 {
+		if IsFiniteBox(b) && b.W > 0 && b.H > 0 {
 			order = append(order, i)
 		}
 	}
@@ -69,73 +60,75 @@ func NMS(boxes []Box, iouThresh float64) []Box {
 	sort.Slice(order, func(i, j int) bool {
 		return boxes[order[i]].Score > boxes[order[j]].Score
 	})
-	kept := make([]bool, len(boxes))
-	for i := range kept {
-		kept[i] = true
+	if len(order) > maxCandidates {
+		order = order[:maxCandidates]
 	}
-	var out []Box
-	for p1, i := range order {
-		if !kept[i] {
+
+	suppressed := make([]bool, len(order))
+	out := make([]Box, 0, min(len(order), 32))
+	for p1 := 0; p1 < len(order); p1++ {
+		if suppressed[p1] {
 			continue
 		}
-		out = append(out, boxes[i])
+		bi := boxes[order[p1]]
+		out = append(out, bi)
 		for p2 := p1 + 1; p2 < len(order); p2++ {
-			j := order[p2]
-			if !kept[j] {
+			if suppressed[p2] {
 				continue
 			}
-			if IoU(boxes[i], boxes[j]) > iouThresh {
-				kept[j] = false
+			if IoU(bi, boxes[order[p2]]) > iouThresh {
+				suppressed[p2] = true
 			}
 		}
 	}
 	return out
 }
 
-// ClipBox 将检测框裁切到 [0, frameW] × [0, frameH] 画幅范围内，
-// 防止贴边负坐标或越界扭曲面积比较与下游单目估距。
+// ClipBox 将检测框裁切到 [0, frameW] × [0, frameH] 画幅内，防止贴边负坐标或越界污染下游测距。
 func ClipBox(b Box, frameW, frameH float64) Box {
-	if !isFiniteBox(b) {
+	if !IsFiniteBox(b) {
 		return Box{}
 	}
 	if !(frameW > 0 && frameH > 0) || !isFinite(frameW) || !isFinite(frameH) {
 		return b
 	}
-	x1 := b.X
-	y1 := b.Y
-	x2 := b.X + b.W
-	y2 := b.Y + b.H
-	if x1 < 0 {
-		x1 = 0
-	} else if x1 > frameW {
-		x1 = frameW
-	}
-	if y1 < 0 {
-		y1 = 0
-	} else if y1 > frameH {
-		y1 = frameH
-	}
-	if x2 < 0 {
-		x2 = 0
-	} else if x2 > frameW {
-		x2 = frameW
-	}
-	if y2 < 0 {
-		y2 = 0
-	} else if y2 > frameH {
-		y2 = frameH
-	}
+	x1 := ClampCoord(b.X, frameW)
+	y1 := ClampCoord(b.Y, frameH)
+	x2 := ClampCoord(b.X+b.W, frameW)
+	y2 := ClampCoord(b.Y+b.H, frameH)
 	b.X = x1
 	b.Y = y1
-	if x2 > x1 {
-		b.W = x2 - x1
-	} else {
-		b.W = 0
-	}
-	if y2 > y1 {
-		b.H = y2 - y1
-	} else {
-		b.H = 0
-	}
+	b.W = max(0, x2-x1)
+	b.H = max(0, y2-y1)
 	return b
+}
+
+// SanitizeBox 将 Box 及可选 Keypoints 中的 NaN/Inf 清洗为 0，保障 JSON 编码永不因非有限浮点失败。
+func SanitizeBox(b Box) Box {
+	clean := func(v float64) float64 {
+		if isFinite(v) {
+			return v
+		}
+		return 0
+	}
+	out := Box{
+		X:     clean(b.X),
+		Y:     clean(b.Y),
+		W:     clean(b.W),
+		H:     clean(b.H),
+		Score: clean(b.Score),
+	}
+	if len(b.Keypoints) > 0 {
+		out.Keypoints = make([]Keypoint, len(b.Keypoints))
+		for i, kp := range b.Keypoints {
+			if isFinite(kp.X) && isFinite(kp.Y) && isFinite(kp.Conf) {
+				out.Keypoints[i] = Keypoint{
+					X:    math.Round(kp.X*10) / 10,
+					Y:    math.Round(kp.Y*10) / 10,
+					Conf: math.Round(kp.Conf*1000) / 1000,
+				}
+			}
+		}
+	}
+	return out
 }

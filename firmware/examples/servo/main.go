@@ -1,14 +1,6 @@
-// Command servo 是 PCA9685 舵机（转向 ch0 / 声呐云台 ch1）的实机示例。
-//
-// 接线（PCB V2）：I2C1 SCL=PB6、SDA=PB7，PCA9685 地址 0x40，50Hz。
-// ch0 驱动前轮转向（仅 AkeMan），ch1 驱动 HC-SR04 云台（两车）。
-// 安全：首次运行必须确认连杆/机械端点，避免舵机顶死发热；示例只在
-// 90°/60°/120°（ch0）与 45°/90°/135°（ch1）间缓慢切换。
-//
-// 构建/烧录：
-//
-//	tinygo build -target=bluepill -size short -o /tmp/servo_example.elf ./firmware/examples/servo
-//	tinygo flash -target=bluepill ./firmware/examples/servo
+//go:build tinygo
+
+// Command servo 是 PCA9685 50 Hz 四路舵机（ch0 转向 / ch1 声呐 / ch2 Yaw / ch3 Pitch=75° 中位）带板冒烟示例。
 package main
 
 import (
@@ -16,24 +8,21 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
+	"github.com/zombie-k/tinygo/firmware/driver/oled"
 	"github.com/zombie-k/tinygo/firmware/driver/servo"
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
+	"github.com/zombie-k/tinygo/pkg/textfmt"
 	"tinygo.org/x/drivers/pca9685"
 )
 
-const (
-	STEERING_CHANNEL uint8 = 0 // AkeMan ch0
-	SONAR_CHANNEL    uint8 = 1 // 两车云台 ch1
-)
-
 func main() {
-	pins := board.Akeman // 全车共用 board.PCB；Arcade 无前轮转向 ch0
+	pins := board.PCB
 	board.DisableJTAG()
+
+	pins.UART.Configure(machine.UARTConfig{BaudRate: 115200})
 	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	pins.LED.High()
-	demo.InitUART()
-	demo.WriteLine("[servo] boot; verify linkage/endpoints")
 
+	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,
@@ -45,21 +34,29 @@ func main() {
 	pca.Configure(pca9685.PWMConfig{Period: servo.PERIOD_NS})
 	ctrl := servo.New(&pca)
 
-	// 先把两路放到安全中位，再开始缓慢摆动。
-	ctrl.SetAngle(STEERING_CHANNEL, 90)
-	ctrl.SetAngle(SONAR_CHANNEL, 90)
+	// 先将全部四路置为安全中位（AkeMan 云台 Pitch 中位统一 75° = 1333 µs）。
+	ctrl.SetPulse(pins.SteerServoChan, servo.MID_PULSE_US)
+	ctrl.SetAngle(pins.SonarServoChan, 90)
+	ctrl.SetAngle(pins.GimbalYawChan, 90)
+	ctrl.SetPulse(pins.GimbalPitchChan, servo.AngleToPulseUs(75))
+	_, _ = pins.UART.Write([]byte("[smoke/servo] centered (steer=90 sonar=90 yaw=90 pitch=75)\r\n"))
 	time.Sleep(time.Second)
 
-	for {
-		for _, angle := range []int{0, 90, 180} {
-			demo.WriteKV("[servo] ch0 angle", angle)
-			ctrl.SetAngle(STEERING_CHANNEL, angle)
-			time.Sleep(700 * time.Millisecond)
-		}
-		for _, angle := range []int{0, 90, 180} {
-			demo.WriteKV("[servo] ch1 angle", angle)
-			ctrl.SetAngle(SONAR_CHANNEL, angle)
-			time.Sleep(700 * time.Millisecond)
-		}
+	angles := [3]int16{60, 90, 120}
+	var buf [64]byte
+	for idx := uint32(0); ; idx++ {
+		deg := angles[idx%3]
+		us := servo.AngleToPulseUs(deg)
+		ctrl.SetPulse(pins.SonarServoChan, us)
+		ctrl.SetPulse(pins.GimbalYawChan, us)
+
+		line := append(buf[:0], "[smoke/servo] deg="...)
+		line = textfmt.AppendInt32(line, int32(deg))
+		line = append(line, " us="...)
+		line = textfmt.AppendUint32(line, uint32(us))
+		line = append(line, '\r', '\n')
+		_, _ = pins.UART.Write(line)
+		pins.LED.Set(!pins.LED.Get())
+		time.Sleep(800 * time.Millisecond)
 	}
 }

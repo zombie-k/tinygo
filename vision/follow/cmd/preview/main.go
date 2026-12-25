@@ -1,16 +1,6 @@
 //go:build ort
 
-// Command preview 是纯本地离线视觉跟踪可视化调试工具。
-// 组装检测插件（vision/detect）、旋转工具（vision/capture）、纯控制律（vision/follow）、
-// 决策/关键点叠加层（overlay.go）与可选 3D 仿真桥接服务（-ws / -sim-html，vision/follow/bridge）。
-// 实车闭环控车与远程实时图传统一由 edge/agent + host/desktop（Qt 地面站）承担。
-//
-// 快捷键：
-//
-//	q / ESC  退出
-//	Space/p  暂停 / 继续
-//	r        重置 Tracker 状态（俯仰/水平回 90°、清目标锁存与滤波器）
-//	s        保存当前带决策叠加层的截图（PNG）
+// Command preview 是纯本地离线视觉跟踪可视化调试工具（零串口/零控车耦合）。
 package main
 
 import (
@@ -37,23 +27,23 @@ import (
 )
 
 func main() {
-	camera := flag.String("camera", "0", "摄像头设备号（如 0）或 GStreamer 管道")
-	video := flag.String("video", "", "离线视频文件路径（设置后优先于 -camera，适合复现调参）")
-	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270（摄像头倒装填 180）")
-	detectorKind := flag.String("detector", "auto", "检测器插件：auto（按 ONNX 形状自动识别）/ yolo / ultraface / yunet / scrfd / yolo26pose")
-	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径（如 vision/models/yolo/yolov8n-320.onnx 或 vision/models/ultraface/version-RFB-320.onnx）")
+	camera := flag.String("camera", "0", "摄像头设备号或 GStreamer 管道")
+	video := flag.String("video", "", "离线视频文件路径（优先于 -camera）")
+	rotateDeg := flag.Int("rotate", 0, "画面顺时针旋转角度：0 / 90 / 180 / 270")
+	detectorKind := flag.String("detector", "auto", "检测器插件：auto / yolo / ultraface / yunet / scrfd / yolo26pose")
+	modelPath := flag.String("model", "vision/models/yolo/yolov8n-320.onnx", "ONNX 模型路径")
 	ortLib := flag.String("ort", detect.DefaultORTLib(), "libonnxruntime.so 路径")
-	trackModeFlag := flag.String("track-mode", "chassis", "跟踪模式：chassis（单轴俯仰+底盘直追）/ gimbal（纯二维云台，底盘静止）/ cascade（二维云台内环+底盘串级外环）")
+	trackModeFlag := flag.String("track-mode", "chassis", "跟踪模式：chassis / gimbal / cascade")
 	yawSign := flag.Float64("yaw-sign", 1, "水平云台舵机方向符号：+1 或 -1")
 	pitchSign := flag.Float64("pitch-sign", 1, "俯仰云台舵机方向符号：+1 或 -1")
-	yawKp := flag.Float64("yaw-kp", -1, "覆盖水平云台角速度 P 增益（°/s）；<0 用默认值")
-	yawKd := flag.Float64("yaw-kd", -1, "覆盖水平云台微分阻尼 Kd（°）；<0 用默认值")
-	pitchKp := flag.Float64("pitch-kp", -1, "覆盖俯仰云台角速度 P 增益（°/s）；<0 用默认值")
-	pitchKd := flag.Float64("pitch-kd", -1, "覆盖俯仰云台微分阻尼 Kd（°）；<0 用默认值")
+	yawKp := flag.Float64("yaw-kp", -1, "覆盖水平云台角速度 P 增益（<0 使用默认值）")
+	yawKd := flag.Float64("yaw-kd", -1, "覆盖水平云台微分阻尼 Kd（<0 使用默认值）")
+	pitchKp := flag.Float64("pitch-kp", -1, "覆盖俯仰云台角速度 P 增益（<0 使用默认值）")
+	pitchKd := flag.Float64("pitch-kd", -1, "覆盖俯仰云台微分阻尼 Kd（<0 使用默认值）")
 	saveDir := flag.String("save-dir", ".", "按 s 保存决策截图的输出目录")
-	headless := flag.Bool("headless", false, "无窗口模式：只向终端打印逐帧决策日志")
-	wsAddr := flag.String("ws", "", "实时桥接监听地址（如 :8765），同时提供 /ws (WebSocket)、/events (SSE)、/state 与 3D 仿真页面")
-	simHTML := flag.String("sim-html", "vision/sim/sim3d.html", "桥接服务根路径托管的 3D 仿真 HTML 路径")
+	headless := flag.Bool("headless", false, "无窗口模式：仅打印逐帧决策日志")
+	sseAddr := flag.String("sse", "", "实时 SSE 桥接监听地址（如 :8765，提供 /events 与 /state）")
+	simHTML := flag.String("sim-html", "", "可选：桥接服务根路径托管的 HTML 页面路径")
 	flag.Parse()
 
 	rot, err := capture.NormalizeRotateDeg(*rotateDeg)
@@ -71,25 +61,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if *yawSign != 1 && *yawSign != -1 {
-		fmt.Fprintln(os.Stderr, "yaw-sign must be 1 or -1")
-		os.Exit(2)
-	}
-	if *pitchSign != 1 && *pitchSign != -1 {
-		fmt.Fprintln(os.Stderr, "pitch-sign must be 1 or -1")
+	if (*yawSign != 1 && *yawSign != -1) || (*pitchSign != 1 && *pitchSign != -1) {
+		fmt.Fprintln(os.Stderr, "yaw-sign and pitch-sign must be 1 or -1")
 		os.Exit(2)
 	}
 
 	var bridgeSrv *bridge.Server
-	if *wsAddr != "" {
+	if *sseAddr != "" {
 		bridgeSrv = bridge.NewServer(*simHTML)
-		actualAddr, err := bridgeSrv.Start(*wsAddr)
+		actualAddr, err := bridgeSrv.Start(*sseAddr)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "preview: start bridge on %s: %v\n", *wsAddr, err)
+			fmt.Fprintf(os.Stderr, "preview: start bridge on %s: %v\n", *sseAddr, err)
 			os.Exit(1)
 		}
 		defer bridgeSrv.Close()
-		fmt.Printf("preview: 3D bridge listening on http://%s (WS: /ws, SSE: /events, JSON: /state)\n", actualAddr)
+		fmt.Printf("preview: SSE bridge listening on http://%s (/events, /state)\n", actualAddr)
 	}
 
 	det, err := detect.Open(kind, *modelPath, *ortLib)
@@ -103,7 +89,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// 离线视频走同步逐帧读取（便于暂停/复现）；实时摄像头走三缓冲 FrameSlot 独立采集协程以消除帧队列延迟。
 	var videoCap *gocv.VideoCapture
 	var frames capture.FrameSlot
 	var camErr chan error
@@ -195,13 +180,15 @@ func main() {
 					continue
 				}
 				gotFrame = true
-			} else {
-				f, seq, ok := frames.Acquire(lastSeq)
+			} else if win == nil {
+				wctx, wcancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				f, seq, ok := frames.WaitAcquire(wctx, lastSeq)
+				wcancel()
 				if ok {
-					lastSeq = seq
-					raw = f
-					gotFrame = true
+					lastSeq, raw, gotFrame = seq, f, true
 				}
+			} else if f, seq, ok := frames.Acquire(lastSeq); ok {
+				lastSeq, raw, gotFrame = seq, f, true
 			}
 		}
 
@@ -213,13 +200,11 @@ func main() {
 				fmt.Fprintf(os.Stderr, "preview: detect error: %v\n", err)
 				break
 			}
-
 			if tr == nil || frameW != raw.W || frameH != raw.H {
 				frameW, frameH = raw.W, raw.H
 				params = follow.DefaultParamsForTarget(det.Target(), float64(frameW), float64(frameH))
 				params.ApplyTrackMode(mode)
-				params.YawSign = *yawSign
-				params.PitchSign = *pitchSign
+				params.YawSign, params.PitchSign = *yawSign, *pitchSign
 				if *yawKp >= 0 {
 					params.YawGain = *yawKp
 				}
@@ -236,9 +221,7 @@ func main() {
 			}
 
 			wallNow := time.Now()
-			dt := wallNow.Sub(lastTick).Seconds()
-			lastTick = wallNow
-			if dt > 0 {
+			if dt := wallNow.Sub(lastTick).Seconds(); dt > 0 {
 				inst := 1.0 / dt
 				if fps == 0 {
 					fps = inst
@@ -246,6 +229,7 @@ func main() {
 					fps = 0.85*fps + 0.15*inst
 				}
 			}
+			lastTick = wallNow
 
 			trackNow := wallNow
 			if videoCap != nil {
@@ -273,9 +257,7 @@ func main() {
 					if hasLiveDisplay {
 						_ = liveDisplay.Close()
 					}
-					liveDisplay = cloned
-					hasLiveDisplay = true
-					displayFrame = liveDisplay
+					liveDisplay, hasLiveDisplay, displayFrame = cloned, true, cloned
 				}
 				drawDecisionOverlay(&displayFrame, det.Name(), params, boxes, cmd, dec, fps, inferMs)
 				win.IMShow(displayFrame)
@@ -287,8 +269,7 @@ func main() {
 			if !gotFrame {
 				waitMs = 5
 			}
-			key := win.WaitKey(waitMs)
-			switch key {
+			switch win.WaitKey(waitMs) {
 			case 'q', 'Q', 27:
 				return
 			case ' ', 'p', 'P':
@@ -307,8 +288,6 @@ func main() {
 					}
 				}
 			}
-		} else if !gotFrame {
-			time.Sleep(5 * time.Millisecond)
 		}
 	}
 }

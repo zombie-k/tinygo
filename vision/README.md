@@ -1,66 +1,43 @@
-# vision — 视觉跟随子系统
+# `vision/` — 视觉采集、统一 ONNX 检测、级联跟踪与 3D 仿真
 
-本目录包含视觉感知、摄像头采集、纯 Go 跟随控制律与 3D 闭环仿真，服务 `firmware/app/follow` 差速云台车。完整架构原理与部署手册见：
+## 1. 职责边界
 
-- **设计原理（五种可插拔检测器 / 关键点估距与举手暂停 / 三层防抖滤波 / 二维云台串级）**：[`docs/vision-design.md`](../docs/vision-design.md)
-- **部署实操（模型获取 / 树莓派上车 / PC 预览 / 3D 仿真 / `VFOVDeg` 标定 / INT8 量化）**：[`docs/person-follow.md`](../docs/person-follow.md)
+- **负责**：车端与离线研发共用的完整视觉与仿真工具链，覆盖相机采集（GoCV / `rpicam-vid`）、统一 ONNX Runtime 推理底座与 5 个检测插件、二维云台-底盘级联跟踪控制律、HTTP/SSE 调试桥接、纯离线预览工具与 3D 物理在环仿真器。
+- **不负责**：STM32 串口桥接与 UDP 中继控制权仲裁（归 [edge/agent](../edge/agent/README.md)）。
 
-## 目录分层（严格 DAG）
+## 2. 目录与子包图谱
 
-| 路径                                                         | 标签       | 职责                                                         |
-| ------------------------------------------------------------ | ---------- | ------------------------------------------------------------ |
-| `detect/` + `detect/{yolo,ultraface,yunet,scrfd,yolo26pose}/` | 无 / `ort` | 可插拔 ONNX 检测引擎（`init()` 自注册，动态适配 YOLO / UltraFace / YuNet / SCRFD / YOLO26n-pose） |
-| `models/{yolo,ultraface,yunet,scrfd,yolo26}/`                | —          | 本地 ONNX 权重（`*.onnx` 不进 git）                          |
-| `capture/`                                                   | 无 / `ort` | 通用 `Slot[T]` / 三缓冲 `FrameSlot`、旋转与 OpenCV 采图（`camera_cv.go`） |
-| [`follow/`](follow/README.md)                                | 无         | 纯 Go 控制核心（零 OpenCV/串口）：三模式（`chassis`/`gimbal`/`cascade`）、三层防抖、5点瞳距/17点双肩估距与举手暂停、节拍器 |
-| `follow/bridge/`                                             | 无         | PC 调试用 WebSocket/SSE/JSON 3D 桥接服务                     |
-| [`follow/cmd/preview/`](follow/cmd/preview/README.md)        | `ort`      | Ubuntu PC 纯本地离线可视化调试入口（录像/相机/5点与17点骨架叠加/可选 `-ws` 3D 桥接） |
-| `follow/cmd/simstep/`                                        | 无         | 纯 Go NDJSON 单一真相源仿真步进 CLI                          |
-| [`sim/`](sim/README.md)                                      | —          | Python（`sim_core.py`/`sim3d.py`）与浏览器（`sim3d.html`）3D 闭环仿真器 |
+| 子目录 | 职责说明 | 模块文档 |
+| :--- | :--- | :--- |
+| `capture/` | 线程安全 `Slot[T]`、带通知通道的三缓冲 `FrameSlot`、`rpicam-vid`（64B 对齐 + 硬件 180°）与 GoCV 零拷贝 JPEG 编码 | [capture/README.md](capture/README.md) |
+| `detect/` | 全栈唯一规范 `Box`、统一 `ORTDetector` 执行底座、融合双线性预处理、有上限 NMS 与 5 个薄后处理插件 | [detect/README.md](detect/README.md) |
+| `follow/` | 云台-底盘级联控制律、针孔/关键点测距、三级抗抖、C1 传感融合、主动扫描、`bridge` SSE 服务与 `preview`/`simstep` CLI | [follow/README.md](follow/README.md) |
+| `sim/` | 3D 物理闭环仿真器（支持 2D 云台、C1 传感器反馈与阿克曼/差速运动学，可由真实 Go `simstep` 驱动） | [sim/README.md](sim/README.md) |
 
-> 树莓派生产入口统一收口于顶层 [`edge/agent`](../edge/agent)（`-tags ort -vision`），复用 `lib/onnxruntime/`（1.22.0，按架构自动匹配 Linux x64 / aarch64 / Windows）。
+## 3. 依赖 DAG 与单一 Schema 真相
 
-## 常用命令速查
+```mermaid
+flowchart LR
+  Cap["vision/capture"] --> Det["vision/detect (唯一 Box / Keypoint Schema)"]
+  Det --> Fol["vision/follow (唯一 Command / Decision / Params / SensorFeedback Schema)"]
+  Fol --> Bridge["follow/bridge (SSE)"]
+  Fol --> SimStep["follow/cmd/simstep"] --> Sim["vision/sim (Python 3D 仿真)"]
+  Fol --> Preview["follow/cmd/preview (离线无控车)"]
+```
+
+## 4. 关键性能与构建不变量
+
+- **默认零 CGo 可测**：`vision/capture`、`vision/detect`、`vision/follow` 的纯 Go 逻辑与全部核心单测无需 OpenCV/ORT 即可执行 `go test -race`。
+- **统一 `-tags ort` 门禁**：当宿主机存在 `opencv4`（或设置 `ORT_CHECK=1`）时，`scripts/test.sh` 自动编译 `edge/agent`、`preview` 并运行 `go test -tags ort ./vision/detect/...`。
+- **全栈零重复 DTO**：`detect.Box` 与 `follow.{Command,Decision,Params,SensorFeedback}` 直接带规范 `snake_case` JSON 标签，被 `pkg/relay`、`bridge`、`simstep` 与上位机共用。
+
+## 5. 构建、测试与关联文档
 
 ```bash
-# 1) 纯 Go 单测（无 OpenCV / ORT 依赖，覆盖 5 插件 + 关键点估距 + 举手暂停）
-go test -race ./vision/detect/... ./vision/follow/... ./firmware/app/follow/ -count=1
-
-# 2) PC 实时预览（-detector auto 自动路由 5 种模型）
-go run -tags ort ./vision/follow/cmd/preview -camera 0 \
-  -model vision/models/yunet/face_detection_yunet_2026may.onnx -track-mode gimbal
-go run -tags ort ./vision/follow/cmd/preview -camera 0 \
-  -model vision/models/yolo26/yolo26n-pose-320.onnx -track-mode cascade -ws :8765
-
-# 3) 树莓派生产运行（模式 B 带 UDP 中继；模式 C 独跑加 -listen ""）
-go run -tags ort ./edge/agent -port /dev/ttyUSB0 -baud 115200 \
-  -vision -camera 0 -track-mode gimbal \
-  -model vision/models/scrfd/det_500m.onnx
-
-# 4) 3D 闭环仿真与 Python 单测
+go test -race -count=1 ./vision/capture ./vision/detect/... ./vision/follow/...
+go build -o /dev/null ./vision/follow/cmd/simstep
 python3 -m unittest discover -s vision/sim -p 'test_*.py'
-xdg-open vision/sim/sim3d.html
 ```
 
-## 模型获取与导出（Ultralytics → ONNX）
-
-```bash
-# YuNet 2026may（~230 KB 人脸+5点）
-curl -L -o vision/models/yunet/face_detection_yunet_2026may.onnx \
-  "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2026may.onnx"
-
-# SCRFD-500M（从 InsightFace 官方 buffalo_sc 包解压 det_500m.onnx，~2.5 MB）
-curl -L -o /tmp/buffalo_sc.zip \
-  "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip"
-unzip -j /tmp/buffalo_sc.zip "det_500m.onnx" -d vision/models/scrfd/
-
-# YOLO26n-pose（320px 原生免 NMS 行人+17点，支持双肩估距与举手暂停）
-python3 -c 'from ultralytics import YOLO; YOLO("yolo26n-pose.pt").export(format="onnx", imgsz=320, opset=12, dynamic=False, nms=False, half=False)'
-mv yolo26n-pose.onnx vision/models/yolo26/yolo26n-pose-320.onnx
-
-# YOLOv8n（经典行人检测）
-python3 -c 'from ultralytics import YOLO; YOLO("yolov8n.pt").export(format="onnx", imgsz=320, opset=12, dynamic=False, nms=False, half=False)'
-cp yolov8n.onnx vision/models/yolo/yolov8n-320.onnx
-```
-
-> 关键约束：`opset=12`、`dynamic=False`、`nms=False`（NMS/免 NMS 均在 Go 侧完成）、`half=False`（FP32；Pi 4B 加速请用 `scripts/quantize-yolo-int8.py` 静态 INT8 量化）。完整部署与标定见 [`docs/person-follow.md`](../docs/person-follow.md)。
+- 视觉测距与级联控制理论：[docs/control-theory.md](../docs/control-theory.md)
+- 全栈架构图：[docs/architecture.md](../docs/architecture.md)

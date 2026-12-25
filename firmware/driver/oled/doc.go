@@ -1,16 +1,13 @@
-// Package oled：STM32F103 上 SSD1306（128×64，I2C）的 DMA + 双缓冲刷屏。
+// Package oled 实现 STM32F103 上 SSD1306（128×64，I2C1）的单缓冲 129B 单页 DMA 驱动。
 //
-// # 先读原理
+// # 核心设计（根治 I2C1 OLED 饥饿并降低静态/运行时 SRAM）
 //
-// 字节含义、控制字节 0x00/0x40、显存布局、Init 命令、DMA 时序：
+//  1. 按页连续单缓冲：[8]pageFrame，每页由 1 字节控制头 0x40 + 128 字节像素连续排布，
+//     总计 1,032 B（较原 2,050 B 双缓冲净省 1,018 B SRAM）；
+//  2. 129B 单页 DMA（FlushPageAsync）：在 400 kHz I2C1 下单页物理传输仅需 ~2.90 ms，
+//     远小于 20 ms MPU6050 轮询周期，紧接 MPU 读取后发 1 页即可实现零抢占、零 AbortDMA 完整刷新；
+//  3. .rodata 只读字库（const font5x7Data）：475 B 字库驻留 Flash，零 .data RAM 占用；
+//  4. 保留完整的 AbortDMA / RecoverI2C / i2cbus 协作锁契约，确保控制事务最高优先级。
 //
-//	firmware/driver/oled/PROTOCOL.md
-//
-// # 一句话流程
-//
-//  1. 用控制字节 0x00 发「设窗口」等短命令（CPU 阻塞 I2C，很快）；
-//  2. 用 DMA 连续发 [0x40 + 1024 像素]（CPU 可去干别的）；
-//  3. 舵机/MPU 要总线时 AbortDMA（显示最低优先级）。
-//
-// 非 stm32f103 下 Flush 退化为阻塞 Tx，便于语法检查。
+// 非 stm32f103 目标下 startPageDMA 退化为栈缓冲阻塞 I2C 发送，便于语法与交叉构建检查。
 package oled

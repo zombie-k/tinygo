@@ -1,14 +1,6 @@
-// Command mpu6050 是 MPU6050 六轴/偏航积分的实机示例。
-//
-// 接线（PCB V2）：I2C1 SCL=PB6、SDA=PB7，地址 0x68（仅 AkeMan 安装）。
-// 流程：New（写 PWR_MGMT_1）→ 首次 Update 探测健康 → 静止 2s → Calibrate
-// （256 样本零偏）→ 每 100ms Update 并打印 yaw（0.01°）与健康位。
-// 没有校准的 yaw 不能用于转向终止；校准失败时示例只打印 Healthy=0。
-//
-// 构建/烧录：
-//
-//	tinygo build -target=bluepill -size short -o /tmp/mpu_example.elf ./firmware/examples/mpu6050
-//	tinygo flash -target=bluepill ./firmware/examples/mpu6050
+//go:build tinygo
+
+// Command mpu6050 是 MPU6050 2B 单轴陀螺突发读与纯 32 位偏航积分带板冒烟示例。
 package main
 
 import (
@@ -16,18 +8,22 @@ import (
 	"time"
 
 	"github.com/zombie-k/tinygo/firmware/board"
+	"github.com/zombie-k/tinygo/firmware/driver/dwt"
 	"github.com/zombie-k/tinygo/firmware/driver/mpu6050"
-	"github.com/zombie-k/tinygo/firmware/examples/internal/demo"
+	"github.com/zombie-k/tinygo/firmware/driver/oled"
+	"github.com/zombie-k/tinygo/pkg/textfmt"
 )
 
 func main() {
-	pins := board.Akeman
+	pins := board.PCB
 	board.DisableJTAG()
+
+	pins.UART.Configure(machine.UARTConfig{BaudRate: 115200})
 	pins.LED.Configure(machine.PinConfig{Mode: machine.PinOutput})
 	pins.LED.High()
-	demo.InitUART()
-	demo.WriteLine("[mpu] boot")
+	dwt.Enable()
 
+	oled.RecoverI2C(pins.I2CSCL, pins.I2CSDA)
 	machine.I2C1.Configure(machine.I2CConfig{
 		Frequency: 400_000,
 		SCL:       pins.I2CSCL,
@@ -37,42 +33,33 @@ func main() {
 
 	dev, err := mpu6050.New(machine.I2C1)
 	if err != nil {
-		demo.WriteLine("[mpu] New failed; check 0x68/PB6/PB7/3.3V")
+		_, _ = pins.UART.Write([]byte("[smoke/mpu6050] init failed\r\n"))
 		for {
 			pins.LED.Set(!pins.LED.Get())
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 		}
 	}
-	// PCB 竖直安装时 yaw 轴用 Y；水平放置可改 YAW_AXIS_Z。
-	dev.SetYawAxis(mpu6050.YAW_AXIS_Y, 1)
-	dev.Update()
-	if !dev.Healthy() {
-		demo.WriteLine("[mpu] not responding; IMU unusable")
-		for {
-			pins.LED.Set(!pins.LED.Get())
-			time.Sleep(500 * time.Millisecond)
-		}
-	}
-
-	demo.WriteLine("[mpu] keep still for 2s; calibrating")
+	dev.SetYawAxis(mpu6050.YAW_AXIS_X, 1)
+	_, _ = pins.UART.Write([]byte("[smoke/mpu6050] keep still 2s, calibrating...\r\n"))
 	time.Sleep(2 * time.Second)
 	dev.Calibrate()
-	if !dev.Healthy() {
-		demo.WriteLine("[mpu] calibration failed; yaw untrusted")
-	} else {
-		demo.WriteLine("[mpu] calibrated; yaw in 0.01 deg")
-	}
 
-	for {
-		dev.Update()
-		demo.WriteKV("[mpu] yaw", int(dev.GetYawCentiDeg()))
-		if dev.Healthy() {
-			demo.WriteLine("[mpu] healthy=1")
-			pins.LED.High()
-		} else {
-			demo.WriteLine("[mpu] healthy=0")
-			pins.LED.Low()
+	var (
+		nowMs uint32
+		buf   [64]byte
+	)
+	for tick := uint32(0); ; tick++ {
+		yaw := dev.UpdateAt(nowMs)
+		if tick%25 == 0 {
+			line := append(buf[:0], "[smoke/mpu6050] yaw_cdeg="...)
+			line = textfmt.AppendInt32(line, yaw)
+			line = append(line, " rate="...)
+			line = textfmt.AppendInt32(line, dev.YawRateCentiDegPerSec())
+			line = append(line, '\r', '\n')
+			_, _ = pins.UART.Write(line)
+			pins.LED.Set(!pins.LED.Get())
 		}
-		demo.SleepMS(1000)
+		time.Sleep(20 * time.Millisecond)
+		nowMs += 20
 	}
 }

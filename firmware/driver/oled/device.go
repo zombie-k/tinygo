@@ -8,45 +8,40 @@ import (
 
 // ---------------------------------------------------------------------------
 // 显存尺寸：128 列 × 8 个 Page（每 Page 8 像素高）= 1024 字节。
-// 详见 PROTOCOL.md「显存怎么排布」。
+// 单页 DMA 长度：1 字节数据控制头（0x40）+ 128 字节像素 = 129 字节（400 kHz 下 ~2.90 ms）。
 // ---------------------------------------------------------------------------
 const (
-	WIDTH   = 128
-	HEIGHT  = 64
-	PAGES   = HEIGHT / 8 // 8
-	BUF_LEN = WIDTH * PAGES
+	WIDTH        = 128
+	HEIGHT       = 64
+	PAGES        = HEIGHT / 8 // 8
+	BUF_LEN      = WIDTH * PAGES
+	PAGE_DMA_LEN = 1 + WIDTH // 129 = 1×0x40 + 128×pix
 )
 
-// frame 是「可直接给 DMA 当源」的一整帧。
+// pageFrame 是「可直接给 DMA 当源」的单页显存块（129 字节连续布局，无结构体填充）：
 //
-// 内存布局必须连续：
-//
-//	[0]    = 0x40   ← I2C 控制字节：D/C#=1，后面全是 GDDRAM 数据
-//	[1..]  = 1024B  ← 像素（不是命令！）
-//
-// DMA 从 &ctrl 开始传 1025 字节，OLED 先看到 0x40，再吃满一屏像素。
-type frame struct {
-	ctrl byte          // 必须保持 0x40
-	pix  [BUF_LEN]byte // page*128+x 索引，见 SetPixel
+//	[0]     = 0x40  ← I2C 控制字节：D/C#=1，后续为 GDDRAM 像素数据
+//	[1..128] = 128B ← 本页 128 列像素（每字节对应 8 行垂直像素，LSB 在上）
+type pageFrame struct {
+	ctrl byte        // 必须保持 0x40
+	pix  [WIDTH]byte // 按列索引 0..127
 }
 
-// Device 一台挂在 I2C 上的 SSD1306。
-// addr 存的是 7 位地址（如 0x3C），machine.I2C.Tx 会自己左移；
-// 手写寄存器发地址时要用 addr<<1（见 flush 里 i2cStartWrite）。
+// Device 表示挂在 I2C1 上的 SSD1306（128×64）。
+// addr 为 7 位 I2C 地址（常见 0x3C）；手写寄存器发地址时使用 addr<<1。
 type Device struct {
 	i2c  *machine.I2C
 	addr uint16
 
-	frames  [2]frame // 双缓冲：画一块、DMA 另一块
-	drawIdx uint8    // 当前 CPU 绘制用哪一块
-	busy    volatile.Register8
+	pages    [PAGES]pageFrame // 单缓冲 8 页连续显存（1,032 B，较双缓冲省 1,018 B）
+	nextPage uint8            // FlushAsync 轮询刷新的下一页索引（0..7）
+	busy     volatile.Register8
 
 	width, height int16
 }
 
-// New 只建对象，不碰总线。
-// i2c 须已 Configure（小车常用 400kHz，PB6/PB7）。
-// 向 i2cbus 注册 AbortDMA：舵机/MPU 的 RunControl 可打断刷屏。
+// New 创建 SSD1306 设备对象，不访问总线。
+// 调用方须已配置好 i2c（通常 400 kHz，PB6/PB7）；此处注册 AbortDMA 到 i2cbus 以便控制事务抢占。
 func New(i2c *machine.I2C, addr uint8) *Device {
 	d := &Device{
 		i2c:    i2c,
@@ -54,31 +49,14 @@ func New(i2c *machine.I2C, addr uint8) *Device {
 		width:  WIDTH,
 		height: HEIGHT,
 	}
-	// 两帧头都写上数据控制字节，之后再也别改成 0x00
-	d.frames[0].ctrl = 0x40
-	d.frames[1].ctrl = 0x40
+	for p := 0; p < PAGES; p++ {
+		d.pages[p].ctrl = 0x40
+	}
 	i2cbus.SetDisplayPreempt(AbortDMA)
 	return d
 }
 
-// Init 上电序列：每条都是「命令」，所以走 writeCmd → 前面自动加 0x00。
-//
-// 下面每个数字的含义见 PROTOCOL.md 表格；这里再标一遍方便对着逻辑分析仪看：
-//
-//	0xAE           关显示（改配置时先关）
-//	0xD5, 0x80     时钟
-//	0xA8, 0x3F     复用 64 行
-//	0xD3, 0x00     偏移 0
-//	0x40           ★这是命令「起始行=0」，不是 I2C 控制字节
-//	0x8D, 0x14     电荷泵开（模块板常见）
-//	0x20, 0x00     水平寻址（整屏顺序写 1024 字节才对得上）
-//	0xA1 / 0xC8    左右/上下方向（装反了就改这两个）
-//	0xDA, 0x12     COM 配置
-//	0x81, 0xCF     对比度
-//	0xD9, 0xF1     预充电
-//	0xDB, 0x40     VCOMH（又是命令码 0x40，仍跟在控制字节 0x00 后）
-//	0xA4 / 0xA6    显示 RAM / 正常极性
-//	0xAF           开显示
+// Init 发送 SSD1306 上电初始化序列并阻塞刷黑屏以确认总线链路正常。
 func (d *Device) Init() {
 	d.writeCmd(
 		0xAE,
@@ -99,17 +77,15 @@ func (d *Device) Init() {
 		0xAF,
 	)
 	d.Clear()
-	d.Flush() // 首帧阻塞刷黑屏，确认链路
+	d.Flush()
 }
 
-// Busy：DMA（或 stub 阻塞发送）是否还在占用总线。
+// Busy 返回当前是否仍有 DMA（或非 F103 阻塞桩）正在占用 I2C 总线。
 func (d *Device) Busy() bool {
 	return d.busy.Get() != 0
 }
 
-// WaitIdle 忙等 busy 清零（带上限，防止 Abort 异常时死循环）。
-// 超时仍 busy 时 AbortDMA：电机 EMI/掉电常让 I2C DMA 卡死；若不掐断，
-// busy+i2cbus 锁一直占着，后续每次 Flush/WaitIdle 空转到上限，主环像挂死。
+// WaitIdle 有界忙等 busy 清零；若因 EMI/总线异常超时则主动 AbortDMA 释放总线锁。
 func (d *Device) WaitIdle() {
 	for i := 0; i < 2_000_000 && d.Busy(); i++ {
 	}
@@ -118,39 +94,49 @@ func (d *Device) WaitIdle() {
 	}
 }
 
-// Clear 只清「正在画」的那一帧像素，不发 I2C。
+// Clear 清空全部 8 页显存像素（保留每页 ctrl=0x40），不触发 I2C 传输。
 func (d *Device) Clear() {
-	pix := d.frames[d.drawIdx].pix[:]
+	for p := 0; p < PAGES; p++ {
+		pix := d.pages[p].pix[:]
+		for i := range pix {
+			pix[i] = 0
+		}
+	}
+}
+
+// ClearPage 清空指定页（0..7）显存像素，便于单行增量重绘。
+func (d *Device) ClearPage(page uint8) {
+	if page >= PAGES {
+		return
+	}
+	pix := d.pages[page].pix[:]
 	for i := range pix {
 		pix[i] = 0
 	}
 }
 
-// SetPixel 写入绘制缓冲（尚未上屏，要 Flush/FlushAsync 才看见）。
-//
-//	page = y/8，bit = y%8，index = page*128 + x
+// SetPixel 写入单缓冲显存像素（page = y>>3，bit = y&7）。
 func (d *Device) SetPixel(x, y int16, on bool) {
 	if x < 0 || x >= d.width || y < 0 || y >= d.height {
 		return
 	}
 	page := y >> 3
 	bit := uint8(y & 7)
-	i := int(page)*WIDTH + int(x)
 	if on {
-		d.frames[d.drawIdx].pix[i] |= 1 << bit
+		d.pages[page].pix[x] |= 1 << bit
 	} else {
-		d.frames[d.drawIdx].pix[i] &^= 1 << bit
+		d.pages[page].pix[x] &^= 1 << bit
 	}
 }
 
-// ShowLine 把一行调试字画进缓冲。row=0..7 对应 8 个 Page 的顶边。
+// ShowLine 在第 row（0..7）页绘制一行 5×7 ASCII 文本。
 func (d *Device) ShowLine(row int, text string) {
 	d.ShowLineBytes(row, []byte(text))
 }
 
-// ShowLineBytes 与 ShowLine 相同，但接受 []byte，便于主循环零分配拼行。
+// ShowLineBytes 与 ShowLine 相同，但接受 []byte，用于主循环零分配拼行。
 func (d *Device) ShowLineBytes(row int, text []byte) {
-	if row < 0 || row > 7 {
+	if row < 0 || row >= PAGES {
 		return
 	}
 	d.drawBytes(0, int16(row*8), text)
@@ -168,12 +154,8 @@ func (d *Device) drawBytes(x, y int16, s []byte) {
 }
 
 func (d *Device) drawChar(x, y int16, ch byte) {
-	if ch < 32 || ch > 126 {
-		ch = '?'
-	}
-	g := font5x7[ch-32]
 	for col := int16(0); col < 5; col++ {
-		line := g[col]
+		line := fontGlyphByte(ch, int(col))
 		for row := int16(0); row < 7; row++ {
 			on := (line>>uint8(row))&1 != 0
 			d.SetPixel(x+col, y+row, on)
@@ -181,24 +163,18 @@ func (d *Device) drawChar(x, y int16, ch byte) {
 	}
 }
 
-// writeCmdLocked：已持 i2cbus 锁。使用固定栈缓冲零堆分配，返回 Tx 是否成功。
-//
-// 发出的字节流（以地址 0x3C 为例）：
-//
-//	START | 0x78(写地址) | 0x00(命令控制字节) | cmd... | STOP
-//
-// tmp[0]=0x00 是「后面是命令」；tmp[1:]=具体命令码。
+// writeCmdLocked 在已持 i2cbus 锁时发送 SSD1306 命令序列（零堆分配）。
 func (d *Device) writeCmdLocked(cmd ...byte) bool {
 	var tmp [32]byte
 	if 1+len(cmd) > len(tmp) {
 		return false
 	}
-	tmp[0] = 0x00 // Co=0, D/C#=0 → Command
+	tmp[0] = 0x00 // Co=0, D/C#=0 -> Command
 	copy(tmp[1:], cmd)
 	return d.i2c.Tx(d.addr, tmp[:1+len(cmd)], nil) == nil
 }
 
-// writeCmd：初始化用；等总线，不抢占控制类事务。
+// writeCmd 等待空闲并持锁发送初始化命令，不抢占控制事务。
 func (d *Device) writeCmd(cmd ...byte) {
 	d.WaitIdle()
 	if !i2cbus.Lock() {
@@ -208,37 +184,51 @@ func (d *Device) writeCmd(cmd ...byte) {
 	i2cbus.Unlock()
 }
 
-// Flush：阻塞直到整帧进芯片（Init 用）。
-func (d *Device) Flush() {
+// FlushPage 阻塞刷新单个 Page（0..7），用于启动首帧或带板冒烟示例。
+func (d *Device) FlushPage(page uint8) {
+	if page >= PAGES {
+		return
+	}
 	d.WaitIdle()
-	if !d.beginFlush(true) {
+	if !d.beginPageFlush(page, true) {
 		return
 	}
 	d.WaitIdle()
 }
 
-// FlushAsync：显示最低优先级。
-//   - 上帧 DMA 未完 → false
-//   - 总线被舵机/MPU 占用（TryLock 失败）→ false（本帧不刷）
-//   - 成功启动后立刻返回；之后可被 AbortDMA 打断
-func (d *Device) FlushAsync() bool {
-	if d.Busy() {
-		return false
+// Flush 阻塞顺序刷完 8 个 Page（整屏刷新，Init 使用）。
+func (d *Device) Flush() {
+	for p := uint8(0); p < PAGES; p++ {
+		d.FlushPage(p)
 	}
-	return d.beginFlush(false)
 }
 
-// beginFlush：
-//  1. 抢/试总线锁
-//  2. 交换双缓冲下标
-//  3. 用 0x00 控制字节发「全屏窗口」命令（短）
-//  4. startDMA：用 0x40 开头 DMA 1024 像素（长，锁保持到结束或 Abort）
-//
-// 窗口命令含义：
-//
-//	0x21, colStart, colEnd  → 列 0..127
-//	0x22, pageStart, pageEnd → Page 0..7
-func (d *Device) beginFlush(block bool) bool {
+// FlushPageAsync 以非阻塞 129B DMA 刷新指定页（0..7，400 kHz 下 ~2.90 ms）。
+//   - page 越界或上一笔 DMA 未完成 -> 返回 false；
+//   - I2C 总线正被舵机/MPU 占用（TryLock 失败）-> 返回 false；
+//   - 成功启动 DMA 后立即返回，完成后由 DMA1_Ch6 ISR 自动 Unlock i2cbus。
+func (d *Device) FlushPageAsync(page uint8) bool {
+	if page >= PAGES || d.Busy() {
+		return false
+	}
+	return d.beginPageFlush(page, false)
+}
+
+// FlushAsync 兼容旧调用方的非阻塞刷新入口：每次轮询刷新 1 个 Page（129B DMA），
+// 连续调用 8 次即完成一整屏刷新，避免全屏 23.06 ms DMA 遭 20 ms MPU 抢占饥饿。
+func (d *Device) FlushAsync() bool {
+	if !d.FlushPageAsync(d.nextPage) {
+		return false
+	}
+	d.nextPage = (d.nextPage + 1) & (PAGES - 1)
+	return true
+}
+
+// beginPageFlush：
+//  1. 获取/尝试获取 i2cbus 锁；
+//  2. 发送单页窗口命令：列 0..127，页 page..page；
+//  3. 启动 129B 单页 DMA（持锁至 TC ISR 或 AbortDMA）。
+func (d *Device) beginPageFlush(page uint8, block bool) bool {
 	if block {
 		if !i2cbus.Lock() {
 			return false
@@ -247,18 +237,14 @@ func (d *Device) beginFlush(block bool) bool {
 		return false
 	}
 
-	flushIdx := d.drawIdx
-
-	// ★ 命令事务（控制字节 0x00），与下面 DMA 数据事务分开；失败则中止，不翻转双缓冲下标
-	if !d.writeCmdLocked(0x21, 0, 127, 0x22, 0, 7) {
+	if !d.writeCmdLocked(0x21, 0, WIDTH-1, 0x22, page, page) {
 		i2cbus.Unlock()
 		return false
 	}
 
-	if !d.startDMA(flushIdx) {
+	if !d.startPageDMA(page) {
 		i2cbus.Unlock()
 		return false
 	}
-	d.drawIdx ^= 1 // 仅在 DMA 成功启动后交换，避免失败后下次重试刷出旧缓冲
 	return true
 }

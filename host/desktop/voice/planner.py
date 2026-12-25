@@ -1,5 +1,10 @@
-"""host/desktop/voice/planner.py — CommandPlanner 协议与可中断零依赖 OllamaPlanner（http.client）。"""
+"""host/desktop/voice/planner.py — CommandPlanner 协议与可中断零依赖 OllamaPlanner。
 
+线程与依赖约定：
+  - 纯标准库 http.client 实现（零第三方 HTTP 依赖）；plan() 在工作线程调用，abort_inflight() 可由任意线程触发；
+  - abort_inflight() 主动 shutdown/close 底层套接字，立即中止服务端 GPU 推理；
+  - 严格发送固定 SYSTEM_PROMPT（100% 命中 Ollama KV 前缀缓存），并用紧凑字段类型表校验 JSON 输出。
+"""
 from __future__ import annotations
 
 import http.client
@@ -12,28 +17,41 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
-from .schema import LLM_ALLOWED_OPS, OLLAMA_JSON_SCHEMA, SYSTEM_PROMPT, VoicePlan
+from .policy import LLM_ALLOWED_OPS, SYSTEM_PROMPT, VoicePlan
 
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
-_ALLOWED_TOP_KEYS = frozenset(OLLAMA_JSON_SCHEMA["properties"].keys())
-_JSON_TYPE_MAP: Dict[str, Tuple[type, ...]] = {
-    "string": (str,),
-    "integer": (int, float),
-    "number": (int, float),
-    "boolean": (bool,),
-}
+_ALLOWED_TOP_KEYS = frozenset({"ok", "steps", "reason"})
 _STEP_KEY_TYPES: Dict[str, Tuple[type, ...]] = {
-    k: _JSON_TYPE_MAP[spec["type"]]
-    for k, spec in OLLAMA_JSON_SCHEMA["properties"]["steps"]["items"]["properties"].items()
-    if k != "topic"
+    "op": (str,),
+    "throttle": (int, float),
+    "turn": (int, float),
+    "duration_s": (int, float),
+    "left_deg": (int, float),
+    "right_deg": (int, float),
+    "dist_pulses": (int, float),
+    "max_speed_pct": (int, float),
+    "hold_heading": (bool,),
+    "up": (int, float),
+    "down": (int, float),
+    "left": (int, float),
+    "right": (int, float),
+    "yaw": (int, float),
+    "pitch": (int, float),
+    "angle": (int, float),
+    "target": (str,),
+    "chassis_mode": (str,),
+    "vision_mode": (str,),
+    "track_mode": (str,),
+    "reset_tracker": (bool,),
+    "strategy": (str,),
+    "level": (int, float),
 }
 
 
 class CommandPlanner(Protocol):
-    """自然语言 -> 结构化动作计划接口（预留可选 jpeg 参数供未来云端 VLM 接入）。"""
+    """自然语言 -> 结构化动作计划接口。"""
 
-    def plan(self, text: str, *, state: Optional[Dict[str, Any]] = None, jpeg: bytes = b"") -> VoicePlan:
-        ...
+    def plan(self, text: str) -> VoicePlan: ...
 
 
 def _strip_code_fence(text: str) -> str:
@@ -47,7 +65,6 @@ def _reject_non_finite(val: str) -> None:
 
 
 def _validate_llm_payload(parsed: Any) -> Tuple[Optional[bool], List[Dict[str, Any]], str, Optional[str]]:
-    """对 format='json' 下的 LLM 输出做严格键名与类型校验，返回 (ok, steps, reason, error_or_None)。"""
     if not isinstance(parsed, dict):
         return None, [], "", "模型输出非 JSON 对象"
     extra_top = set(parsed.keys()) - _ALLOWED_TOP_KEYS
@@ -71,7 +88,7 @@ def _validate_llm_payload(parsed: Any) -> Tuple[Optional[bool], List[Dict[str, A
         op = item.get("op")
         if not isinstance(op, str) or op.strip().lower() not in LLM_ALLOWED_OPS:
             return None, [], "", f"模型输出非法操作类型: {op!r}"
-        clean_step: Dict[str, Any] = {}
+        clean: Dict[str, Any] = {}
         for k, v in item.items():
             if k not in _STEP_KEY_TYPES:
                 return None, [], "", f"模型输出步骤包含非法字段: {k}"
@@ -86,14 +103,13 @@ def _validate_llm_payload(parsed: Any) -> Tuple[Optional[bool], List[Dict[str, A
                     return None, [], "", f"步骤字段 {k} 类型非法"
                 if isinstance(v, float) and not math.isfinite(v):
                     return None, [], "", f"步骤字段 {k} 包含非有限数值"
-            clean_step[k] = v.strip().lower() if k == "op" else v
-        steps.append(clean_step)
-
+            clean[k] = v.strip().lower() if k == "op" else v
+        steps.append(clean)
     return raw_ok, steps, reason, None
 
 
 class OllamaPlanner:
-    """对接本机 Ollama /api/chat 的确定性 JSON 解析器（标准库 http.client，支持主动断连中止 GPU 推理）。"""
+    """对接本机 Ollama /api/chat 的可中断 JSON 规划器（纯 stdlib http.client）。"""
 
     def __init__(
         self,
@@ -109,21 +125,16 @@ class OllamaPlanner:
         self.model = str(model or "qwen2.5:3b").strip()
         self.base_url = str(base_url or "http://127.0.0.1:11434").rstrip("/")
         self.timeout_s = max(1.0, float(timeout_s))
-        self.cold_timeout_s = (
-            max(self.timeout_s, float(cold_timeout_s))
-            if cold_timeout_s is not None
-            else max(self.timeout_s, 45.0)
-        )
+        self.cold_timeout_s = max(self.timeout_s, float(cold_timeout_s)) if cold_timeout_s is not None else max(self.timeout_s, 45.0)
         self.keep_alive = str(keep_alive)
         self.num_ctx = int(num_ctx)
         self.num_predict = int(num_predict)
 
-        parsed_url = urllib.parse.urlparse(self.base_url)
-        self._scheme = (parsed_url.scheme or "http").lower()
-        self._host = parsed_url.hostname or "127.0.0.1"
-        self._port = parsed_url.port or (443 if self._scheme == "https" else 80)
-        base_path = (parsed_url.path or "").rstrip("/")
-        self._chat_path = f"{base_path}/api/chat"
+        parsed = urllib.parse.urlparse(self.base_url)
+        self._scheme = (parsed.scheme or "http").lower()
+        self._host = parsed.hostname or "127.0.0.1"
+        self._port = parsed.port or (443 if self._scheme == "https" else 80)
+        self._chat_path = f"{(parsed.path or '').rstrip('/')}/api/chat"
 
         self._conn_lock = threading.Lock()
         self._inflight: Set[http.client.HTTPConnection] = set()
@@ -131,7 +142,7 @@ class OllamaPlanner:
         self._warmed_up = False
 
     def abort_inflight(self) -> int:
-        """主动关闭在途 HTTP 套接字，通知 Ollama 服务端立即中止 GPU 推理。"""
+        """主动关闭在途 HTTP 套接字，立即中止 Ollama 服务端推理。"""
         with self._conn_lock:
             self._abort_seq += 1
             conns = list(self._inflight)
@@ -147,27 +158,16 @@ class OllamaPlanner:
                         pass
                 conn.close()
                 closed += 1
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         return closed
 
-    def _make_connection(self, timeout_s: float) -> http.client.HTTPConnection:
-        if self._scheme == "https":
-            return http.client.HTTPSConnection(self._host, self._port, timeout=timeout_s)
-        return http.client.HTTPConnection(self._host, self._port, timeout=timeout_s)
+    def _make_conn(self, timeout_s: float) -> http.client.HTTPConnection:
+        cls = http.client.HTTPSConnection if self._scheme == "https" else http.client.HTTPConnection
+        return cls(self._host, self._port, timeout=timeout_s)
 
-    def _post_chat(
-        self,
-        user_text: str,
-        *,
-        num_predict: Optional[int] = None,
-        timeout_s: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        eff_timeout = (
-            float(timeout_s)
-            if timeout_s is not None
-            else (self.timeout_s if self._warmed_up else self.cold_timeout_s)
-        )
+    def _post_chat(self, user_text: str, *, num_predict: Optional[int] = None, timeout_s: Optional[float] = None) -> Dict[str, Any]:
+        eff_timeout = float(timeout_s) if timeout_s is not None else (self.timeout_s if self._warmed_up else self.cold_timeout_s)
         body = {
             "model": self.model,
             "stream": False,
@@ -186,51 +186,37 @@ class OllamaPlanner:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
 
         with self._conn_lock:
-            start_abort_seq = self._abort_seq
-        conn = self._make_connection(eff_timeout)
+            start_seq = self._abort_seq
+        conn = self._make_conn(eff_timeout)
         with self._conn_lock:
-            if self._abort_seq != start_abort_seq:
+            if self._abort_seq != start_seq:
                 raise RuntimeError("Ollama 请求已主动中止")
             self._inflight.add(conn)
 
         try:
-            with self._conn_lock:
-                if self._abort_seq != start_abort_seq or conn not in self._inflight:
-                    raise RuntimeError("Ollama 请求已主动中止")
-            conn.request(
-                "POST",
-                self._chat_path,
-                body=data,
-                headers={"Content-Type": "application/json"},
-            )
+            conn.request("POST", self._chat_path, body=data, headers={"Content-Type": "application/json"})
             resp = conn.getresponse()
             raw_bytes = resp.read()
-            status = resp.status
-            reason_phrase = resp.reason
+            status, reason_phrase = resp.status, resp.reason
         except (TimeoutError, socket.timeout) as exc:
             with self._conn_lock:
-                aborted = self._abort_seq != start_abort_seq
-            if aborted:
-                raise RuntimeError("Ollama 请求已主动中止") from exc
-            raise RuntimeError(f"Ollama 请求超时 (>{eff_timeout:.1f}s)") from exc
+                aborted = self._abort_seq != start_seq
+            raise RuntimeError("Ollama 请求已主动中止" if aborted else f"Ollama 请求超时 (>{eff_timeout:.1f}s)") from exc
         except (OSError, http.client.HTTPException) as exc:
             with self._conn_lock:
-                aborted = self._abort_seq != start_abort_seq
-            if aborted:
-                raise RuntimeError("Ollama 请求已主动中止") from exc
-            raise RuntimeError(f"无法连接 Ollama ({self.base_url}): {exc}") from exc
+                aborted = self._abort_seq != start_seq
+            raise RuntimeError("Ollama 请求已主动中止" if aborted else f"无法连接 Ollama ({self.base_url}): {exc}") from exc
         finally:
             with self._conn_lock:
                 self._inflight.discard(conn)
             try:
                 conn.close()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         raw = raw_bytes.decode("utf-8", errors="replace")
         if status >= 400:
             raise RuntimeError(f"Ollama HTTP {status}: {raw[:160] or reason_phrase}")
-
         try:
             parsed_resp = json.loads(raw)
         except json.JSONDecodeError as exc:
@@ -239,57 +225,22 @@ class OllamaPlanner:
         return parsed_resp
 
     def warmup(self) -> float:
-        """后台静默预热固定 System Prompt KV 缓存，返回耗时（ms）。"""
         t0 = time.monotonic()
         self._post_chat("停", num_predict=16, timeout_s=self.cold_timeout_s)
         return round((time.monotonic() - t0) * 1000.0, 1)
 
-    def plan(self, text: str, *, state: Optional[Dict[str, Any]] = None, jpeg: bytes = b"") -> VoicePlan:
-        """将单条中文/中英指令解析为 VoicePlan（忽略动态 state/jpeg 以死守 KV 前缀缓存）。"""
-        _ = state, jpeg
+    def plan(self, text: str) -> VoicePlan:
         t0 = time.monotonic()
         resp = self._post_chat(str(text or "").strip())
         latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
-
-        msg = resp.get("message") or {}
-        content = _strip_code_fence(str(msg.get("content") or ""))
+        content = _strip_code_fence(str((resp.get("message") or {}).get("content") or ""))
         if not content:
-            return VoicePlan(
-                ok=False,
-                steps=[],
-                reason="模型未返回内容",
-                source="llm",
-                latency_ms=latency_ms,
-                raw_json="",
-            )
+            return VoicePlan(ok=False, steps=[], reason="模型未返回内容", source="llm", latency_ms=latency_ms)
         try:
             parsed = json.loads(content, parse_constant=_reject_non_finite)
         except (json.JSONDecodeError, ValueError):
-            return VoicePlan(
-                ok=False,
-                steps=[],
-                reason="模型输出格式非法",
-                source="llm",
-                latency_ms=latency_ms,
-                raw_json=content,
-            )
-
+            return VoicePlan(ok=False, steps=[], reason="模型输出格式非法", source="llm", latency_ms=latency_ms, raw_json=content)
         ok, steps, reason, val_err = _validate_llm_payload(parsed)
         if val_err is not None or ok is None:
-            return VoicePlan(
-                ok=False,
-                steps=[],
-                reason=val_err or "模型输出结构非法",
-                source="llm",
-                latency_ms=latency_ms,
-                raw_json=content,
-            )
-
-        return VoicePlan(
-            ok=ok,
-            steps=steps,
-            reason=reason,
-            source="llm",
-            latency_ms=latency_ms,
-            raw_json=content,
-        )
+            return VoicePlan(ok=False, steps=[], reason=val_err or "模型输出结构非法", source="llm", latency_ms=latency_ms, raw_json=content)
+        return VoicePlan(ok=ok, steps=steps, reason=reason, source="llm", latency_ms=latency_ms, raw_json=content)
